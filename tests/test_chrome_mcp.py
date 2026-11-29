@@ -408,6 +408,14 @@ class TestBrowserUrlAddress:
         monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", fail)
         assert devtools_url("http://nowhere:9222") == "http://nowhere:9222"
 
+    def test_an_invalid_hostname_is_a_failed_check(self):
+        """IDNA rejects the empty label before any DNS lookup, with a UnicodeError."""
+        from reverse_api.chrome_mcp import check_browser_url, devtools_url
+
+        assert devtools_url("http://chrome..internal:9222") == "http://chrome..internal:9222"
+        status = check_browser_url("http://chrome..internal:9222", timeout=0.5)
+        assert not status.ok and "chrome..internal" in status.reason
+
     def test_the_preflight_reaches_chrome_by_name(self, monkeypatch):
         """A server that refuses a named Host, as Chrome does, is reached through the address."""
         from reverse_api.chrome_mcp import check_browser_url

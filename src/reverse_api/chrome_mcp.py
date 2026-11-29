@@ -133,7 +133,7 @@ def devtools_url(url: str) -> str:
         pass
     try:
         address = socket.gethostbyname(host)
-    except OSError:
+    except (OSError, UnicodeError):  # UnicodeError: an invalid label such as chrome..internal
         return url  # the preflight reports the lookup failure
     return urllib.parse.urlunsplit(parts._replace(netloc=address if port is None else f"{address}:{port}"))
 
