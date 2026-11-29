@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-11-29
+
 ### Added
 - **Chrome on another machine (`chrome_browser_url`)**: headed `chrome-mcp` runs can attach to a Chrome in a container or on another host instead of auto-connecting to the local one. Set `chrome_browser_url` to its DevTools address (`RAE_CHROME_BROWSER_URL` overrides it, `/settings` sets it), and rae passes it to Chrome DevTools MCP as `--browserUrl`. An address without a scheme is taken as http, and a hostname is sent as its IP address, since Chrome refuses DevTools requests addressed to a name. The preflight checks that `<url>/json/version` answers as Chrome, and `agent --dry-run` reports it as `chrome-mcp:browser-url`. Unset, runs auto-connect as before.
 
