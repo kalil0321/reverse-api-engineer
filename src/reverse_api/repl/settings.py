@@ -25,6 +25,7 @@ PROVIDERS = (
 SETTINGS = (
     ("sdk", "sdk", "choice"),
     ("agent_provider", "agent provider", "choice"),
+    ("chrome_browser_url", "chrome browser url", "text"),
     ("claude_code_model", "claude model", "choice"),
     ("opencode", "opencode provider / model", "opencode"),
     ("codex_model", "codex model", "codex"),
@@ -43,6 +44,7 @@ SUGGESTIONS = {
     "copilot_model": (("gpt-5", "gpt-5", ""), ("gpt-4.1", "gpt-4.1", "")),
     "cursor_model": (("composer-2.5", "composer-2.5", ""), ("composer-2", "composer-2", "")),
     "hermes_model": (("", "the Hermes config's own model", ""),),
+    "chrome_browser_url": (("", "auto-connect", "your own Chrome on this machine"),),
     "output_dir": (("", "default", "~/.reverse-api/runs"),),
 }
 NOTES = {
@@ -60,6 +62,8 @@ def shown(cfg: Any, key: str) -> str:
         return model_label(value)
     if key == "output_dir":
         return value or "default · ~/.reverse-api/runs"
+    if key == "chrome_browser_url":
+        return value or "auto-connect"
     if isinstance(value, bool):
         return "on" if value else "off"
     return "default" if value is None else str(value)

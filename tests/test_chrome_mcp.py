@@ -222,8 +222,8 @@ class TestBrowserUrl:
     def test_connect_args(self):
         from reverse_api.chrome_mcp import chrome_connect_args
 
-        assert chrome_connect_args(False, browser_url="http://h:9222") == ["--browserUrl", "http://h:9222"]
-        assert chrome_connect_args(True, browser_url="http://h:9222") == ["--headless"]
+        assert chrome_connect_args(False, browser_url="http://10.0.0.5:9222") == ["--browserUrl", "http://10.0.0.5:9222"]
+        assert chrome_connect_args(True, browser_url="http://10.0.0.5:9222") == ["--headless"]
 
     def test_check_browser_url_unreachable(self):
         from reverse_api.chrome_mcp import check_browser_url
@@ -368,3 +368,66 @@ def test_config_file_value_reaches_connect_args(tmp_path, monkeypatch):
     monkeypatch.setattr("reverse_api.utils.get_config_path", lambda: config)
     assert chrome_mcp._configured_browser_url() == "http://10.0.0.5:9222"
     assert chrome_connect_args(False) == ["--browserUrl", "http://10.0.0.5:9222"]
+
+
+def _no_lookup(host):
+    raise AssertionError(f"looked up {host}")
+
+
+class TestBrowserUrlAddress:
+    """Chrome answers DevTools only for an IP or localhost Host, so names are sent as addresses."""
+
+    def test_an_address_without_scheme_is_http(self, monkeypatch):
+        from reverse_api.chrome_mcp import chrome_browser_url
+
+        assert chrome_browser_url(lambda key, default=None: "127.0.0.1:9222") == "http://127.0.0.1:9222"
+        monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "chrome:9222")
+        assert chrome_browser_url(lambda key, default=None: None) == "http://chrome:9222"
+
+    def test_a_hostname_becomes_its_address(self, monkeypatch):
+        from reverse_api.chrome_mcp import chrome_connect_args, devtools_url
+
+        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", {"chrome": "172.18.0.2"}.__getitem__)
+        assert devtools_url("http://chrome:9222") == "http://172.18.0.2:9222"
+        assert devtools_url("http://chrome:9222/") == "http://172.18.0.2:9222/"
+        assert chrome_connect_args(False, browser_url="http://chrome:9222") == ["--browserUrl", "http://172.18.0.2:9222"]
+
+    def test_ips_localhost_and_https_are_kept(self, monkeypatch):
+        from reverse_api.chrome_mcp import devtools_url
+
+        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", _no_lookup)
+        for url in ("http://10.0.0.5:9222", "http://[::1]:9222", "http://localhost:9222", "https://chrome.example.com"):
+            assert devtools_url(url) == url
+
+    def test_a_name_that_does_not_resolve_is_kept(self, monkeypatch):
+        from reverse_api.chrome_mcp import devtools_url
+
+        def fail(host):
+            raise socket.gaierror(8, "nodename nor servname provided")
+
+        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", fail)
+        assert devtools_url("http://nowhere:9222") == "http://nowhere:9222"
+
+    def test_the_preflight_reaches_chrome_by_name(self, monkeypatch):
+        """A server that refuses a named Host, as Chrome does, is reached through the address."""
+        from reverse_api.chrome_mcp import check_browser_url
+
+        def reply(h):
+            host = h.headers.get("Host", "").rsplit(":", 1)[0]
+            if host not in ("127.0.0.1", "localhost"):
+                h.send_response(500)
+                h.end_headers()
+                h.wfile.write(b"Host header is specified and is not an IP address or localhost.")
+                return
+            h.send_response(200)
+            h.end_headers()
+            h.wfile.write(json.dumps({"Browser": "Chrome/158.0", "webSocketDebuggerUrl": "ws://x/devtools/browser/1"}).encode())
+
+        server, url = _serve(reply)
+        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", {"chrome": "127.0.0.1"}.__getitem__)
+        try:
+            status = check_browser_url(f"http://chrome:{server.server_port}")
+        finally:
+            server.shutdown()
+        assert status.ok, status.reason
+        assert f"(as http://127.0.0.1:{server.server_port})" in status.reason

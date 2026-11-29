@@ -7,17 +7,20 @@ an open port is what chrome-devtools-mcp looks for.
 
 A Chrome on another host or in a container (no shared user data directory) is reached
 instead through ``chrome_browser_url`` in the config or ``RAE_CHROME_BROWSER_URL``: rae then
-passes ``--browserUrl`` to chrome-devtools-mcp and skips auto-connect.
+passes ``--browserUrl`` to chrome-devtools-mcp and skips auto-connect. Chrome answers DevTools
+requests only when their Host is an IP or localhost, so a hostname is sent as its address.
 """
 
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import os
 import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -96,17 +99,43 @@ def chrome_browser_url(config_get: Callable[..., Any] | None = None) -> str | No
 
     ``RAE_CHROME_BROWSER_URL`` overrides the ``chrome_browser_url`` config key. ``config_get``
     reads the key from an already loaded config; without it the config file is read.
+    An address without a scheme, such as ``127.0.0.1:9222``, is taken as http.
     """
-    env = os.environ.get("RAE_CHROME_BROWSER_URL", "").strip()
-    if env:
-        return env
-    try:
-        value = config_get("chrome_browser_url") if config_get is not None else _configured_browser_url()
-    except Exception:
-        return None
+    value: Any = os.environ.get("RAE_CHROME_BROWSER_URL", "").strip()
     if not value:
+        try:
+            value = config_get("chrome_browser_url") if config_get is not None else _configured_browser_url()
+        except Exception:
+            return None
+    url = str(value or "").strip()
+    if not url:
         return None
-    return str(value).strip() or None
+    return url if "://" in url else f"http://{url}"
+
+
+def devtools_url(url: str) -> str:
+    """``url`` as chrome-devtools-mcp and the preflight send it: an http hostname becomes its IPv4 address.
+
+    Chrome rejects a DevTools request whose Host is a name (``http://chrome:9222`` from a
+    compose file) with a 500. https is left alone: a proxy in front of Chrome needs its name.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return url
+    if parts.scheme != "http" or not host or host == "localhost":
+        return url
+    try:
+        ipaddress.ip_address(host)
+        return url
+    except ValueError:
+        pass
+    try:
+        address = socket.gethostbyname(host)
+    except OSError:
+        return url  # the preflight reports the lookup failure
+    return urllib.parse.urlunsplit(parts._replace(netloc=address if port is None else f"{address}:{port}"))
 
 
 def chrome_connect_args(headless: bool, browser_url: str | None = None) -> list[str]:
@@ -119,13 +148,14 @@ def chrome_connect_args(headless: bool, browser_url: str | None = None) -> list[
         return ["--headless"]
     url = browser_url if browser_url is not None else chrome_browser_url()
     if url:
-        return ["--browserUrl", url]
+        return ["--browserUrl", devtools_url(url)]
     return ["--autoConnect"]
 
 
 def check_browser_url(url: str, timeout: float = 3.0) -> AutoConnectStatus:
     """Report whether a DevTools endpoint answers ``/json/version``, without opening a page."""
-    endpoint = url.rstrip("/") + "/json/version"
+    target = devtools_url(url)
+    endpoint = target.rstrip("/") + "/json/version"
     try:
         with urllib.request.urlopen(endpoint, timeout=timeout) as resp:  # noqa: S310 - user-configured URL
             info = json.loads(resp.read().decode("utf-8"))
@@ -136,7 +166,8 @@ def check_browser_url(url: str, timeout: float = 3.0) -> AutoConnectStatus:
         return AutoConnectStatus(
             False, f"{url} answered, but not as a Chrome DevTools endpoint (no webSocketDebuggerUrl)", BROWSER_URL_SETUP
         )
-    return AutoConnectStatus(True, f"{info.get('Browser') or 'Chrome'} reachable at {url}")
+    via = f" (as {target})" if target != url else ""
+    return AutoConnectStatus(True, f"{info.get('Browser') or 'Chrome'} reachable at {url}{via}")
 
 
 def check_chrome_connection(config_get: Callable[..., Any] | None = None) -> tuple[str, AutoConnectStatus]:
