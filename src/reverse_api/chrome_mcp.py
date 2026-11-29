@@ -4,15 +4,28 @@ Headed chrome-mcp runs attach to the user's own Chrome through ``--autoConnect``
 which only works after remote debugging is enabled at chrome://inspect/#remote-debugging.
 Chrome then writes ``DevToolsActivePort`` into its user data directory; that file plus
 an open port is what chrome-devtools-mcp looks for.
+
+A Chrome on another host or in a container (no shared user data directory) is reached
+instead through ``chrome_browser_url`` in the config or ``RAE_CHROME_BROWSER_URL``: rae then
+passes ``--browserUrl`` to chrome-devtools-mcp and skips auto-connect. Chrome answers DevTools
+requests only when their Host is an IP or localhost, so a hostname is sent as its address.
 """
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
+import json
 import os
 import socket
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 # Pinned to a minor line: tool signatures change between releases (1.12 requires pageId).
 CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@1.12"
@@ -21,16 +34,21 @@ AUTO_CONNECT_SETUP = (
     "enable remote debugging in Chrome 146+ at chrome://inspect/#remote-debugging "
     "(click \"Enable auto-connect\"), keep Chrome open, or run with --headless"
 )
+BROWSER_URL_SETUP = (
+    "start that Chrome with --remote-debugging-port, fix chrome_browser_url or RAE_CHROME_BROWSER_URL, "
+    "or run with --headless"
+)
 
 
 @dataclass(frozen=True)
 class AutoConnectStatus:
     ok: bool
     reason: str
+    setup: str = AUTO_CONNECT_SETUP
 
     @property
     def message(self) -> str:
-        return self.reason if self.ok else f"{self.reason}; {AUTO_CONNECT_SETUP}"
+        return self.reason if self.ok else f"{self.reason}; {self.setup}"
 
 
 def chrome_user_data_dir() -> Path | None:
@@ -66,3 +84,95 @@ def check_auto_connect(user_data_dir: Path | None = None, timeout: float = 1.0) 
     except OSError:
         return AutoConnectStatus(False, f"Chrome is not running with remote debugging on port {port}")
     return AutoConnectStatus(True, f"Chrome remote debugging reachable on port {port}")
+
+
+def _configured_browser_url() -> Any:
+    """``chrome_browser_url`` from the config file (engines have no loaded config at hand)."""
+    from .config import ConfigManager
+    from .utils import get_config_path
+
+    return ConfigManager(get_config_path()).get("chrome_browser_url")
+
+
+def chrome_browser_url(config_get: Callable[..., Any] | None = None) -> str | None:
+    """DevTools HTTP endpoint of a running Chrome to attach to, or None for auto-connect.
+
+    ``RAE_CHROME_BROWSER_URL`` overrides the ``chrome_browser_url`` config key. ``config_get``
+    reads the key from an already loaded config; without it the config file is read.
+    An address without a scheme, such as ``127.0.0.1:9222``, is taken as http.
+    """
+    value: Any = os.environ.get("RAE_CHROME_BROWSER_URL", "").strip()
+    if not value:
+        try:
+            value = config_get("chrome_browser_url") if config_get is not None else _configured_browser_url()
+        except Exception:
+            return None
+    url = str(value or "").strip()
+    if not url:
+        return None
+    return url if "://" in url else f"http://{url}"
+
+
+def devtools_url(url: str) -> str:
+    """``url`` as chrome-devtools-mcp and the preflight send it: an http hostname becomes its IPv4 address.
+
+    Chrome rejects a DevTools request whose Host is a name (``http://chrome:9222`` from a
+    compose file) with a 500. https is left alone: a proxy in front of Chrome needs its name.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return url
+    if parts.scheme != "http" or not host or host == "localhost":
+        return url
+    try:
+        ipaddress.ip_address(host)
+        return url
+    except ValueError:
+        pass
+    try:
+        address = socket.gethostbyname(host)
+    except (OSError, UnicodeError):  # UnicodeError: an invalid label such as chrome..internal
+        return url  # the preflight reports the lookup failure
+    return urllib.parse.urlunsplit(parts._replace(netloc=address if port is None else f"{address}:{port}"))
+
+
+def chrome_connect_args(headless: bool, browser_url: str | None = None) -> list[str]:
+    """chrome-devtools-mcp flags choosing how to reach Chrome.
+
+    ``--headless`` launches its own Chrome; a browser URL attaches to that Chrome;
+    otherwise ``--autoConnect`` attaches to the local Chrome.
+    """
+    if headless:
+        return ["--headless"]
+    url = browser_url if browser_url is not None else chrome_browser_url()
+    if url:
+        return ["--browserUrl", devtools_url(url)]
+    return ["--autoConnect"]
+
+
+def check_browser_url(url: str, timeout: float = 3.0) -> AutoConnectStatus:
+    """Report whether a DevTools endpoint answers ``/json/version``, without opening a page."""
+    target = devtools_url(url)
+    endpoint = target.rstrip("/") + "/json/version"
+    try:
+        with urllib.request.urlopen(endpoint, timeout=timeout) as resp:  # noqa: S310 - user-configured URL
+            info = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+        return AutoConnectStatus(False, f"no Chrome DevTools endpoint at {url} ({e})", BROWSER_URL_SETUP)
+    # Any JSON is not enough: a wrong port or a proxy can answer with {} or an error object.
+    if not isinstance(info, dict) or not info.get("webSocketDebuggerUrl"):
+        return AutoConnectStatus(
+            False, f"{url} answered, but not as a Chrome DevTools endpoint (no webSocketDebuggerUrl)", BROWSER_URL_SETUP
+        )
+    via = f" (as {target})" if target != url else ""
+    return AutoConnectStatus(True, f"{info.get('Browser') or 'Chrome'} reachable at {url}{via}")
+
+
+def check_chrome_connection(config_get: Callable[..., Any] | None = None) -> tuple[str, AutoConnectStatus]:
+    """Preflight for headed chrome-mcp: the check name and its status."""
+    url = chrome_browser_url(config_get)
+    if url:
+        return "chrome-mcp:browser-url", check_browser_url(url)
+    return "chrome-mcp:auto-connect", check_auto_connect()

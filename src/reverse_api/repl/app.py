@@ -525,8 +525,8 @@ class Session:
 
         def picked(value: str | None) -> None:
             if value is not None:
-                # "" clears the setting, not sets it: the default folder, and the Hermes config's own model.
-                self.save_setting(key, None if key in ("output_dir", "hermes_model") and not value else value)
+                # "" clears the setting, not sets it: the default folder, the Hermes config's own model, auto-connect.
+                self.save_setting(key, None if key in ("output_dir", "hermes_model", "chrome_browser_url") and not value else value)
             self.open_settings(key)
 
         if kind == "toggle":
@@ -541,7 +541,10 @@ class Session:
             self.st.picker = Picker(label, items, current, picked, index, search=True, hint="type to filter")
         elif kind == "text":
             items = list(settings.SUGGESTIONS.get(key, ()))
-            hint = "type a path, or pick the default below" if key == "output_dir" else "type a model id, or pick one below"
+            hint = {
+                "output_dir": "type a path, or pick the default below",
+                "chrome_browser_url": "type a Chrome DevTools address, e.g. http://127.0.0.1:9222, or pick auto-connect",
+            }.get(key, "type a model id, or pick one below")
             current = cfg.get(key) or ""
             if current and current not in [value for value, _, _ in items]:
                 items.insert(0, (current, current, "current"))

@@ -899,6 +899,19 @@ class TestSettings:
         pick(session.st, "")
         assert config.get("output_dir") is None
 
+    def test_a_chrome_browser_url_is_typed_and_auto_connect_clears_it(self, settings_session):
+        session, config = settings_session
+        session.run_command("/settings")
+        assert ("chrome_browser_url", "chrome browser url", "auto-connect") in session.st.picker.items
+        pick(session.st, "chrome_browser_url")
+        assert "DevTools address" in session.st.picker.hint
+        session.buf.text = "http://127.0.0.1:9222"
+        session.choose()
+        assert config.get("chrome_browser_url") == "http://127.0.0.1:9222"
+        pick(session.st, "chrome_browser_url")
+        pick(session.st, "")
+        assert config.get("chrome_browser_url") is None
+
     def test_esc_in_a_choice_goes_back_to_the_list(self, settings_session):
         session, config = settings_session
         session.run_command("/settings")

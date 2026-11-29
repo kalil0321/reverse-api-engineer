@@ -95,6 +95,7 @@ Pick the provider in `/settings` then "agent provider".
     **Requirements:**
     - Node.js 20.19+ (headed and headless)
     - Headed runs only: Chrome 146+, open, with auto-connect enabled at `chrome://inspect/#remote-debugging`; accept Chrome's connection prompt when the run starts
+    - Or a Chrome on another machine or in a container, through `chrome_browser_url` (see [Agent configuration](/docs/configuration/agent))
 
     If Chrome is not reachable, the run stops before launching with setup
     steps and `error_kind: config_invalid`; `agent --dry-run` reports the same

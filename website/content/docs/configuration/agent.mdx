@@ -21,13 +21,42 @@ no HAR file is saved, so `engineer <run_id>` cannot regenerate these runs.
 **Requirements:**
 
 - Node.js 20.19+ (headed and headless)
-- Headed runs only: Chrome 146+, open, with auto-connect enabled at `chrome://inspect/#remote-debugging`; accept Chrome's connection prompt when the run starts
+- Headed runs only: Chrome 146+, open, with auto-connect enabled at `chrome://inspect/#remote-debugging`; accept Chrome's connection prompt when the run starts. A Chrome set with `chrome_browser_url` (below) needs none of this.
 
 Reverse API Engineer checks that Chrome's remote debugging port is reachable
 before launching (it does not check the Chrome or Node version) (`agent --dry-run`
 reports it as `chrome-mcp:auto-connect`) and stops with setup steps if Chrome
 is not reachable. With `--headless`, Chrome DevTools MCP starts its own
 headless Chrome instead, without your sessions.
+
+#### A Chrome on another machine or in a container
+
+Auto-connect only finds a Chrome on the same machine. When Reverse API Engineer
+runs in a container or on a server, point `chrome_browser_url` at that Chrome's
+DevTools address; it is passed to Chrome DevTools MCP as `--browserUrl` instead of
+auto-connecting:
+
+```json
+{
+  "agent_provider": "chrome-mcp",
+  "chrome_browser_url": "http://172.17.0.1:9222"
+}
+```
+
+`RAE_CHROME_BROWSER_URL` overrides it, and `/settings` in the session sets it
+(**auto-connect** clears it). Start that Chrome with `--remote-debugging-port=9222`
+and a `--user-data-dir` of its own: Chrome ignores the port on its default profile.
+
+- An address without a scheme, such as `127.0.0.1:9222`, is taken as `http://`.
+- A hostname, such as `http://chrome:9222` in a compose file, is sent as its IP
+  address, because Chrome only answers DevTools requests addressed to an IP or
+  `localhost`.
+- Before launching, the run checks that `<url>/json/version` answers as Chrome
+  (`agent --dry-run` reports it as `chrome-mcp:browser-url`).
+- `--headless` ignores the setting and starts its own Chrome.
+
+The DevTools port has no authentication: whoever reaches it controls that Chrome
+and the accounts it is signed in to. Keep it on a private network.
 
 ### `auto`
 
