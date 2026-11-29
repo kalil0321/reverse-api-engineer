@@ -234,6 +234,8 @@ class TestBrowserUrl:
         status = check_browser_url(f"http://127.0.0.1:{port}", timeout=0.5)
         assert not status.ok
         assert f"127.0.0.1:{port}" in status.reason
+        assert "chrome_browser_url" in status.message
+        assert "auto-connect" not in status.message
 
     def test_check_browser_url_reachable(self):
         import threading

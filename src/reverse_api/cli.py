@@ -1053,6 +1053,39 @@ def _session_browser_note(agent_provider: str, headless: bool, browser_url: str 
     return None
 
 
+def _chrome_mcp_preflight() -> tuple[str | None, dict[str, Any] | None]:
+    """Headed chrome-mcp: ``(browser_url, None)`` when Chrome is reachable, else the run's error result."""
+    from .chrome_mcp import check_auto_connect, check_browser_url, chrome_browser_url
+
+    browser_url = chrome_browser_url(config_manager.get)
+    if browser_url:
+        connection = check_browser_url(browser_url)
+        if connection.ok:
+            return browser_url, None
+        console.print()
+        console.print(" [dim]chrome devtools mcp (browser url)[/dim]")
+        console.print(f" [dim]chrome_browser_url is {browser_url}: start that Chrome with remote debugging,[/dim]")
+        console.print(" [dim]fix chrome_browser_url in ~/.reverse-api/config.json or RAE_CHROME_BROWSER_URL, or run with --headless[/dim]")
+        console.print()
+        console.print(f" [red]error:[/red] {connection.reason}")
+        return browser_url, {"error": connection.message, "error_kind": "config_invalid", "error_reported": True}
+
+    auto_connect = check_auto_connect()
+    if auto_connect.ok:
+        return None, None
+    console.print()
+    console.print(" [dim]chrome devtools mcp (auto-connect)[/dim]")
+    console.print(" [dim]auto-connect setup:[/dim]")
+    console.print(" [dim] 1. chrome 146+ required[/dim]")
+    console.print(" [dim] 2. go to chrome://inspect/#remote-debugging[/dim]")
+    console.print(' [dim] 3. click "Enable auto-connect" and keep chrome open[/dim]')
+    console.print(" [dim] 4. node.js v20.19+[/dim]")
+    console.print(" [dim]or run with --headless, or pick another provider in /settings[/dim]")
+    console.print()
+    console.print(f" [red]error:[/red] {auto_connect.reason}")
+    return None, {"error": auto_connect.message, "error_kind": "config_invalid", "error_reported": True}
+
+
 def run_auto_capture(
     prompt: str | None = None,
     url: str | None = None,
@@ -1085,33 +1118,9 @@ def run_auto_capture(
 
     browser_url = None
     if agent_provider == "chrome-mcp" and not headless:
-        from .chrome_mcp import check_browser_url, check_auto_connect, chrome_browser_url
-
-        browser_url = chrome_browser_url(config_manager.get)
-        if browser_url:
-            connection = check_browser_url(browser_url)
-            if not connection.ok:
-                console.print()
-                console.print(" [dim]chrome devtools mcp (browser url)[/dim]")
-                console.print(f" [dim]chrome_browser_url is {browser_url}: start that Chrome with remote debugging,[/dim]")
-                console.print(" [dim]fix chrome_browser_url in ~/.reverse-api/config.json or RAE_CHROME_BROWSER_URL, or run with --headless[/dim]")
-                console.print()
-                console.print(f" [red]error:[/red] {connection.reason}")
-                return {"error": connection.message, "error_kind": "config_invalid", "error_reported": True}
-        else:
-            auto_connect = check_auto_connect()
-            if not auto_connect.ok:
-                console.print()
-                console.print(" [dim]chrome devtools mcp (auto-connect)[/dim]")
-                console.print(" [dim]auto-connect setup:[/dim]")
-                console.print(" [dim] 1. chrome 146+ required[/dim]")
-                console.print(" [dim] 2. go to chrome://inspect/#remote-debugging[/dim]")
-                console.print(' [dim] 3. click "Enable auto-connect" and keep chrome open[/dim]')
-                console.print(" [dim] 4. node.js v20.19+[/dim]")
-                console.print(" [dim]or run with --headless, or pick another provider in /settings[/dim]")
-                console.print()
-                console.print(f" [red]error:[/red] {auto_connect.reason}")
-                return {"error": auto_connect.message, "error_kind": "config_invalid", "error_reported": True}
+        browser_url, failure = _chrome_mcp_preflight()
+        if failure:
+            return failure
 
     session_note = _session_browser_note(agent_provider, headless, browser_url)
     if session_note:

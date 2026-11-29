@@ -12,16 +12,17 @@ passes ``--browserUrl`` to chrome-devtools-mcp and skips auto-connect.
 
 from __future__ import annotations
 
-import os
 import http.client
 import json
+import os
 import socket
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 # Pinned to a minor line: tool signatures change between releases (1.12 requires pageId).
 CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@1.12"
@@ -30,16 +31,21 @@ AUTO_CONNECT_SETUP = (
     "enable remote debugging in Chrome 146+ at chrome://inspect/#remote-debugging "
     "(click \"Enable auto-connect\"), keep Chrome open, or run with --headless"
 )
+BROWSER_URL_SETUP = (
+    "start that Chrome with --remote-debugging-port, fix chrome_browser_url or RAE_CHROME_BROWSER_URL, "
+    "or run with --headless"
+)
 
 
 @dataclass(frozen=True)
 class AutoConnectStatus:
     ok: bool
     reason: str
+    setup: str = AUTO_CONNECT_SETUP
 
     @property
     def message(self) -> str:
-        return self.reason if self.ok else f"{self.reason}; {AUTO_CONNECT_SETUP}"
+        return self.reason if self.ok else f"{self.reason}; {self.setup}"
 
 
 def chrome_user_data_dir() -> Path | None:
@@ -124,10 +130,12 @@ def check_browser_url(url: str, timeout: float = 3.0) -> AutoConnectStatus:
         with urllib.request.urlopen(endpoint, timeout=timeout) as resp:  # noqa: S310 - user-configured URL
             info = json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-        return AutoConnectStatus(False, f"no Chrome DevTools endpoint at {url} ({e})")
+        return AutoConnectStatus(False, f"no Chrome DevTools endpoint at {url} ({e})", BROWSER_URL_SETUP)
     # Any JSON is not enough: a wrong port or a proxy can answer with {} or an error object.
     if not isinstance(info, dict) or not info.get("webSocketDebuggerUrl"):
-        return AutoConnectStatus(False, f"{url} answered, but not as a Chrome DevTools endpoint (no webSocketDebuggerUrl)")
+        return AutoConnectStatus(
+            False, f"{url} answered, but not as a Chrome DevTools endpoint (no webSocketDebuggerUrl)", BROWSER_URL_SETUP
+        )
     return AutoConnectStatus(True, f"{info.get('Browser') or 'Chrome'} reachable at {url}")
 
 
