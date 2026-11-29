@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Chrome on another machine (`chrome_browser_url`)**: headed `chrome-mcp` runs can attach to a Chrome in a container or on another host instead of auto-connecting to the local one. Set `chrome_browser_url` to its DevTools address (`RAE_CHROME_BROWSER_URL` overrides it, `/settings` sets it), and rae passes it to Chrome DevTools MCP as `--browserUrl`. An address without a scheme is taken as http, and a hostname is sent as its IP address, since Chrome refuses DevTools requests addressed to a name. The preflight checks that `<url>/json/version` answers as Chrome, and `agent --dry-run` reports it as `chrome-mcp:browser-url`. Unset, runs auto-connect as before.
 
+### Security
+- Raise the OpenTelemetry API security minimum to >=1.45.2 and lock it, fixing a denial of service through quadratic-time `traceparent` parsing.
+- Upgrade the website to Next.js 16.4.5, fixing cache leaks and cache poisoning in `use cache` and Cache Components, an HttpOnly cookie exposure on Edge runtime routes, an SVG rejection bypass in image optimization, and cross-client response injection in self-hosted apps that forward fetched responses.
+
 ## [0.16.0] - 2026-11-15
 
 ### Added
