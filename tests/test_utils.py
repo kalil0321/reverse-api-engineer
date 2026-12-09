@@ -147,7 +147,20 @@ class TestPathHelpers:
     def test_get_base_output_dir_custom(self):
         """get_base_output_dir returns custom dir when specified."""
         base = get_base_output_dir("/custom/output")
-        assert base == Path("/custom/output")
+        assert base == Path("/custom/output").resolve()
+
+    def test_get_base_output_dir_relative_is_absolute(self, tmp_path, monkeypatch):
+        """A relative output dir is anchored to the current directory, once."""
+        monkeypatch.chdir(tmp_path)
+        base = get_base_output_dir("runs")
+        assert base.is_absolute()
+        assert base == (tmp_path / "runs").resolve()
+
+    def test_get_base_output_dir_expands_user(self, tmp_path, monkeypatch):
+        """A ~ in a configured output dir points at the home directory."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        assert get_base_output_dir("~/rae-runs") == (tmp_path / "rae-runs").resolve()
 
     def test_get_timestamp(self):
         """get_timestamp returns ISO format."""
