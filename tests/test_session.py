@@ -30,6 +30,29 @@ class TestSessionManagerInit:
         sm = SessionManager(history_path)
         assert sm.history == []
 
+    def test_malformed_entries_are_left_out(self, history_path, capsys):
+        """An entry that isn't an object with a run_id costs only that entry."""
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        entries = [None, {"prompt": "no id"}, {"run_id": ""}, {"run_id": True}, {"run_id": 42}, {"run_id": "abc123"}]
+        history_path.write_text(json.dumps(entries))
+
+        sm = SessionManager(history_path)
+
+        assert [r["run_id"] for r in sm.history] == ["42", "abc123"]
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "ignored 4 malformed history entries" in captured.err
+        assert str(history_path) in captured.err
+
+        sm.add_run("new", "prompt")
+        assert [r["run_id"] for r in sm.history] == ["new", "42", "abc123"]
+
+    def test_history_that_is_not_a_list(self, history_path):
+        """SessionManager doesn't treat a JSON object as a list of runs."""
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        history_path.write_text("{}")
+        assert SessionManager(history_path).history == []
+
 
 class TestSessionManagerAddRun:
     """Test adding runs to history."""
