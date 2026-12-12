@@ -32,15 +32,16 @@ class SessionManager:
 
     def _valid_entries(self, data: Any) -> list[dict[str, Any]]:
         """The entries that have a usable run_id; the others are reported and left out."""
-        entries = data if isinstance(data, list) else [data]
+        if not isinstance(data, list):
+            return []
         valid = []
-        for entry in entries:
+        for entry in data:
             run_id = entry.get("run_id") if isinstance(entry, dict) else None
             if isinstance(run_id, int) and not isinstance(run_id, bool):
                 entry["run_id"] = run_id = str(run_id)
             if isinstance(run_id, str) and run_id:
                 valid.append(entry)
-        if dropped := len(entries) - len(valid):
+        if dropped := len(data) - len(valid):
             print(f"warning: ignored {dropped} malformed history entries in {self.history_path}", file=sys.stderr)
         return valid
 

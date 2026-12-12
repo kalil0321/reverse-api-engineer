@@ -47,10 +47,11 @@ class TestSessionManagerInit:
         sm.add_run("new", "prompt")
         assert [r["run_id"] for r in sm.history] == ["new", "42", "abc123"]
 
-    def test_history_that_is_not_a_list(self, history_path):
+    @pytest.mark.parametrize("content", ["{}", "null", '{"run_id": "abc123"}'])
+    def test_history_that_is_not_a_list(self, history_path, content):
         """SessionManager doesn't treat a JSON object as a list of runs."""
         history_path.parent.mkdir(parents=True, exist_ok=True)
-        history_path.write_text("{}")
+        history_path.write_text(content)
         assert SessionManager(history_path).history == []
 
 
