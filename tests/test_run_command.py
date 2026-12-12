@@ -1,5 +1,7 @@
 """Tests for the `run` command and its supporting functions (resolve_run, discover_scripts)."""
 
+import json
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -538,6 +540,31 @@ class TestRunCommandSharedVenv:
         assert "requests" in pip_args
         # Third call: script runs with venv python
         assert ".venv" in str(mock_sub.call_args_list[2][0][0][0])
+
+    @pytest.mark.parametrize("step", ["venv", "requirements"])
+    def test_pip_install_timeout(self, cli_runner, mock_cli_env, step):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        venv_dirs = []
+
+        def run(cmd, **kwargs):
+            if "venv" in cmd:
+                venv_dirs.append(Path(cmd[-1]))
+                venv_dirs[0].mkdir(parents=True)
+            elif "install" in cmd and ("-r" in cmd) == (step == "requirements"):
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        for script in tmp_path.rglob("*.py"):
+            (script.parent / "requirements.txt").write_text("httpx\n")
+        with patch("subprocess.run", side_effect=run):
+            result = cli_runner.invoke(main, ["run", "def789ghi012", "--json"])
+
+        payload = json.loads(result.stdout)
+        assert payload["error_kind"] == "network"
+        assert payload["error"] == f"{step}: pip install timed out after 300 seconds"
+        # An incomplete venv isn't kept for the next run
+        assert venv_dirs[0].exists() == (step == "requirements")
 
     def test_skips_venv_creation_when_exists(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main

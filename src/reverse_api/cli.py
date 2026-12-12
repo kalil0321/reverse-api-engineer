@@ -2203,6 +2203,20 @@ def show_run(run_id: str | None, as_json: bool) -> None:
     console.print(table)
 
 
+# Seconds to wait for pip, which prints nothing while it installs.
+PIP_INSTALL_TIMEOUT = 300
+
+
+def _pip_install(cmd: list[str], *, step: str) -> None:
+    """Run a `pip install` command; `step` names it in the error on a timeout."""
+    import subprocess
+
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise TimeoutError(f"{step}: pip install timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
+
+
 def _extract_missing_module(stderr: str) -> str | None:
     """Extract a missing top-level module name from a ModuleNotFoundError message.
 
@@ -2261,6 +2275,7 @@ def _run_script_machine_payload(
     emit_event: CliEventEmitter,
 ) -> dict:
     """Run or list generated scripts without prompts and with JSON-safe stdout."""
+    import shutil
     import subprocess
 
     from .runtime_commands import decode_process_output
@@ -2320,8 +2335,6 @@ def _run_script_machine_payload(
         emit_event("script_selected", run_id=run_id, script_path=str(script))
 
         if script.suffix != ".py":
-            import shutil
-
             from .utils import build_script_commands
 
             try:
@@ -2389,14 +2402,19 @@ def _run_script_machine_payload(
 
         if not venv_dir.exists():
             emit_event("venv_setup_started", run_id=run_id, path=str(venv_dir))
-            subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True, capture_output=True, text=True, errors="replace")
-            subprocess.run([str(venv_pip), "install", "-q", "requests"], check=True, capture_output=True, text=True, errors="replace")
+            try:
+                subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True, capture_output=True, text=True, errors="replace")
+                _pip_install([str(venv_pip), "install", "-q", "requests"], step="venv")
+            except BaseException:
+                # Otherwise the next run would take the incomplete venv for a finished one.
+                shutil.rmtree(venv_dir, ignore_errors=True)
+                raise
             emit_event("venv_setup_completed", run_id=run_id, path=str(venv_dir))
 
         requirements = script.parent / "requirements.txt"
         if requirements.exists():
             emit_event("requirements_install_started", run_id=run_id, path=str(requirements))
-            subprocess.run([str(venv_pip), "install", "-q", "-r", str(requirements)], check=True, capture_output=True, text=True, errors="replace")
+            _pip_install([str(venv_pip), "install", "-q", "-r", str(requirements)], step="requirements")
             emit_event("requirements_install_completed", run_id=run_id, path=str(requirements))
 
         cmd = [str(venv_python), str(script), *script_args]
@@ -2421,7 +2439,7 @@ def _run_script_machine_payload(
                 emit_event("dependency_missing", run_id=run_id, package=missing)
                 if auto_install:
                     emit_event("dependency_install_started", run_id=run_id, package=missing)
-                    subprocess.run([str(venv_pip), "install", "-q", missing], check=True, capture_output=True, text=True, errors="replace")
+                    _pip_install([str(venv_pip), "install", "-q", missing], step="dependency")
                     emit_event("dependency_install_completed", run_id=run_id, package=missing)
                     emit_event("process_retried", run_id=run_id, script_path=str(script))
                     result = run_client()
