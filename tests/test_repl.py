@@ -2400,6 +2400,8 @@ class TestPortedScreens:
         assert "└ in" in plain(t) and str(tmp_path) in text and "provider refused" in text
 
     def test_esc_ends_the_browsing_and_keeps_the_capture(self, app_session, tmp_path, monkeypatch):
+        pytest.importorskip("playwright")  # ships in the [manual] extra only
+        pytest.importorskip("playwright_stealth")
         from reverse_api import cli
 
         session, _history = app_session
@@ -2427,6 +2429,8 @@ class TestPortedScreens:
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
 
     def test_the_manual_browser_sets_no_signal_handler_in_the_session(self, tmp_path, monkeypatch):
+        pytest.importorskip("playwright")  # ships in the [manual] extra only
+        pytest.importorskip("playwright_stealth")
         from reverse_api import browser
 
         monkeypatch.setattr(bridge_mod, "_bridge", MagicMock())
@@ -2437,6 +2441,8 @@ class TestPortedScreens:
         set_handler.assert_not_called()
 
     def test_a_stop_during_the_first_navigation_keeps_the_capture(self, tmp_path):
+        pytest.importorskip("playwright")  # ships in the [manual] extra only
+        pytest.importorskip("playwright_stealth")
         from reverse_api import browser
 
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
@@ -2452,6 +2458,8 @@ class TestPortedScreens:
         assert b.stopped
 
     def test_a_browser_closed_by_the_user_is_not_a_stop(self, tmp_path):
+        pytest.importorskip("playwright")  # ships in the [manual] extra only
+        pytest.importorskip("playwright_stealth")
         from reverse_api import browser
 
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
