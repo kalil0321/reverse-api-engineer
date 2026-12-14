@@ -488,9 +488,14 @@ def get_history_path() -> Path:
 
 
 def get_base_output_dir(output_dir: str | None = None) -> Path:
-    """Get the base directory for outputs (HARs and scripts)."""
+    """Get the base directory for outputs (HARs and scripts).
+
+    A custom directory is returned as an absolute path: the agent and the browser
+    run with their own working directories, so a relative path would be resolved
+    differently by each of them.
+    """
     if output_dir:
-        return Path(output_dir)
+        return Path(output_dir).expanduser().resolve()
     return get_app_dir() / "runs"
 
 
