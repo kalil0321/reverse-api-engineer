@@ -2,6 +2,7 @@
 
 import copy
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -69,22 +70,32 @@ class ConfigManager:
             try:
                 with open(self.config_path, encoding="utf-8-sig") as f:
                     user_config = json.load(f)
+            except (json.JSONDecodeError, UnicodeError, OSError) as e:
+                # Fall back to defaults, but say so: otherwise the user's settings
+                # vanish without a trace.
+                self._warn(f"could not read {self.config_path} ({e}); using default settings")
+                return
+            if not isinstance(user_config, dict):
+                self._warn(f"{self.config_path} must contain a JSON object, not {type(user_config).__name__}; using default settings")
+                return
 
-                    # Backward compatibility: migrate old config keys
-                    # Migrate "model" -> "claude_code_model"
-                    if "model" in user_config and "claude_code_model" not in user_config:
-                        user_config["claude_code_model"] = user_config["model"]
+            # Backward compatibility: migrate old config keys
+            # Migrate "model" -> "claude_code_model"
+            if "model" in user_config and "claude_code_model" not in user_config:
+                user_config["claude_code_model"] = user_config["model"]
 
-                    # Reset removed agent providers to default
-                    if user_config.get("agent_provider") in ("browser-use", "stagehand"):
-                        user_config["agent_provider"] = "auto"
+            # Reset removed agent providers to default
+            if user_config.get("agent_provider") in ("browser-use", "stagehand"):
+                user_config["agent_provider"] = "auto"
 
-                    # Only keep valid keys
-                    valid_config = {k: v for k, v in user_config.items() if k in self.config}
-                    self.config.update(valid_config)
-            except (json.JSONDecodeError, UnicodeError, OSError):
-                # Fallback to defaults if file is corrupted
-                pass
+            # Only keep valid keys
+            valid_config = {k: v for k, v in user_config.items() if k in self.config}
+            self.config.update(valid_config)
+
+    @staticmethod
+    def _warn(message: str) -> None:
+        # stderr keeps --json output on stdout parseable.
+        print(f"warning: {message}", file=sys.stderr)
 
     def save(self) -> None:
         """Save configuration to disk."""

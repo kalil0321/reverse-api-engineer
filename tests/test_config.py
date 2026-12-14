@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from reverse_api.config import DEFAULT_CONFIG, ConfigManager
 
 
@@ -41,6 +43,26 @@ class TestConfigManagerInit:
         config_path.write_text("")
         cm = ConfigManager(config_path)
         assert cm.config == DEFAULT_CONFIG
+
+    @pytest.mark.parametrize("content", ["[]", '"text"', "3", "null"])
+    def test_non_object_json_falls_back_to_defaults(self, config_path, capsys, content):
+        """Valid JSON that is not an object must not crash every command."""
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(content)
+        cm = ConfigManager(config_path)
+        assert cm.config == DEFAULT_CONFIG
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "must contain a JSON object" in captured.err
+
+    def test_corrupted_json_warns_on_stderr(self, config_path, capsys):
+        """A config that cannot be parsed is reported, not silently dropped."""
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text("{oops")
+        ConfigManager(config_path)
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert str(config_path) in captured.err
 
 
 class TestConfigMigration:
