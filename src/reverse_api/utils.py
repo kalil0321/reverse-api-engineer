@@ -168,7 +168,13 @@ def build_sdk_settings() -> dict[str, Any]:
             "the Claude session stays isolated",
             stacklevel=2,
         )
-    return {"setting_sources": [], "strict_mcp_config": True}
+    # Claude Code still reads ~/.claude.json in isolation. A saved opt-out
+    # would make the proactive thresholds in build_sdk_env() ineffective.
+    return {
+        "setting_sources": [],
+        "strict_mcp_config": True,
+        "settings": '{"autoCompactEnabled": true}',
+    }
 
 
 def is_context_overflow_error(message: str) -> bool:

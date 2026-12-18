@@ -804,6 +804,14 @@ class TestBuildSdkEnv:
         assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == AUTOCOMPACT_WINDOW
         assert env["CLAUDECODE"] == ""
 
+    @pytest.mark.parametrize("flag", ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"])
+    def test_explicit_compaction_disable_is_inherited(self, monkeypatch, flag):
+        """The SDK inherits explicit disable flags from the parent environment."""
+        from reverse_api.utils import build_sdk_env
+
+        monkeypatch.setenv(flag, "1")
+        assert flag not in build_sdk_env()
+
     def test_user_window_wins(self, monkeypatch):
         """An explicit user CLAUDE_CODE_AUTO_COMPACT_WINDOW is not clobbered."""
         from reverse_api.utils import build_sdk_env
@@ -874,7 +882,10 @@ class TestNormalizeUrl:
 class TestBuildSdkSettings:
     """Claude SDK sessions are isolated from the user's Claude Code setup by default."""
 
-    ISOLATED = {"setting_sources": [], "strict_mcp_config": True}
+    def _assert_isolated(self, settings):
+        assert settings["setting_sources"] == []
+        assert settings["strict_mcp_config"] is True
+        assert json.loads(settings["settings"]) == {"autoCompactEnabled": True}
 
     def _settings(self, tmp_path, config=None):
         from reverse_api.utils import build_sdk_settings
@@ -886,7 +897,7 @@ class TestBuildSdkSettings:
             return build_sdk_settings()
 
     def test_isolated_by_default(self, tmp_path):
-        assert self._settings(tmp_path) == self.ISOLATED
+        self._assert_isolated(self._settings(tmp_path))
 
     def test_config_opts_back_into_user_settings(self, tmp_path):
         settings = self._settings(tmp_path, {"claude_setting_sources": ["user", "project", "local"]})
@@ -894,13 +905,13 @@ class TestBuildSdkSettings:
 
     @pytest.mark.parametrize("value", [[], None])
     def test_empty_values_stay_isolated_quietly(self, tmp_path, value, recwarn):
-        assert self._settings(tmp_path, {"claude_setting_sources": value}) == self.ISOLATED
+        self._assert_isolated(self._settings(tmp_path, {"claude_setting_sources": value}))
         assert len(recwarn) == 0
 
     @pytest.mark.parametrize("value", ["user", ["all"], ["User"], ["user", 1]])
     def test_invalid_values_warn_and_stay_isolated(self, tmp_path, value):
         with pytest.warns(UserWarning, match="claude_setting_sources"):
-            assert self._settings(tmp_path, {"claude_setting_sources": value}) == self.ISOLATED
+            self._assert_isolated(self._settings(tmp_path, {"claude_setting_sources": value}))
 
     @pytest.mark.asyncio
     async def test_folder_name_session_is_isolated(self, tmp_path):
@@ -924,3 +935,4 @@ class TestBuildSdkSettings:
         options = mock_sdk.call_args.kwargs["options"]
         assert options.setting_sources == []
         assert options.strict_mcp_config is True
+        assert json.loads(options.settings) == {"autoCompactEnabled": True}

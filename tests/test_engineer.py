@@ -1,5 +1,6 @@
 """Tests for engineer.py - run_reverse_engineering dispatch."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1286,3 +1287,4 @@ class TestSdkEnvWiring:
         kwargs = mock_options.call_args.kwargs
         assert kwargs["setting_sources"] == []
         assert kwargs["strict_mcp_config"] is True
+        assert json.loads(kwargs["settings"]) == {"autoCompactEnabled": True}
