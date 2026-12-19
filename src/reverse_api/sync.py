@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from typing import TypedDict
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
@@ -56,6 +56,8 @@ class SyncHandler(FileSystemEventHandler):
         self.pending_events: dict[str, PendingSyncEvent] = {}
         self.last_sync_time = 0.0
         self.file_count = 0
+        # The observer thread queues, the watcher thread and the engine's flush process.
+        self._lock = Lock()
 
     def _relative(self, path: Path) -> Path:
         """``path`` within the watched folder. Events can name it by its resolved path (macOS /var is /private/var)."""
@@ -95,29 +97,31 @@ class SyncHandler(FileSystemEventHandler):
 
     def _queue_sync(self, file_path: str, is_delete: bool = False) -> None:
         """Queue a file for syncing with debouncing."""
-        self.pending_events[file_path] = {
-            "time": time.time(),
-            "is_delete": is_delete,
-        }
+        with self._lock:
+            self.pending_events[file_path] = {
+                "time": time.time(),
+                "is_delete": is_delete,
+            }
 
     def process_pending(self) -> None:
         """Process pending sync events (debounced)."""
-        current_time = time.time()
-        to_sync = []
+        with self._lock:
+            current_time = time.time()
+            to_sync = []
 
-        # Find events that have passed the debounce period
-        for file_path, event_data in list(self.pending_events.items()):
-            if current_time - event_data["time"] >= self.debounce_ms:
-                to_sync.append((file_path, event_data["is_delete"]))
-                del self.pending_events[file_path]
+            # Find events that have passed the debounce period
+            for file_path, event_data in list(self.pending_events.items()):
+                if current_time - event_data["time"] >= self.debounce_ms:
+                    to_sync.append((file_path, event_data["is_delete"]))
+                    del self.pending_events[file_path]
 
-        # Sync the files
-        for file_path, is_delete in to_sync:
-            try:
-                self._sync_file(file_path, is_delete)
-            except Exception as e:
-                if self.on_error:
-                    self.on_error(f"Error syncing {Path(file_path).name}: {str(e)}")
+            # Sync the files
+            for file_path, is_delete in to_sync:
+                try:
+                    self._sync_file(file_path, is_delete)
+                except Exception as e:
+                    if self.on_error:
+                        self.on_error(f"Error syncing {Path(file_path).name}: {str(e)}")
 
     def _sync_file(self, source_path: str, is_delete: bool = False) -> None:
         """Sync a single file from source to destination."""
@@ -232,24 +236,25 @@ class FileSyncWatcher:
         if not self.source_dir.exists():
             return
 
-        for item in self.source_dir.rglob("*"):
-            if not item.is_file():
-                continue
-            relative = item.relative_to(self.source_dir)
-            if _should_skip_path(relative):
-                continue
-            dest = self.dest_dir / relative
+        with self.handler._lock:
+            for item in self.source_dir.rglob("*"):
+                if not item.is_file():
+                    continue
+                relative = item.relative_to(self.source_dir)
+                if _should_skip_path(relative):
+                    continue
+                dest = self.dest_dir / relative
 
-            # Only sync if destination doesn't exist or is older
-            try:
-                if not dest.exists() or item.stat().st_mtime > dest.stat().st_mtime:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(item, dest)
-                    if self.handler.on_sync:
-                        self.handler.on_sync(f"Synced {item.name}")
-            except (FileNotFoundError, OSError):
-                # File was deleted or inaccessible, skip silently
-                pass
+                # Only sync if destination doesn't exist or is older
+                try:
+                    if not dest.exists() or item.stat().st_mtime > dest.stat().st_mtime:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(item, dest)
+                        if self.handler.on_sync:
+                            self.handler.on_sync(f"Synced {item.name}")
+                except (FileNotFoundError, OSError):
+                    # File was deleted or inaccessible, skip silently
+                    pass
 
     def get_status(self) -> dict:
         """Get current sync status."""

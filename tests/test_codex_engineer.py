@@ -423,7 +423,8 @@ class TestBrowserServers:
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="auto", headless=True)
         server = eng._browser_servers()["playwright"]
         assert server["command"] == "npx"
-        assert server["args"] == ["-y", PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", "run1", "--headless"]
+        har_root = str(eng.har_path.parent.parent)
+        assert server["args"] == ["-y", PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless"]
         assert server["startup_timeout_sec"] == codex_engineer.MCP_STARTUP_TIMEOUT_SEC
 
     @pytest.mark.parametrize("headless,flag", [(False, "--autoConnect"), (True, "--headless")])

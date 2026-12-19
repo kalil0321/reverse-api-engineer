@@ -21,6 +21,9 @@ def make_json_stream_sink(write_line: Callable[[str], None]) -> Callable[[dict[s
 class StreamingUIWrapper:
     """Delegate to an inner UI and emit json-stream events for key lifecycle hooks."""
 
+    # Claude engines report tool results only to UIs that show them: the stream needs every one.
+    shows_tool_results = True
+
     def __init__(self, inner: Any, sink: Callable[[dict[str, Any]], None]) -> None:
         self._inner = inner
         self._sink = sink
@@ -100,9 +103,9 @@ class StreamingUIWrapper:
         self._sink({"event": "success", "script_path": script_path, "local_path": local_path})
         self._inner.success(script_path, local_path)
 
-    def error(self, message: str) -> None:
+    def error(self, message: str, **kwargs: Any) -> None:
         self._sink({"event": "error", "message": message})
-        self._inner.error(message)
+        self._inner.error(message, **kwargs)
 
 
 def attach_json_stream_to_engineer(
@@ -112,7 +115,11 @@ def attach_json_stream_to_engineer(
 ) -> None:
     """Enable NDJSON UI events on an engineer instance."""
     engineer._json_event_sink = sink
-    engineer.ui = StreamingUIWrapper(engineer.ui, sink)
+    wrapper = StreamingUIWrapper(engineer.ui, sink)
+    # OpenCode engines render through `opencode_ui`, the same object as `ui`.
+    if getattr(engineer, "opencode_ui", None) is engineer.ui:
+        engineer.opencode_ui = wrapper
+    engineer.ui = wrapper
     started: dict[str, Any] = {
         "event": "run_started",
         "run_id": engineer.run_id,

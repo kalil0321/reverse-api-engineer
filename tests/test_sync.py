@@ -196,6 +196,38 @@ class TestSyncHandler:
         assert (dest / "test.py").read_text() == "content"
         on_sync.assert_called_once()
 
+    def test_process_pending_runs_one_caller_at_a_time(self, tmp_path):
+        """The watcher thread and a flush from the engine must not process the same events together."""
+        import threading
+
+        source = tmp_path / "source"
+        source.mkdir()
+        (source / "a.py").write_text("a")
+        handler = SyncHandler(source, tmp_path / "dest", debounce_ms=0)
+        syncing, release = threading.Event(), threading.Event()
+        real_sync = handler._sync_file
+
+        def slow_sync(path, is_delete=False):
+            syncing.set()
+            release.wait(5)
+            real_sync(path, is_delete)
+
+        handler._sync_file = slow_sync
+        handler._queue_sync(str(source / "a.py"))
+        first = threading.Thread(target=handler.process_pending)
+        first.start()
+        assert syncing.wait(5)
+        second = threading.Thread(target=handler.process_pending)
+        second.start()
+        second.join(0.2)
+        try:
+            assert second.is_alive(), "a second caller ran while the first was still syncing"
+        finally:
+            release.set()
+            first.join(5)
+            second.join(5)
+        assert (tmp_path / "dest" / "a.py").read_text() == "a"
+
     def test_process_pending_deletes_files(self, tmp_path):
         """process_pending deletes files when marked."""
         source = tmp_path / "source"

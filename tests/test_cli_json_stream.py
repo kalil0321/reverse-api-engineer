@@ -4,6 +4,7 @@ import asyncio
 import json
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import agent, engineer, main
@@ -182,3 +183,66 @@ class TestJsonStreamEngineerMisuse:
         assert payload["status"] == "error"
         assert payload["error_kind"] == "misuse"
         assert "RUN_ID" in payload["error"]
+
+
+class TestJsonStreamBackends:
+    """Each backend's UI calls reach the stream, whatever object the backend renders through."""
+
+    @staticmethod
+    async def _copilot_run(self):
+        eng = self._engineer
+        eng.ui.header(eng.run_id, eng.prompt, "gpt-5", eng.sdk, mode="agent")
+        eng.ui.tool_start("navigate", {"url": "https://example.com"}, call_id="c1")
+        return None
+
+    @staticmethod
+    async def _opencode_run(self):
+        self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, mode="agent")
+        self.opencode_ui.tool_start("navigate", {"url": "https://example.com"}, call_id="c1")
+        self.opencode_ui.error("Authentication failed.", unexpected=False)
+        return None
+
+    @pytest.mark.parametrize(
+        "sdk,engine,run",
+        [
+            ("copilot", "reverse_api.auto_engineer.CopilotAutoEngineer", "_copilot_run"),
+            ("opencode", "reverse_api.auto_engineer.OpenCodeAutoEngineer", "_opencode_run"),
+        ],
+    )
+    def test_agent_events_are_streamed(self, tmp_path, sdk, engine, run):
+        from reverse_api.config import ConfigManager
+        from reverse_api.session import SessionManager
+
+        config = ConfigManager(tmp_path / "config.json")
+        config.config.update({"sdk": sdk, "agent_provider": "chrome-mcp", "real_time_sync": False})
+        with (
+            patch("reverse_api.cli.config_manager", config),
+            patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+            patch(f"{engine}.analyze_and_generate", new=getattr(self, run)),
+        ):
+            result = CliRunner().invoke(main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path), "--json-stream"])
+
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        kinds = [e["event"] for e in events]
+        assert kinds[0] == "run_started" and events[0]["sdk"] == sdk, result.output
+        assert "header" in kinds and "tool_start" in kinds
+        assert kinds[-1] == "result"
+
+
+def test_claude_tool_results_reach_the_stream():
+    """Claude reports a result only to UIs that show results; the stream must get them all."""
+    from unittest.mock import MagicMock
+
+    from claude_agent_sdk import ToolResultBlock
+
+    from reverse_api.engineer import ClaudeEngineer
+
+    eng = ClaudeEngineer.__new__(ClaudeEngineer)
+    eng._tool_names = {"t1": "Bash"}
+    eng.message_store = MagicMock()
+    events: list[dict] = []
+    eng.ui = StreamingUIWrapper(MagicMock(spec=["tool_result"]), events.append)
+
+    eng._record_tool_results([ToolResultBlock(tool_use_id="t1", content="ok", is_error=False)])
+
+    assert events == [{"event": "tool_end", "name": "Bash", "is_error": False, "output_preview": "ok", "call_id": "t1"}]

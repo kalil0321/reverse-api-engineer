@@ -15,9 +15,10 @@ from typing import Any
 from .agent_browser import ensure_agent_browser_runtime, print_agent_browser_setup_notices
 from .base_engineer import BaseEngineer
 from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
-from .config import PLAYWRIGHT_MCP_PACKAGE
-from .runtime_commands import resolve_windows_command
+from .config import playwright_mcp_args
+from .runtime_commands import resolve_windows_command, stop_process
 from .tui import ClaudeUI
+from .utils import SDK_MAX_BUFFER_SIZE
 
 _BRIDGE_DIR = Path(__file__).resolve().parent / "cursor_bridge"
 _BRIDGE_SCRIPT = _BRIDGE_DIR / "run.mjs"
@@ -299,6 +300,7 @@ class CursorEngineer(BaseEngineer):
             stderr=asyncio.subprocess.PIPE,
             cwd=str(_BRIDGE_DIR),
             env=os.environ.copy(),
+            limit=SDK_MAX_BUFFER_SIZE,
         )
 
         stderr_acc = bytearray()
@@ -323,12 +325,18 @@ class CursorEngineer(BaseEngineer):
         assert proc.stdout is not None
         stderr_task = asyncio.create_task(_pump_stderr())
         ret: dict[str, Any] | None = None
+        stop_now = False
         try:
             while True:
                 try:
                     line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=900.0)
                 except TimeoutError:
                     ret = {"error": "cursor bridge: no stdout for 15 minutes (timed out)"}
+                    stop_now = True
+                    break
+                except ValueError:
+                    ret = {"error": f"a single cursor bridge event was larger than {SDK_MAX_BUFFER_SIZE} bytes"}
+                    stop_now = True
                     break
                 if not line_b:
                     if ret is None:
@@ -376,26 +384,19 @@ class CursorEngineer(BaseEngineer):
                     ret = {"error": msg}
                     break
         except asyncio.CancelledError:
+            await stop_process(proc)
             raise
         except Exception as e:
             if ret is None:
                 ret = {"error": str(e)}
         finally:
+            if stop_now:
+                # A stalled or unreadable stream leaves the bridge mid-run.
+                await stop_process(proc)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=120.0)
             except TimeoutError:
-                try:
-                    proc.terminate()
-                    await asyncio.wait_for(proc.wait(), timeout=15.0)
-                except (ProcessLookupError, TimeoutError):
-                    try:
-                        proc.kill()
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        await proc.wait()
-                    except Exception:
-                        pass
+                await stop_process(proc)
             try:
                 await asyncio.wait_for(stderr_task, timeout=10.0)
             except Exception:
@@ -528,15 +529,7 @@ class CursorAutoEngineer(CursorEngineer):
                     "args": args,
                 },
             }
-        playwright_args = [
-            "-y",
-            PLAYWRIGHT_MCP_PACKAGE,
-            "run-mcp-server",
-            "--run-id",
-            self.mcp_run_id,
-        ]
-        if self.headless:
-            playwright_args.append("--headless")
+        playwright_args = ["-y", *playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)]
         return {
             "playwright": {
                 "type": "stdio",
