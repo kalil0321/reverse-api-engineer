@@ -566,6 +566,34 @@ class TestRunCommandSharedVenv:
         # An incomplete venv isn't kept for the next run
         assert venv_dirs[0].exists() == (step == "requirements")
 
+    @pytest.mark.parametrize("step", ["venv", "requirements", "dependency"])
+    def test_pip_install_timeout_in_the_terminal(self, cli_runner, mock_cli_env, step):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        venv_dirs = []
+
+        def run(cmd, **kwargs):
+            if "venv" in cmd:
+                venv_dirs.append(Path(cmd[-1]))
+                venv_dirs[0].mkdir(parents=True)
+            elif "install" in cmd:
+                kind = "requirements" if "-r" in cmd else "venv" if cmd[-1] == "requests" else "dependency"
+                if kind == step:
+                    raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            elif step == "dependency":
+                return MagicMock(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'httpx'")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        for script in tmp_path.rglob("*.py"):
+            (script.parent / "requirements.txt").write_text("httpx\n")
+        with patch("subprocess.run", side_effect=run):
+            result = cli_runner.invoke(main, ["run", "def789ghi012", "--auto-install"])
+
+        assert result.exit_code == 1
+        assert f"{step}: pip install timed out after 300 seconds" in result.output
+        # An incomplete venv isn't kept for the next run
+        assert venv_dirs[0].exists() == (step != "venv")
+
     def test_skips_venv_creation_when_exists(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]

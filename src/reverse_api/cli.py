@@ -1286,7 +1286,7 @@ def run_auto_capture(
             from .json_stream import attach_json_stream_to_engineer
 
             attach_json_stream_to_engineer(
-                engineer,
+                core,
                 json_event_sink,
                 mode=mode_label,
                 url=url,
@@ -2207,14 +2207,41 @@ def show_run(run_id: str | None, as_json: bool) -> None:
 PIP_INSTALL_TIMEOUT = 300
 
 
-def _pip_install(cmd: list[str], *, step: str) -> None:
-    """Run a `pip install` command; `step` names it in the error on a timeout."""
+def _pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
+    """Run a `pip install` command; `step` names it in the error on a timeout. Without `capture`, pip writes to the terminal."""
     import subprocess
 
     try:
-        subprocess.run(cmd, check=True, capture_output=True, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
+        subprocess.run(cmd, check=True, capture_output=capture, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise TimeoutError(f"{step}: pip install timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
+
+
+def _create_shared_venv(venv_dir: Path, venv_pip: Path, *, capture: bool = True) -> None:
+    """Create the venv that runs Python clients, with requests installed."""
+    import shutil
+    import subprocess
+
+    try:
+        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True, capture_output=capture, text=True, errors="replace")
+        _pip_install([str(venv_pip), "install", "-q", "requests"], step="venv", capture=capture)
+    except BaseException:
+        # Otherwise the next run would take the incomplete venv for a finished one.
+        shutil.rmtree(venv_dir, ignore_errors=True)
+        raise
+
+
+def _setup_terminal_venv(venv_dir: Path, venv_pip: Path, requirements: Path) -> None:
+    """The interactive `run`'s venv and per-run requirements: pip writes to the terminal, a timeout is a clean error."""
+    try:
+        if not venv_dir.exists():
+            console.print("Setting up shared venv...", style="dim")
+            _create_shared_venv(venv_dir, venv_pip, capture=False)
+            console.print("Shared venv ready.", style="dim")
+        if requirements.exists():
+            _pip_install([str(venv_pip), "install", "-q", "-r", str(requirements)], step="requirements", capture=False)
+    except TimeoutError as e:
+        raise click.ClickException(str(e)) from None
 
 
 def _extract_missing_module(stderr: str) -> str | None:
@@ -2402,13 +2429,7 @@ def _run_script_machine_payload(
 
         if not venv_dir.exists():
             emit_event("venv_setup_started", run_id=run_id, path=str(venv_dir))
-            try:
-                subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True, capture_output=True, text=True, errors="replace")
-                _pip_install([str(venv_pip), "install", "-q", "requests"], step="venv")
-            except BaseException:
-                # Otherwise the next run would take the incomplete venv for a finished one.
-                shutil.rmtree(venv_dir, ignore_errors=True)
-                raise
+            _create_shared_venv(venv_dir, venv_pip)
             emit_event("venv_setup_completed", run_id=run_id, path=str(venv_dir))
 
         requirements = script.parent / "requirements.txt"
@@ -2675,17 +2696,7 @@ def run_script(
     venv_python = venv_dir / venv_bin / ("python.exe" if sys.platform == "win32" else "python")
     venv_pip = venv_dir / venv_bin / ("pip.exe" if sys.platform == "win32" else "pip")
 
-    if not venv_dir.exists():
-        console.print("Setting up shared venv...", style="dim")
-        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
-        subprocess.run([str(venv_pip), "install", "-q", "requests"], check=True)
-        console.print("Shared venv ready.", style="dim")
-
-    # Install per-run requirements.txt if present
-    scripts_dir = script.parent
-    requirements = scripts_dir / "requirements.txt"
-    if requirements.exists():
-        subprocess.run([str(venv_pip), "install", "-q", "-r", str(requirements)], check=True)
+    _setup_terminal_venv(venv_dir, venv_pip, script.parent / "requirements.txt")
 
     python_path = str(venv_python)
 
@@ -2716,7 +2727,10 @@ def run_script(
                         f"Install '{missing}' and retry?", default=True
                     ).ask()
                 if install:
-                    subprocess.run([str(venv_pip), "install", "-q", missing], check=True)
+                    try:
+                        _pip_install([str(venv_pip), "install", "-q", missing], step="dependency", capture=False)
+                    except TimeoutError as e:
+                        raise click.ClickException(str(e)) from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
                     retry_result = subprocess.run(cmd, env=launch_env)
                     raise SystemExit(retry_result.returncode)

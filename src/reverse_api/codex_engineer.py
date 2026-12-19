@@ -17,7 +17,7 @@ from . import __version__, verification_mcp
 from .agent_browser import ensure_agent_browser_runtime, print_agent_browser_setup_notices
 from .base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
 from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
-from .config import PLAYWRIGHT_MCP_PACKAGE
+from .config import playwright_mcp_args
 from .tui import ClaudeUI
 from .utils import get_app_dir, get_har_dir
 
@@ -466,7 +466,7 @@ class CodexAutoEngineer(CodexEngineer):
             args = [CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
         else:
             name = "playwright"
-            args = [PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", self.mcp_run_id, *(["--headless"] if self.headless else [])]
+            args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)
         return {name: {"command": "npx", "args": ["-y", *args], "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SEC}}
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:

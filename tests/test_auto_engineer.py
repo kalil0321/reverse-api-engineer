@@ -84,6 +84,32 @@ class TestClaudeAutoEngineerInit:
                     assert eng.har_path == tmp_path / "har" / "recording.har"
 
 
+class TestClaudeAutoEngineerAskUser:
+    """Agent mode answers AskUserQuestion like engineer mode does."""
+
+    def test_non_interactive_questions_get_the_shared_stub(self, tmp_path):
+        from reverse_api.base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE
+
+        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.base_engineer.MessageStore"):
+                    eng = ClaudeAutoEngineer(
+                        run_id="test123",
+                        prompt="browse and capture",
+                        model="claude-sonnet-4-6",
+                        output_dir=str(tmp_path),
+                        interactive=False,
+                    )
+        events: list[dict] = []
+        eng._json_event_sink = events.append
+        questions = [{"question": "Which page?", "options": []}]
+
+        result = asyncio.run(eng._handle_tool_permission("AskUserQuestion", {"questions": questions}, MagicMock()))
+
+        assert result.updated_input["answers"] == {"Which page?": NON_INTERACTIVE_ASK_USER_MESSAGE}
+        assert events == [{"event": "ask_user_skipped", "count": 1}]
+
+
 class TestClaudeAutoEngineerInitChromeMcp:
     """Test ClaudeAutoEngineer initialization with chrome-mcp provider."""
 
@@ -1528,3 +1554,20 @@ class TestOpenCodeAutoEngineerAnalyze:
 
             result = await eng.analyze_and_generate()
             assert result is None
+
+
+@pytest.mark.parametrize("backend", ["claude", "opencode"])
+def test_the_playwright_mcp_records_the_har_where_rae_reads_it(tmp_path, backend):
+    """With a custom output directory, the capture must land in that run's har folder."""
+    from pathlib import Path
+
+    common = {"run_id": "run1", "prompt": "p", "output_dir": str(tmp_path / "out"), "agent_provider": "auto", "headless": True}
+    if backend == "claude":
+        eng = ClaudeAutoEngineer(model="claude-sonnet-4-6", **common)
+        args = eng._get_mcp_config()[1]["args"]
+    else:
+        eng = OpenCodeAutoEngineer(**common)
+        args = eng._get_opencode_mcp_config()["config"]["command"]
+
+    root = Path(args[args.index("--save-har-path") + 1])
+    assert root / args[args.index("--run-id") + 1] / "recording.har" == eng.har_path

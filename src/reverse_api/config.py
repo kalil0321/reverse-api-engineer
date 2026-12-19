@@ -12,6 +12,15 @@ DEFAULT_OPENCODE_MODEL = "big-pickle"
 # An exact version: npx resolves @latest on every run, so any new publish would reach users unreviewed.
 PLAYWRIGHT_MCP_PACKAGE = "rae-playwright-mcp@0.0.9"
 
+
+def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool) -> list[str]:
+    """npx arguments for the Playwright MCP. It records to <save-har-path>/<run-id>/recording.har,
+    and defaults to ~/.reverse-api, so the path comes from the run's own `har_path`."""
+    args = [PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", run_id, "--save-har-path", str(har_path.parent.parent)]
+    if headless:
+        args.append("--headless")
+    return args
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "agent_provider": "chrome-mcp",  # "chrome-mcp" | "auto" (Playwright MCP) | "agent-browser"
     # DevTools endpoint of a running Chrome for headed chrome-mcp runs, e.g. "http://127.0.0.1:9222".

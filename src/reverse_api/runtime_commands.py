@@ -1,12 +1,36 @@
-"""Resolve Windows launchers without interpreting arguments as batch syntax."""
+"""Child processes across platforms: stop them, decode their output, resolve Windows launchers."""
 
 from __future__ import annotations
 
+import asyncio
 import locale
 import re
 import shutil
 import sys
 from pathlib import Path
+
+
+async def stop_process(proc: asyncio.subprocess.Process) -> None:
+    """Stop a child for good: ask, wait, then force, so a stopped run leaves no process behind."""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.terminate()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=15.0)
+        return
+    except TimeoutError:
+        pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=15.0)
+    except TimeoutError:
+        return
 
 
 def decode_process_output(output: bytes | str | None, *, utf8_stream: bool = False) -> str:

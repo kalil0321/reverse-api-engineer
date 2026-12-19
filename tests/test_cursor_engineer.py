@@ -265,6 +265,100 @@ def test_cursor_runs_the_pinned_playwright_mcp() -> None:
 
     from reverse_api.cursor_engineer import CursorAutoEngineer
 
-    eng = SimpleNamespace(agent_provider="auto", headless=True, mcp_run_id="r1")
+    har_path = Path("/out/har/r1/recording.har")
+    eng = SimpleNamespace(agent_provider="auto", headless=True, mcp_run_id="r1", har_path=har_path)
     args = CursorAutoEngineer._cursor_mcp_servers(eng)["playwright"]["args"]  # type: ignore[arg-type]
     assert args[:3] == ["-y", "rae-playwright-mcp@0.0.9", "run-mcp-server"]
+    assert args[args.index("--save-har-path") + 1] == str(Path("/out/har"))
+
+
+class _FakeBridge:
+    """A node bridge process whose stdout is a real StreamReader built with the spawn's limit."""
+
+    def __init__(self, limit: int, lines: list[str], *, finished: bool) -> None:
+        import asyncio
+
+        self.stdout = asyncio.StreamReader(limit=limit)
+        self.stderr = asyncio.StreamReader()
+        self.stderr.feed_eof()
+        self.stdin = MagicMock(drain=AsyncMock())
+        for line in lines:
+            self.stdout.feed_data((line + "\n").encode())
+        if finished:
+            self.stdout.feed_eof()
+        self.returncode: int | None = 0 if finished else None
+        self.terminated = False
+        self._exited = asyncio.Event()
+        if finished:
+            self._exited.set()
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = -15
+        self.stdout.feed_eof()
+        self._exited.set()
+
+    def kill(self) -> None:
+        self.terminate()
+
+    async def wait(self) -> int | None:
+        await self._exited.wait()
+        return self.returncode
+
+
+def _spawn(lines: list[str], *, finished: bool):
+    procs: list[_FakeBridge] = []
+
+    async def spawn(*args, **kwargs):
+        procs.append(_FakeBridge(kwargs.get("limit", 2**16), lines, finished=finished))
+        return procs[-1]
+
+    return spawn, procs
+
+
+def _cursor_engineer(har_path: Path) -> CursorEngineer:
+    return CursorEngineer(
+        run_id="abc123",
+        har_path=har_path,
+        prompt="test",
+        cursor_model="composer-2",
+        sdk="cursor",
+        interactive=False,
+        verbose=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_one_turn_reads_a_bridge_event_larger_than_64_kib(har_path: Path) -> None:
+    import json
+
+    big = json.dumps({"type": "stream", "event": {"type": "assistant", "text": "x" * 200_000}})
+    done = json.dumps({"type": "done", "runResult": {"status": "ok"}, "agentId": "a1"})
+    spawn, _ = _spawn([big, done], finished=True)
+    with (
+        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn),
+    ):
+        eng = _cursor_engineer(har_path)
+        out = await eng._one_turn("go", mcp_servers=None, resume_agent_id=None)
+    assert out == {"ok": True, "agentId": "a1"}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_turn_stops_the_bridge_at_once(har_path: Path) -> None:
+    import asyncio
+
+    spawn, procs = _spawn([], finished=False)
+    with (
+        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn),
+    ):
+        eng = _cursor_engineer(har_path)
+        turn = asyncio.create_task(eng._one_turn("go", mcp_servers=None, resume_agent_id=None))
+        await asyncio.sleep(0.05)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(turn, timeout=2.0)
+    assert procs[0].terminated

@@ -26,8 +26,6 @@ import httpx2 as httpx
 from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
-    PermissionResultAllow,
-    ToolPermissionContext,
 )
 from claude_agent_sdk.types import McpStdioServerConfig
 
@@ -38,7 +36,7 @@ from .agent_browser import (
     print_agent_browser_setup_notices,
 )
 from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
-from .config import PLAYWRIGHT_MCP_PACKAGE
+from .config import PLAYWRIGHT_MCP_PACKAGE, playwright_mcp_args
 from .engineer import ClaudeEngineer
 from .opencode_engineer import OpenCodeEngineer, debug_log, format_error
 from .repl.bridge import stream_options
@@ -168,24 +166,6 @@ class ClaudeAutoEngineer(ClaudeEngineer):
         """Return (system_prompt, user_message) based on agent_provider."""
         return self._build_auto_prompts()
 
-    async def _handle_tool_permission(self, tool_name: str, input_data: dict[str, Any], context: ToolPermissionContext) -> PermissionResultAllow:
-        """Handle tool permission requests, with interactive UI for AskUserQuestion."""
-        if tool_name == "AskUserQuestion":
-            if not self.interactive:
-                return PermissionResultAllow(
-                    updated_input={
-                        "questions": input_data.get("questions", []),
-                        "answers": {},
-                    },
-                )
-            questions = input_data.get("questions", [])
-            answers = await self._ask_user_questions(questions)
-            return PermissionResultAllow(
-                updated_input={"questions": questions, "answers": answers},
-            )
-        # Auto-approve all other tools
-        return PermissionResultAllow(updated_input=input_data)
-
     def _get_mcp_config(self) -> tuple[str, McpStdioServerConfig]:
         """Return ``(server_name, mcp_config)`` for Playwright or Chrome MCP providers.
 
@@ -204,18 +184,10 @@ class ClaudeAutoEngineer(ClaudeEngineer):
                 "command": "npx",
                 "args": args,
             }
-        playwright_args = [
-            PLAYWRIGHT_MCP_PACKAGE,
-            "run-mcp-server",
-            "--run-id",
-            self.mcp_run_id,
-        ]
-        if self.headless:
-            playwright_args.append("--headless")
         return "playwright", {
             "type": "stdio",
             "command": "npx",
-            "args": playwright_args,
+            "args": playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless),
         }
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
@@ -411,16 +383,7 @@ class OpenCodeAutoEngineer(OpenCodeEngineer):
                 },
             }
         self.mcp_name = f"playwright-{self._session_id}"
-        cmd = [
-            "npx",
-            "-y",
-            PLAYWRIGHT_MCP_PACKAGE,
-            "run-mcp-server",
-            "--run-id",
-            self.mcp_run_id,
-        ]
-        if self.headless:
-            cmd.append("--headless")
+        cmd = ["npx", "-y", *playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)]
         return {
             "name": self.mcp_name,
             "config": {
@@ -700,15 +663,7 @@ class CopilotAutoEngineer:
             elif self.agent_provider == "agent-browser":
                 mcp_servers_payload = {}
             else:
-                pw_args = [
-                    "-y",
-                    PLAYWRIGHT_MCP_PACKAGE,
-                    "run-mcp-server",
-                    "--run-id",
-                    self.mcp_run_id,
-                ]
-                if self.headless:
-                    pw_args.append("--headless")
+                pw_args = ["-y", *playwright_mcp_args(self.mcp_run_id, eng.har_path, headless=self.headless)]
                 mcp_servers_payload = {
                     "playwright": {
                         "type": "local",

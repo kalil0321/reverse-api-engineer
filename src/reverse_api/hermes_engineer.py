@@ -31,6 +31,7 @@ from typing import Any, cast
 
 from .base_engineer import BaseEngineer
 from .pricing import calculate_cost, get_model_pricing
+from .runtime_commands import stop_process
 from .tui import ClaudeUI
 from .utils import SDK_MAX_BUFFER_SIZE
 
@@ -304,13 +305,13 @@ class HermesEngineer(BaseEngineer):
                     error = failure
                     break
         except asyncio.CancelledError:
-            await self._stop(proc)
+            await stop_process(proc)
             raise
         finally:
             try:
                 await asyncio.wait_for(proc.wait(), timeout=120.0)
             except TimeoutError:
-                await self._stop(proc)
+                await stop_process(proc)
             try:
                 await asyncio.wait_for(stderr_task, timeout=10.0)
             except Exception:
@@ -333,29 +334,6 @@ class HermesEngineer(BaseEngineer):
             # would otherwise make this half-run look like a success.
             return {"error": extra or "hermes ended without a result event (the run did not finish)"}
         return {}
-
-    @staticmethod
-    async def _stop(proc: asyncio.subprocess.Process) -> None:
-        """Stop the CLI for good: ask, wait, then force, so a stopped run leaves no process behind."""
-        if proc.returncode is not None:
-            return
-        try:
-            proc.terminate()
-        except ProcessLookupError:
-            return
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=15.0)
-            return
-        except TimeoutError:
-            pass
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            return
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=15.0)
-        except TimeoutError:
-            return
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with the Hermes CLI."""
