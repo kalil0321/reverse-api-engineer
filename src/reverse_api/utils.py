@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import platform
 import re
@@ -14,8 +13,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from .session import SessionManager
-
-import httpx2 as httpx
 
 from . import __version__
 
@@ -195,7 +192,9 @@ def check_for_updates() -> str | None:
         Update message if newer version available, None otherwise.
     """
     try:
-        response = httpx.get(
+        import httpx2
+
+        response = httpx2.get(
             "https://pypi.org/pypi/reverse-api-engineer/json",
             timeout=2.0,
         )
@@ -246,6 +245,8 @@ def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | 
             sdk = config_manager.get("sdk", "claude")
         except Exception:
             sdk = "claude"
+
+    import asyncio
 
     try:
         # Check if event loop is already running (e.g., called from async context)
@@ -332,7 +333,10 @@ async def _generate_folder_name_opencode_async(prompt: str, session_id: str | No
         prompt: The task prompt to generate a folder name for
         session_id: Optional existing session ID to reuse. If None, creates a new session.
     """
+    import asyncio
     import json
+
+    import httpx2 as httpx
 
     from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER, ConfigManager
     from .ollama_runtime import opencode_ollama_env, prepare_ollama_model, validate_opencode_ollama_provider
@@ -763,7 +767,6 @@ def resolve_run(identifier: str, session_manager: SessionManager, *, interactive
             non-interactive mode.
     """
     import click
-    import questionary
 
     # 1. Try exact run_id match
     run = session_manager.get_run(identifier)
@@ -797,7 +800,8 @@ def resolve_run(identifier: str, session_manager: SessionManager, *, interactive
             f"Multiple runs match '{identifier}'; pass an exact run_id. Available: {available}"
         )
 
-    # Multiple matches — show picker
+    import questionary
+
     choices = []
     for m in matches:
         prompt_preview = (m.get("prompt") or "")[:50]
