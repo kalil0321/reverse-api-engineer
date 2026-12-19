@@ -6,7 +6,7 @@
     "node": ">=22.13"
   },
   "dependencies": {
-    "@cursor/sdk": "^1.0.40",
+    "@cursor/sdk": "^1.6.1",
     "zod": "^4.6.7"
   }
 }
