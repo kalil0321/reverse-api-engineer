@@ -47,6 +47,12 @@ reverse-api-engineer agent -p "<goal>" -u "<start url>" --dry-run
 
 This validates the prompt, URL, config and environment without opening a browser. Fix every `error` check before running. A `warn` on the API key is fine when the SDK authenticates another way (for example a logged-in Claude Code).
 
+### Pre-configuration (do this once, before the first capture)
+
+- **SDK/model/provider:** confirm the configured values in the dry-run `would_run` (`~/.reverse-api/config.json`) instead of overriding them per run. If the `opencode` SDK fails to start with "Database is not empty and has no session table", a host OpenCode v2 database is clashing with the v1 server `npx` spawns: verify an isolated server starts (`XDG_DATA_HOME=<persistent-dir> timeout 15 npx -y opencode-ai@latest serve --port 4097 --hostname 127.0.0.1`) and prefix runs with that same `XDG_DATA_HOME` from the first attempt.
+- **Transport probe:** fetch the target once directly. Hosting/datacenter IPs are often blocked (403 or a 200 "maintenance" page) even though the site is public. If blocked, do not let the capture agent improvise public free proxies (it loops until `ReadTimeout`): pre-configure a proxy transport once — e.g. put the transport instructions in the `agent_browser_notes` config key (or `RAE_AGENT_BROWSER_NOTES` env, merged into the agent-browser prompt) and any token in an env var such as `SCRAPEDO_TOKEN` — and paste the transport paragraph from step 4 into the goal. Tokens are read at runtime, never printed, pasted, committed, or hardcoded into generated clients.
+- **End-to-end operation:** the agent driving this skill handles steps 1–7 itself (reuse checks, preflight, probe, background launch, verification, iteration) and reports progress/failures/final hand-over, interrupting the user only for actions this skill requires from them (Chrome connection prompt, install/`--auto-install` approval, manual captcha/login capture, config/provider changes, scope decisions).
+
 `would_run.agent_provider` in the output is the browser the run will use. `chrome-mcp` means the user's own Chrome with their logins; `auto` and `agent-browser` start a fresh browser without them. When the task needs the user's login and the provider is not `chrome-mcp`, ask before switching it (see [sessions](references/sessions.md)).
 
 For `chrome-mcp`, the `chrome-mcp:auto-connect` check covers the connection to the user's Chrome:
@@ -70,6 +76,8 @@ echo $! > rae-run.pid
 
 - Without `--headless`, `chrome-mcp` opens its own tab in the user's Chrome and closes only that tab. Tell the user before starting, since it acts in their browser, and ask them to accept the connection prompt Chrome shows: if nobody accepts it, the run times out without a client.
 - Add `--headless` for public sites, or on machines without a display.
+- Blocked-site transport (mandatory when the preflight probe shows the host IP is blocked): paste the configured transport into the goal, e.g. "Fetch all target pages/APIs only via the configured proxy (read its token from the `<TOKEN_ENV>` env var at runtime, never print/hardcode it); reuse any cookie header the proxy returns and retry a visit if a required cookie is missing; a browser leg goes through the proxy host with username=token. Never use random/free public proxies or direct host fetches." (One working example: `https://api.scrape.do/?token=…&url=…` with `render=true`, `extraHeaders=true` and `Sd-`-prefixed headers, cookies via the `scrape.do-cookies` response header, browser proxy `proxy.scrape.do:8080`.) Respect the proxy's rate limits/credits.
+- Timebox the goal and demand a write-first checkpoint: the capture agent explores first and generates last, so a mid-run timeout loses everything with no client. Instruct it to write the client FIRST from already-verified shapes, then verify; cap target requests (e.g. ≤12) and variant tests (e.g. ≤3 for pagination — ship best-effort plus a documented limitation over stalling); keep each tool call to one target request with a timeout under 60s (rendered calls are slow). Inject shapes/endpoints already verified by your probe so the agent does not redo exploration.
 - Add `-o <dir>` to write runs somewhere other than `~/.reverse-api/runs`.
 - `--json` prints the same result as a single object at the end, with no progress. Use it only when the shell can wait for the whole run.
 - See [sessions and blocked sites](references/sessions.md) for logged-in sites and providers.
@@ -98,6 +106,8 @@ reverse-api-engineer run <run_id> --file <client file> --json -- <script args>
 
 `--auto-install` installs missing dependencies without prompting; ask the user first. Check that the output contains real data from the site, not just a 200 status.
 
+When a configured proxy transport was required, enforcement is part of verification: confirm the client reads its token from env/config at runtime (never hardcoded or printed), routes target fetches through that transport (including cookie-header reuse) instead of direct host requests or free-proxy lists, and returns real data live. If it ignores the transport, do not ship it: `engineer` the run with that requirement (HAR runs), or launch one fresh run with the step-4 transport paragraph.
+
 ## 6. Iterate on the same capture
 
 ```bash
@@ -106,6 +116,8 @@ reverse-api-engineer engineer <run_id> --fresh -p "only the search endpoint" --j
 ```
 
 Without `--fresh`, the prompt is layered on top of the original goal and the existing client. With `--fresh`, the client is regenerated from the HAR. `engineer` needs a HAR, so it only works on runs from the `auto` or `agent-browser` providers and from manual mode; on a `chrome-mcp` run it exits `2` with `error_kind: misuse`. For those, or when the capture itself is missing an endpoint, run `agent` again with a more specific goal.
+
+After an `engine_failure`/`ReadTimeout` with no HAR/client (trust the NDJSON `result` line and files on disk — `show` can still report `status: ok` with `file_count: 0`): salvage first — read the dead run's messages/todos and any artifacts it left, compare variants offline before spending more target requests, then relaunch ONE narrower run (`RAE_DEBUG=1`, write-first/timeboxed goal from step 4, salvaged findings injected). If a second `engine_failure` occurs, stop retrying blindly: the driving agent builds the client directly from the salvaged, verified shapes (same transport/token rules), verifies it live itself, and records the limitation in the hand-over.
 
 ## 7. Hand it over
 
@@ -116,3 +128,4 @@ The client lives at `script_path` from the result. When `real_time_sync` is on (
 - Only capture sites the user is allowed to access, and respect their terms and rate limits.
 - Captures can contain cookies and tokens. Do not paste HAR contents into chats, issues or commits.
 - When a site needs a human (captcha, 2FA, unusual login), ask the user to capture it in manual mode, then continue with `engineer`. See [sessions and blocked sites](references/sessions.md).
+- Proxy/scraping-service tokens are credentials: load them from env/config at runtime and keep them out of prompts' outputs, generated code, logs, chats, issues, and commits; mind per-request credit cost and never substitute random free proxies for a configured transport.
