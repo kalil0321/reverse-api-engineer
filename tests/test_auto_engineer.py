@@ -1,6 +1,7 @@
 """Tests for auto_engineer.py - Auto mode engineers."""
 
 import asyncio
+import json
 from contextlib import contextmanager
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -744,6 +745,7 @@ class TestClaudeAutoEngineerAnalyze:
         options = mock_sdk.call_args.kwargs["options"]
         assert options.setting_sources == []
         assert options.strict_mcp_config is True
+        assert json.loads(options.settings) == {"autoCompactEnabled": True}
 
     @pytest.mark.asyncio
     async def test_result_with_usage(self, tmp_path):
