@@ -2011,3 +2011,22 @@ class TestStoppedFromTheSession:
             async_client.return_value.__aexit__ = AsyncMock(return_value=False)
             await eng._abort_on_stop()
         assert sorted(c.args[0] for c in client.post.call_args_list) == ["/session/ses_1/abort", "/session/ses_2/abort"]
+
+
+@pytest.mark.asyncio
+async def test_a_remote_server_failure_says_why_without_the_auto_start_hint(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from reverse_api.opencode_engineer import OpenCodeEngineer
+
+    monkeypatch.setenv("OPENCODE_BASE_URL", "https://opencode.example.com")
+    eng = OpenCodeEngineer(run_id="r1", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path))
+    eng.opencode_ui = MagicMock()
+    monkeypatch.setattr("reverse_api.opencode_engineer.ensure_opencode_server", AsyncMock(side_effect=KeyError("providers")))
+
+    assert await eng._prepare_server(AsyncMock()) is False
+
+    message = eng.opencode_ui.error.call_args.args[0]
+    assert message.startswith("OpenCode at https://opencode.example.com could not be used:") and "providers" in message
+    printed = " ".join(str(call.args[0]) for call in eng.opencode_ui.console.print.call_args_list)
+    assert "auto-start" not in printed

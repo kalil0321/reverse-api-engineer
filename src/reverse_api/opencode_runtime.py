@@ -238,12 +238,25 @@ def opencode_auto_start() -> bool:
     return bool(_config_manager_snapshot().get("opencode_auto_start", True))
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def is_local_url(base_url: str) -> bool:
+    """A server on this machine, which rae may start itself."""
+    return urlparse(base_url).hostname in LOOPBACK_HOSTS
+
+
+def _health_timeout(base_url: str) -> float:
+    # A server on another machine answers over the network, often through a proxy.
+    return 2.0 if is_local_url(base_url) else 10.0
+
+
 def _server_address(base_url: str) -> tuple[str, int]:
     parsed = urlparse(base_url)
     host = parsed.hostname
     if parsed.scheme != "http" or not host or parsed.path not in {"", "/"}:
         raise OpenCodeSetupError(f"Cannot auto-start OpenCode for {base_url!r}. Use a plain local http URL or start the custom server yourself.")
-    if host not in {"127.0.0.1", "localhost", "::1"}:
+    if host not in LOOPBACK_HOSTS:
         raise OpenCodeSetupError(f"Refusing to auto-start OpenCode on non-loopback host {host!r}. Start that server yourself or disable auto-start.")
     try:
         port = parsed.port or 80
@@ -315,11 +328,17 @@ async def ensure_opencode_server(
     """Reuse a healthy server or start the configured OpenCode release locally."""
 
     try:
-        response = await client.get("/global/health", timeout=2.0)
+        response = await client.get("/global/health", timeout=_health_timeout(base_url))
         response.raise_for_status()
-        health = response.json()
+        try:
+            health = response.json()
+        except ValueError:
+            health = None
         if not isinstance(health, dict):
-            raise OpenCodeSetupError("OpenCode returned an invalid health response.")
+            raise OpenCodeSetupError(
+                f"{base_url}/global/health did not answer as an OpenCode server (HTTP {response.status_code}, not a JSON object). "
+                "Check opencode_base_url, and any proxy in front of the server."
+            )
         version_warning = opencode_version_warning(health)
         desired_env = dict(env_overrides or {})
         with _PROCESS_LOCK:
@@ -327,9 +346,19 @@ async def ensure_opencode_server(
         if not restart_managed:
             return OpenCodeServerStatus(health=health, version_warning=version_warning)
         stop_managed_opencode_server()
-    except httpx.HTTPStatusError:
-        raise
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code == 401:
+            raise  # the caller asks for the server's password
+        raise OpenCodeSetupError(
+            f"OpenCode at {base_url} answered /global/health with HTTP {error.response.status_code}. "
+            "Check opencode_base_url, and any proxy in front of the server."
+        ) from error
     except httpx.RequestError as initial_error:
+        if not is_local_url(base_url):
+            raise OpenCodeSetupError(
+                f"OpenCode is not responding at {base_url} ({type(initial_error).__name__}: {initial_error or 'no details'}). "
+                "rae only starts OpenCode on this machine: start `opencode serve` on that host and check the URL."
+            ) from initial_error
         if not opencode_auto_start():
             raise OpenCodeSetupError(
                 f"OpenCode is not responding at {base_url} and automatic startup is disabled. Run `opencode serve` first."

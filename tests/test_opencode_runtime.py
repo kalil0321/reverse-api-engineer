@@ -234,8 +234,44 @@ async def test_refuses_to_auto_start_remote_host():
     client.get = AsyncMock(side_effect=httpx.ConnectError("refused", request=request))
 
     with patch.object(opencode_runtime, "_config_manager_snapshot", return_value={}):
-        with pytest.raises(opencode_runtime.OpenCodeSetupError, match="non-loopback"):
+        with pytest.raises(opencode_runtime.OpenCodeSetupError, match=r"ConnectError: refused.*only starts OpenCode on this machine"):
             await opencode_runtime.ensure_opencode_server(client, base_url="http://opencode.example.com:4096")
+    assert client.get.await_args.kwargs["timeout"] == 10.0  # a remote server gets the network's time to answer
+
+
+def health_answer(status: int, body: object) -> MagicMock:
+    request = httpx.Request("GET", "https://opencode.example.com/global/health")
+    response = MagicMock(status_code=status)
+    response.json.side_effect = body if isinstance(body, Exception) else None
+    response.json.return_value = None if isinstance(body, Exception) else body
+    if status >= 400:
+        response.raise_for_status.side_effect = httpx.HTTPStatusError("error", request=request, response=MagicMock(status_code=status))
+    return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,body,message",
+    [
+        (200, ValueError("Expecting value"), r"did not answer as an OpenCode server \(HTTP 200, not a JSON object\)"),
+        (200, ["not", "an", "object"], r"did not answer as an OpenCode server"),
+        (404, {}, r"answered /global/health with HTTP 404"),
+        (502, {}, r"answered /global/health with HTTP 502"),
+    ],
+)
+async def test_a_server_that_is_not_opencode_says_what_it_answered(status, body, message):
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=health_answer(status, body))
+    with pytest.raises(opencode_runtime.OpenCodeSetupError, match=message):
+        await opencode_runtime.ensure_opencode_server(client, base_url="https://opencode.example.com")
+
+
+@pytest.mark.asyncio
+async def test_a_password_protected_server_still_asks_for_its_password():
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=health_answer(401, {}))
+    with pytest.raises(httpx.HTTPStatusError):
+        await opencode_runtime.ensure_opencode_server(client, base_url="https://opencode.example.com")
 
 
 @pytest.mark.asyncio

@@ -54,6 +54,28 @@ variables are inherited by an auto-started server. See
 [OpenCode providers](https://opencode.ai/docs/providers/) and
 [models.dev](https://models.dev).
 
+### OpenCode on another machine
+
+RAE can drive an OpenCode server that runs elsewhere. Start it on that machine
+with `opencode serve --hostname 0.0.0.0 --port 4096` (protect it with
+`OPENCODE_SERVER_PASSWORD` if it is reachable from a network), then point RAE at
+it and turn automatic startup off:
+
+```json
+{
+  "sdk": "opencode",
+  "opencode_base_url": "https://opencode.example.com",
+  "opencode_auto_start": false
+}
+```
+
+Set `OPENCODE_SERVER_PASSWORD` (and `OPENCODE_SERVER_USERNAME` if it is not
+`opencode`) where RAE runs. The agent's file and shell tools run on the server's
+machine, not on RAE's: it reads the capture and writes the client at the paths
+RAE gives it. So the server must see RAE's output folder at the same path, for
+example a shared mount, or run RAE on the server's machine. In agent mode the
+browser also opens on the server's machine.
+
 RAE validates the configured provider/model pair against OpenCode's connected
 provider catalog before creating a session. Invalid pairs fail immediately and
 include valid alternatives plus currently exposed free, tool-capable models.

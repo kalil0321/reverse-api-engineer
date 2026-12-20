@@ -27,6 +27,7 @@ from .ollama_runtime import (
 from .opencode_runtime import (
     OpenCodeSetupError,
     ensure_opencode_server,
+    is_local_url,
     opencode_base_url,
     validate_opencode_model,
 )
@@ -198,8 +199,9 @@ class OpenCodeEngineer(BaseEngineer):
             return False
         except Exception as e:
             debug_log(f"Health check failed: {e}")
-            self.opencode_ui.error(f"OpenCode server not responding. Is it running on {self.BASE_URL}?")
-            self.opencode_ui.console.print("\n[dim]RAE can auto-start OpenCode when Node.js and npx are available.[/dim]")
+            self.opencode_ui.error(f"OpenCode at {self.BASE_URL} could not be used: {format_error(e)}")
+            if is_local_url(self.BASE_URL):
+                self.opencode_ui.console.print("\n[dim]RAE can auto-start OpenCode when Node.js and npx are available.[/dim]")
             return False
 
     async def _open_session(self, client: httpx.AsyncClient) -> str:
