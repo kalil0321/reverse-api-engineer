@@ -21,13 +21,16 @@ def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool) -> list[
         args.append("--headless")
     return args
 
+# Defaults that once named a moving npm version; a config that saved them gets today's pinned default.
+_FLOATING_DEFAULTS = {"opencode_npx_package": "opencode-ai@latest", "agent_browser_npx_package": "agent-browser@0"}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "agent_provider": "chrome-mcp",  # "chrome-mcp" | "auto" (Playwright MCP) | "agent-browser"
     # DevTools endpoint of a running Chrome for headed chrome-mcp runs, e.g. "http://127.0.0.1:9222".
     # None auto-connects to the local Chrome. RAE_CHROME_BROWSER_URL overrides it.
     "chrome_browser_url": None,
     "agent_browser_notes": "",  # extra instructions merged into agent-browser prompt / RAE_AGENT_BROWSER_NOTES env
-    "agent_browser_npx_package": "agent-browser@0",
+    "agent_browser_npx_package": "agent-browser@0.45.1",
     "claude_code_model": "claude-sonnet-4-6",
     # Claude Code setting layers ("user", "project", "local") loaded into Claude SDK sessions.
     # [] isolates the agent from the user's own CLAUDE.md, hooks, plugins and MCP servers.
@@ -55,7 +58,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "opencode_provider": DEFAULT_OPENCODE_PROVIDER,
     "opencode_auto_start": True,
     "opencode_base_url": "http://127.0.0.1:4096",
-    "opencode_npx_package": "opencode-ai@latest",
+    "opencode_npx_package": "opencode-ai@1.19.6",
     "ollama_auto_start": True,
     "ollama_base_url": "http://127.0.0.1:11434",
     "output_dir": None,  # None means use ~/.reverse-api/runs
@@ -96,6 +99,11 @@ class ConfigManager:
             # Reset removed agent providers to default
             if user_config.get("agent_provider") in ("browser-use", "stagehand"):
                 user_config["agent_provider"] = "auto"
+
+            # Saved copies of the old floating defaults take the pinned ones.
+            for key, floating in _FLOATING_DEFAULTS.items():
+                if user_config.get(key) == floating:
+                    del user_config[key]
 
             # Only keep valid keys
             valid_config = {k: v for k, v in user_config.items() if k in self.config}

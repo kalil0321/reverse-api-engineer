@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 # Pinned to a minor line: tool signatures change between releases (1.12 requires pageId).
-CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@1.12"
+CHROME_DEVTOOLS_MCP_PACKAGE = "chrome-devtools-mcp@1.12.0"
 
 AUTO_CONNECT_SETUP = (
     "enable remote debugging in Chrome 146+ at chrome://inspect/#remote-debugging "

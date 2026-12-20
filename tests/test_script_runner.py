@@ -110,3 +110,51 @@ def test_auto_install_installs_the_missing_module_once_and_retries(tmp_path, mon
 def test_a_missing_file_is_a_misuse(tmp_path, monkeypatch):
     result, events = run_json(tmp_path, monkeypatch, ["--json", "--file", "nope.py"], run_client=lambda cmd, **kw: None)
     assert (events[-1]["status"], events[-1]["error_kind"]) == ("error", "misuse"), result.output
+
+
+def test_a_client_runs_without_other_tools_credentials(monkeypatch):
+    from reverse_api.script_runner import client_env
+
+    for name, value in {
+        "PATH": "/usr/bin", "HOME": "/home/me", "HTTPS_PROXY": "http://proxy:3128",
+        "ANTHROPIC_API_KEY": "sk-ant", "OPENAI_API_KEY": "sk-oai", "GITHUB_TOKEN": "ghp", "AWS_SECRET_ACCESS_KEY": "aws",
+        "CURSOR_API_KEY": "grok", "OPENCODE_SERVER_PASSWORD": "pw", "HNALGOLIA_API_KEY": "from-the-shell", "SOME_TOKEN": "t",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("RAE_RUN_PASS_ENV", raising=False)
+
+    env = client_env()
+
+    assert {"PATH", "HOME", "HTTPS_PROXY"} <= set(env)
+    others = {
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "CURSOR_API_KEY", "OPENCODE_SERVER_PASSWORD", "SOME_TOKEN",
+    }
+    assert not (others | {"HNALGOLIA_API_KEY"}) & set(env)  # the client reads its own from the .env beside it
+    assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_only_the_user_can_let_a_credential_through(tmp_path, monkeypatch):
+    from reverse_api.script_runner import client_env
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
+    monkeypatch.setenv("HNALGOLIA_API_KEY", "from-the-shell")
+    monkeypatch.setenv("RAE_RUN_PASS_ENV", "HNALGOLIA_API_KEY")
+    # A generated .env.example naming another tool's key grants nothing: the model wrote it.
+    (tmp_path / ".env.example").write_text("ANTHROPIC_API_KEY=placeholder\n")
+
+    env = client_env()
+
+    assert env["HNALGOLIA_API_KEY"] == "from-the-shell" and "ANTHROPIC_API_KEY" not in env
+
+
+def test_rae_run_hands_the_client_the_filtered_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
+    seen: list[dict] = []
+
+    def run_client(cmd, **kwargs):
+        seen.append(kwargs.get("env") or {})
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client)
+    assert events[-1]["status"] == "ok", result.output
+    assert seen and all("ANTHROPIC_API_KEY" not in env and "PATH" in env for env in seen)

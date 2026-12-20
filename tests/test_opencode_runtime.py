@@ -172,13 +172,13 @@ async def test_starts_latest_package_without_global_opencode(monkeypatch: pytest
                 )
 
     assert status.started is True
-    assert status.package == "opencode-ai@latest"
+    assert status.package == "opencode-ai@1.19.6"
     assert client.get.await_args_list[0].kwargs == {"timeout": 2.0}
     argv = popen.call_args.args[0]
     assert argv == [
         "/bin/npx",
         "-y",
-        "opencode-ai@latest",
+        "opencode-ai@1.19.6",
         "serve",
         "--hostname",
         "127.0.0.1",

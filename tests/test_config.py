@@ -207,7 +207,7 @@ class TestDefaultConfig:
         assert DEFAULT_CONFIG["opencode_provider"] == "opencode"
         assert DEFAULT_CONFIG["opencode_model"] == "big-pickle"
         assert DEFAULT_CONFIG["opencode_auto_start"] is True
-        assert DEFAULT_CONFIG["opencode_npx_package"] == "opencode-ai@latest"
+        assert DEFAULT_CONFIG["opencode_npx_package"] == "opencode-ai@1.19.6"
         assert DEFAULT_CONFIG["ollama_auto_start"] is True
         assert DEFAULT_CONFIG["ollama_base_url"] == "http://127.0.0.1:11434"
 
@@ -225,3 +225,37 @@ def test_list_defaults_are_not_shared_between_configs(tmp_path):
     first = ConfigManager(tmp_path / "a.json")
     first.config["claude_setting_sources"].append("user")
     assert ConfigManager(tmp_path / "b.json").config["claude_setting_sources"] == []
+
+
+def test_every_npx_package_rae_runs_is_an_exact_release():
+    import re
+
+    from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+    from reverse_api.config import DEFAULT_CONFIG, PLAYWRIGHT_MCP_PACKAGE
+
+    packages = [
+        DEFAULT_CONFIG["opencode_npx_package"], DEFAULT_CONFIG["agent_browser_npx_package"], CHROME_DEVTOOLS_MCP_PACKAGE, PLAYWRIGHT_MCP_PACKAGE,
+    ]
+    assert all(re.fullmatch(r"[a-z0-9@/._-]+@\d+\.\d+\.\d+", p) for p in packages), packages
+
+
+def test_a_saved_floating_default_takes_the_pinned_one(tmp_path):
+    import json
+
+    from reverse_api.config import DEFAULT_CONFIG, ConfigManager
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"opencode_npx_package": "opencode-ai@latest", "agent_browser_npx_package": "agent-browser@0"}))
+    config = ConfigManager(path)
+    assert config.get("opencode_npx_package") == DEFAULT_CONFIG["opencode_npx_package"]
+    assert config.get("agent_browser_npx_package") == DEFAULT_CONFIG["agent_browser_npx_package"]
+
+
+def test_a_chosen_package_version_is_kept(tmp_path):
+    import json
+
+    from reverse_api.config import ConfigManager
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"opencode_npx_package": "opencode-ai@1.20.0"}))
+    assert ConfigManager(path).get("opencode_npx_package") == "opencode-ai@1.20.0"

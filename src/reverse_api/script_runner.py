@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -79,6 +80,35 @@ class SharedVenv:
 
     def install(self, *packages: str, step: str, capture: bool = True) -> None:
         pip_install([str(self.pip), "install", "-q", *packages], step=step, capture=capture)
+
+
+# Variables a generated client must not see: credentials of other tools. The code was written by a
+# model steered by the captured site, which may ask it to read such names.
+_SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|COOKIE|SESSION", re.IGNORECASE)
+_SECRET_PREFIXES = (
+    "AWS_", "AZURE_", "GOOGLE_", "GCP_", "GCLOUD_",
+    "ANTHROPIC_", "OPENAI_", "CURSOR_", "GITHUB_", "GH_", "OPENCODE_", "COPILOT_", "CODEX_", "HERMES_",
+)
+
+
+# The user's own opt-in, the only one: the client's .env and .env.example are model-written, so they cannot grant it.
+PASS_ENV = "RAE_RUN_PASS_ENV"
+
+
+def client_env() -> dict[str, str]:
+    """The environment a generated client runs in: this one, less other tools' credentials.
+
+    A credential-looking variable reaches the client only when the user names it in ``RAE_RUN_PASS_ENV``
+    (comma separated). The client reads its own credentials from the ``.env`` beside it.
+    """
+    passed = {name.strip() for name in os.environ.get(PASS_ENV, "").split(",") if name.strip()}
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name in passed or not (_SECRET_NAME.search(name) or name.upper().startswith(_SECRET_PREFIXES))
+    }
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
 
 
 def missing_module(stderr: str) -> str | None:

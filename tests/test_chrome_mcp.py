@@ -48,8 +48,8 @@ class TestCheckAutoConnect:
             assert check_auto_connect(tmp_path).ok
 
 
-def test_chrome_devtools_mcp_is_pinned_to_1_12():
-    assert CHROME_DEVTOOLS_MCP_PACKAGE == "chrome-devtools-mcp@1.12"
+def test_chrome_devtools_mcp_is_pinned_to_an_exact_release():
+    assert CHROME_DEVTOOLS_MCP_PACKAGE == "chrome-devtools-mcp@1.12.0"
 
 
 def test_chrome_mcp_is_the_default_provider():

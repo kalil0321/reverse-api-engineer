@@ -30,7 +30,7 @@ from .json_output import (
     _write_json_line,
     _write_json_stdout,
 )
-from .script_runner import ScriptChoiceError, SharedVenv, choose_script, missing_module
+from .script_runner import ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
 from .session import SessionManager, run_sdk
 from .tui import (
@@ -1725,7 +1725,7 @@ def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
             raise click.ClickException(str(e)) from e
     returncode = 0
     for cmd in steps:
-        returncode = subprocess.run(cmd, cwd=str(script.parent)).returncode
+        returncode = subprocess.run(cmd, cwd=str(script.parent), env=client_env()).returncode
         if returncode != 0:
             break
     raise SystemExit(returncode)
@@ -1827,7 +1827,7 @@ def _run_script_machine_payload(
             binary_result = None
             for cmd in steps:
                 emit_event("process_started", run_id=run_id, script_path=str(script))
-                binary_result = subprocess.run(cmd, cwd=str(script.parent), capture_output=True)
+                binary_result = subprocess.run(cmd, cwd=str(script.parent), capture_output=True, env=client_env())
                 if binary_result.returncode != 0:
                     break
             assert binary_result is not None, "build_script_commands returned no execution steps"
@@ -1859,7 +1859,7 @@ def _run_script_machine_payload(
         def run_client() -> subprocess.CompletedProcess[str]:
             captured = subprocess.run(
                 cmd, capture_output=True,
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                env=client_env(),
             )
             return subprocess.CompletedProcess(
                 captured.args, captured.returncode,
@@ -2105,7 +2105,7 @@ def run_script(
 
     # Execute with real-time stdout, capture stderr for import error detection
     cmd = [python_path, str(script), *script_args]
-    launch_env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    launch_env = client_env()
     result = subprocess.run(
         cmd, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
         env=launch_env,
