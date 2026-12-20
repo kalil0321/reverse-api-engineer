@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -54,15 +55,65 @@ def test_a_venv_whose_setup_fails_is_removed(tmp_path, capture):
             return subprocess.CompletedProcess(cmd, 0)
         raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
 
-    with patch("subprocess.run", side_effect=run), pytest.raises(TimeoutError, match="venv: pip install timed out after 300 seconds"):
+    with (
+        patch("reverse_api.script_runner._find_uv", return_value=None),
+        patch("subprocess.run", side_effect=run),
+        pytest.raises(TimeoutError, match="venv: pip install timed out after 300 seconds"),
+    ):
         venv.create(capture=capture)
     assert not venv.dir.exists()  # the next run starts over instead of using a venv without requests
     (pip_cmd, pip_kwargs) = calls[1]
-    assert pip_cmd == [str(venv.pip), "install", "-q", "requests"]
+    quiet = ["-q"] if capture else []
+    assert pip_cmd == [str(venv.pip), "install", *quiet, "requests"]
     assert (pip_kwargs["timeout"], pip_kwargs["capture_output"]) == (300, capture)
 
 
-def run_json(tmp_path, monkeypatch, args, *, run_client):
+def test_a_venv_uses_uv_when_it_is_available(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+    calls: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with patch("reverse_api.script_runner._find_uv", return_value="/opt/uv/bin/uv"), patch("subprocess.run", side_effect=run):
+        venv.create()
+
+    assert calls[0] == ["/opt/uv/bin/uv", "venv", "--python", sys.executable, str(venv.dir)]
+    assert calls[1] == ["/opt/uv/bin/uv", "pip", "install", "--python", str(venv.python), "-q", "requests"]
+
+
+def test_a_venv_falls_back_to_pip_without_uv(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+    calls: list[list[str]] = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    with patch("reverse_api.script_runner._find_uv", return_value=None), patch("subprocess.run", side_effect=run):
+        venv.create()
+
+    assert calls[0] == [sys.executable, "-m", "venv", str(venv.dir)]
+    assert calls[1] == [str(venv.pip), "install", "-q", "requests"]
+
+
+def test_a_venv_creation_failure_reports_installer_output(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+
+    def run(cmd, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd, output="", stderr="No Python at the requested path")
+
+    with (
+        patch("reverse_api.script_runner._find_uv", return_value=None),
+        patch("subprocess.run", side_effect=run),
+        pytest.raises(RuntimeError, match="could not create the shared venv"),
+    ):
+        venv.create()
+    assert not venv.dir.exists()
+
+
+def run_json(tmp_path, monkeypatch, args, *, run_client, requirements: str | None = None):
     """`rae run --json`/`--json-stream` on a run whose client the test runs, with pip faked."""
     import json
 
@@ -72,15 +123,17 @@ def run_json(tmp_path, monkeypatch, args, *, run_client):
     from reverse_api.session import SessionManager
 
     client = tmp_path / "scripts" / "run1" / "api_client.py"
-    client.parent.mkdir(parents=True)
+    client.parent.mkdir(parents=True, exist_ok=True)
     client.write_text("import httpx\n")
+    if requirements is not None:
+        (client.parent / "requirements.txt").write_text(requirements)
     history = SessionManager(tmp_path / "history.json")
     history.add_run("run1", "the jobs api", paths={"script_path": str(client)})
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli.config_manager, "get", lambda key, default=None: str(tmp_path) if key == "output_dir" else default)
     monkeypatch.setattr("reverse_api.utils.get_base_output_dir", lambda output_dir: tmp_path)
-    (tmp_path / ".venv").mkdir()
-    with patch("subprocess.run", side_effect=run_client):
+    (tmp_path / ".venv").mkdir(exist_ok=True)
+    with patch("reverse_api.script_runner._find_uv", return_value=None), patch("subprocess.run", side_effect=run_client):
         result = CliRunner().invoke(cli.main, ["run", "run1", *args])
     return result, [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
 
@@ -105,6 +158,76 @@ def test_auto_install_installs_the_missing_module_once_and_retries(tmp_path, mon
     installs = [c for c in calls if "pip" in Path(c[0]).name]
     assert installs == [[str(SharedVenv(tmp_path / ".venv").pip), "install", "-q", "httpx"]]
     assert len(calls) - len(installs) == 2  # the client ran twice: before and after the install
+
+
+def test_unchanged_requirements_are_not_installed_again(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def run_client(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="httpx>=0.25\n")
+    _, events = run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="httpx>=0.25\n")
+
+    installs = [c for c in calls if "-r" in c]
+    assert len(installs) == 1
+    assert [e["event"] for e in events][:3] == ["run_resolved", "script_selected", "requirements_install_skipped"]
+
+
+def test_changed_requirements_are_installed_again(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def run_client(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx>=0.25\n")
+    run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx>=0.27\n")
+
+    assert len([c for c in calls if "-r" in c]) == 2
+
+
+def test_empty_requirements_are_skipped(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def run_client(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    _, events = run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="\n  \n")
+
+    assert not any("-r" in c for c in calls)
+    assert "requirements_install_started" not in [e["event"] for e in events]
+
+
+def test_failed_requirements_install_reports_installer_output(tmp_path, monkeypatch):
+    def run_client(cmd, **kwargs):
+        if "-r" in cmd:
+            raise subprocess.CalledProcessError(
+                1, cmd, output="", stderr="ERROR: Could not find a version that satisfies the requirement httpx"
+            )
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx\n")
+
+    assert result.exit_code == 1
+    assert events[-1]["status"] == "error"
+    assert events[-1]["error"].startswith("requirements: pip install failed (exit 1)")
+    assert "Could not find a version that satisfies the requirement httpx" in events[-1]["error"]
+
+
+def test_failed_requirements_install_is_a_clean_terminal_error(tmp_path, monkeypatch):
+    def run_client(cmd, **kwargs):
+        if "-r" in cmd:
+            raise subprocess.CalledProcessError(1, cmd, output="", stderr="no network")
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, _ = run_json(tmp_path, monkeypatch, [], run_client=run_client, requirements="httpx\n")
+
+    assert result.exit_code == 1
+    assert "requirements: pip install failed (exit 1)" in result.output
+    assert "no network" in result.output
 
 
 def test_a_missing_file_is_a_misuse(tmp_path, monkeypatch):

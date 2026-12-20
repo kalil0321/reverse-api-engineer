@@ -8,8 +8,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-# Seconds to wait for pip, which prints nothing while it installs.
+# Seconds to wait for pip or uv, which print nothing while they install.
 PIP_INSTALL_TIMEOUT = 300
+# How much of an installer's output to include when it fails.
+PIP_ERROR_TAIL_CHARS = 1200
+# Remembers which requirements files the shared venv already has installed.
+REQUIREMENTS_STATE_FILE = ".rae-requirements.json"
 
 
 class ScriptChoiceError(ValueError):
@@ -31,14 +35,82 @@ def choose_script(scripts: list[Path], file_name: str | None, run_id: str, *, ca
     raise ScriptChoiceError(f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}")
 
 
+def _pip_output_tail(stdout: str | None, stderr: str | None) -> str:
+    """Last lines of a failed installer's output, where pip prints the actual reason."""
+    text = "\n".join(part.strip() for part in (stdout, stderr) if part and part.strip())
+    if len(text) <= PIP_ERROR_TAIL_CHARS:
+        return text
+    return "..." + text[-PIP_ERROR_TAIL_CHARS:]
+
+
 def pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
-    """Run a `pip install` command; `step` names it in the error on a timeout. Without `capture`, pip writes to the terminal."""
+    """Run an installer command; `step` names it in the error on a timeout or failure.
+
+    Without `capture`, the installer writes to the terminal. With `capture`, a failure
+    carries the last lines of its output, so the reason shows up in the error.
+    """
     import subprocess
 
     try:
         subprocess.run(cmd, check=True, capture_output=capture, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise TimeoutError(f"{step}: pip install timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
+    except subprocess.CalledProcessError as e:
+        message = f"{step}: pip install failed (exit {e.returncode})"
+        tail = _pip_output_tail(getattr(e, "stdout", None), getattr(e, "stderr", None))
+        if tail:
+            message = f"{message}:\n{tail}"
+        raise RuntimeError(message) from None
+
+
+def _find_uv() -> str | None:
+    """Return the uv executable when it is installed, so installs can use it instead of pip."""
+    import shutil
+
+    return shutil.which("uv")
+
+
+def _create_venv_command(venv_dir: Path) -> list[str]:
+    """Command that creates the shared venv: uv when available, else the standard library."""
+    uv = _find_uv()
+    if uv:
+        return [uv, "venv", "--python", sys.executable, str(venv_dir)]
+    return [sys.executable, "-m", "venv", str(venv_dir)]
+
+
+def _install_command(packages: list[str], *, venv_python: Path, venv_pip: Path, quiet: bool) -> list[str]:
+    """Command that installs packages into the shared venv: uv when available, else the venv's pip."""
+    uv = _find_uv()
+    quiet_args = ["-q"] if quiet else []
+    if uv:
+        return [uv, "pip", "install", "--python", str(venv_python), *quiet_args, *packages]
+    return [str(venv_pip), "install", *quiet_args, *packages]
+
+
+def requirements_digest(requirements: Path) -> str | None:
+    """Hash of a requirements file, or None when it does not exist or has no requirements."""
+    import hashlib
+
+    try:
+        data = requirements.read_bytes()
+    except OSError:
+        return None
+    if not data.strip():
+        return None
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_requirements_state(venv_dir: Path) -> dict[str, str]:
+    """Read the venv's record of installed requirements files; an unreadable record counts as empty."""
+    import json
+
+    try:
+        data = json.loads((venv_dir / REQUIREMENTS_STATE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {key: value for key, value in data.items() if isinstance(key, str) and isinstance(value, str)}
 
 
 @dataclass(frozen=True)
@@ -71,7 +143,14 @@ class SharedVenv:
         import subprocess
 
         try:
-            subprocess.run([sys.executable, "-m", "venv", str(self.dir)], check=True, capture_output=capture, text=True, errors="replace")
+            try:
+                subprocess.run(_create_venv_command(self.dir), check=True, capture_output=capture, text=True, errors="replace")
+            except subprocess.CalledProcessError as e:
+                message = f"venv: could not create the shared venv (exit {e.returncode})"
+                tail = _pip_output_tail(getattr(e, "stdout", None), getattr(e, "stderr", None))
+                if tail:
+                    message = f"{message}:\n{tail}"
+                raise RuntimeError(message) from None
             self.install("requests", step="venv", capture=capture)
         except BaseException:
             # Otherwise the next run would take the incomplete venv for a finished one.
@@ -79,7 +158,35 @@ class SharedVenv:
             raise
 
     def install(self, *packages: str, step: str, capture: bool = True) -> None:
-        pip_install([str(self.pip), "install", "-q", *packages], step=step, capture=capture)
+        """Install packages into the venv: uv when available, else the venv's pip."""
+        pip_install(
+            _install_command(list(packages), venv_python=self.python, venv_pip=self.pip, quiet=capture),
+            step=step,
+            capture=capture,
+        )
+
+    def has_requirements(self, requirements: Path, digest: str) -> bool:
+        """True when the venv already installed this requirements file with this content."""
+        return _read_requirements_state(self.dir).get(str(requirements.resolve())) == digest
+
+    def install_requirements(self, requirements: Path, digest: str, *, capture: bool = True) -> None:
+        """Install a run's requirements, then record the content that was installed."""
+        self.install("-r", str(requirements), step="requirements", capture=capture)
+        self._mark_requirements_installed(requirements, digest)
+
+    def _mark_requirements_installed(self, requirements: Path, digest: str) -> None:
+        """Remember an installed requirements file, so the next run with the same content skips the install."""
+        import json
+
+        state = _read_requirements_state(self.dir)
+        state[str(requirements.resolve())] = digest
+        state_path = self.dir / REQUIREMENTS_STATE_FILE
+        try:
+            tmp = state_path.with_name(state_path.name + ".tmp")
+            tmp.write_text(json.dumps(state), encoding="utf-8")
+            tmp.replace(state_path)
+        except OSError:
+            pass  # Best effort: forgetting only costs the next run a reinstall.
 
 
 # Variables a generated client must not see: credentials of other tools. The code was written by a
