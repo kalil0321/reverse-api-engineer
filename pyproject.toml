@@ -140,7 +140,6 @@ asyncio_mode = "auto"
 [tool.coverage.run]
 source = ["src/reverse_api"]
 omit = [
-    "src/reverse_api/cli.py",
     "src/reverse_api/browser.py",
 ]
 

@@ -125,7 +125,7 @@ class TestBuildAgentPayload:
         run_har_dir.mkdir(parents=True)
         (run_har_dir / "recording.har").write_text("{}")
 
-        with patch("reverse_api.cli.get_har_dir") as gethar:
+        with patch("reverse_api.json_output.get_har_dir") as gethar:
             gethar.side_effect = lambda rid, odir: tmp_path / "har" / rid
             payload = _build_agent_payload(
                 {"run_id": run_id, "mode": "auto"},

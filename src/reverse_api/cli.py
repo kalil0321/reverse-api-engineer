@@ -6,10 +6,9 @@ import os
 import sys
 import time
 import traceback
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
-from typing import IO, Any, Protocol, TextIO
+from typing import Any
 
 import click
 import setproctitle
@@ -18,6 +17,20 @@ from rich.markup import escape
 
 from . import __version__
 from .config import DEFAULT_OPENCODE_PROVIDER, ConfigManager
+from .json_output import (
+    AGENT_JSON_SCHEMA_VERSION,
+    CliEventEmitter,
+    _build_agent_payload,
+    _build_engineer_payload,
+    _build_run_payload,
+    _classify_error,
+    _normalize_usage,
+    _quiet_consoles_for_json,
+    _write_json_event,
+    _write_json_line,
+    _write_json_stdout,
+)
+from .script_runner import ScriptChoiceError, SharedVenv, choose_script, missing_module
 from .sdks import SDKS, sdk_for
 from .session import SessionManager, run_sdk
 from .tui import (
@@ -41,11 +54,6 @@ from .utils import (
     recorded_cost,
     resolve_run,
 )
-
-
-class CliEventEmitter(Protocol):
-    def __call__(self, event: str, **fields: Any) -> None: ...
-
 
 setproctitle.setproctitle("reverse-api-engineer")
 setproctitle.setthreadtitle("reverse-api-engineer")
@@ -135,139 +143,6 @@ def opencode_model_choices(catalog: dict, provider_id: str, current_model: str =
         markers = (["free"] if opencode_model_is_free(provider_id, model_id, model) else []) + (["default"] if model_id == default_model else [])
         choices.append((model_id, title + (f"  ({', '.join(markers)})" if markers else "")))
     return choices
-
-
-# Schema version for --json outputs. Wrappers can query it via
-# `reverse-api-engineer --json-schema-version`.
-AGENT_JSON_SCHEMA_VERSION = 1
-
-# Map of stable usage keys → SDK-specific candidates (first match wins).
-# Lets `agent --json` and `engineer --json` emit a stable cost/token shape
-# regardless of which SDK (Claude / OpenCode / Copilot) ran underneath.
-_STABLE_USAGE_KEYS: dict[str, tuple[str, ...]] = {
-    "input_tokens": ("input_tokens",),
-    "output_tokens": ("output_tokens",),
-    "cache_read_tokens": ("cache_read_input_tokens", "cache_read_tokens"),
-    "cache_write_tokens": ("cache_creation_input_tokens", "cache_write_tokens", "cache_creation_tokens"),
-    "total_cost_usd": ("estimated_cost_usd", "total_cost_usd", "total_cost"),
-}
-
-
-def _normalize_usage(raw: dict | None) -> dict:
-    """Return a stable subset of usage fields, keeping the SDK-native dict under .raw.
-
-    Wrappers can rely on the top-level keys; per-SDK extras stay under raw.
-    """
-    if not raw or not isinstance(raw, dict):
-        return {}
-    out: dict = {}
-    for stable_key, candidates in _STABLE_USAGE_KEYS.items():
-        for c in candidates:
-            if c in raw:
-                out[stable_key] = raw[c]
-                break
-    out["raw"] = raw
-    return out
-
-
-# Machine-readable error categories. Wrappers can react differently to each
-# without pattern-matching on the human-readable `error` string.
-ERROR_KINDS = (
-    "misuse",            # user input invalid / missing required arg
-    "config_invalid",    # config file or env var malformed
-    "permission_denied", # filesystem / API perm denied
-    "network",           # DNS / TCP / TLS / timeout
-    "engine_failure",    # SDK or capture engine crashed mid-run
-    "interrupted",       # KeyboardInterrupt / SIGINT
-    "unknown",           # default fallback
-)
-
-
-def _format_error_message(error: str | BaseException | None) -> str | None:
-    """Render an exception or string into a human-readable error message.
-
-    KeyboardInterrupt has no useful str() — we return the conventional
-    "interrupted" so downstream wrappers can match on a stable message.
-    Empty exception messages fall back to the class name.
-    """
-    if error is None:
-        return None
-    if isinstance(error, KeyboardInterrupt):
-        return "interrupted"
-    if isinstance(error, BaseException):
-        return str(error) or type(error).__name__
-    return error
-
-
-def _classify_error(error: str | BaseException | None, *, default: str = "unknown") -> str | None:
-    """Map an Exception or human error message to one of the ERROR_KINDS.
-
-    Callers may pass a stronger hint by setting `default` (e.g. `misuse` from
-    a CLI argument check, before any exception).
-    """
-    if error is None:
-        return None
-    if isinstance(error, BaseException):
-        if isinstance(error, KeyboardInterrupt):
-            return "interrupted"
-        if isinstance(error, PermissionError):
-            return "permission_denied"
-        if isinstance(error, (ConnectionError, TimeoutError)):
-            return "network"
-        msg = str(error)
-    else:
-        msg = error
-    low = msg.lower()
-    if "permission denied" in low or "errno 13" in low:
-        return "permission_denied"
-    if "interrupted" in low:
-        return "interrupted"
-    if "is required" in low or "missing required" in low or "no such option" in low or "in non-interactive" in low:
-        return "misuse"
-    if any(kw in low for kw in ("connection refused", "timeout", "timed out", "dns", "network", "unreachable", "ssl")):
-        return "network"
-    if "not found" in low or "no run" in low or "produced no run" in low or "produced no result" in low:
-        return "engine_failure"
-    return default
-
-
-@contextmanager
-def _quiet_consoles_for_json() -> Iterator[TextIO]:
-    """Reserve stdout for the final JSON payload; route Rich output to stderr.
-
-    Yields the original stdout file object so the caller can write JSON to it
-    after the wrapped block exits cleanly. Rich Console.file is a property that
-    lazily resolves to sys.stdout, so we save/restore the underlying _file slot
-    rather than the resolved file object.
-    """
-    real_stdout = sys.stdout
-    redirected_consoles: list[tuple[Console, IO[str] | None]] = []
-    sys.stdout = sys.stderr
-    for mod_name, mod in list(sys.modules.items()):
-        if not mod_name.startswith("reverse_api") or mod is None:
-            continue
-        candidate = getattr(mod, "console", None)
-        if isinstance(candidate, Console):
-            redirected_consoles.append((candidate, candidate._file))
-            candidate.file = sys.stderr
-    try:
-        yield real_stdout
-    finally:
-        sys.stdout = real_stdout
-        for c, original_inner in redirected_consoles:
-            c._file = original_inner
-
-
-def _write_json_line(stream: TextIO, line: str) -> None:
-    stream.write(line + "\n")
-    stream.flush()
-
-
-def _write_json_stdout(real_stdout: TextIO, payload: dict, *, json_stream: bool) -> None:
-    """Write final CLI JSON payload (single doc or NDJSON terminal event)."""
-    out = {"event": "result", **payload} if json_stream else payload
-    real_stdout.write(json.dumps(out) + "\n")
-    real_stdout.flush()
 
 
 def _build_dry_run_payload(
@@ -481,148 +356,6 @@ def _build_dry_run_payload(
         },
         "checks": checks,
     }
-
-
-def _missing_client_error(result: dict) -> str | None:
-    """A run can end without an SDK error yet write no client, e.g. when the agent stops on a browser it cannot reach."""
-    script_path = result.get("script_path")
-    if script_path and not Path(script_path).exists():
-        return f"the agent finished without writing a client at {script_path}"
-    return None
-
-
-def _build_agent_payload(
-    result: dict | None,
-    *,
-    prompt: str | None,
-    url: str | None,
-    output_dir: str | None = None,
-    error: str | BaseException | None = None,
-    error_kind_hint: str = "unknown",
-) -> dict:
-    """Normalize an agent capture result into a stable JSON shape.
-
-    `output_dir` must match the value passed to the underlying capture so the
-    HAR path is resolved against the user's chosen run root, not the default.
-    """
-    result = result or {}
-    run_id = result.get("run_id")
-    inner_error = result.get("error")
-    final_error_obj = error if error is not None else inner_error
-    if final_error_obj is None and not run_id:
-        final_error_obj = "agent capture produced no run"
-    if final_error_obj is None and (missing := _missing_client_error(result)):
-        final_error_obj, error_kind_hint = missing, "engine_failure"
-    error_str = _format_error_message(final_error_obj)
-    error_kind = _classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None
-    if error is None and inner_error is not None and result.get("error_kind"):
-        error_kind = result["error_kind"]
-    har_path = None
-    if run_id:
-        candidate = get_har_dir(run_id, output_dir) / "recording.har"
-        har_path = str(candidate) if candidate.exists() else None
-    return {
-        "schema_version": AGENT_JSON_SCHEMA_VERSION,
-        "status": "error" if error_str else "ok",
-        "run_id": run_id,
-        "prompt": prompt,
-        "url": url,
-        "mode": result.get("mode"),
-        "har_path": har_path,
-        "script_path": result.get("script_path"),
-        "usage": _normalize_usage(result.get("usage")),
-        "error": error_str,
-        "error_kind": error_kind,
-    }
-
-
-def _build_engineer_payload(
-    result: dict | None,
-    *,
-    run_id: str,
-    prompt: str | None,
-    fresh: bool,
-    error: str | BaseException | None = None,
-    error_kind_hint: str = "unknown",
-) -> dict:
-    """Normalize an engineer-mode result into a stable JSON shape.
-
-    Mirrors `_build_agent_payload`'s contract minus the agent-specific fields
-    (no `url`, no `mode`, no `har_path`). `prompt` is the value the user passed
-    to --prompt (which may have been used as either a full replacement or as
-    additional instructions depending on --fresh).
-    """
-    result = result if isinstance(result, dict) else {}
-    inner_error = result.get("error")
-    final_error_obj = error if error is not None else inner_error
-    if final_error_obj is None and not result:
-        final_error_obj = "engineering produced no result"
-    if final_error_obj is None and (missing := _missing_client_error(result)):
-        final_error_obj, error_kind_hint = missing, "engine_failure"
-    error_str = _format_error_message(final_error_obj)
-    error_kind = _classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None
-    if error is None and inner_error is not None and result.get("error_kind"):
-        error_kind = result["error_kind"]
-    return {
-        "schema_version": AGENT_JSON_SCHEMA_VERSION,
-        "status": "error" if error_str else "ok",
-        "run_id": run_id,
-        "prompt": prompt,
-        "fresh": fresh,
-        "script_path": result.get("script_path"),
-        "usage": _normalize_usage(result.get("usage")),
-        "error": error_str,
-        "error_kind": error_kind,
-    }
-
-
-def _build_run_payload(
-    *,
-    identifier: str,
-    run_id: str | None = None,
-    script_path: str | None = None,
-    script_args: tuple[str, ...] | list[str] = (),
-    returncode: int | None = None,
-    stdout: str | None = None,
-    stderr: str | None = None,
-    scripts: list[Path] | None = None,
-    error: str | BaseException | None = None,
-    error_kind_hint: str = "unknown",
-) -> dict:
-    """Normalize `run --json` output into a stable machine-readable shape."""
-    error_str = _format_error_message(error)
-    if error_str is None and returncode not in (None, 0):
-        error_str = f"script exited with code {returncode}"
-    error_kind = _classify_error(error, default=error_kind_hint) if error_str else None
-    if error_str and error is None:
-        error_kind = error_kind_hint
-    return {
-        "schema_version": AGENT_JSON_SCHEMA_VERSION,
-        "status": "error" if error_str else "ok",
-        "identifier": identifier,
-        "run_id": run_id,
-        "script_path": script_path,
-        "script_args": list(script_args),
-        "returncode": returncode,
-        "stdout": stdout,
-        "stderr": stderr,
-        "scripts": [
-            {
-                "name": p.name,
-                "path": str(p),
-                "size": p.stat().st_size if p.exists() else None,
-                "modified": p.stat().st_mtime if p.exists() else None,
-            }
-            for p in (scripts or [])
-        ],
-        "error": error_str,
-        "error_kind": error_kind,
-    }
-
-
-def _write_json_event(real_stdout: TextIO, payload: dict) -> None:
-    real_stdout.write(json.dumps(payload) + "\n")
-    real_stdout.flush()
 
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -1957,65 +1690,17 @@ def show_run(run_id: str | None, as_json: bool) -> None:
     console.print(table)
 
 
-# Seconds to wait for pip, which prints nothing while it installs.
-PIP_INSTALL_TIMEOUT = 300
-
-
-def _pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
-    """Run a `pip install` command; `step` names it in the error on a timeout. Without `capture`, pip writes to the terminal."""
-    import subprocess
-
-    try:
-        subprocess.run(cmd, check=True, capture_output=capture, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise TimeoutError(f"{step}: pip install timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
-
-
-def _create_shared_venv(venv_dir: Path, venv_pip: Path, *, capture: bool = True) -> None:
-    """Create the venv that runs Python clients, with requests installed."""
-    import shutil
-    import subprocess
-
-    try:
-        subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True, capture_output=capture, text=True, errors="replace")
-        _pip_install([str(venv_pip), "install", "-q", "requests"], step="venv", capture=capture)
-    except BaseException:
-        # Otherwise the next run would take the incomplete venv for a finished one.
-        shutil.rmtree(venv_dir, ignore_errors=True)
-        raise
-
-
-def _setup_terminal_venv(venv_dir: Path, venv_pip: Path, requirements: Path) -> None:
+def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
     """The interactive `run`'s venv and per-run requirements: pip writes to the terminal, a timeout is a clean error."""
     try:
-        if not venv_dir.exists():
+        if not venv.dir.exists():
             console.print("Setting up shared venv...", style="dim")
-            _create_shared_venv(venv_dir, venv_pip, capture=False)
+            venv.create(capture=False)
             console.print("Shared venv ready.", style="dim")
         if requirements.exists():
-            _pip_install([str(venv_pip), "install", "-q", "-r", str(requirements)], step="requirements", capture=False)
+            venv.install("-r", str(requirements), step="requirements", capture=False)
     except TimeoutError as e:
         raise click.ClickException(str(e)) from None
-
-
-def _extract_missing_module(stderr: str) -> str | None:
-    """Extract a missing top-level module name from a ModuleNotFoundError message.
-
-    Returns None if no module name is found or the name is not a plain Python
-    identifier — a genuine ModuleNotFoundError always names one, and rejecting
-    anything else prevents a crafted error message from smuggling pip options
-    or arbitrary install targets.
-    """
-    import re as _re
-
-    match = _re.search(r"No module named ['\"]([^'\"]+)['\"]", stderr)
-    if not match:
-        return None
-    missing = match.group(1).split(".")[0]
-    # fullmatch, since $ in re.match would accept a trailing newline
-    if not _re.fullmatch(r"[a-zA-Z0-9_]+", missing) or len(missing) > 64:
-        return None
-    return missing
 
 
 def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
@@ -2089,29 +1774,12 @@ def _run_script_machine_payload(
                 returncode=0,
             )
 
-        if file_name:
-            matching = [s for s in scripts if s.name == file_name]
-            if not matching:
-                available = ", ".join(s.name for s in scripts)
-                return _build_run_payload(
-                    identifier=identifier,
-                    run_id=run_id,
-                    scripts=scripts,
-                    error=f"'{file_name}' not found. Available: {available}",
-                    error_kind_hint="misuse",
-                )
-            script = matching[0]
-        elif len(scripts) == 1:
-            script = scripts[0]
-        else:
-            available = ", ".join(s.name for s in scripts)
-            return _build_run_payload(
-                identifier=identifier,
-                run_id=run_id,
-                scripts=scripts,
-                error=(f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}"),
-                error_kind_hint="misuse",
-            )
+        try:
+            chosen = choose_script(scripts, file_name, run_id)
+        except ScriptChoiceError as e:
+            return _build_run_payload(identifier=identifier, run_id=run_id, scripts=scripts, error=str(e), error_kind_hint="misuse")
+        assert chosen is not None  # choose_script only returns None when it may ask
+        script = chosen
 
         emit_event("script_selected", run_id=run_id, script_path=str(script))
 
@@ -2174,25 +1842,19 @@ def _run_script_machine_payload(
                 scripts=scripts,
             )
 
-        from .utils import get_base_output_dir as _get_base
-
-        venv_dir = _get_base(output_dir) / ".venv"
-        venv_bin = "Scripts" if sys.platform == "win32" else "bin"
-        venv_python = venv_dir / venv_bin / ("python.exe" if sys.platform == "win32" else "python")
-        venv_pip = venv_dir / venv_bin / ("pip.exe" if sys.platform == "win32" else "pip")
-
-        if not venv_dir.exists():
-            emit_event("venv_setup_started", run_id=run_id, path=str(venv_dir))
-            _create_shared_venv(venv_dir, venv_pip)
-            emit_event("venv_setup_completed", run_id=run_id, path=str(venv_dir))
+        venv = SharedVenv.under(output_dir)
+        if not venv.dir.exists():
+            emit_event("venv_setup_started", run_id=run_id, path=str(venv.dir))
+            venv.create()
+            emit_event("venv_setup_completed", run_id=run_id, path=str(venv.dir))
 
         requirements = script.parent / "requirements.txt"
         if requirements.exists():
             emit_event("requirements_install_started", run_id=run_id, path=str(requirements))
-            _pip_install([str(venv_pip), "install", "-q", "-r", str(requirements)], step="requirements")
+            venv.install("-r", str(requirements), step="requirements")
             emit_event("requirements_install_completed", run_id=run_id, path=str(requirements))
 
-        cmd = [str(venv_python), str(script), *script_args]
+        cmd = [str(venv.python), str(script), *script_args]
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
             captured = subprocess.run(
@@ -2209,12 +1871,12 @@ def _run_script_machine_payload(
 
         stderr = result.stderr or ""
         if result.returncode != 0 and "ModuleNotFoundError: No module named" in stderr:
-            missing = _extract_missing_module(stderr)
+            missing = missing_module(stderr)
             if missing:
                 emit_event("dependency_missing", run_id=run_id, package=missing)
                 if auto_install:
                     emit_event("dependency_install_started", run_id=run_id, package=missing)
-                    _pip_install([str(venv_pip), "install", "-q", missing], step="dependency")
+                    venv.install(missing, step="dependency")
                     emit_event("dependency_install_completed", run_id=run_id, package=missing)
                     emit_event("process_retried", run_id=run_id, script_path=str(script))
                     result = run_client()
@@ -2414,20 +2076,12 @@ def run_script(
         return
 
     # Select script
-    if file_name:
-        # Exact filename match
-        matching = [s for s in scripts if s.name == file_name]
-        if not matching:
-            available = ", ".join(s.name for s in scripts)
-            raise click.ClickException(f"'{file_name}' not found. Available: {available}")
-        script = matching[0]
-    elif len(scripts) == 1:
-        script = scripts[0]
-    elif no_interactive or auto_install:
-        available = ", ".join(s.name for s in scripts)
-        raise click.ClickException(
-            f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}"
-        )
+    try:
+        chosen = choose_script(scripts, file_name, run_id, can_ask=not (no_interactive or auto_install))
+    except ScriptChoiceError as e:
+        raise click.ClickException(str(e)) from None
+    if chosen is not None:
+        script = chosen
     else:
         import questionary
 
@@ -2444,16 +2098,10 @@ def run_script(
         _run_non_python_script(script, script_args)
 
     # Shared venv at ~/.reverse-api/runs/.venv (with requests pre-installed)
-    from .utils import get_base_output_dir as _get_base
+    venv = SharedVenv.under(output_dir)
+    _setup_terminal_venv(venv, script.parent / "requirements.txt")
 
-    venv_dir = _get_base(output_dir) / ".venv"
-    venv_bin = "Scripts" if sys.platform == "win32" else "bin"
-    venv_python = venv_dir / venv_bin / ("python.exe" if sys.platform == "win32" else "python")
-    venv_pip = venv_dir / venv_bin / ("pip.exe" if sys.platform == "win32" else "pip")
-
-    _setup_terminal_venv(venv_dir, venv_pip, script.parent / "requirements.txt")
-
-    python_path = str(venv_python)
+    python_path = str(venv.python)
 
     # Execute with real-time stdout, capture stderr for import error detection
     cmd = [python_path, str(script), *script_args]
@@ -2469,7 +2117,7 @@ def run_script(
 
     if result.returncode != 0:
         if "ModuleNotFoundError: No module named" in (result.stderr or ""):
-            missing = _extract_missing_module(result.stderr)
+            missing = missing_module(result.stderr)
             if missing:
                 console.print(f"[yellow]Missing dependency: {missing}[/yellow]")
 
@@ -2485,7 +2133,7 @@ def run_script(
                     ).ask()
                 if install:
                     try:
-                        _pip_install([str(venv_pip), "install", "-q", missing], step="dependency", capture=False)
+                        venv.install(missing, step="dependency", capture=False)
                     except TimeoutError as e:
                         raise click.ClickException(str(e)) from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
