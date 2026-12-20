@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -250,7 +249,7 @@ class TestCopilotAgentRun:
     """A Copilot agent run through the CLI, with the Copilot SDK replaced at its client."""
 
     @pytest.fixture
-    def copilot_sdk(self, monkeypatch: pytest.MonkeyPatch) -> Any:
+    def copilot_sdk(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         copilot = pytest.importorskip("copilot")
         sdk = SimpleNamespace(sessions=[], sent=[])
 
@@ -266,8 +265,8 @@ class TestCopilotAgentRun:
 
             async def send(self, prompt: str) -> None:
                 sdk.sent.append(prompt)
-                if found := re.search(r"/[^\s`]+/scripts/[0-9a-f]{12}", prompt):  # the run's folder, named in its brief
-                    (Path(found.group()) / "api_client.py").write_text("print('jobs')\n")
+                (run_folder,) = (tmp_path / "scripts").iterdir()  # the run's own folder, where the agent writes its client
+                (run_folder / "api_client.py").write_text("print('jobs')\n")
                 hooks = self.config["hooks"]
                 await hooks["on_pre_tool_use"]({"toolName": "browser_navigate", "toolArgs": {"url": "https://hn.algolia.com"}}, {})
                 await hooks["on_post_tool_use"]({"toolName": "browser_navigate", "toolResult": {"textResultForLlm": "navigated"}}, {})
