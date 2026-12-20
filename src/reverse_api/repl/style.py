@@ -42,6 +42,8 @@ PULSE = ["#5a2a3c", "#8a2f55", "#c2346f", "#ff3d8b", "#c2346f", "#8a2f55"]
 class RaeCode(PygmentsStyle):
     """Code colors from the design tokens."""
 
+    # Pygments defaults to a white background, which hides the light ink on a dark terminal.
+    background_color = None
     styles = {
         TextToken: INK,
         Keyword: f"bold {PINK}",

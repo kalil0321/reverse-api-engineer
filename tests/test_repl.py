@@ -2780,3 +2780,17 @@ class TestInputKeys:
 
         _session, app = built
         assert app.ttimeoutlen == ESC_WAIT == app.timeoutlen
+
+
+def test_code_blocks_keep_the_terminal_background():
+    from rich.markdown import Markdown
+
+    from reverse_api.repl.style import CODE_THEME
+
+    buf = io.StringIO()
+    Console(file=buf, force_terminal=True, color_system="truecolor", width=60).print(
+        Markdown("```bash\npython api_client.py --limit 10\n```", code_theme=CODE_THEME)
+    )
+    out = buf.getvalue()
+    assert "api_client.py" in out
+    assert "\x1b[48;" not in out and ";48;" not in out
