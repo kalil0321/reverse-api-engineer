@@ -5,11 +5,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from reverse_api import cli
+from reverse_api.config import DEFAULT_OPENCODE_MODEL
 
 
 @pytest.mark.parametrize("sdk,key,default", [
     ("claude", "claude_code_model", "claude-sonnet-4-6"),
-    ("opencode", "opencode_model", cli.DEFAULT_OPENCODE_MODEL),
+    ("opencode", "opencode_model", DEFAULT_OPENCODE_MODEL),
     ("copilot", "copilot_model", "gpt-5"),
     ("cursor", "cursor_model", "composer-2.5"),
     ("codex", "codex_model", ""),  # Codex picks the account's default model

@@ -4,17 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from .. import sdks
 from .view import model_label
 
 LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")
-SDKS = (
-    ("claude", "Claude Agent SDK"),
-    ("codex", "OpenAI Codex SDK"),
-    ("copilot", "GitHub Copilot SDK"),
-    ("cursor", "Cursor SDK"),
-    ("opencode", "an OpenCode server, with any of its providers"),
-    ("hermes", "the local Hermes CLI, with its own model and provider"),
-)
+SDKS = tuple((sdk.name, sdk.label) for sdk in sdks.SDKS.values())
 PROVIDERS = (
     ("chrome-mcp", "your own Chrome, through Chrome DevTools MCP"),
     ("auto", "Playwright MCP in a fresh browser, records a HAR"),

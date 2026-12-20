@@ -407,175 +407,23 @@ def run_reverse_engineering(
     run_id: str,
     har_path: Path,
     prompt: str,
-    model: str | None = None,
-    additional_instructions: str | None = None,
-    output_dir: str | None = None,
-    verbose: bool = True,
+    *,
     sdk: str = "claude",
-    opencode_provider: str | None = None,
-    opencode_model: str | None = None,
-    copilot_model: str | None = None,
-    cursor_model: str | None = None,
-    cursor_web_search: bool = True,
-    cursor_setting_sources: list[str] | None = None,
-    codex_model: str | None = None,
-    codex_effort: str | None = None,
-    codex_home: str | None = None,
-    hermes_model: str | None = None,
-    hermes_provider: str | None = None,
-    hermes_max_turns: int | None = None,
-    enable_sync: bool = False,
-    is_fresh: bool = False,
-    output_language: str = "python",
-    output_mode: str = "client",
-    interactive: bool = True,
     json_event_sink: Any = None,
     resume_session: str | None = None,
     cost_before: float = 0.0,
     on_session: Callable[[str], None] | None = None,
+    **options: Any,
 ) -> dict[str, Any] | None:
-    """Run reverse engineering with the specified SDK.
+    """Engineer a capture on ``sdk``.
 
-    resume_session, cost_before and on_session reopen and record the SDK session, see BaseEngineer.
-
-    Args:
-        sdk: "claude", "opencode", "copilot", "cursor", "codex", or "hermes" - determines which backend to use
-        opencode_provider: Provider ID for OpenCode (e.g., "anthropic")
-        opencode_model: Model ID for OpenCode (e.g., "claude-sonnet-4-6")
-        copilot_model: Model ID for Copilot (e.g., "gpt-5")
-        cursor_model: Model id for Cursor SDK (e.g., "composer-2.5")
-        cursor_web_search: When True, load extra Cursor setting layers so WebFetch/WebSearch and plugins apply.
-        cursor_setting_sources: Optional explicit list (overrides cursor_web_search), e.g. ["project","user","all"].
-        codex_model: Model for Codex (e.g., "gpt-6.1-sol"); None uses Codex's default
-        codex_effort: Reasoning effort for Codex (e.g., "high"); None uses the model's default
-        codex_home: Codex home to run in; None uses rae's own, which shares only the user's Codex sign-in
-        hermes_model: Model for the Hermes CLI; None keeps the model its own config selects.
-        hermes_provider: Provider for the Hermes CLI; None keeps the provider its own config selects.
-        hermes_max_turns: Turn cap for a Hermes run; None keeps the cap its own config sets.
-        enable_sync: Enable real-time file syncing during engineering
-        is_fresh: Whether to start fresh (ignore previous scripts)
-        output_language: Target language - "python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", or "c"
-        output_mode: Output mode - "client" for API client code, "docs" for OpenAPI specification
+    ``options`` go to its engineer: those every engineer takes (output_dir, output_language, output_mode,
+    interactive...) and the SDK's own, which ``sdks.py`` reads from the config. resume_session, cost_before
+    and on_session reopen and record the SDK session, see BaseEngineer.
     """
-    engineer: BaseEngineer
-    if sdk == "opencode":
-        from .opencode_engineer import OpenCodeEngineer
+    from .sdks import sdk_for
 
-        engineer = OpenCodeEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            additional_instructions=additional_instructions,
-            output_dir=output_dir,
-            verbose=verbose,
-            opencode_provider=opencode_provider,
-            opencode_model=opencode_model,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-        )
-    elif sdk == "cursor":
-        from .cursor_engineer import CursorEngineer
-
-        engineer = CursorEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            additional_instructions=additional_instructions,
-            output_dir=output_dir,
-            verbose=verbose,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            cursor_model=cursor_model,
-            cursor_web_search=cursor_web_search,
-            cursor_setting_sources=cursor_setting_sources,
-            interactive=interactive,
-        )
-    elif sdk == "copilot":
-        from .copilot_engineer import CopilotEngineer
-
-        engineer = CopilotEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            additional_instructions=additional_instructions,
-            output_dir=output_dir,
-            verbose=verbose,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            copilot_model=copilot_model,
-            interactive=interactive,
-        )
-    elif sdk == "codex":
-        from .codex_engineer import CodexEngineer
-
-        engineer = CodexEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            additional_instructions=additional_instructions,
-            output_dir=output_dir,
-            verbose=verbose,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            codex_model=codex_model,
-            codex_effort=codex_effort,
-            codex_home=codex_home,
-            interactive=interactive,
-        )
-    elif sdk == "hermes":
-        from .hermes_engineer import HermesEngineer
-
-        engineer = HermesEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            additional_instructions=additional_instructions,
-            output_dir=output_dir,
-            verbose=verbose,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            hermes_model=hermes_model,
-            hermes_provider=hermes_provider,
-            hermes_max_turns=hermes_max_turns,
-            interactive=interactive,
-        )
-    else:
-        engineer = ClaudeEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            additional_instructions=additional_instructions,
-            output_dir=output_dir,
-            verbose=verbose,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-        )
+    engineer = sdk_for(sdk).engineer_class()(run_id=run_id, har_path=har_path, prompt=prompt, sdk=sdk, **options)
     engineer.resume_session, engineer.cost_before, engineer.on_session = resume_session, cost_before, on_session
 
     if json_event_sink is not None:

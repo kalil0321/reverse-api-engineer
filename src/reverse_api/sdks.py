@@ -1,0 +1,179 @@
+"""The SDKs rae runs on, and what each one takes from the config.
+
+Nothing here imports an SDK: an engine's module is imported when a run needs it.
+"""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol, cast
+
+from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
+
+if TYPE_CHECKING:
+    from .agent_mode import AgentMode
+    from .base_engineer import BaseEngineer
+
+HERMES_DEFAULT_MODEL = "hermes default"
+
+
+class Settings(Protocol):
+    def get(self, key: str, default: Any = None) -> Any: ...
+
+
+Resume = dict[str, Any] | None
+
+
+def _session(resume: Resume) -> dict[str, Any]:
+    return (resume or {}).get("sdk_session") or {}
+
+
+def _claude(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    return {"model": model}
+
+
+def _opencode(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    # A reopened session stays on its provider: its saved model only exists there.
+    provider = _session(resume).get("provider") or config.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
+    return {"opencode_provider": provider, "opencode_model": model}
+
+
+def _copilot(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    return {"copilot_model": model}
+
+
+def _cursor(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    sources = config.get("cursor_setting_sources")
+    return {
+        "cursor_model": model,
+        "cursor_web_search": bool(config.get("cursor_web_search", True)),
+        "cursor_setting_sources": sources if isinstance(sources, list) and all(isinstance(s, str) for s in sources) else None,
+    }
+
+
+def _codex(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    # No model: Codex runs the account's default.
+    return {"codex_model": model or None, "codex_effort": config.get("codex_effort"), "codex_home": config.get("codex_home")}
+
+
+def _hermes(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    return {
+        "hermes_model": None if model == HERMES_DEFAULT_MODEL else model,  # None: Hermes's own config picks
+        "hermes_provider": config.get("hermes_provider"),
+        "hermes_max_turns": config.get("hermes_max_turns"),
+    }
+
+
+def _codex_check(config: Settings) -> dict[str, Any]:
+    from .codex_engineer import codex_check
+
+    return codex_check(config.get("codex_home"))
+
+
+def _hermes_check(config: Settings) -> dict[str, Any]:
+    from .hermes_engineer import HERMES_BIN_ENV, hermes_binary, install_command
+
+    message = (
+        "the hermes backend engineers a saved capture; it does not drive the browser, "
+        "so agent capture needs another sdk — installing it does not change that"
+    )
+    if hermes_binary() is None:
+        message = (
+            "the hermes backend engineers a saved capture and it does not drive the browser; "
+            f"agent capture needs another sdk. For engineer runs, install Hermes Agent with `{install_command()}` or set {HERMES_BIN_ENV}."
+        )
+    return {"name": "sdk:hermes", "status": "error", "message": message}
+
+
+# The model an engineer run starts on, from the config, --model and the model of the session it
+# reopens. OpenCode, Copilot and Hermes take theirs from the settings, not from --model.
+EngineerModel = Callable[[Settings, "str | None", "str | None"], "str | None"]
+
+
+@dataclass(frozen=True)
+class Sdk:
+    name: str
+    label: str
+    engineer: str
+    """``module:Class`` of its engineer."""
+    agent: str | None
+    """``module:Class`` of its agent engineer; None when it cannot drive a browser."""
+    model_key: str
+    default_model: str
+    engineer_model: EngineerModel
+    options: Callable[[Settings, str | None, Resume], dict[str, Any]]
+    """Its engine's own options, from the config, the run's model and the session it reopens."""
+    key_env: str | None = None
+    """The API key --dry-run looks for."""
+    check: Callable[[Settings], dict[str, Any]] | None = None
+    """--dry-run's check of an SDK that signs in its own way, in place of an API key."""
+
+    def configured_model(self, config: Settings) -> str:
+        return str(config.get(self.model_key) or self.default_model)
+
+    def model_for_engineer(self, config: Settings, chosen: str | None, resume: Resume) -> str | None:
+        return self.engineer_model(config, chosen, _session(resume).get("model"))
+
+    def engineer_class(self) -> type[BaseEngineer]:
+        return cast("type[BaseEngineer]", _load(self.engineer))
+
+    def agent_class(self) -> type[AgentMode]:
+        if self.agent is None:
+            raise ValueError(f"{self.name} cannot drive a browser")
+        return cast("type[AgentMode]", _load(self.agent))
+
+
+def _load(path: str) -> Any:
+    module, _, name = path.partition(":")
+    return getattr(importlib.import_module(f"reverse_api.{module}"), name)
+
+
+# In the order /settings lists them.
+SDKS: dict[str, Sdk] = {
+    sdk.name: sdk
+    for sdk in (
+        Sdk(
+            "claude", "Claude Agent SDK", "engineer:ClaudeEngineer", "auto_engineer:ClaudeAutoEngineer",
+            "claude_code_model", "claude-sonnet-4-6",
+            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", "claude-sonnet-4-6"),
+            _claude, key_env="ANTHROPIC_API_KEY",
+        ),
+        Sdk(
+            "codex", "OpenAI Codex SDK", "codex_engineer:CodexEngineer", "codex_engineer:CodexAutoEngineer",
+            "codex_model", "",
+            lambda config, chosen, resumed: chosen or resumed or config.get("codex_model") or "",
+            _codex, check=_codex_check,
+        ),
+        Sdk(
+            "copilot", "GitHub Copilot SDK", "copilot_engineer:CopilotEngineer", "auto_engineer:CopilotAutoEngineer",
+            "copilot_model", "gpt-5",
+            lambda config, chosen, resumed: resumed or config.get("copilot_model", "gpt-5") or chosen or "gpt-5",
+            _copilot, key_env="GITHUB_COPILOT_TOKEN",
+        ),
+        Sdk(
+            "cursor", "Cursor SDK", "cursor_engineer:CursorEngineer", "cursor_engineer:CursorAutoEngineer",
+            "cursor_model", "composer-2.5",
+            lambda config, chosen, resumed: chosen or resumed or config.get("cursor_model", "composer-2.5"),
+            _cursor, key_env="CURSOR_API_KEY",
+        ),
+        Sdk(
+            "opencode", "an OpenCode server, with any of its providers", "opencode_engineer:OpenCodeEngineer",
+            "auto_engineer:OpenCodeAutoEngineer", "opencode_model", DEFAULT_OPENCODE_MODEL,
+            lambda config, chosen, resumed: resumed or config.get("opencode_model", DEFAULT_OPENCODE_MODEL) or chosen or DEFAULT_OPENCODE_MODEL,
+            _opencode, key_env="OPENCODE_API_KEY",
+        ),
+        Sdk(
+            "hermes", "the local Hermes CLI, with its own model and provider", "hermes_engineer:HermesEngineer", None,
+            "hermes_model", HERMES_DEFAULT_MODEL,
+            lambda config, chosen, resumed: resumed or config.get("hermes_model") or HERMES_DEFAULT_MODEL,
+            _hermes, check=_hermes_check,
+        ),
+    )
+}
+
+
+def sdk_for(name: str | None) -> Sdk:
+    """The SDK of that exact name, Claude's for any other."""
+    return SDKS.get(name or "claude", SDKS["claude"])
