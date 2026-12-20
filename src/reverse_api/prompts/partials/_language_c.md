@@ -13,11 +13,15 @@
 - Include a `main` function with example usage
 
 **Authentication & credentials:**
-- Hardcode all cookies, tokens, session IDs, and auth headers found in the traffic directly in the program
-- The user should be able to run the program immediately with zero configuration — no env vars, no config files, no manual setup beyond what's generated
+{include:_credentials}
+- The user should be able to run the program immediately with zero configuration: the `.env` written beside it is all it needs
 - If the API uses cookies, enable `libcurl`'s cookie engine (`CURLOPT_COOKIEFILE`, e.g. pointed at an in-memory/empty string to just turn it on) so cookies persist automatically across requests on the same handle
-- If the API uses Bearer tokens or API keys, hardcode them in the request headers
+- If the API uses Bearer tokens or API keys, set them in the request headers from those variables
 - Handle auth refresh so the program doesn't go stale: if you see a token refresh endpoint, OAuth refresh flow, or login endpoint in the traffic, implement automatic re-authentication when a request returns 401/403. If cookies have expiry, re-fetch them before they expire
+
+**Bot detection:**
+- If plain `libcurl` is blocked by TLS or HTTP/2 fingerprinting, link against `libcurl-impersonate` from curl-impersonate (https://github.com/lexiforest/curl-impersonate), a drop-in libcurl replacement, and call `curl_easy_impersonate(curl, "<target>", 1)` with a recent Chrome target on the handle before its requests. Like libcurl it is a system library: if it is not installed, report that prerequisite instead of installing it
+- If that is not possible, document the blocking in the README rather than working around it
 
 **Testing:**
 - Unlike every other language here, this needs a compile step before it can run — a single `{run_command}` handles both
