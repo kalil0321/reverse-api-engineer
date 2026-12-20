@@ -955,21 +955,14 @@ def run_manual_capture(
         return {"run_id": run_id, "error": "interrupted"}
 
     if reverse_engineer:
-        result = run_engineer(
+        # run_engineer records the run; its result tells the session whether it was stopped.
+        return run_engineer(
             run_id=run_id,
             har_path=har_path,
             prompt=prompt,
             model=model,
             output_dir=output_dir,
         )
-        if result:
-            sdk = config_manager.get("sdk", "claude")
-            session_manager.update_run(
-                run_id=run_id,
-                sdk=sdk,
-                usage=result.get("usage", {}),
-                paths={"script_path": result.get("script_path")},
-            )
     else:
         console.print(" [dim]>[/dim] [white]recording complete[/white]")
         console.print(f" [dim]>[/dim] [white]run_id: {run_id}[/white]")
@@ -1069,8 +1062,6 @@ def run_auto_capture(
 
     ``resume`` is a past run's history entry: the run reopens its SDK session instead of starting one.
     """
-    import asyncio
-
     output_dir = output_dir or config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")
@@ -1188,28 +1179,13 @@ def run_auto_capture(
                 command="agent",
             )
 
-        # Start sync before analysis
-        engineer.start_sync()
+        from .runner import run_engine
 
-        interrupted = False
-        cancelled = False
-        try:
-            result = asyncio.run(engineer.analyze_and_generate())
-            interrupted = isinstance(result, dict) and result.get("error") == "interrupted"
-        except KeyboardInterrupt as exc:
-            result = getattr(exc, "partial_result", None)
-            # Python 3.11+ Runner translates SIGINT cancellation to
-            # KeyboardInterrupt, with the tagged CancelledError as context.
-            if result is None and isinstance(exc.__context__, asyncio.CancelledError):
-                result = getattr(exc.__context__, "partial_result", None)
-            interrupted = True
+        outcome = run_engine(engineer)
+        result = outcome.result
+        interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
+        if interrupted and not outcome.announced:
             console.print("\n  [dim]run aborted[/dim]")
-        except asyncio.CancelledError as exc:
-            result = getattr(exc, "partial_result", None)
-            cancelled = True
-        finally:
-            # Always stop sync when done
-            engineer.stop_sync()
 
         # Update session with results
         if result:
@@ -1501,7 +1477,7 @@ def run_engineer(
                 prompt = run_data["prompt"]
             # Detect where it was saved
             paths = run_data.get("paths", {})
-            har_dir = Path(paths.get("har_dir", get_har_dir(run_id, None)))
+            har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, None))
             har_path = har_dir / "recording.har"
             if not har_path.exists() and not resume:
                 if run_data.get("mode") == "chrome-mcp":
@@ -1545,6 +1521,18 @@ def run_engineer(
 
     # A run stopped before its first turn finished has nothing to copy or record.
     if result and result.get("script_path"):
+        # Recorded first, so a run keeps what it did even when its copy fails.
+        usage = result.get("usage", {})
+        session_manager.update_run(
+            run_id=run_id,
+            sdk=sdk,
+            output_mode=output_mode,
+            usage=_run_totals(spent_before, usage),
+            paths={"script_path": result.get("script_path")},
+        )
+        _keep_session_cost(run_id, cost_before, usage)
+        if result.get("error") == "interrupted":
+            return result  # no final copy of unfinished files; real-time sync may already have copied some
         # Skip manual copy if real-time sync is enabled (files already synced)
         if not enable_sync:
             # Automatically copy to current directory with a readable name
@@ -1597,16 +1585,6 @@ def run_engineer(
             else:
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
             console.print(f" [dim]>[/dim] [white]{result['script_path']}[/white]\n")
-
-        usage = result.get("usage", {})
-        session_manager.update_run(
-            run_id=run_id,
-            sdk=sdk,
-            output_mode=output_mode,
-            usage=_run_totals(spent_before, usage),
-            paths={"script_path": result.get("script_path")},
-        )
-        _keep_session_cost(run_id, cost_before, usage)
     return result
 
 

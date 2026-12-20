@@ -10,10 +10,10 @@ from rich.markup import escape
 from rich.text import Text
 
 from .theme import THEME_DIM, THEME_PRIMARY
-from .tui import ERROR_CTA, print_session_header
+from .tui import ERROR_CTA, LiveHooks, print_session_header
 
 
-class OpenCodeUI:
+class OpenCodeUI(LiveHooks):
     """Terminal UI for OpenCode with live streaming support."""
 
     def __init__(self, console: Console | None = None, verbose: bool = True) -> None:

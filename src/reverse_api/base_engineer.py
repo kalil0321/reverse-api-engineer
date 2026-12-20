@@ -451,7 +451,9 @@ class BaseEngineer(ABC):
             if not answer or not answer.strip():
                 return None
             return answer.strip()
-        except (KeyboardInterrupt, EOFError):
+        except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
+            # Ctrl-C at the prompt finishes the run, as Enter does: its last turn is complete.
+            # (asyncio.run turns that Ctrl-C into a cancellation of this await.)
             return None
 
     @staticmethod

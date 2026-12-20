@@ -129,24 +129,21 @@ class TestRunReverseEngineering:
                     )
                 mock_instance.stop_sync.assert_called_once()
 
-    def test_keyboard_interrupt_returns_none(self, tmp_path):
-        """KeyboardInterrupt is caught and returns None."""
+    def test_keyboard_interrupt_returns_an_interrupted_result(self, tmp_path):
         har_path = tmp_path / "test.har"
         har_path.touch()
 
         with patch("reverse_api.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", side_effect=KeyboardInterrupt):
+            with patch("reverse_api.runner.asyncio.run", side_effect=KeyboardInterrupt):
                 result = run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
                     prompt="test prompt",
                 )
-                assert result is None
+                assert result == {"error": "interrupted"}
                 mock_instance.stop_sync.assert_called_once()
 
     def test_passes_all_params_to_claude(self, tmp_path):
