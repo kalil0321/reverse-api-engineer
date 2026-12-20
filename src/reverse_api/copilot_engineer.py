@@ -24,12 +24,6 @@ def tool_output_text(result: Any) -> str | None:
 class CopilotEngineer(BaseEngineer):
     """Uses GitHub Copilot SDK to analyze HAR files and generate API scripts."""
 
-    # Populated by CopilotAutoEngineer before building the shared agent prompt.
-    agent_provider: str
-    mcp_run_id: str
-    headless: bool
-    start_url: str | None
-
     def __init__(
         self,
         run_id: str,

@@ -1,0 +1,142 @@
+"""Agent mode on any SDK: the agent drives a browser, then writes the client from what it captured.
+
+Providers ``auto`` and ``chrome-mcp`` give the agent a browser MCP server. With ``agent-browser``
+the agent shells the Vercel ``agent-browser`` CLI instead, installed before the run when missing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from .agent_browser import agent_browser_prompt_fields, ensure_agent_browser_runtime, print_agent_browser_setup_notices
+from .base_engineer import BaseEngineer
+from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
+from .config import playwright_mcp_args
+from .utils import get_har_dir
+
+
+@dataclass(frozen=True)
+class BrowserServer:
+    """The browser MCP server of a run, started as ``npx`` with ``args``."""
+
+    name: str
+    args: list[str]
+
+    def stdio(self) -> dict[str, Any]:
+        return {"type": "stdio", "command": "npx", "args": self.args}
+
+
+class AgentMode(BaseEngineer):
+    """What an SDK's engineer adds in agent mode; each SDK's agent engineer lists it before that engineer."""
+
+    def __init__(
+        self,
+        run_id: str,
+        prompt: str,
+        *,
+        output_dir: str | None = None,
+        agent_provider: str = "auto",
+        headless: bool = False,
+        start_url: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            run_id=run_id,
+            har_path=get_har_dir(run_id, output_dir) / "recording.har",
+            prompt=prompt,
+            output_dir=output_dir,
+            **kwargs,
+        )
+        # Names the Playwright capture and the agent-browser session. cli.py renames it on resume,
+        # so the new capture does not replace the run's first one.
+        self.mcp_run_id = run_id
+        self.agent_provider = agent_provider
+        # MCP providers launch their browser headless; agent-browser only words its prompt for it.
+        self.headless = headless
+        self.start_url = start_url
+
+    def _browser_server(self) -> BrowserServer | None:
+        """None with agent-browser, which the agent runs from the shell."""
+        if self.agent_provider == "agent-browser":
+            return None
+        if self.agent_provider == "chrome-mcp":
+            args = [CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
+            return BrowserServer("chrome-devtools", ["-y", *args])
+        return BrowserServer("playwright", ["-y", *playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)])
+
+    def _browser_ready(self) -> bool:
+        """Sets agent-browser up when the run uses it; reports why it cannot run."""
+        if self.agent_provider != "agent-browser":
+            return True
+        setup = ensure_agent_browser_runtime()
+        print_agent_browser_setup_notices(self.ui.console, setup)
+        if setup.ok:
+            return True
+        error = setup.error or "agent-browser setup failed"
+        self.ui.error(error)
+        self.message_store.save_error(error)
+        return False
+
+    def _build_auto_prompts(self) -> tuple[str, str]:
+        """(system prompt, user message): the role and output format, then the mission and browser workflow."""
+        from .prompts import load
+
+        if self.agent_provider == "chrome-mcp":
+            browser_tool_label, template = "Chrome DevTools MCP", "auto/user_chrome_mcp"
+        elif self.agent_provider == "agent-browser":
+            browser_tool_label, template = "Vercel agent-browser (shell CLI)", "auto/user_agent_browser"
+        else:
+            browser_tool_label, template = "MCP", "auto/user_playwright"
+
+        language_name = self._get_language_name()
+        system_prompt = load(
+            "auto/system",
+            browser_tool_label=browser_tool_label,
+            language_name=language_name,
+            codegen_instructions=self._get_codegen_instructions(),
+            output_files=self._get_auto_output_files(language_name, self._get_client_filename()),
+        )
+
+        fields: dict[str, Any] = {
+            "prompt": self.prompt,
+            "scripts_dir": str(self.scripts_dir),
+            "start_url_block": "\n" + load("auto/start_url", start_url=self.start_url) if self.start_url else "",
+        }
+        if self.agent_provider != "chrome-mcp":
+            fields["har_path"] = str(self.har_path)
+        if self.agent_provider == "agent-browser":
+            fields.update(
+                agent_browser_prompt_fields(run_id=self.mcp_run_id, headless=self.headless),
+                ask_user_agent_browser=self.ask_user_agent_browser,
+            )
+        user_message = load(template, **fields)
+        return system_prompt, user_message
+
+    def _get_auto_output_files(self, language_name: str, client_filename: str) -> str:
+        """The files the agent is asked to write, for the system prompt."""
+        base = (
+            f"1. `{self.scripts_dir}/{client_filename}` - Production {language_name} API client\n"
+            f"2. `{self.scripts_dir}/README.md` - Documentation with usage examples"
+        )
+        if self.output_language == "javascript":
+            return base + f"\n3. `{self.scripts_dir}/package.json` - Only if external dependencies are needed"
+        elif self.output_language == "typescript":
+            return base + f"\n3. `{self.scripts_dir}/package.json` - Dependencies and run scripts"
+        elif self.output_language == "go":
+            return base + (
+                f"\n3. `{self.scripts_dir}/go.mod` and `{self.scripts_dir}/go.sum` - "
+                "Only if external dependencies are needed"
+            )
+        elif self.output_language == "java":
+            return base + f"\n3. `{self.scripts_dir}/pom.xml` - Maven project file (Gson dependency, exec-maven-plugin)"
+        elif self.output_language == "csharp":
+            return base + f"\n3. `{self.scripts_dir}/ApiClient.csproj` - .NET project file"
+        elif self.output_language == "c":
+            return base + (
+                f"\n3. `{self.scripts_dir}/cJSON.c` and `{self.scripts_dir}/cJSON.h` - "
+                "Vendored JSON library"
+            )
+        elif self.output_language == "powershell":
+            return base + f"\n3. `{self.scripts_dir}/Example.ps1` - Imports the module and demonstrates usage"
+        return base

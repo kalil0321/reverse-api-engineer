@@ -830,7 +830,7 @@ class TestHeadlessFlag:
 
 
 class TestHeadlessMcpConfig:
-    """ClaudeAutoEngineer._get_mcp_config arg construction for headed vs headless."""
+    """ClaudeAutoEngineer's browser server arguments, headed and headless."""
 
     def _make(self, agent_provider: str, headless: bool, tmp_path):
         """Build a ClaudeAutoEngineer without invoking heavy init paths."""
@@ -839,7 +839,7 @@ class TestHeadlessMcpConfig:
         with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path):
             with patch("reverse_api.base_engineer.MessageStore"):
                 with patch("reverse_api.base_engineer.SessionManager"):
-                    with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path):
+                    with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path):
                         eng = ClaudeAutoEngineer(
                             run_id="r",
                             prompt="x",
@@ -851,22 +851,22 @@ class TestHeadlessMcpConfig:
 
     def test_chrome_mcp_headed_uses_autoconnect(self, tmp_path):
         eng = self._make("chrome-mcp", headless=False, tmp_path=tmp_path)
-        _, cfg = eng._get_mcp_config()
+        ((_, cfg),) = eng._browser_servers().items()
         assert "--autoConnect" in cfg["args"]
         assert "--headless" not in cfg["args"]
 
     def test_chrome_mcp_headless_drops_autoconnect_adds_headless(self, tmp_path):
         eng = self._make("chrome-mcp", headless=True, tmp_path=tmp_path)
-        _, cfg = eng._get_mcp_config()
+        ((_, cfg),) = eng._browser_servers().items()
         assert "--autoConnect" not in cfg["args"], "auto-connect cannot work without a real headed Chrome"
         assert "--headless" in cfg["args"]
 
     def test_playwright_headless_adds_flag(self, tmp_path):
         eng = self._make("auto", headless=True, tmp_path=tmp_path)
-        _, cfg = eng._get_mcp_config()
+        ((_, cfg),) = eng._browser_servers().items()
         assert "--headless" in cfg["args"]
 
     def test_playwright_headed_no_headless_flag(self, tmp_path):
         eng = self._make("auto", headless=False, tmp_path=tmp_path)
-        _, cfg = eng._get_mcp_config()
+        ((_, cfg),) = eng._browser_servers().items()
         assert "--headless" not in cfg["args"]

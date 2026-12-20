@@ -260,16 +260,13 @@ def test_cursor_reset_clears_started_calls(har_path: Path) -> None:
     assert eng._cursor_started_calls == set()
 
 
-def test_cursor_runs_the_pinned_playwright_mcp() -> None:
-    from types import SimpleNamespace
-
+def test_cursor_runs_the_pinned_playwright_mcp(tmp_path: Path) -> None:
     from reverse_api.cursor_engineer import CursorAutoEngineer
 
-    har_path = Path("/out/har/r1/recording.har")
-    eng = SimpleNamespace(agent_provider="auto", headless=True, mcp_run_id="r1", har_path=har_path)
-    args = CursorAutoEngineer._cursor_mcp_servers(eng)["playwright"]["args"]  # type: ignore[arg-type]
+    eng = CursorAutoEngineer(run_id="r1", prompt="p", output_dir=str(tmp_path), headless=True)
+    args = eng._browser_servers()["playwright"]["args"]
     assert args[:3] == ["-y", "rae-playwright-mcp@0.0.9", "run-mcp-server"]
-    assert args[args.index("--save-har-path") + 1] == str(Path("/out/har"))
+    assert args[args.index("--save-har-path") + 1] == str(tmp_path / "har")
 
 
 class _FakeBridge:

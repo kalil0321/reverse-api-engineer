@@ -820,34 +820,6 @@ class BaseEngineer(ABC):
 
         return system_prompt, user_message
 
-    def _get_auto_output_files(self, language_name: str, client_filename: str) -> str:
-        """Return the output files list for auto mode prompts."""
-        base = (
-            f"1. `{self.scripts_dir}/{client_filename}` - Production {language_name} API client\n"
-            f"2. `{self.scripts_dir}/README.md` - Documentation with usage examples"
-        )
-        if self.output_language == "javascript":
-            return base + f"\n3. `{self.scripts_dir}/package.json` - Only if external dependencies are needed"
-        elif self.output_language == "typescript":
-            return base + f"\n3. `{self.scripts_dir}/package.json` - Dependencies and run scripts"
-        elif self.output_language == "go":
-            return base + (
-                f"\n3. `{self.scripts_dir}/go.mod` and `{self.scripts_dir}/go.sum` - "
-                "Only if external dependencies are needed"
-            )
-        elif self.output_language == "java":
-            return base + f"\n3. `{self.scripts_dir}/pom.xml` - Maven project file (Gson dependency, exec-maven-plugin)"
-        elif self.output_language == "csharp":
-            return base + f"\n3. `{self.scripts_dir}/ApiClient.csproj` - .NET project file"
-        elif self.output_language == "c":
-            return base + (
-                f"\n3. `{self.scripts_dir}/cJSON.c` and `{self.scripts_dir}/cJSON.h` - "
-                "Vendored JSON library"
-            )
-        elif self.output_language == "powershell":
-            return base + f"\n3. `{self.scripts_dir}/Example.ps1` - Imports the module and demonstrates usage"
-        return base
-
     @abstractmethod
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis. Must be implemented by subclasses."""

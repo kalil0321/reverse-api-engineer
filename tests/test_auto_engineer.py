@@ -71,7 +71,7 @@ class TestClaudeAutoEngineerInit:
 
     def test_init(self, tmp_path):
         """Initializes with HAR path and MCP run_id."""
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     eng = ClaudeAutoEngineer(
@@ -90,7 +90,7 @@ class TestClaudeAutoEngineerAskUser:
     def test_non_interactive_questions_get_the_shared_stub(self, tmp_path):
         from reverse_api.base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE
 
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     eng = ClaudeAutoEngineer(
@@ -115,7 +115,7 @@ class TestClaudeAutoEngineerInitChromeMcp:
 
     def test_init_chrome_mcp(self, tmp_path):
         """Initializes with agent_provider='chrome-mcp'."""
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     eng = ClaudeAutoEngineer(
@@ -130,7 +130,7 @@ class TestClaudeAutoEngineerInitChromeMcp:
 
     def test_init_default_provider(self, tmp_path):
         """Default agent_provider is 'auto'."""
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     eng = ClaudeAutoEngineer(
@@ -153,7 +153,7 @@ class TestClaudeAutoEngineerPrompt:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     return ClaudeAutoEngineer(**defaults)
@@ -221,7 +221,7 @@ class TestChromeMcpPrompt:
             "agent_provider": "chrome-mcp",
         }
         defaults.update(kwargs)
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     return ClaudeAutoEngineer(**defaults)
@@ -273,17 +273,15 @@ class TestChromeMcpPrompt:
         assert "TypeScript" in sys_p
         assert "interfaces" in sys_p
 
-    def test_get_active_prompts_chrome_mcp(self, tmp_path):
-        """_get_active_prompts returns chrome prompt for chrome-mcp provider."""
+    def test_chrome_mcp_prompts_name_chrome_devtools(self, tmp_path):
         eng = self._make_engineer(tmp_path)
-        sys_p, user_p = eng._get_active_prompts()
+        sys_p, user_p = eng._build_auto_prompts()
         assert "Chrome DevTools MCP" in sys_p
         assert "navigate_page" in user_p
 
-    def test_get_active_prompts_auto(self, tmp_path):
-        """_get_active_prompts returns auto prompt for auto provider."""
+    def test_auto_prompts_use_the_playwright_tools(self, tmp_path):
         eng = self._make_engineer(tmp_path, agent_provider="auto")
-        sys_p, user_p = eng._get_active_prompts()
+        sys_p, user_p = eng._build_auto_prompts()
         assert "browser_navigate" in user_p
 
 
@@ -300,7 +298,7 @@ class TestAgentBrowserPrompt:
             "agent_provider": "agent-browser",
         }
         defaults.update(kwargs)
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value=pkg):
@@ -320,7 +318,7 @@ class TestAgentBrowserPrompt:
             assert str(eng.har_path) in user_p
 
     def test_opencode_delegates_prompts(self, tmp_path):
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.opencode_engineer.OpenCodeUI"):
@@ -336,7 +334,7 @@ class TestAgentBrowserPrompt:
                                 opencode_provider="anthropic",
                                 opencode_model="claude-opus-4-6",
                             )
-                            sys_p, user_p = eng._get_active_prompts()
+                            sys_p, user_p = eng._build_auto_prompts()
                             assert "shell CLI" in sys_p
                             assert "npx" in user_p
 
@@ -347,7 +345,7 @@ class TestStartUrlPrompt:
     URL = "https://jobs.ashbyhq.com/openai"
 
     def _user_prompt(self, tmp_path, agent_provider, **kwargs):
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value="agent-browser@test"):
@@ -374,7 +372,7 @@ class TestStartUrlPrompt:
         assert "</mission>\n\n<output_directory>" in user_p
 
     def test_opencode_renders_start_url(self, tmp_path):
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.opencode_engineer.OpenCodeUI"):
@@ -386,7 +384,7 @@ class TestStartUrlPrompt:
                             opencode_model="claude-opus-4-6",
                             start_url=self.URL,
                         )
-                        _sys_p, user_p = eng._get_active_prompts()
+                        _sys_p, user_p = eng._build_auto_prompts()
                         assert f"<start_url>\n{self.URL}\n</start_url>" in user_p
 
 
@@ -401,7 +399,7 @@ class TestChromeMcpConfig:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     return ClaudeAutoEngineer(**defaults)
@@ -409,7 +407,7 @@ class TestChromeMcpConfig:
     def test_chrome_mcp_config(self, tmp_path):
         """Chrome MCP returns chrome-devtools server config."""
         eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp")
-        name, config = eng._get_mcp_config()
+        ((name, config),) = eng._browser_servers().items()
         assert name == "chrome-devtools"
         assert CHROME_DEVTOOLS_MCP_PACKAGE in config["args"]
         assert "--autoConnect" in config["args"]
@@ -418,23 +416,21 @@ class TestChromeMcpConfig:
         """chrome_browser_url attaches to that Chrome instead of auto-connecting."""
         monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "http://10.0.0.5:9222")
         eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp")
-        _, config = eng._get_mcp_config()
+        config = eng._browser_servers()["chrome-devtools"]
         assert config["args"][-2:] == ["--browserUrl", "http://10.0.0.5:9222"]
         assert "--autoConnect" not in config["args"]
 
     def test_auto_mcp_config(self, tmp_path):
         """Auto provider returns playwright server config."""
         eng = self._make_engineer(tmp_path, agent_provider="auto")
-        name, config = eng._get_mcp_config()
+        ((name, config),) = eng._browser_servers().items()
         assert name == "playwright"
         assert "rae-playwright-mcp@0.0.9" in config["args"]
         assert "--run-id" in config["args"]
 
-    def test_agent_browser_no_mcp_config_path(self, tmp_path):
-        """`_get_mcp_config` is only for MCP-backed providers."""
+    def test_agent_browser_has_no_browser_server(self, tmp_path):
         eng = self._make_engineer(tmp_path, agent_provider="agent-browser")
-        with pytest.raises(RuntimeError, match="agent-browser uses the Vercel agent-browser CLI"):
-            eng._get_mcp_config()
+        assert eng._browser_servers() == {}
 
 
 class TestOpenCodeChromeMcpConfig:
@@ -449,7 +445,7 @@ class TestOpenCodeChromeMcpConfig:
             "opencode_model": "claude-opus-4-6",
         }
         defaults.update(kwargs)
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.opencode_engineer.OpenCodeUI"):
@@ -480,14 +476,14 @@ class TestOpenCodeChromeMcpConfig:
     def test_opencode_chrome_mcp_prompt(self, tmp_path):
         """OpenCode chrome-mcp uses Chrome DevTools prompt."""
         eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp")
-        sys_p, user_p = eng._get_active_prompts()
+        sys_p, user_p = eng._build_auto_prompts()
         assert "Chrome DevTools MCP" in sys_p
         assert "navigate_page" in user_p
 
     def test_opencode_auto_prompt(self, tmp_path):
         """OpenCode auto uses Playwright prompt."""
         eng = self._make_engineer(tmp_path, agent_provider="auto")
-        sys_p, user_p = eng._get_active_prompts()
+        sys_p, user_p = eng._build_auto_prompts()
         assert "browser_navigate" in user_p
 
     @pytest.mark.asyncio
@@ -547,7 +543,7 @@ class TestClaudeAutoEngineerAnalyze:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
                     mock_ms.return_value = MagicMock()
@@ -563,8 +559,8 @@ class TestClaudeAutoEngineerAnalyze:
         from reverse_api.utils import SDK_MAX_BUFFER_SIZE
 
         eng = self._make_engineer(tmp_path, agent_provider=provider)
-        with patch("reverse_api.auto_engineer.ensure_agent_browser_runtime", MagicMock()), \
-             patch("reverse_api.auto_engineer.print_agent_browser_setup_notices", MagicMock()), \
+        with patch("reverse_api.agent_mode.ensure_agent_browser_runtime", MagicMock()), \
+             patch("reverse_api.agent_mode.print_agent_browser_setup_notices", MagicMock()), \
              patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(side_effect=Exception("stop"))
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -719,7 +715,7 @@ class TestClaudeAutoEngineerAnalyze:
         actually call it even though the server is registered."""
         eng = self._make_engineer(tmp_path, agent_provider="agent-browser")
 
-        with patch("reverse_api.auto_engineer.ensure_agent_browser_runtime") as mock_ensure:
+        with patch("reverse_api.agent_mode.ensure_agent_browser_runtime") as mock_ensure:
             mock_ensure.return_value = MagicMock(ok=True, error=None, notices=())
 
             mock_result = _sdk_result_message(result="Success")
@@ -758,7 +754,7 @@ class TestClaudeAutoEngineerAnalyze:
 
         with patch("reverse_api.utils.get_config_path", return_value=tmp_path / "config.json"):
             with patch(
-                "reverse_api.auto_engineer.ensure_agent_browser_runtime",
+                "reverse_api.agent_mode.ensure_agent_browser_runtime",
                 return_value=MagicMock(ok=True, error=None, notices=()),
             ):
                 with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
@@ -960,7 +956,7 @@ class TestOpenCodeAutoEngineerInit:
 
     def test_init(self, tmp_path):
         """Initializes with MCP run_id."""
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.opencode_engineer.OpenCodeUI"):
@@ -974,9 +970,8 @@ class TestOpenCodeAutoEngineerInit:
                         assert eng.mcp_run_id == "test123"
                         assert eng.mcp_name is None
 
-    def test_get_active_prompts_reuses_claude_prompts(self, tmp_path):
-        """OpenCode auto prompts reuse ClaudeAutoEngineer prompt builder."""
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+    def test_opencode_gets_the_shared_auto_prompts(self, tmp_path):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore"):
                     with patch("reverse_api.opencode_engineer.OpenCodeUI"):
@@ -987,7 +982,7 @@ class TestOpenCodeAutoEngineerInit:
                             opencode_provider="anthropic",
                             opencode_model="claude-opus-4-6",
                         )
-                        sys_p, user_p = eng._get_active_prompts()
+                        sys_p, user_p = eng._build_auto_prompts()
                         assert "browser_navigate" in user_p
                         assert "Python" in sys_p
 
@@ -996,7 +991,7 @@ class TestOpenCodeAutoEngineerAnalyze:
     """Test OpenCodeAutoEngineer analyze_and_generate."""
 
     def _make_engineer(self, tmp_path):
-        with patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
             with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
                 with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
                     mock_ms.return_value = MagicMock()
@@ -1564,7 +1559,7 @@ def test_the_playwright_mcp_records_the_har_where_rae_reads_it(tmp_path, backend
     common = {"run_id": "run1", "prompt": "p", "output_dir": str(tmp_path / "out"), "agent_provider": "auto", "headless": True}
     if backend == "claude":
         eng = ClaudeAutoEngineer(model="claude-sonnet-4-6", **common)
-        args = eng._get_mcp_config()[1]["args"]
+        args = eng._browser_servers()["playwright"]["args"]
     else:
         eng = OpenCodeAutoEngineer(**common)
         args = eng._get_opencode_mcp_config()["config"]["command"]

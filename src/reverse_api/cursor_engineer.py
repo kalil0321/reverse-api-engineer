@@ -12,10 +12,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .agent_browser import ensure_agent_browser_runtime, print_agent_browser_setup_notices
+from .agent_mode import AgentMode
 from .base_engineer import BaseEngineer
-from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
-from .config import playwright_mcp_args
 from .runtime_commands import resolve_windows_command, stop_process
 from .tui import ClaudeUI
 from .utils import SDK_MAX_BUFFER_SIZE
@@ -487,60 +485,14 @@ class CursorEngineer(BaseEngineer):
             return last_result
 
 
-class CursorAutoEngineer(CursorEngineer):
-    """Agent capture using Cursor SDK—browser via MCP for auto/chrome-mcp or Vercel agent-browser CLI prompts for agent-browser."""
+class CursorAutoEngineer(AgentMode, CursorEngineer):
+    """Agent mode on the Cursor SDK."""
 
-    def __init__(
-        self,
-        run_id: str,
-        prompt: str,
-        output_dir: str | None = None,
-        agent_provider: str = "auto",
-        **kwargs: Any,
-    ) -> None:
-        headless = kwargs.pop("headless", False)
-        start_url = kwargs.pop("start_url", None)
-        from .utils import get_har_dir
-
-        har_dir = get_har_dir(run_id, output_dir)
-        har_path = har_dir / "recording.har"
-
-        super().__init__(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            output_dir=output_dir,
-            **kwargs,
-        )
-        self.mcp_run_id = run_id
-        self.agent_provider = agent_provider
-        self.headless = headless
-        self.start_url = start_url
-
-    def _cursor_mcp_servers(self) -> dict[str, Any]:
-        if self.agent_provider == "agent-browser":
-            return {}
-        if self.agent_provider == "chrome-mcp":
-            args = ["-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
-            return {
-                "chrome-devtools": {
-                    "type": "stdio",
-                    "command": "npx",
-                    "args": args,
-                },
-            }
-        playwright_args = ["-y", *playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)]
-        return {
-            "playwright": {
-                "type": "stdio",
-                "command": "npx",
-                "args": playwright_args,
-            },
-        }
+    def _browser_servers(self) -> dict[str, Any]:
+        server = self._browser_server()
+        return {server.name: server.stdio()} if server else {}
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        from .auto_engineer import ClaudeAutoEngineer
-
         self.ui.header(self.run_id, self.prompt, self.cursor_model, self.sdk, mode="agent")
         self.ui.start_analysis()
 
@@ -557,21 +509,15 @@ class CursorAutoEngineer(CursorEngineer):
             self.ui.console.print("\n[dim]Create an API key at https://cursor.com/dashboard/integrations[/dim]")
             return None
 
-        if self.agent_provider == "agent-browser":
-            ab_setup = ensure_agent_browser_runtime()
-            print_agent_browser_setup_notices(self.ui.console, ab_setup)
-            if not ab_setup.ok:
-                err = ab_setup.error or "agent-browser setup failed"
-                self.ui.error(err)
-                self.message_store.save_error(err)
-                return None
+        if not self._browser_ready():
+            return None
 
-        system_prompt, user_message = ClaudeAutoEngineer._build_auto_prompts(self)
+        system_prompt, user_message = self._build_auto_prompts()
         opening = await self._opening_message(user_message)
         if not opening:
             return {}
 
-        mcp = self._cursor_mcp_servers()
+        mcp = self._browser_servers()
         agent_id: str | None = self.resume_session
         last_result: dict[str, Any] | None = None
         turn_prompt: str = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
