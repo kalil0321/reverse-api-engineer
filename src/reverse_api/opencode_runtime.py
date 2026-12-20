@@ -27,7 +27,7 @@ from .runtime_commands import resolve_windows_command
 from .utils import get_config_path
 
 DEFAULT_OPENCODE_BASE_URL = "http://127.0.0.1:4096"
-DEFAULT_OPENCODE_PACKAGE = "opencode-ai@latest"
+DEFAULT_OPENCODE_PACKAGE = "opencode-ai@1.19.6"  # an exact version, as for every npx package rae runs
 TESTED_OPENCODE_VERSION = (1, 18, 4)
 _START_TIMEOUT_SECONDS = 120.0
 
@@ -74,7 +74,7 @@ def opencode_version_warning(health: dict[str, Any]) -> str | None:
         tested = _format_version(TESTED_OPENCODE_VERSION)
         return (
             f"OpenCode v{raw_version} is older than RAE's tested v{tested}; required APIs will be checked before use. "
-            "Stop the existing server to let RAE use opencode-ai@latest."
+            "Stop the existing server to let RAE start its own."
         )
     return None
 
@@ -151,7 +151,7 @@ async def get_opencode_model_catalog(client: httpx.AsyncClient) -> dict[str, Any
         raise OpenCodeSetupError(
             f"OpenCode could not provide its model catalog (HTTP {e.response.status_code}). "
             "This server is incompatible because RAE requires /config/providers. "
-            "Stop it so RAE can start opencode-ai@latest."
+            "Stop it so RAE can start its own."
         ) from e
     except httpx.RequestError as e:
         raise OpenCodeSetupError(f"Could not read the OpenCode model catalog: {str(e) or type(e).__name__}") from e

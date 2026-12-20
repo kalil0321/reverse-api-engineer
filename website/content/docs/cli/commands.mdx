@@ -83,5 +83,11 @@ Scripted flags are command-specific: `agent`, `engineer`, and `run` support
 also supports `--no-interactive` for script selection and dependency prompts. See
 [Scripted usage](/docs/cli/scripted-usage).
 
+`run` starts a client without the credentials of other tools in your environment:
+variables whose names look like a key, token, secret, password or session, and
+those of cloud and coding-agent tools, are left out. The client reads its own
+credentials from the `.env` beside it. To hand it one from your shell anyway,
+name it in `RAE_RUN_PASS_ENV`, for example `RAE_RUN_PASS_ENV=ACME_API_KEY`.
+
 Manual mode is available only inside the interactive session because it opens a
 visible browser for human-driven capture.
