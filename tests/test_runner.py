@@ -1,0 +1,240 @@
+"""A run's lifecycle: its sync, its result, and what a stopped run keeps."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from reverse_api.runner import RunOutcome, run_engine
+
+
+class Engine:
+    """An engine whose run ends however ``end`` says."""
+
+    cost_before = 0.0
+    run_id, sdk = "run1", "claude"
+
+    def __init__(self, end: Any) -> None:
+        self.end = end
+        self.sync: list[str] = []
+        self.ui = MagicMock()
+
+    def start_sync(self) -> None:
+        self.sync.append("start")
+
+    def stop_sync(self) -> None:
+        self.sync.append("stop")
+
+    async def analyze_and_generate(self) -> dict[str, Any] | None:
+        self.sync.append("run")
+        return await self.end()
+
+
+PARTIAL = {"script_path": "/runs/scripts/r1/api_client.py", "usage": {"input_tokens": 5}}
+
+
+async def finished() -> dict[str, Any]:
+    return PARTIAL
+
+
+async def handled_ctrl_c() -> dict[str, Any]:
+    return {**PARTIAL, "error": "interrupted"}
+
+
+async def raised_ctrl_c() -> None:
+    exc = KeyboardInterrupt()
+    exc.partial_result = PARTIAL  # type: ignore[attr-defined]
+    raise exc
+
+
+async def cancelled() -> None:
+    exc = asyncio.CancelledError()
+    exc.partial_result = PARTIAL  # type: ignore[attr-defined]
+    raise exc
+
+
+async def failed() -> None:
+    return None
+
+
+async def nothing_to_do() -> dict[str, Any]:
+    return {}
+
+
+async def sigint_while_cancelled() -> None:
+    # Python 3.11+ turns a SIGINT cancellation into KeyboardInterrupt with the tagged CancelledError as context.
+    cancel = asyncio.CancelledError()
+    cancel.partial_result = PARTIAL  # type: ignore[attr-defined]
+    try:
+        raise cancel
+    except asyncio.CancelledError:
+        raise KeyboardInterrupt from None
+
+
+async def crashed() -> None:
+    raise RuntimeError("the SDK broke")
+
+
+@pytest.mark.parametrize(
+    "end,outcome",
+    [
+        (finished, RunOutcome(PARTIAL)),
+        (handled_ctrl_c, RunOutcome({**PARTIAL, "error": "interrupted"}, "interrupted")),
+        (raised_ctrl_c, RunOutcome(PARTIAL, "interrupted")),
+        (cancelled, RunOutcome(PARTIAL, "cancelled")),
+        (failed, RunOutcome(None)),
+        (nothing_to_do, RunOutcome({})),
+        (sigint_while_cancelled, RunOutcome(PARTIAL, "interrupted")),
+    ],
+)
+def test_a_run_ends_with_its_result_and_its_sync_stopped(end, outcome):
+    engine = Engine(end)
+    assert run_engine(engine) == outcome  # type: ignore[arg-type]
+    assert engine.sync == ["start", "run", "stop"]
+
+
+def test_an_engine_crash_still_stops_the_sync():
+    engine = Engine(crashed)
+    with pytest.raises(RuntimeError, match="the SDK broke"):
+        run_engine(engine)  # type: ignore[arg-type]
+    assert engine.sync == ["start", "run", "stop"]
+
+
+def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, capsys):
+    from reverse_api import cli
+    from reverse_api.config import ConfigManager
+    from reverse_api.session import SessionManager
+
+    config = ConfigManager(tmp_path / "config.json")
+    config.config.update({"sdk": "claude", "real_time_sync": False})
+    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: Engine(raised_ctrl_c))
+    result = cli.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
+    assert result is not None and result["error"] == "interrupted" and result["script_path"] == PARTIAL["script_path"]
+    assert capsys.readouterr().out.count("run aborted") == 1
+
+
+def test_an_engineer_run_stopped_by_the_session_keeps_its_partial_result(tmp_path):
+    from unittest.mock import patch
+
+    from reverse_api.engineer import run_reverse_engineering
+
+    with patch("reverse_api.engineer.ClaudeEngineer", return_value=Engine(cancelled)):
+        result = run_reverse_engineering(run_id="r1", har_path=tmp_path / "recording.har", prompt="p")
+    assert result == {**PARTIAL, "error": "interrupted"}
+
+
+def engineer_setup(tmp_path, monkeypatch, end: Any, **config: Any) -> Any:
+    from reverse_api import cli
+    from reverse_api.config import ConfigManager
+    from reverse_api.session import SessionManager
+
+    settings = ConfigManager(tmp_path / "config.json")
+    settings.config.update({"sdk": "claude", "real_time_sync": False, "output_dir": str(tmp_path), **config})
+    history = SessionManager(tmp_path / "history.json")
+    har = tmp_path / "har" / "run1" / "recording.har"
+    har.parent.mkdir(parents=True)
+    har.write_text("{}")
+    history.add_run(run_id="run1", prompt="the jobs api", paths={"har_dir": str(har.parent)})
+    monkeypatch.setattr(cli, "config_manager", settings)
+    monkeypatch.setattr(cli, "session_manager", history)
+    client = tmp_path / "scripts" / "run1" / "api_client.py"
+    client.parent.mkdir(parents=True)
+    client.write_text("print('jobs')\n")
+    partial = {"script_path": str(client), "usage": {"input_tokens": 5, "estimated_cost_usd": 0.25}}
+
+    async def stopped() -> None:
+        exc = KeyboardInterrupt()
+        exc.partial_result = partial  # type: ignore[attr-defined]
+        raise exc
+
+    async def done() -> dict[str, Any]:
+        return partial
+
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: Engine({"stopped": stopped, "done": done}[end]))
+    monkeypatch.chdir(tmp_path)
+    return history, partial
+
+
+@pytest.mark.parametrize("flag", ["--json", "--json-stream"])
+def test_an_interrupted_engineer_json_run_is_reported_as_interrupted_with_what_it_did(tmp_path, monkeypatch, flag):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    _, partial = engineer_setup(tmp_path, monkeypatch, "stopped")
+
+    result = CliRunner().invoke(cli.main, ["engineer", "run1", flag])
+
+    documents = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+    payload = documents[-1]
+    assert result.exit_code == 1, result.output
+    assert (payload["status"], payload["error_kind"]) == ("error", "interrupted")
+    assert payload["script_path"] == partial["script_path"]
+    if flag == "--json":
+        assert len(documents) == 1
+
+
+def test_a_stopped_engineer_run_is_recorded_and_not_copied(tmp_path, monkeypatch):
+    from reverse_api import cli
+
+    history, partial = engineer_setup(tmp_path, monkeypatch, "stopped")
+
+    result = cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
+
+    assert result is not None and result["error"] == "interrupted"
+    run = history.get_run("run1")
+    assert run["paths"]["script_path"] == partial["script_path"] and run["usage"]["input_tokens"] == 5
+    assert not (tmp_path / "scripts").exists() or [p.name for p in (tmp_path / "scripts").iterdir()] == ["run1"]
+
+
+def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypatch):
+    from reverse_api import cli
+
+    history, partial = engineer_setup(tmp_path, monkeypatch, "done")
+    monkeypatch.setattr("shutil.copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    monkeypatch.setattr("reverse_api.cli.generate_folder_name", lambda prompt, sdk=None: "jobs_api")
+
+    with pytest.raises(OSError, match="disk full"):
+        cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
+
+    assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]
+
+
+def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monkeypatch):
+    pytest.importorskip("playwright")
+    pytest.importorskip("playwright_stealth")
+    from reverse_api import cli
+    from reverse_api.config import ConfigManager
+    from reverse_api.session import SessionManager
+
+    monkeypatch.setattr(cli, "config_manager", ConfigManager(tmp_path / "config.json"))
+    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    browser = MagicMock(stopped=False)
+    browser.start.return_value = tmp_path / "recording.har"
+    monkeypatch.setattr("reverse_api.browser.ManualBrowser", lambda **_: browser)
+    monkeypatch.setattr(cli, "run_engineer", lambda **_: {"error": "interrupted", "script_path": None})
+
+    assert cli.run_manual_capture(prompt="p", url=None, reverse_engineer=True, output_dir=str(tmp_path)) == {
+        "error": "interrupted",
+        "script_path": None,
+    }
+
+
+async def test_ctrl_c_at_the_terminal_follow_up_prompt_finishes_the_run(tmp_path, monkeypatch):
+    from reverse_api.engineer import ClaudeEngineer
+
+    eng = ClaudeEngineer(run_id="r1", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path))
+    eng.ui = MagicMock()
+
+    async def cancelled_wait(*_: Any) -> None:
+        raise asyncio.CancelledError  # what asyncio.run's SIGINT handler does to the waiting prompt
+
+    monkeypatch.setattr(asyncio.get_event_loop(), "run_in_executor", cancelled_wait)
+    assert await eng._prompt_follow_up() is None

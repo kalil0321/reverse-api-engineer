@@ -355,9 +355,11 @@ class CodexEngineer(BaseEngineer):
     def _on_event(self, method: str, payload: Any) -> None:
         """Shows one Codex notification and keeps it in the run's messages."""
         if method == "item/agentMessage/delta":
-            self._stream("stream_text", payload.delta)
+            if payload.delta:
+                self.ui.stream_text(payload.delta)
         elif method == "item/reasoning/summaryTextDelta":
-            self._stream("stream_thinking", payload.delta)
+            if payload.delta:
+                self.ui.stream_thinking(payload.delta)
         elif method == "item/started":
             self._item_started(_root(payload.item))
         elif method == "item/completed":
@@ -385,11 +387,6 @@ class CodexEngineer(BaseEngineer):
         elif method == "turn/completed":
             self._turn_end = payload.turn
 
-    def _stream(self, method: str, delta: str) -> None:
-        # Only the full-screen session shows text as it arrives; the classic UI prints whole messages.
-        if delta and (show := getattr(self.ui, method, None)):
-            show(delta)
-
     def _item_started(self, item: Any) -> None:
         if item.type == "commandExecution":
             self._tool_start("Bash", {"command": _command_text(item.command)}, item.id)
@@ -403,8 +400,8 @@ class CodexEngineer(BaseEngineer):
             final = item.phase is not None and _value(item.phase) == "final_answer"
             (self.ui.thinking_block if final else self.ui.thinking)(item.text)
             self.message_store.save_thinking(item.text)
-        elif item.type == "reasoning" and item.summary and (note := getattr(self.ui, "thinking_note", None)):
-            note("\n\n".join(item.summary))
+        elif item.type == "reasoning" and item.summary:
+            self.ui.thinking_note("\n\n".join(item.summary))
         elif item.type == "commandExecution":
             failed = _value(item.status) != "completed" or item.exit_code not in (None, 0)
             self._tool_result("Bash", failed, item.aggregated_output, item.id)

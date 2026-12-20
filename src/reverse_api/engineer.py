@@ -196,7 +196,7 @@ class ClaudeEngineer(BaseEngineer):
                 name = self._tool_names.get(block.tool_use_id, "Tool")
                 saved = text if len(text) <= 20000 else f"{text[:20000]}\n[{len(text) - 20000} more characters not saved]"
                 self.message_store.save_tool_result(name, bool(block.is_error), saved, call_id=block.tool_use_id)
-                if getattr(self.ui, "shows_tool_results", False):
+                if self.ui.shows_tool_results:
                     self.ui.tool_result(name, bool(block.is_error), text, call_id=block.tool_use_id)
 
     def _record_assistant(self, message: AssistantMessage) -> str | None:
@@ -240,8 +240,8 @@ class ClaudeEngineer(BaseEngineer):
             elif isinstance(block, TextBlock):
                 self.ui.thinking(block.text)
                 self.message_store.save_thinking(block.text)
-            elif isinstance(block, ThinkingBlock) and (thinking_note := getattr(self.ui, "thinking_note", None)):
-                thinking_note(block.thinking)
+            elif isinstance(block, ThinkingBlock):
+                self.ui.thinking_note(block.thinking)
         return notice
 
     async def _process_streaming_response(self, client: ClaudeSDKClient) -> dict[str, Any] | None:
@@ -256,10 +256,10 @@ class ClaudeEngineer(BaseEngineer):
                 event = message.event
                 delta = event.get("delta") if event.get("type") == "content_block_delta" else None
                 if isinstance(delta, dict) and message.parent_tool_use_id is None:
-                    if delta.get("type") == "text_delta" and (stream_text := getattr(self.ui, "stream_text", None)):
-                        stream_text(delta.get("text", ""))
-                    elif delta.get("type") == "thinking_delta" and (stream_thinking := getattr(self.ui, "stream_thinking", None)):
-                        stream_thinking(delta.get("thinking", ""))
+                    if delta.get("type") == "text_delta":
+                        self.ui.stream_text(delta.get("text", ""))
+                    elif delta.get("type") == "thinking_delta":
+                        self.ui.stream_thinking(delta.get("thinking", ""))
                 continue
             # Only ResultMessage carries billable per-query totals; AssistantMessage.usage
             # repeats for every content block of a response and would double count.
@@ -389,7 +389,7 @@ class ClaudeEngineer(BaseEngineer):
             return last_result
 
         except asyncio.CancelledError:
-            # Stopped from the session: the turns already done still reach history and the local copy.
+            # Stopped from the session: the turns already done still reach history.
             return {**(last_result or {}), "error": "interrupted"}
 
         except Exception as e:
@@ -431,16 +431,10 @@ def run_reverse_engineering(
 
         attach_json_stream_to_engineer(engineer, json_event_sink)
 
-    # Start sync before analysis
-    engineer.start_sync()
+    from .runner import run_engine
 
-    try:
-        result = asyncio.run(engineer.analyze_and_generate())
-    except KeyboardInterrupt:
-        # Absorb interrupt so REPL continues instead of exiting
-        result = None
-    finally:
-        # Always stop sync when done
-        engineer.stop_sync()
-
-    return result
+    outcome = run_engine(engineer)
+    if outcome.stopped and not outcome.announced:
+        # A stopped run keeps what it had done, as an agent run does.
+        return {**(outcome.result or {}), "error": "interrupted"}
+    return outcome.result

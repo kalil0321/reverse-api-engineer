@@ -92,15 +92,15 @@ class CopilotEngineer(BaseEngineer):
             data = getattr(event, "data", None)
             if kind == "assistant.message_delta":
                 delta = getattr(data, "delta_content", "") or ""
-                if delta and (stream_text := getattr(self.ui, "stream_text", None)):
-                    stream_text(delta)
+                if delta:
+                    self.ui.stream_text(delta)
             elif kind == "assistant.reasoning_delta":
                 delta = getattr(data, "delta_content", "") or ""
-                if delta and (stream_thinking := getattr(self.ui, "stream_thinking", None)):
-                    stream_thinking(delta)
+                if delta:
+                    self.ui.stream_thinking(delta)
             elif kind == "assistant.reasoning":
-                if (content := getattr(data, "content", "") or "") and (thinking_note := getattr(self.ui, "thinking_note", None)):
-                    thinking_note(content)
+                if content := getattr(data, "content", "") or "":
+                    self.ui.thinking_note(content)
             elif kind == "assistant.message":
                 content = getattr(data, "content", "") or ""
                 if content.strip():

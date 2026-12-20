@@ -57,7 +57,23 @@ TOOL_COLORS = {
 }
 
 
-class ClaudeUI:
+class LiveHooks:
+    """What only the full-screen session shows: text as it arrives, reasoning notes, and the tool results
+    of user messages. A terminal UI prints whole messages instead, so these do nothing there."""
+
+    shows_tool_results = False
+
+    def stream_text(self, delta: str) -> None:
+        pass
+
+    def stream_thinking(self, delta: str) -> None:
+        pass
+
+    def thinking_note(self, text: str) -> None:
+        pass
+
+
+class ClaudeUI(LiveHooks):
     """Interactive terminal UI for Claude SDK operations."""
 
     def __init__(self, verbose: bool = True) -> None:
