@@ -17,7 +17,8 @@ from rich.console import Console
 from rich.markup import escape
 
 from . import __version__
-from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER, ConfigManager
+from .config import DEFAULT_OPENCODE_PROVIDER, ConfigManager
+from .sdks import SDKS, sdk_for
 from .session import SessionManager, run_sdk
 from .tui import (
     ERROR_CTA,
@@ -74,19 +75,8 @@ class ModelChoice(click.Choice):
 
 
 def default_model_for_configured_sdk(sdk: str | None = None) -> str:
-    """Return the configured default model id for the given SDK (or current config SDK)."""
-    s = (sdk or config_manager.get("sdk", "claude") or "claude").lower()
-    if s == "opencode":
-        return str(config_manager.get("opencode_model") or DEFAULT_OPENCODE_MODEL)
-    if s == "copilot":
-        return str(config_manager.get("copilot_model") or "gpt-5")
-    if s == "cursor":
-        return str(config_manager.get("cursor_model") or "composer-2.5")
-    if s == "codex":
-        return str(config_manager.get("codex_model") or "")  # empty: Codex picks the account's default
-    if s == "hermes":
-        return str(config_manager.get("hermes_model") or "hermes default")
-    return str(config_manager.get("claude_code_model") or "claude-sonnet-4-6")
+    """The configured model of ``sdk``, else of the configured SDK. Empty for Codex: it picks the account's default."""
+    return sdk_for(str(sdk or config_manager.get("sdk", "claude") or "claude").lower()).configured_model(config_manager)
 
 
 async def _load_opencode_catalog_for_settings() -> dict:
@@ -338,29 +328,10 @@ def _build_dry_run_payload(
     # 4. SDK + API key presence (we only check env var existence, not validity).
     # Codex and Hermes authenticate through their own setup, so their checks are their own, not a key.
     sdk = config_manager.get("sdk", "claude")
-    sdk_env_var = {
-        "claude": "ANTHROPIC_API_KEY",
-        "opencode": "OPENCODE_API_KEY",
-        "copilot": "GITHUB_COPILOT_TOKEN",
-        "cursor": "CURSOR_API_KEY",
-    }.get(sdk)
-    if sdk == "codex":
-        from .codex_engineer import codex_check
-
-        checks.append(codex_check(config_manager.get("codex_home")))
-    elif sdk == "hermes":
-        from .hermes_engineer import HERMES_BIN_ENV, hermes_binary, install_command
-
-        message = (
-            "the hermes backend engineers a saved capture; it does not drive the browser, "
-            "so agent capture needs another sdk — installing it does not change that"
-        )
-        if hermes_binary() is None:
-            message = (
-                "the hermes backend engineers a saved capture and it does not drive the browser; "
-                f"agent capture needs another sdk. For engineer runs, install Hermes Agent with `{install_command()}` or set {HERMES_BIN_ENV}."
-            )
-        checks.append({"name": "sdk:hermes", "status": "error", "message": message})
+    spec = SDKS.get(sdk)
+    sdk_env_var = spec.key_env if spec else None
+    if spec is not None and spec.check is not None:
+        checks.append(spec.check(config_manager))
     elif sdk_env_var is None:
         checks.append({
             "name": "sdk",
@@ -1104,12 +1075,16 @@ def run_auto_capture(
     if not prompt:
         raise click.UsageError("a prompt is required")
 
-    if (_session_sdk(resume) or config_manager.get("sdk", "claude")) == "hermes":
+    # Read once: /settings may change the SDK while the browser is being prepared.
+    sdk = _session_sdk(resume) or config_manager.get("sdk", "claude")
+    spec = sdk_for(sdk)
+    if spec.agent is None:
         # Say it before any browser setup: this backend never drives one. A resumed run keeps
         # the sdk it was captured with, so switching to hermes in /settings must not block it.
+        drivers = [name for name, sdk in SDKS.items() if sdk.agent is not None]
         raise click.ClickException(
-            "the hermes backend engineers a saved capture; it does not drive the browser yet. "
-            "Capture with another sdk (claude, opencode, copilot or cursor), then engineer that run with sdk set to hermes."
+            f"the {spec.name} backend engineers a saved capture; it does not drive the browser yet. "
+            f"Capture with another sdk ({', '.join(drivers[:-1])} or {drivers[-1]}), then engineer that run with sdk set to {spec.name}."
         )
 
     if url:
@@ -1160,7 +1135,6 @@ def run_auto_capture(
         )
         console.print()
 
-    sdk = _session_sdk(resume) or config_manager.get("sdk", "claude")
     if model is None:
         model = default_model_for_configured_sdk(sdk)
 
@@ -1182,95 +1156,20 @@ def run_auto_capture(
 
     try:
         output_language = config_manager.get("output_language", "python")
-        from .agent_mode import AgentMode
-        from .codex_engineer import CodexAutoEngineer
-
-        engineer: AgentMode
-        if sdk == "opencode":
-            from .auto_engineer import OpenCodeAutoEngineer
-
-            engineer = OpenCodeAutoEngineer(
-                run_id=run_id,
-                prompt=prompt,
-                output_dir=output_dir,
-                agent_provider=agent_provider,
-                opencode_provider=_session_provider(resume) or config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER),
-                opencode_model=model or config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL),
-                enable_sync=config_manager.get("real_time_sync", False),
-                sdk=sdk,
-                output_language=output_language,
-                interactive=interactive,
-                headless=headless,
-                start_url=url,
-            )
-        elif sdk == "copilot":
-            from .auto_engineer import CopilotAutoEngineer
-
-            engineer = CopilotAutoEngineer(
-                run_id=run_id,
-                prompt=prompt,
-                copilot_model=model or config_manager.get("copilot_model", "gpt-5"),
-                output_dir=output_dir,
-                agent_provider=agent_provider,
-                enable_sync=config_manager.get("real_time_sync", False),
-                sdk=sdk,
-                output_language=output_language,
-                interactive=interactive,
-                headless=headless,
-                start_url=url,
-            )
-        elif sdk == "cursor":
-            from .cursor_engineer import CursorAutoEngineer
-
-            _cs = config_manager.get("cursor_setting_sources")
-            _cursor_src = _cs if isinstance(_cs, list) and all(isinstance(x, str) for x in _cs) else None
-            engineer = CursorAutoEngineer(
-                run_id=run_id,
-                prompt=prompt,
-                output_dir=output_dir,
-                agent_provider=agent_provider,
-                enable_sync=config_manager.get("real_time_sync", False),
-                sdk=sdk,
-                output_language=output_language,
-                interactive=interactive,
-                headless=headless,
-                start_url=url,
-                cursor_model=model or config_manager.get("cursor_model", "composer-2.5"),
-                cursor_web_search=bool(config_manager.get("cursor_web_search", True)),
-                cursor_setting_sources=_cursor_src,
-            )
-        elif sdk == "codex":
-            engineer = CodexAutoEngineer(
-                run_id=run_id,
-                prompt=prompt,
-                output_dir=output_dir,
-                agent_provider=agent_provider,
-                enable_sync=config_manager.get("real_time_sync", False),
-                sdk=sdk,
-                output_language=output_language,
-                interactive=interactive,
-                headless=headless,
-                start_url=url,
-                codex_model=model or config_manager.get("codex_model"),
-                codex_effort=config_manager.get("codex_effort"),
-                codex_home=config_manager.get("codex_home"),
-            )
-        else:
-            from .auto_engineer import ClaudeAutoEngineer
-
-            engineer = ClaudeAutoEngineer(
-                run_id=run_id,
-                prompt=prompt,
-                model=model or config_manager.get("claude_code_model", "claude-sonnet-4-6"),
-                output_dir=output_dir,
-                agent_provider=agent_provider,
-                enable_sync=config_manager.get("real_time_sync", False),
-                sdk=sdk,
-                output_language=output_language,
-                interactive=interactive,
-                headless=headless,
-                start_url=url,
-            )
+        engineer = spec.agent_class()(
+            run_id=run_id,
+            prompt=prompt,
+            output_dir=output_dir,
+            agent_provider=agent_provider,
+            enable_sync=config_manager.get("real_time_sync", False),
+            sdk=sdk,
+            output_language=output_language,
+            interactive=interactive,
+            headless=headless,
+            start_url=url,
+            # An empty --model leaves the choice to the settings.
+            **spec.options(config_manager, model or spec.configured_model(config_manager), resume),
+        )
 
         engineer.on_session = _session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
         if resume:
@@ -1569,20 +1468,6 @@ def engineer_from_prompt(
     return run_engineer(target, model=model, output_dir=output_dir, additional_instructions=text)
 
 
-def _engineer_model(sdk: str, model: str | None, resume_model: str | None) -> str:
-    """The model an engineer run starts on. OpenCode, Copilot, Codex and Hermes take it from settings,
-    except when reopening a session made with another."""
-    if sdk == "codex":
-        # --model first, as agent mode takes it; empty: Codex's default model.
-        return model or resume_model or config_manager.get("codex_model") or ""
-    return {
-        "opencode": resume_model or config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL),
-        "copilot": resume_model or config_manager.get("copilot_model", "gpt-5"),
-        "cursor": model or config_manager.get("cursor_model", "composer-2.5"),
-        "hermes": resume_model or config_manager.get("hermes_model") or "hermes default",
-    }.get(sdk) or model or config_manager.get("claude_code_model", "claude-sonnet-4-6")
-
-
 def run_engineer(
     run_id: str,
     har_path: Path | None = None,
@@ -1635,138 +1520,28 @@ def run_engineer(
     resume_session, cost_before = _resume_point(resume) if resume else (None, 0.0)
     # The run keeps what it spent before, its capture included: a re-engineer adds to it.
     spent_before = dict((resume or session_manager.get_run(run_id) or {}).get("usage") or {})
-    session_model = _engineer_model(sdk, model, (resume or {}).get("sdk_session", {}).get("model"))
+    spec = sdk_for(sdk)
+    session_model = spec.model_for_engineer(config_manager, model, resume)
     on_session = _session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)
+    result = run_reverse_engineering(
+        run_id=run_id,
+        har_path=har_path,
+        prompt=prompt,
+        sdk=sdk,
+        output_dir=output_dir,
+        enable_sync=enable_sync,
+        additional_instructions=additional_instructions,
+        is_fresh=is_fresh,
+        output_language=output_language,
+        output_mode=output_mode,
+        interactive=interactive,
+        json_event_sink=json_event_sink,
+        resume_session=resume_session,
+        cost_before=cost_before,
+        on_session=on_session,
+        **spec.options(config_manager, session_model, resume),
+    )
 
-    if sdk == "opencode":
-        result = run_reverse_engineering(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            sdk=sdk,
-            opencode_provider=_session_provider(resume) or config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER),
-            opencode_model=session_model,
-            enable_sync=enable_sync,
-            additional_instructions=additional_instructions,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-            json_event_sink=json_event_sink,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
-        )
-    elif sdk == "copilot":
-        result = run_reverse_engineering(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            sdk=sdk,
-            copilot_model=session_model,
-            enable_sync=enable_sync,
-            additional_instructions=additional_instructions,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-            json_event_sink=json_event_sink,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
-        )
-    elif sdk == "hermes":
-        result = run_reverse_engineering(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            sdk=sdk,
-            hermes_model=None if session_model == "hermes default" else session_model,
-            hermes_provider=config_manager.get("hermes_provider"),
-            hermes_max_turns=config_manager.get("hermes_max_turns"),
-            enable_sync=enable_sync,
-            additional_instructions=additional_instructions,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-            json_event_sink=json_event_sink,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
-        )
-    elif sdk == "cursor":
-        _cs = config_manager.get("cursor_setting_sources")
-        _cursor_src = _cs if isinstance(_cs, list) and all(isinstance(x, str) for x in _cs) else None
-        _cm = model or config_manager.get("cursor_model", "composer-2.5")
-        result = run_reverse_engineering(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=_cm,
-            output_dir=output_dir,
-            sdk=sdk,
-            cursor_model=_cm,
-            cursor_web_search=bool(config_manager.get("cursor_web_search", True)),
-            cursor_setting_sources=_cursor_src,
-            enable_sync=enable_sync,
-            additional_instructions=additional_instructions,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-            json_event_sink=json_event_sink,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
-        )
-    elif sdk == "codex":
-        result = run_reverse_engineering(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            sdk=sdk,
-            codex_model=session_model or None,
-            codex_effort=config_manager.get("codex_effort"),
-            codex_home=config_manager.get("codex_home"),
-            enable_sync=enable_sync,
-            additional_instructions=additional_instructions,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-            json_event_sink=json_event_sink,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
-        )
-    else:
-        result = run_reverse_engineering(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model or config_manager.get("claude_code_model", "claude-sonnet-4-6"),
-            output_dir=output_dir,
-            sdk=sdk,
-            enable_sync=enable_sync,
-            additional_instructions=additional_instructions,
-            is_fresh=is_fresh,
-            output_language=output_language,
-            output_mode=output_mode,
-            interactive=interactive,
-            json_event_sink=json_event_sink,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
-        )
 
     # A run stopped before its first turn finished has nothing to copy or record.
     if result and result.get("script_path"):
@@ -1845,11 +1620,6 @@ def _session_sdk(resume: dict[str, Any] | None) -> str | None:
     if not resume:
         return None
     return str(resume["sdk_session"].get("sdk") or "claude")
-
-
-def _session_provider(resume: dict[str, Any] | None) -> str | None:
-    """The OpenCode provider a resumed session ran with; its saved model only exists there."""
-    return str((resume or {}).get("sdk_session", {}).get("provider") or "") or None
 
 
 def _resume_point(resume: dict[str, Any]) -> tuple[str, float]:

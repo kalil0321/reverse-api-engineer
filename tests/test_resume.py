@@ -346,8 +346,11 @@ class TestReviewedEdges:
         monkeypatch.setattr(cli, "config_manager", config)
         cli._session_recorder("r1", "agent", "opencode", "big-pickle", None)("ses_1")
         assert history.update_run.call_args.kwargs["sdk_session"]["provider"] == "opencode"
-        assert cli._session_provider({"sdk_session": {"id": "s", "provider": "opencode"}}) == "opencode"
-        assert cli._session_provider(None) is None
+        from reverse_api.sdks import SDKS
+
+        resumed = {"sdk_session": {"id": "s", "provider": "anthropic"}}
+        assert SDKS["opencode"].options(config, "big-pickle", resumed)["opencode_provider"] == "anthropic"
+        assert SDKS["opencode"].options(config, "big-pickle", None)["opencode_provider"] == "opencode"
 
     def test_tool_results_are_logged_for_resume_without_the_session(self, har_path, tmp_path):
         from claude_agent_sdk.types import ToolResultBlock
