@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -67,6 +68,30 @@ REPORT_CLIENT_VERIFIED_INSTRUCTION = (
     "run you have actually observed — never before, and never speculatively."
 )
 
+
+
+async def _read_line(prompt: str) -> str:
+    """input() on a daemon thread: after a Ctrl-C at the prompt, asyncio.run() must not wait for Enter."""
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[str] = loop.create_future()
+
+    def settle(outcome: tuple[Any, Any]) -> None:
+        set_outcome, value = outcome
+        if not future.done():
+            set_outcome(value)
+
+    def read() -> None:
+        try:
+            outcome: tuple[Any, Any] = (future.set_result, input(prompt))
+        except BaseException as exc:  # noqa: BLE001  # EOF or Ctrl-C, handed back to the prompt
+            outcome = (future.set_exception, exc)
+        try:
+            loop.call_soon_threadsafe(settle, outcome)
+        except RuntimeError:
+            pass  # the run already ended
+
+    threading.Thread(target=read, name="rae-follow-up", daemon=True).start()
+    return await future
 
 class BaseEngineer(ABC):
     """Abstract base class for API reverse engineering implementations."""
@@ -446,8 +471,7 @@ class BaseEngineer(ABC):
         self.ui.console.print()
         self.ui.console.print(f"  [{THEME_PRIMARY}]─[/{THEME_PRIMARY}] [dim]type a follow-up or press Enter to finish[/dim]")
         try:
-            loop = asyncio.get_event_loop()
-            answer = await loop.run_in_executor(None, lambda: input("  > "))
+            answer = await _read_line("  > ")
             if not answer or not answer.strip():
                 return None
             return answer.strip()
@@ -822,7 +846,33 @@ class BaseEngineer(ABC):
 
         return system_prompt, user_message
 
+    # What a run does: "engineer" works from a saved capture; "agent" drives a browser first (agent_mode.py).
+    mode = "engineer"
+
+    def _browser_ready(self) -> bool:
+        """Engineer mode drives no browser."""
+        return True
+
+    def _first_message(self, system_prompt: str, opening: str) -> str:
+        """What SDKs without a separate system prompt send first; a reopened session already holds the brief."""
+        return opening if self.resume_session else f"{system_prompt}\n\n{opening}"
+
+    def _run_prompts(self) -> tuple[str, str]:
+        """(system prompt, opening brief) of the run."""
+        return self._build_prompts()
+
+    def _browser_servers(self) -> dict[str, Any]:
+        """Browser MCP servers for the session, in the SDK's own format; engineer mode works from the HAR."""
+        return {}
+
+    def _failure_hint(self, message: str) -> None:
+        """What to try after a failed run, printed under its error; engines without advice print nothing."""
+        return None
+
     @abstractmethod
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        """Run the reverse engineering analysis. Must be implemented by subclasses."""
-        pass
+        """Runs the conversation: the opening brief, then follow-ups until the user is done.
+
+        A stop (Ctrl-C, or the task cancelled) is raised again with ``partial_result``, the last
+        finished turn's result, for ``runner.run_engine`` to keep.
+        """

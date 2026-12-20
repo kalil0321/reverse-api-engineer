@@ -238,14 +238,12 @@ class CodexEngineer(BaseEngineer):
         self._usage_base: dict[str, int] | None = None  # the thread's token counts before this run
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        self.ui.header(self.run_id, self.prompt, self.codex_model, self.sdk, mode="engineer")
+        self.ui.header(self.run_id, self.prompt, self.codex_model, self.sdk, mode=self.mode)
         self.ui.start_analysis()
-        system_prompt, user_message = self._build_prompts()
+        if not self._browser_ready():
+            return None
+        system_prompt, user_message = self._run_prompts()
         return await self._converse(system_prompt, user_message)
-
-    def _browser_servers(self) -> dict[str, Any]:
-        """Browser MCP servers for the thread; engineer mode works from the HAR and has none."""
-        return {}
 
     def _get_codegen_instructions(self) -> str:
         instructions = super()._get_codegen_instructions()
@@ -281,17 +279,10 @@ class CodexEngineer(BaseEngineer):
                     if message:
                         self.message_store.save_prompt(message)
                 return last_result
-        except asyncio.CancelledError as exc:
-            # Keep cancellation semantics for asyncio callers while retaining
-            # the partial result for the CLI, including SIGINT via Runner.
-            exc.partial_result = last_result  # type: ignore[attr-defined]
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            # The runner keeps what the run had finished.
+            exc.partial_result = last_result  # type: ignore[union-attr]
             raise
-        except KeyboardInterrupt as exc:
-            if not self.interactive:
-                exc.partial_result = last_result  # type: ignore[attr-defined]
-                raise
-            self.ui.console.print("\n  [dim]run aborted[/dim]")
-            return {**(last_result or {}), "error": "interrupted"}
         except Exception as exc:  # the runtime failing to start, a closed transport, an RPC error
             logger.debug("Codex run failed", exc_info=True)
             self._fail(str(exc) or type(exc).__name__)
@@ -348,7 +339,7 @@ class CodexEngineer(BaseEngineer):
         script_path = str(self.scripts_dir / filename)
         self.ui.success(script_path, str(self.local_scripts_dir / filename) if self.local_scripts_dir else None)
         self._report_usage()
-        result = {"script_path": script_path, "usage": self.usage_metadata}
+        result = {"script_path": script_path, "usage": dict(self.usage_metadata)}
         self.message_store.save_result(result)
         return result
 
@@ -439,11 +430,3 @@ class CodexAutoEngineer(AgentMode, CodexEngineer):
     def _browser_servers(self) -> dict[str, Any]:
         server = self._browser_server()
         return {server.name: {"command": "npx", "args": server.args, "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SEC}} if server else {}
-
-    async def analyze_and_generate(self) -> dict[str, Any] | None:
-        self.ui.header(self.run_id, self.prompt, self.codex_model, self.sdk, mode="agent")
-        self.ui.start_analysis()
-        if not self._browser_ready():
-            return None
-        system_prompt, user_message = self._build_auto_prompts()
-        return await self._converse(system_prompt, user_message)

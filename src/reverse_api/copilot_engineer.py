@@ -2,7 +2,17 @@
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from copilot import (
+        PostToolUseFailureHookInput,
+        PostToolUseFailureHookOutput,
+        PostToolUseHookInput,
+        PostToolUseHookOutput,
+        PreToolUseHookInput,
+        PreToolUseHookOutput,
+    )
 
 from .base_engineer import BaseEngineer
 
@@ -133,32 +143,39 @@ class CopilotEngineer(BaseEngineer):
             )
             return None
 
-        self.ui.header(self.run_id, self.prompt, self.copilot_model, self.sdk, mode="engineer")
+        self.ui.header(self.run_id, self.prompt, self.copilot_model, self.sdk, mode=self.mode)
         self.ui.start_analysis()
 
-        system_prompt, user_message = self._build_prompts()
+        if not self._browser_ready():
+            return None
+
+        system_prompt, user_message = self._run_prompts()
         opening = await self._opening_message(user_message)
         if not opening:
             return {}
-        prompt = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
+        prompt = self._first_message(system_prompt, opening)
 
         done_event = asyncio.Event()
         errors: list[str] = []
 
         client = None
+        finished: dict[str, Any] | None = None
         try:
             ask_user_tool = self._build_ask_user_tool()
 
             client = CopilotClient(use_logged_in_user=True)
             await client.start()
 
+            servers = self._browser_servers()
             session = await self._open_copilot_session(
                 client,
                 model=self.copilot_model,
                 streaming=True,
                 infinite_sessions={"enabled": True},
                 tools=[ask_user_tool],
+                **({"mcp_servers": servers} if servers else {}),
                 on_permission_request=PermissionHandler.approve_all,
+                hooks=self._tool_hooks(),
             )
 
             session.on(self._event_handler(done_event, errors))
@@ -178,7 +195,6 @@ class CopilotEngineer(BaseEngineer):
                 self.message_store.save_error(errors[-1])
                 return None
 
-            # Build result
             script_path = str(self.scripts_dir / self._get_client_filename())
             local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
             self.ui.success(script_path, local_path)
@@ -187,7 +203,6 @@ class CopilotEngineer(BaseEngineer):
             self.usage_metadata["estimated_cost_usd"] = 0.0
             self._report_usage()
 
-            # Display usage if available
             input_tokens = self.usage_metadata.get("input_tokens", 0)
             output_tokens = self.usage_metadata.get("output_tokens", 0)
             if input_tokens > 0 or output_tokens > 0:
@@ -198,17 +213,21 @@ class CopilotEngineer(BaseEngineer):
                     self.ui.console.print(f"  [dim]  output: {output_tokens:,} tokens[/dim]")
                 self.ui.console.print("  [dim]  cost: $0.00 (Copilot subscription)[/dim]")
 
-            result: dict[str, Any] = {
+            finished = {
                 "script_path": script_path,
-                "usage": self.usage_metadata,
+                "usage": dict(self.usage_metadata),
             }
-            self.message_store.save_result(result)
-            return result
+            self.message_store.save_result(finished)
+            return finished
+
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            exc.partial_result = None  # type: ignore[union-attr]  # one turn, not finished
+            raise
 
         except Exception as e:
             self.ui.error(str(e))
             self.message_store.save_error(str(e))
-            self.ui.console.print("\n[dim]Make sure GitHub Copilot CLI is installed and you are logged in: gh auth login[/dim]")
+            self._failure_hint(str(e))
             return None
 
         finally:
@@ -218,3 +237,40 @@ class CopilotEngineer(BaseEngineer):
                     await client.stop()
                 except Exception:
                     pass
+                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                    exc.partial_result = finished  # type: ignore[union-attr]  # stopped while shutting down: the run had finished
+                    raise
+
+    def _failure_hint(self, message: str) -> None:
+        self.ui.console.print("\n[dim]Make sure GitHub Copilot CLI is installed and you are logged in: gh auth login[/dim]")
+
+    def _tool_hooks(self) -> dict[str, Any]:
+        """Copilot's tool hooks, showing and saving each tool call and its result. (No postponed annotations in
+        this module: Copilot's define_tool reads the ask-user tool's parameter type at runtime.)"""
+
+        async def on_pre_tool_use(input: "PreToolUseHookInput", _invocation: dict[str, str]) -> "PreToolUseHookOutput":
+            tool_name = input.get("toolName", "unknown")
+            tool_args = input.get("toolArgs") or {}
+            self.ui.tool_start(tool_name, tool_args)
+            self.message_store.save_tool_start(tool_name, tool_args)
+            return {"permissionDecision": "allow", "modifiedArgs": tool_args}
+
+        async def on_post_tool_use(input: "PostToolUseHookInput", _invocation: dict[str, str]) -> "PostToolUseHookOutput":
+            tool_name = input.get("toolName", "unknown")
+            output = tool_output_text(input.get("toolResult"))
+            self.ui.tool_result(tool_name, is_error=False, output=output)
+            self.message_store.save_tool_result(tool_name, False, output)
+            return {}
+
+        async def on_post_tool_use_failure(input: "PostToolUseFailureHookInput", _invocation: dict[str, str]) -> "PostToolUseFailureHookOutput":
+            tool_name = input.get("toolName", "unknown")
+            error = str(input.get("error") or "the tool failed")
+            self.ui.tool_result(tool_name, is_error=True, output=error)
+            self.message_store.save_tool_result(tool_name, True, error)
+            return {}
+
+        return {
+            "on_pre_tool_use": on_pre_tool_use,
+            "on_post_tool_use": on_post_tool_use,
+            "on_post_tool_use_failure": on_post_tool_use_failure,
+        }

@@ -757,8 +757,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
             assert result is None
 
     @pytest.mark.asyncio
-    async def test_keyboard_interrupt_returns_partial(self, tmp_path):
-        """KeyboardInterrupt during streaming returns last result or None."""
+    async def test_keyboard_interrupt_is_raised_with_the_last_finished_turn(self, tmp_path):
         eng = self._make_engineer(tmp_path)
 
         mock_client = AsyncMock()
@@ -774,8 +773,9 @@ class TestClaudeEngineerAnalyzeAndGenerate:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
-            result = await eng.analyze_and_generate()
-            assert result is None
+            with pytest.raises(KeyboardInterrupt) as stop:
+                await eng.analyze_and_generate()
+            assert stop.value.partial_result is None  # type: ignore[attr-defined]  # no turn had finished
 
     @pytest.mark.asyncio
     async def test_follow_up_sends_new_query(self, tmp_path):

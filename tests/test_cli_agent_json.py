@@ -680,7 +680,7 @@ def test_provider_interrupt_output_modes(tmp_path, monkeypatch, sdk, output_flag
         stack.enter_context(patch("reverse_api.cli.config_manager", config))
         stack.enter_context(patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")))
         if sdk == "claude":
-            client = stack.enter_context(patch("reverse_api.auto_engineer.ClaudeSDKClient"))
+            client = stack.enter_context(patch("reverse_api.engineer.ClaudeSDKClient"))
             client.return_value.__aexit__ = AsyncMock(return_value=False)
             if after_result:
                 client.return_value.__aenter__ = AsyncMock(return_value=client.return_value)
@@ -783,7 +783,7 @@ def test_direct_interrupt_after_claude_result_keeps_partial_run(tmp_path, output
     with (
         patch("reverse_api.cli.config_manager", config),
         patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
-        patch("reverse_api.auto_engineer.ClaudeSDKClient") as client,
+        patch("reverse_api.engineer.ClaudeSDKClient") as client,
         patch("reverse_api.auto_engineer.ClaudeAutoEngineer._process_streaming_response",
               new=AsyncMock(return_value={"script_path": "completed.py", "usage": {"input_tokens": 7}})),
     ):

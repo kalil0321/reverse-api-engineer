@@ -1475,7 +1475,7 @@ class TestResume:
             made.append(Client(options))
             return made[-1]
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient", side_effect=make):
+        with patch("reverse_api.engineer.ClaudeSDKClient", side_effect=make):
             out = asyncio.run(eng.analyze_and_generate())
         assert made[0].options.resume == "s-1"
         assert queries == ["now add pagination"], "the run's brief is not sent again"
@@ -1489,7 +1489,7 @@ class TestResume:
         client.return_value.__aenter__ = AsyncMock(return_value=client.return_value)
         client.return_value.__aexit__ = AsyncMock(return_value=False)
         client.return_value.query = AsyncMock()
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient", client):
+        with patch("reverse_api.engineer.ClaudeSDKClient", client):
             assert asyncio.run(eng.analyze_and_generate()) == {}
         client.return_value.query.assert_not_called()
 

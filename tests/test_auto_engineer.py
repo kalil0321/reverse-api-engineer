@@ -518,7 +518,7 @@ class TestOpenCodeChromeMcpConfig:
         client.stream = MagicMock(return_value=stream_cm)
 
         with (
-            patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async,
+            patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async,
             patch.object(eng, "_prepare_server", AsyncMock(return_value=True)),
             patch.object(eng, "_open_session", AsyncMock(return_value="sess_test")),
         ):
@@ -529,7 +529,7 @@ class TestOpenCodeChromeMcpConfig:
         assert result is None
         eng.opencode_ui.error.assert_called_once_with("The provider refused the request: Insufficient credits")
         assert "/session/sess_test/abort" in posted
-        client.delete.assert_any_await(f"/mcp/{eng.mcp_name}")
+        assert f"/mcp/{eng.mcp_name}/disconnect" in posted  # how OpenCode drops a session's browser server
 
 
 class TestClaudeAutoEngineerAnalyze:
@@ -561,7 +561,7 @@ class TestClaudeAutoEngineerAnalyze:
         eng = self._make_engineer(tmp_path, agent_provider=provider)
         with patch("reverse_api.agent_mode.ensure_agent_browser_runtime", MagicMock()), \
              patch("reverse_api.agent_mode.print_agent_browser_setup_notices", MagicMock()), \
-             patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+             patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(side_effect=Exception("stop"))
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
             await eng.analyze_and_generate()
@@ -575,7 +575,7 @@ class TestClaudeAutoEngineerAnalyze:
         """Generic exception returns None."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(side_effect=Exception("SDK error"))
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -587,7 +587,7 @@ class TestClaudeAutoEngineerAnalyze:
         """Buffer size exception shows specific message."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("exceeded maximum buffer size 1048576")
             )
@@ -601,7 +601,7 @@ class TestClaudeAutoEngineerAnalyze:
         """MCP server exception shows npm install hint."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("MCP server failed to start")
             )
@@ -615,7 +615,7 @@ class TestClaudeAutoEngineerAnalyze:
         """Other exception shows generic message."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("some other error")
             )
@@ -642,7 +642,7 @@ class TestClaudeAutoEngineerAnalyze:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -665,7 +665,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -693,7 +693,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -728,7 +728,7 @@ class TestClaudeAutoEngineerAnalyze:
             mock_client.receive_response = mock_receive
 
             with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-                with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+                with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                     mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                     mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -758,7 +758,7 @@ class TestClaudeAutoEngineerAnalyze:
                 return_value=MagicMock(ok=True, error=None, notices=()),
             ):
                 with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-                    with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+                    with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                         mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                         mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -791,7 +791,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -825,7 +825,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -855,7 +855,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -890,7 +890,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -922,7 +922,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -943,7 +943,7 @@ class TestClaudeAutoEngineerAnalyze:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.auto_engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1020,7 +1020,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(side_effect=error)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1032,7 +1032,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         """ConnectError returns None."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(
                 side_effect=httpx.ConnectError("Connection refused")
             )
@@ -1046,7 +1046,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         """General exception returns None."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(
                 side_effect=RuntimeError("unexpected")
             )
@@ -1060,7 +1060,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         """Buffer size exception shows specific message."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("exceeded maximum buffer size 1048576")
             )
@@ -1079,7 +1079,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_response.reason_phrase = "Internal Server Error"
         error = httpx.HTTPStatusError("500", request=MagicMock(), response=mock_response)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(side_effect=error)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1099,7 +1099,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(side_effect=error)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1125,7 +1125,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client.get = mock_get
         mock_client.post = AsyncMock(side_effect=Exception("session creation failed"))
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1140,7 +1140,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(side_effect=ConnectionError("refused"))
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1210,7 +1210,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client.stream = MagicMock(return_value=mock_stream_cm)
         mock_client.delete = AsyncMock()
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1267,7 +1267,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client.stream = MagicMock(return_value=mock_stream_cm)
         mock_client.delete = AsyncMock()
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1323,7 +1323,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client.stream = MagicMock(return_value=mock_stream_cm)
         mock_client.delete = AsyncMock()
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1332,7 +1332,7 @@ class TestOpenCodeAutoEngineerAnalyze:
                 coro.close()  # Clean up the coroutine
                 raise TimeoutError()
 
-            with patch("reverse_api.auto_engineer.asyncio.wait_for", side_effect=mock_wait_for):
+            with patch("reverse_api.opencode_engineer.asyncio.wait_for", side_effect=mock_wait_for):
                 result = await eng.analyze_and_generate()
                 assert result is None
 
@@ -1375,6 +1375,8 @@ class TestOpenCodeAutoEngineerAnalyze:
                 return mock_session
             if path == "/mcp":
                 return mock_mcp
+            if path.endswith("/disconnect"):
+                raise Exception("disconnect failed")
             return mock_prompt
 
         mock_stream_resp = AsyncMock()
@@ -1391,9 +1393,8 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client.get = mock_get
         mock_client.post = mock_post
         mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock(side_effect=Exception("deregister failed"))
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1454,7 +1455,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         # Patch the second httpx.AsyncClient (for message fetch) to fail
         call_count = [0]
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             def side_effect(*args, **kwargs):
                 call_count[0] += 1
                 if call_count[0] == 1:
@@ -1484,7 +1485,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         eng.mcp_name = "playwright-test_sess"
 
         # Trigger exception to go through finally block
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(
                 side_effect=RuntimeError("test error")
             )
@@ -1506,7 +1507,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client = AsyncMock()
         mock_client.get = AsyncMock(side_effect=error)
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1543,7 +1544,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         mock_client.get = mock_get
         mock_client.post = mock_post
 
-        with patch("reverse_api.auto_engineer.httpx.AsyncClient") as mock_async:
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
             mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
 

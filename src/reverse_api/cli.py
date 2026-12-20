@@ -1184,8 +1184,6 @@ def run_auto_capture(
         outcome = run_engine(engineer)
         result = outcome.result
         interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
-        if interrupted and not outcome.announced:
-            console.print("\n  [dim]run aborted[/dim]")
 
         # Update session with results
         if result:

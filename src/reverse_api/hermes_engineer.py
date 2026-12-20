@@ -351,46 +351,51 @@ class HermesEngineer(BaseEngineer):
         if not opening:
             return {}
         # A resumed Hermes session already holds the brief; it only gets the user's message.
-        turn_prompt = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
+        turn_prompt = self._first_message(system_prompt, opening)
         resume_session = self.resume_session
         last_result: dict[str, Any] | None = None
 
-        while True:
-            res = await self._one_turn(turn_prompt, resume_session)
-            if res.get("error"):
-                msg = str(res["error"])
-                self.ui.error(msg)
-                self.message_store.save_error(msg)
-                return None
+        try:
+            while True:
+                res = await self._one_turn(turn_prompt, resume_session)
+                if res.get("error"):
+                    msg = str(res["error"])
+                    self.ui.error(msg)
+                    self.message_store.save_error(msg)
+                    return None
 
-            if self.sdk_session_id:
-                resume_session = self.sdk_session_id
+                if self.sdk_session_id:
+                    resume_session = self.sdk_session_id
 
-            client_path = self.scripts_dir / self._get_client_filename()
-            if not client_path.exists():
-                msg = f"hermes finished without writing {client_path.name} in {self.scripts_dir}"
-                self.ui.error(msg)
-                self.message_store.save_error(msg)
-                return None
+                client_path = self.scripts_dir / self._get_client_filename()
+                if not client_path.exists():
+                    msg = f"hermes finished without writing {client_path.name} in {self.scripts_dir}"
+                    self.ui.error(msg)
+                    self.message_store.save_error(msg)
+                    return None
 
-            local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
-            self.usage_metadata.setdefault("estimated_cost_usd", 0.0)
-            self.ui.success(str(client_path), local_path)
-            self._report_usage()
-            self._report_workspace()
+                local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
+                self.usage_metadata.setdefault("estimated_cost_usd", 0.0)
+                self.ui.success(str(client_path), local_path)
+                self._report_usage()
+                self._report_workspace()
 
-            last_result = {
-                "script_path": str(client_path),
-                "usage": self.usage_metadata,
-                "session_id": self.sdk_session_id,
-            }
-            self.message_store.save_result(last_result)
+                last_result = {
+                    "script_path": str(client_path),
+                    "usage": dict(self.usage_metadata),
+                    "session_id": self.sdk_session_id,
+                }
+                self.message_store.save_result(last_result)
 
-            if not self.interactive:
-                return last_result
+                if not self.interactive:
+                    return last_result
 
-            follow = await self._prompt_follow_up()
-            if not follow:
-                return last_result
-            turn_prompt = follow
-            self.message_store.save_prompt(turn_prompt)
+                follow = await self._prompt_follow_up()
+                if not follow:
+                    return last_result
+                turn_prompt = follow
+                self.message_store.save_prompt(turn_prompt)
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            # The runner keeps what the run had finished.
+            exc.partial_result = last_result  # type: ignore[union-attr]
+            raise

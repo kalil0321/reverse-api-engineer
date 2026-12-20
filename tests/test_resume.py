@@ -406,9 +406,9 @@ class TestReviewedResumeAgain:
         client.return_value.__aenter__ = AsyncMock(return_value=client.return_value)
         client.return_value.__aexit__ = AsyncMock(return_value=False)
         client.return_value.query = AsyncMock()
-        with patch("reverse_api.engineer.ClaudeSDKClient", client):
-            out = asyncio.run(eng.analyze_and_generate())
-        assert out == {"script_path": "x/api_client.py", "usage": {"input_tokens": 5}, "error": "interrupted"}
+        with patch("reverse_api.engineer.ClaudeSDKClient", client), pytest.raises(asyncio.CancelledError) as stop:
+            asyncio.run(eng.analyze_and_generate())
+        assert stop.value.partial_result == {"script_path": "x/api_client.py", "usage": {"input_tokens": 5}}  # type: ignore[attr-defined]
 
     def test_long_tool_output_is_saved_with_a_marker(self, har_path, tmp_path):
         from claude_agent_sdk.types import ToolResultBlock

@@ -30,6 +30,8 @@ class BrowserServer:
 class AgentMode(BaseEngineer):
     """What an SDK's engineer adds in agent mode; each SDK's agent engineer lists it before that engineer."""
 
+    mode = "agent"
+
     def __init__(
         self,
         run_id: str,
@@ -77,6 +79,9 @@ class AgentMode(BaseEngineer):
         self.ui.error(error)
         self.message_store.save_error(error)
         return False
+
+    def _run_prompts(self) -> tuple[str, str]:
+        return self._build_auto_prompts()
 
     def _build_auto_prompts(self) -> tuple[str, str]:
         """(system prompt, user message): the role and output format, then the mission and browser workflow."""
