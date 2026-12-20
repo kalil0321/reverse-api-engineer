@@ -34,12 +34,12 @@ def _catalog():
                     "big-pickle": {
                         "name": "Big Pickle",
                         "status": "active",
-                        "cost": {"input": 0, "output": 0},
-                        "capabilities": {"toolcall": True},
+                        "cost": [{"input": 0, "output": 0}],
+                        "capabilities": {"tools": True},
                     },
                     "no-tools": {
                         "status": "active",
-                        "capabilities": {"toolcall": False},
+                        "capabilities": {"tools": False},
                     },
                 },
             }

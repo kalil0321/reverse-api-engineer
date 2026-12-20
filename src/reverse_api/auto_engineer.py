@@ -59,13 +59,12 @@ class OpenCodeAutoEngineer(AgentMode, OpenCodeEngineer):
     def _get_opencode_mcp_config(self) -> dict | None:
         """The registration of this session's browser server, or None with agent-browser."""
         server = self._browser_server()
-        self.mcp_name = f"{server.name}-{self._session_id}" if server else None
+        self.mcp_name = f"{server.name}-{self.run_id}" if server else None
         if server is None:
             return None
-        return {
-            "name": self.mcp_name,
-            "config": {"type": "local", "command": ["npx", *server.args], "enabled": True, "timeout": 30000},
-        }
+        # Direct tools, as the prompts name them: OpenCode would otherwise have the agent call them from code.
+        # The first start may download the server through npx.
+        return {"type": "local", "command": ["npx", *server.args], "codemode": False, "timeout": {"startup": 120_000}}
 
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():

@@ -139,56 +139,108 @@ async def test_prepare_model_rejects_incompatible_models(model_name: str, messag
             await ollama_runtime.prepare_ollama_model(model_name)
 
 
-def test_opencode_env_preserves_existing_config(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"plugin":["example"],"provider":{"custom":{"name":"Custom"}}}')
-    status = ollama_runtime.OllamaStatus(
-        base_url="http://127.0.0.1:11434",
-        models=_models(),
-    )
-    setup = ollama_runtime.OllamaProviderSetup(status=status, model=status.models[0])
-
-    env = ollama_runtime.opencode_ollama_env(setup)
-    config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
-
-    assert config["plugin"] == ["example"]
-    assert config["provider"]["custom"]["name"] == "Custom"
-    assert config["provider"]["ollama"]["options"]["baseURL"] == "http://127.0.0.1:11434/v1"
-    assert list(config["provider"]["ollama"]["models"]) == ["qwen3:4b"]
-    assert config["provider"]["ollama"]["models"]["qwen3:4b"]["limit"]["context"] == 262_144
-    assert config["small_model"] == "ollama/qwen3:4b"
+def setup_for(base_url: str = "http://127.0.0.1:11434", allocated: int | None = None) -> ollama_runtime.OllamaProviderSetup:
+    status = ollama_runtime.OllamaStatus(base_url=base_url, models=_models(), started=allocated is not None, allocated_context_length=allocated)
+    return ollama_runtime.OllamaProviderSetup(status=status, model=status.models[0])
 
 
-def test_opencode_env_advertises_managed_context_allocation():
-    status = ollama_runtime.OllamaStatus(
-        base_url="http://127.0.0.1:11434",
-        models=_models(),
-        started=True,
-        allocated_context_length=65_536,
-    )
-    setup = ollama_runtime.OllamaProviderSetup(status=status, model=status.models[0])
+def test_the_checked_ollama_is_always_named_so_a_users_provider_cannot_redirect_the_run(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"providers":{"ollama":{"settings":{"baseURL":"http://other-box:11434/v1"}}}}')
 
-    config = json.loads(ollama_runtime.opencode_ollama_env(setup)["OPENCODE_CONFIG_CONTENT"])
+    config = json.loads(ollama_runtime.opencode_ollama_env(setup_for())["OPENCODE_CONFIG_CONTENT"])
 
-    assert config["provider"]["ollama"]["models"]["qwen3:4b"]["limit"]["context"] == 65_536
+    assert config["providers"]["ollama"]["settings"] == {"baseURL": "http://127.0.0.1:11434/v1"}
+    # A model's own address would win over the provider's.
+    assert config["providers"]["ollama"]["models"]["qwen3:4b"]["settings"] == {"baseURL": "http://127.0.0.1:11434/v1"}
+
+
+def test_another_ollama_address_is_given_to_opencode_with_the_users_own_config(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"plugins":["example"],"providers":{"custom":{"name":"Custom"}}}')
+
+    config = json.loads(ollama_runtime.opencode_ollama_env(setup_for("http://gpu-box:11434"))["OPENCODE_CONFIG_CONTENT"])
+
+    assert config["plugins"] == ["example"]
+    assert config["providers"]["custom"] == {"name": "Custom"}
+    assert config["providers"]["ollama"]["settings"] == {"baseURL": "http://gpu-box:11434/v1"}
+    assert config["providers"]["ollama"]["models"]["qwen3:4b"]["settings"] == {"baseURL": "http://gpu-box:11434/v1"}
+
+
+def test_the_context_rae_gave_ollama_caps_what_opencode_uses(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+
+    config = json.loads(ollama_runtime.opencode_ollama_env(setup_for(allocated=65_536))["OPENCODE_CONFIG_CONTENT"])
+
+    assert config["providers"]["ollama"]["models"]["qwen3:4b"]["limit"] == {"context": 65_536, "output": 8192}
+
+
+def test_a_users_config_rae_cannot_merge_into_is_refused(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"providers": []}')
+    with pytest.raises(ollama_runtime.OllamaSetupError, match="'providers' must be a JSON object"):
+        ollama_runtime.opencode_ollama_env(setup_for("http://gpu-box:11434"))
+
+
+def found(name: str, base_url: str = "http://127.0.0.1:11434/v1") -> dict:
+    """A model OpenCode has found on an Ollama, with the package and address it uses."""
+    package = "@opencode/ai/providers/openai-compatible"
+    return {"id": name, "providerID": "ollama", "package": package, "settings": {"baseURL": base_url}}
+
+
+def catalog_client(*answers: list[dict]) -> AsyncMock:
+    """A client whose /api/model answers in turn with each list, as OpenCode does while it finds Ollama's models."""
+    pending = list(answers)
+
+    async def get(path: str, **_: object) -> MagicMock:
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        models = pending[0] if path == "/api/model" else []
+        if path == "/api/model" and len(pending) > 1:
+            pending.pop(0)
+        response.json.return_value = {"data": models if path != "/api/model/default" else None}
+        return response
+
+    client = AsyncMock()
+    client.get = AsyncMock(side_effect=get)
+    return client
 
 
 @pytest.mark.asyncio
-async def test_validate_existing_opencode_ollama_config():
-    client = AsyncMock()
-    client.get = AsyncMock(return_value=_response({"provider": {"ollama": {"models": {"qwen3:4b": {"name": "qwen3:4b"}}}}}))
-
-    await ollama_runtime.validate_opencode_ollama_provider(client, "qwen3:4b")
-
-    client.get.assert_awaited_once_with("/config", timeout=5.0)
+async def test_opencode_listing_the_model_is_enough(monkeypatch: pytest.MonkeyPatch):
+    client = catalog_client([found("qwen3:4b")])
+    await ollama_runtime.validate_opencode_ollama_provider(client, "qwen3:4b", wait=0)
 
 
 @pytest.mark.asyncio
-async def test_validate_existing_opencode_requires_model_config():
-    client = AsyncMock()
-    client.get = AsyncMock(return_value=_response({"provider": {}}))
+async def test_rae_waits_for_opencode_to_find_the_model(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(ollama_runtime.asyncio, "sleep", AsyncMock())
+    named_only = {"id": "qwen3:4b", "providerID": "ollama"}  # listed from config, not found yet
+    client = catalog_client([], [named_only], [found("qwen3:4b")])
+    await ollama_runtime.validate_opencode_ollama_provider(client, "qwen3:4b", wait=60)
+    assert sum(1 for c in client.get.await_args_list if c.args[0] == "/api/model") == 3
 
-    with pytest.raises(ollama_runtime.OllamaSetupError, match="not configured"):
-        await ollama_runtime.validate_opencode_ollama_provider(client, "qwen3:4b")
+
+@pytest.mark.asyncio
+async def test_a_server_sending_the_model_to_another_ollama_is_refused():
+    client = catalog_client([found("qwen3:4b", "http://other-box:11434/v1")])
+    with pytest.raises(ollama_runtime.OllamaSetupError, match="sends ollama/qwen3:4b to http://other-box:11434/v1"):
+        await ollama_runtime.validate_opencode_ollama_provider(client, "qwen3:4b", wait=0, base_url="http://127.0.0.1:11434")
+
+
+def test_the_users_own_model_settings_are_kept(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"providers":{"ollama":{"models":{"qwen3:4b":{"settings":{"compaction":{"auto":false}}}}}}}')
+
+    config = json.loads(ollama_runtime.opencode_ollama_env(setup_for())["OPENCODE_CONFIG_CONTENT"])
+
+    assert config["providers"]["ollama"]["models"]["qwen3:4b"]["settings"] == {
+        "compaction": {"auto": False},
+        "baseURL": "http://127.0.0.1:11434/v1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_model_opencode_never_lists_says_where_it_looked():
+    client = catalog_client([{"id": "other", "providerID": "ollama"}])
+    with pytest.raises(ollama_runtime.OllamaSetupError, match="OpenCode does not list ollama/qwen3:4b"):
+        await ollama_runtime.validate_opencode_ollama_provider(client, "qwen3:4b", wait=0)
 
 
 def test_stop_managed_ollama_server():

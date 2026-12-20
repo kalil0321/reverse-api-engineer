@@ -89,21 +89,37 @@ def default_model_for_configured_sdk(sdk: str | None = None) -> str:
 
 async def _load_opencode_catalog_for_settings() -> dict:
     """Start or reuse OpenCode and load its live provider/model catalog."""
+    import asyncio
+
     import httpx2 as httpx
 
     from .opencode_runtime import (
         ensure_opencode_server,
         get_opencode_model_catalog,
+        opencode_auth,
         opencode_base_url,
+        opencode_location,
     )
 
     base_url = opencode_base_url()
-    password = os.environ.get("OPENCODE_SERVER_PASSWORD")
-    username = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
-    auth = httpx.BasicAuth(username, password) if password else None
-    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, auth=auth) as client:
-        await ensure_opencode_server(client, base_url=base_url)
-        return await get_opencode_model_catalog(client)
+    location = opencode_location(base_url)
+    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, auth=opencode_auth(base_url)) as client:
+        status = await ensure_opencode_server(client, base_url=base_url)
+        catalog = await get_opencode_model_catalog(client, location)
+        # A server that just started adds its slower providers' models over its first seconds: the list is taken
+        # once it has not grown for 3 s, and at most 15 s after the start.
+        loop = asyncio.get_running_loop()
+        deadline, last_growth = loop.time() + 15.0, loop.time()
+        while status.started and loop.time() < deadline and loop.time() - last_growth < 3.0:
+            await asyncio.sleep(1.0)
+            later = await get_opencode_model_catalog(client, location, wait=0)
+            if _model_count(later) > _model_count(catalog):
+                catalog, last_growth = later, loop.time()
+        return catalog
+
+
+def _model_count(catalog: dict) -> int:
+    return sum(len(p.get("models") or {}) for p in catalog.get("providers", []) if isinstance(p, dict))
 
 
 def opencode_provider_choices(catalog: dict) -> list[tuple[str, str]]:

@@ -1021,17 +1021,15 @@ class TestSettings:
         monkeypatch.setattr(app.threading, "Thread", Inline)
 
     def test_a_password_protected_opencode_says_which_variable_to_set(self, settings_session, inline_threads, monkeypatch):
-        import httpx2 as httpx
-
         from reverse_api import cli
+        from reverse_api.opencode_runtime import OpenCodeAuthError, _auth_message
 
         session, _config = settings_session
-        request = httpx.Request("GET", "http://127.0.0.1:4096/config/providers")
-        denied = httpx.HTTPStatusError("unauthorized", request=request, response=httpx.Response(401, request=request))
+        denied = OpenCodeAuthError(_auth_message("http://127.0.0.1:4096"))
         monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(side_effect=denied))
         session.run_command("/settings")
         pick(session.st, "opencode")
-        assert "OPENCODE_SERVER_PASSWORD" in plain(session.transcript)
+        assert "OPENCODE_PASSWORD" in plain(session.transcript)
         assert session.st.picker.title.startswith("settings")
 
     CODEX_MODELS = [
@@ -2780,3 +2778,12 @@ class TestInputKeys:
 
         _session, app = built
         assert app.ttimeoutlen == ESC_WAIT == app.timeoutlen
+
+
+def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
+    from reverse_api.repl.bridge import short_name
+
+    # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
+    assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
+    assert short_name("chrome-devtools-0f3a9c2b7d41_navigate_page") == short_name("navigate_page")
+    assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")

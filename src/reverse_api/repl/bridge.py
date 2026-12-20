@@ -54,7 +54,8 @@ ALIASES = {
     "question": "AskUserQuestion",
 }
 # OpenCode prefixes an MCP server's tools with the server's name, which rae makes per session: playwright-ses_4f2a…_.
-OPENCODE_MCP = re.compile(r"^(?:playwright|chrome-devtools)-(?:ses_[A-Za-z0-9]+_)?")
+# OpenCode names a browser tool after its server, registered under the run's id: playwright-<run id>_browser_navigate.
+OPENCODE_MCP = re.compile(r"^(?:playwright|chrome-devtools)-(?:ses_[A-Za-z0-9]+_|[0-9a-f]{12}_)?")
 # The arguments that best say what a tool we have no wording for works on, most telling first.
 TARGET_KEYS = ("url", "file_path", "filePath", "path", "query", "text", "pattern", "command", "description", "name", "id")
 

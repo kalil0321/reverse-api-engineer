@@ -1,13 +1,14 @@
-"""OpenCode SDK implementation for API reverse engineering.
+"""OpenCode as an engine: rae drives an OpenCode 2 server over its HTTP API.
 
-Uses direct httpx calls with correct API format based on OpenCode
-TypeScript SDK documentation.
+One call runs one turn: rae opens (or reopens) a session, registers the run's browser server, sends the prompt and
+follows the server's event stream until the session's execution ends.
 """
 
 import asyncio
 import json
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ from typing import Any
 import httpx2 as httpx
 from rich.markup import escape
 
-from .base_engineer import BaseEngineer
+from .base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE, BaseEngineer
 from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 from .ollama_runtime import (
     OllamaProviderSetup,
@@ -25,10 +26,14 @@ from .ollama_runtime import (
     validate_opencode_ollama_provider,
 )
 from .opencode_runtime import (
+    TESTED_OPENCODE_VERSION,
     OpenCodeSetupError,
     ensure_opencode_server,
     is_local_url,
+    opencode_auth,
     opencode_base_url,
+    opencode_data,
+    opencode_location,
     validate_opencode_model,
 )
 from .opencode_ui import OpenCodeUI
@@ -36,8 +41,32 @@ from .opencode_ui import OpenCodeUI
 # Enable debug mode with OPENCODE_DEBUG=1
 DEBUG = os.environ.get("OPENCODE_DEBUG", "0") == "1"
 
-# Retry messages that waiting cannot fix: OpenCode retries them until the prompt request times out.
-OUT_OF_CREDIT = re.compile(r"credit|billing|insufficient|usage exceeded|exceeded your current quota|payment required", re.IGNORECASE)
+# Retry messages that waiting cannot fix: OpenCode would retry them for as long as the turn runs.
+OUT_OF_CREDIT = re.compile(r"credit|billing|insufficient|usage exceeded|usage limit|exceeded your current quota|payment required", re.IGNORECASE)
+
+# A turn has no time limit, only a limit on silence: OpenCode sends events while the agent works.
+SILENCE_LIMIT = 600.0
+CONNECT_WAIT = 10.0
+# How long the run's sessions must stay quiet before the turn counts as over: a parent that has finished
+# starts again when one of its background subagents reports back.
+SETTLE = 1.5
+# How long rae waits for the configured model on a server already running; one it just started gets three times as
+# long, as its providers list their models over the first seconds.
+MODEL_WAIT = 5.0
+
+# Events that name the session they belong to under ``sessionID``.
+_SESSION_EVENTS = (
+    "session.execution.",
+    "session.tool.",
+    "session.text.",
+    "session.reasoning.",
+    "session.step.",
+    "session.usage.updated",
+    "session.retry.scheduled",
+    "session.inbox.",
+    "session.compaction.ended",
+    "permission.asked",
+)
 
 
 def debug_log(msg: str) -> None:
@@ -145,23 +174,48 @@ class OpenCodeEngineer(BaseEngineer):
         self.ui = self.opencode_ui  # type: ignore[assignment]  # the base class uses our specialized UI too
         self._last_error: str | None = None
         self._session_id: str | None = None
-        self._last_event_time = 0.0
-        self._work_started = False  # Track if any real work has been done
-        self._busy_time: float | None = None  # When session became busy
-        self._assistant_message_ids: set[str] = set()
-        self._message_roles: dict[str, str] = {}
-        self._pending_text_parts: dict[str, list[dict[str, Any]]] = {}
+        self._directory: str | None = None  # the session's own, which a reopened session keeps
+        self._server_version = ""
         self._child_sessions: set[str] = set()  # subagents run in sessions opened under ours, at any depth
+        self._lineage: dict[str, bool] = {}  # other sessions seen: whether each descends from ours
+        self._tool_names: dict[str, str] = {}  # call id -> tool, named before the call's input is complete
+        self._texts: dict[str, str] = {}  # "<message id>:<ordinal>" -> the text so far
+        self._session_totals: dict[str, dict[str, float]] = {}  # each session's usage so far, OpenCode's own count
+        self._baselines: dict[str, dict[str, float]] = {}  # usage a session had before this turn
+        self._running: set[str] = set()  # the run's sessions in the middle of an execution
+        self._jobs: dict[str, str] = {}  # the run's background subagent jobs and their status
+        self._inbox: set[str] = set()  # messages queued for the run's sessions, not delivered yet
+        self._own_log: list[tuple[int, str, dict[str, Any]]] = []  # the session's executions starting and ending, in order
+        self._seq = 0
+        self._settle_at: float | None = None
+        self._last_activity = 0.0
+        self._prompted = False  # the prompt reached OpenCode, or may have
+        self._prompt_id: str | None = None  # the turn's message in the session's inbox
+        self._delivered: dict[str, int] = {}  # inbox messages OpenCode has handed to the agent, and when
+        self._lines: asyncio.Queue[str | BaseException | None] | None = None
+        self._idle_since: float | None = None  # when OpenCode first said the run had stopped working
+        self._stopping = False
+        self._form_tasks: set[asyncio.Task] = set()
+        self._asking = asyncio.Lock()  # the session shows one question at a time
 
-        # Read OpenCode server authentication from environment variables
-        self.opencode_password = os.environ.get("OPENCODE_SERVER_PASSWORD")
-        self.opencode_username = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
+    def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url=self.BASE_URL, timeout=timeout, auth=opencode_auth(self.BASE_URL))
 
-    def _get_auth(self) -> httpx.BasicAuth | None:
-        """Get HTTP Basic Auth object if password is configured."""
-        if self.opencode_password:
-            return httpx.BasicAuth(self.opencode_username, self.opencode_password)
-        return None
+    @property
+    def _location(self) -> dict[str, str]:
+        if self._directory:
+            return {"location[directory]": self._directory}
+        return opencode_location(self.BASE_URL)
+
+    def _model_ref(self) -> dict[str, str]:
+        return {"providerID": self.opencode_provider, "id": self.MODEL_MAP.get(self.opencode_model, self.opencode_model)}
+
+    def _untested(self, what: str) -> str:
+        """Why a route failed, with the version gap that likely explains it."""
+        tested = ".".join(str(part) for part in TESTED_OPENCODE_VERSION)
+        if self._server_version and self._server_version != tested:
+            return f"{what} (OpenCode v{self._server_version}; rae is tested with v{tested})"
+        return what
 
     async def _prepare_server(self, client: httpx.AsyncClient) -> bool:
         """Ensure OpenCode is healthy, starting the managed runtime if needed."""
@@ -173,29 +227,30 @@ class OpenCodeEngineer(BaseEngineer):
                 env_overrides = opencode_ollama_env(ollama_setup)
 
             server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides)
+            self._server_version = str(server.health.get("version") or "")
+            if self.resume_session:
+                # A reopened session works in its own directory, whose OpenCode config decides its models.
+                saved = _dict(opencode_data(await client.get(f"/api/session/{self.resume_session}")))
+                self._directory = str(_dict(saved.get("location")).get("directory") or "") or None
             if ollama_setup is not None:
-                await validate_opencode_ollama_provider(client, self.opencode_model)
+                await validate_opencode_ollama_provider(
+                    client, self.opencode_model, self._location, base_url=ollama_setup.status.base_url
+                )
                 self.opencode_ui.ollama_ready(self.opencode_model, ollama_setup.status.started)
             if server.started and server.package:
                 self.opencode_ui.server_started(server.package, self.BASE_URL)
             self.opencode_ui.health_check(server.health)
             if server.version_warning:
                 self.opencode_ui.compatibility_warning(server.version_warning)
-            model_id = self.MODEL_MAP.get(self.opencode_model, self.opencode_model)
-            await validate_opencode_model(client, self.opencode_provider, model_id)
+            # A server lists the models of its slower providers a few seconds after it starts.
+            await validate_opencode_model(
+                client, self.opencode_provider, self._model_ref()["id"], self._location, wait=MODEL_WAIT * (3 if server.started else 1)
+            )
             return True
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code != 401:
-                raise
-            debug_log("Health check failed: authentication required")
-            self.opencode_ui.error("Authentication failed. OpenCode server requires a password.", unexpected=False)
-            self.opencode_ui.console.print("\n[dim]Please set OPENCODE_SERVER_PASSWORD environment variable[/dim]")
-            if self.opencode_username != "opencode":
-                self.opencode_ui.console.print(f"[dim]Username: {self.opencode_username}[/dim]")
-            return False
         except (OllamaSetupError, OpenCodeSetupError) as e:
             debug_log(f"OpenCode setup failed: {e}")
             self.opencode_ui.error(str(e), unexpected=False)
+            self.message_store.save_error(str(e))
             return False
         except Exception as e:
             debug_log(f"Health check failed: {e}")
@@ -205,24 +260,68 @@ class OpenCodeEngineer(BaseEngineer):
             return False
 
     async def _open_session(self, client: httpx.AsyncClient) -> str:
-        """The run's OpenCode session: the saved one when resuming (the server keeps sessions on disk), else a new one."""
+        """The run's OpenCode session: the saved one when resuming (the server keeps sessions on disk), else a new one.
+
+        The session asks for no permissions of its own: what the user's OpenCode config denies stays denied, and
+        what it would ask about is granted request by request, as rae always did.
+        """
         if self.resume_session:
-            r = await client.get(f"/session/{self.resume_session}")
-            r.raise_for_status()
             sid = str(self.resume_session)
+            info = opencode_data(await client.get(f"/api/session/{sid}"))
+            self._baselines[sid] = _usage_of(info)
+            await self._known_subagents(client, sid)
+            # A follow-up uses the model chosen now, as a new run would.
+            (await client.post(f"/api/session/{sid}/model", json={"model": self._model_ref()})).raise_for_status()
         else:
-            r = await client.post("/session", json={})
-            r.raise_for_status()
-            sid = str(r.json()["id"])
+            body: dict[str, Any] = {"model": self._model_ref()}
+            if self._location:
+                body["location"] = {"directory": self._location["location[directory]"]}
+            info = opencode_data(await client.post("/api/session", json=body))
+            sid = str(info["id"])
+        directory = _dict(info.get("location")).get("directory")
+        if directory:
+            self._directory = str(directory)
         self._record_session(sid)
         return sid
 
     mcp_name: str | None = None
-    """The browser server registered for this session, deregistered when it ends."""
+    """The browser server registered for this session, removed when it ends."""
 
     def _get_opencode_mcp_config(self) -> dict | None:
-        """The registration of this session's browser server; engineer mode has none."""
+        """The run's browser server, as OpenCode 2 registers a local MCP server; engineer mode has none."""
         return None
+
+    async def _register_browser(self, client: httpx.AsyncClient) -> None:
+        """Registers the run's browser server, which OpenCode connects at once; raises unless it ends up connected."""
+        config = self._get_opencode_mcp_config()
+        if config is None or not self.mcp_name:
+            return
+        startup = _dict(config.get("timeout")).get("startup", 30_000) / 1000
+        response = await client.put(
+            f"/api/experimental/mcp/{self.mcp_name}", params=self._location, json={"config": config}, timeout=startup + 30
+        )
+        if response.status_code == 404:
+            raise RuntimeError(self._untested("OpenCode has no route to add an MCP server"))
+        response.raise_for_status()
+        deadline = time.monotonic() + startup
+        while True:
+            servers = opencode_data(await client.get("/api/mcp", params=self._location))
+            server = next((item for item in servers if isinstance(item, dict) and item.get("name") == self.mcp_name), None)
+            status = _dict(server.get("status") if isinstance(server, dict) else None)
+            state = status.get("status")
+            if state == "connected":
+                return
+            if state != "pending" or time.monotonic() >= deadline:
+                raise RuntimeError(f"{state or 'not listed'}: {status.get('error') or 'no details'}")
+            await asyncio.sleep(0.5)
+
+    async def _remove_browser(self) -> None:
+        if not self.mcp_name:
+            return
+        async with self._client(5.0) as client:
+            response = await client.delete(f"/api/experimental/mcp/{self.mcp_name}", params=self._location)
+            response.raise_for_status()
+            debug_log(f"Removed MCP server: {self.mcp_name}")
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with OpenCode."""
@@ -241,97 +340,71 @@ class OpenCodeEngineer(BaseEngineer):
         event_task: asyncio.Task | None = None
         finished: dict[str, Any] | None = None
         try:
-            auth = self._get_auth()
-            async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=600.0, auth=auth) as client:
+            async with self._client() as client:
                 if not await self._prepare_server(client):
                     return None
 
                 self._session_id = await self._open_session(client)
                 self.opencode_ui.session_created(self._session_id)
 
-                mcp_config = self._get_opencode_mcp_config()
-                if mcp_config is not None:
-                    try:
-                        debug_log(f"Registering MCP server: {self.mcp_name}")
-                        mcp_r = await client.post("/mcp", json=mcp_config)
-                        mcp_r.raise_for_status()
-                        # OpenCode answers 200 with each server's status, a failed start included.
-                        try:
-                            statuses = mcp_r.json()
-                        except ValueError:
-                            statuses = None
-                        if isinstance(statuses, dict):
-                            status = statuses.get(self.mcp_name)
-                            state = status.get("status") if isinstance(status, dict) else None
-                            if state != "connected":
-                                error = status.get("error") if isinstance(status, dict) else None
-                                raise RuntimeError(f"{state or 'not listed'}: {error or 'no details'}")
-                        debug_log("MCP server registered successfully")
-                    except Exception as e:
-                        message = f"Failed to register MCP server: {e}"
-                        self.opencode_ui.error(message)
-                        self.message_store.save_error(message)
-                        return None
-
-                # Start event stream BEFORE sending message
-                event_task = asyncio.create_task(self._stream_events(client))
-
-                # Give event stream a moment to connect
-                await asyncio.sleep(0.1)
-
-                # Resolve short model name to full model ID if needed
-                model_id = self.MODEL_MAP.get(self.opencode_model, self.opencode_model)
-
-                prompt_body = {
-                    "model": {
-                        "providerID": self.opencode_provider,
-                        "modelID": model_id,
-                    },
-                    "parts": [{"type": "text", "text": combined_prompt}],
-                }
-
-                await self._send_prompt(client, prompt_body)
-
-                # Wait for events to complete
                 try:
-                    await asyncio.wait_for(event_task, timeout=600.0)
-                except TimeoutError:
-                    self._last_error = "Session timed out (10 min)"
-
-                # Stop streaming UI
-                self.opencode_ui.stop_streaming()
-
-                # Check for errors
-                if self._last_error:
-                    self.opencode_ui.error(self._last_error)
-                    self.message_store.save_error(self._last_error)
+                    await self._register_browser(client)
+                except Exception as e:
+                    message = f"Failed to register MCP server: {e}"
+                    self.opencode_ui.error(message)
+                    self.message_store.save_error(message)
                     return None
 
-            # Success
+                # The stream is open before the prompt goes, so no event of the turn is missed.
+                connected = asyncio.Event()
+                event_task = asyncio.create_task(self._stream_events(client, connected))
+                try:
+                    waiter = asyncio.create_task(connected.wait())
+                    try:
+                        await asyncio.wait({event_task, waiter}, timeout=CONNECT_WAIT, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        waiter.cancel()
+                        await asyncio.wait({waiter}, timeout=1.0)
+                    if event_task.done() or not connected.is_set():
+                        raise RuntimeError(self._last_error or f"OpenCode's event stream did not connect within {CONNECT_WAIT:.0f}s.")
+
+                    try:
+                        response = await client.post(f"/api/session/{self._session_id}/prompt", json={"text": combined_prompt})
+                    except (httpx.TransportError, asyncio.CancelledError, KeyboardInterrupt):
+                        self._prompted = True  # it may have reached OpenCode all the same
+                        raise
+                    response.raise_for_status()  # refused: nothing started, nothing to stop
+                    self._prompted = True
+                    self._prompt_id = str(_dict(opencode_data(response)).get("id") or "") or None
+                    # Its delivery, even its end, may have come in before this answer.
+                    self._settle_at = time.monotonic()
+                    lines_now = self._lines
+                    if lines_now is not None:
+                        lines_now.put_nowait("")
+                    await event_task
+                finally:
+                    if not event_task.done():
+                        event_task.cancel()
+                        await asyncio.wait({event_task}, timeout=2.0)
+                    self.opencode_ui.stop_streaming()
+
+                if self._last_error:
+                    # The prompt may have been accepted after the stream had already failed.
+                    await self._abandon()
+                    self.opencode_ui.error(self._last_error)
+                    self.message_store.save_error(self._last_error)
+                    self._failure_hint(self._last_error)
+                    return None
+
+                await self._final_usage(client)
+                try:
+                    model = _dict(opencode_data(await client.get(f"/api/session/{self._session_id}")).get("model"))
+                    if model.get("providerID") and model.get("id"):
+                        self.opencode_ui.model_info(str(model["providerID"]), str(model["id"]))
+                except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
+                    debug_log(f"Session model unknown: {e}")
+
             script_path = str(self.scripts_dir / self._get_client_filename())
-
-            # Fetch actual provider and model used from session messages
-            try:
-                auth = self._get_auth()
-                async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=10.0, auth=auth) as client:
-                    messages_r = await client.get(f"/session/{self._session_id}/message")
-                    if messages_r.status_code == 200:
-                        messages = messages_r.json()
-                        # Find first assistant message with provider/model info
-                        for msg in messages:
-                            info = msg.get("info", {})
-                            if info.get("role") == "assistant":
-                                provider_id = info.get("providerID")
-                                model_id = info.get("modelID")
-                                if provider_id and model_id:
-                                    self.opencode_ui.model_info(provider_id, model_id)
-                                    break
-            except Exception as e:
-                error_msg = format_error(e)
-                debug_log(f"Failed to fetch session messages: {error_msg}")
-                # Don't fail the whole operation if we can't fetch messages
-
-            # Show session summary before success message
             self.opencode_ui.session_summary(self.usage_metadata)
             local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
             self.opencode_ui.success(script_path, local_path)
@@ -350,30 +423,27 @@ class OpenCodeEngineer(BaseEngineer):
             raise
 
         except httpx.HTTPStatusError as e:
-            if e.response.status_code == 401:
-                self.opencode_ui.error("Authentication failed. OpenCode server requires a password.", unexpected=False)
-                self.opencode_ui.console.print("\n[dim]Please set OPENCODE_SERVER_PASSWORD environment variable[/dim]")
-                if self.opencode_username != "opencode":
-                    self.opencode_ui.console.print(f"[dim]Username: {self.opencode_username}[/dim]")
-                self.message_store.save_error("Authentication failed")
-                return None
-            # Show detailed error including response body
+            await self._abandon()
+            path = e.request.url.path
             error_msg = format_error(e)
+            if e.response.status_code == 404:
+                error_msg = f"{self._untested(f'OpenCode answered 404 to {e.request.method} {path}')}\n{error_msg}"
             debug_log(f"HTTPStatusError in analyze_and_generate: {error_msg}")
             self.opencode_ui.error(error_msg)
             self.message_store.save_error(error_msg)
             return None
 
         except httpx.ConnectError as e:
+            await self._abandon()
             error_msg = format_error(e)
             debug_log(f"ConnectError in analyze_and_generate: {error_msg}")
             self.opencode_ui.error("Connection error")
             self.opencode_ui.console.print(f"\n[dim]Details:[/dim] {error_msg}")
-            self.opencode_ui.console.print("\n[dim]Please run: opencode serve[/dim]")
             self.message_store.save_error(f"Connection error: {error_msg}")
             return None
 
         except Exception as e:
+            await self._abandon()
             error_msg = format_error(e)
             debug_log(f"Exception in analyze_and_generate: {error_msg}")
             self.opencode_ui.error(error_msg)
@@ -382,513 +452,572 @@ class OpenCodeEngineer(BaseEngineer):
             return None
 
         finally:
+            for task in self._form_tasks:
+                task.cancel()
             # The session's browser server goes with the session, however it ended: a reused OpenCode
             # server would otherwise keep offering its tools to later sessions.
-            if self.mcp_name:
-                try:
-                    auth = self._get_auth()
-                    async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=5.0, auth=auth) as client:
-                        response = await client.post(f"/mcp/{self.mcp_name}/disconnect")
-                        response.raise_for_status()
-                        debug_log(f"Disconnected MCP server: {self.mcp_name}")
-                except Exception as e:
-                    debug_log(f"Failed to disconnect MCP server: {e}")
-                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-                    exc.partial_result = finished  # type: ignore[union-attr]  # stopped while cleaning up: the run had finished
-                    raise
+            try:
+                await self._remove_browser()
+            except Exception as e:
+                debug_log(f"Failed to remove MCP server: {e}")
+            except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                exc.partial_result = finished  # type: ignore[union-attr]  # stopped while cleaning up: the run had finished
+                raise
 
-    async def _stream_events(self, client: httpx.AsyncClient) -> None:  # noqa: C901 — SSE event dispatch loop; split when next touched
-        """Stream events from OpenCode and update UI."""
-        seen_parts: set = set()  # Track part IDs to avoid duplicates
-        import time
+    async def _stream_events(self, client: httpx.AsyncClient, connected: asyncio.Event) -> None:
+        """Follows OpenCode's events until the turn ends; the reason it failed, if it did, is in ``_last_error``.
 
-        self._last_event_time = time.time()
-
-        debug_log("Starting event stream...")
-
-        # Start the live display
+        A failure here leaves the prompt running on the server, so the run's sessions are interrupted.
+        """
         self.opencode_ui.start_streaming()
-
+        self._last_activity = time.monotonic()
         try:
-            debug_log("Connecting to GET /event")
-            async with client.stream("GET", "/event", timeout=None) as response:
-                debug_log(f"Event stream connected, status={response.status_code}")
-                async for line in response.aiter_lines():
-                    if not line:
-                        continue
-
-                    # SSE format: "data: {...}"
-                    if not line.startswith("data: "):
-                        if line.startswith("data:"):
-                            line_data = line[5:].strip()
-                        else:
-                            debug_log(f"Skipping non-data line: {line[:50]}")
-                            continue
-                    else:
-                        line_data = line[6:].strip()
-
-                    if not line_data:
-                        continue
-
-                    self._last_event_time = time.time()
-
-                    try:
-                        data = json.loads(line_data)
-                    except json.JSONDecodeError as e:
-                        error_str = str(e)
-                        # Check if this is a buffer size error
-                        if "buffer size" in error_str.lower() or "1048576" in error_str or "exceeded maximum buffer" in error_str.lower():
-                            debug_log(f"Buffer size error detected: {e}")
-                            self._last_error = (
-                                "Screenshot too large (exceeds 1MB limit). Try element-specific screenshots instead of full-page screenshots."
-                            )
-                            self.opencode_ui.error(self._last_error)
-                            self.opencode_ui.console.print(
-                                "[dim]Tip: Use browser_snapshot() for page structure or take smaller, element-specific screenshots.[/dim]"
-                            )
-                            # Don't continue - this is a fatal error for the session
-                            return
-                        debug_log(f"JSON decode error: {e}, data: {line_data[:100]}")
-                        continue
-
-                    event_type = data.get("type")
-                    properties = data.get("properties", {})
-
-                    debug_log(f"Event: {event_type}")
-
-                    # Handle different event types
-                    if event_type == "message.updated":
-                        info = properties.get("info", {})
-                        event_sid = properties.get("sessionID") or info.get("sessionID")
-                        message_id = info.get("id")
-                        if event_sid == self._session_id and message_id:
-                            message_id = str(message_id)
-                            role = str(info.get("role") or "")
-                            self._message_roles[message_id] = role
-                            pending = self._pending_text_parts.pop(message_id, [])
-                            if role == "assistant":
-                                self._assistant_message_ids.add(message_id)
-                                for pending_properties in pending:
-                                    await self._handle_part_update(pending_properties, seen_parts)
-
-                    elif event_type == "message.part.updated":
-                        await self._handle_part_update(properties, seen_parts)
-
-                    elif event_type in ("session.created", "session.updated"):
-                        info = properties.get("info", {})
-                        if info.get("id") and info.get("parentID") and self._is_ours(info["parentID"]):
-                            self._child_sessions.add(str(info["id"]))
-
-                    elif event_type == "session.idle":
-                        event_sid = properties.get("sessionID")
-                        debug_log(f"session.idle: sessionID={event_sid}, our session={self._session_id}")
-                        if event_sid == self._session_id:
-                            if not await self._reconcile_pending_text_parts(client, seen_parts):
-                                return
-                            debug_log("Our session is idle, returning!")
-                            self.opencode_ui.session_status("idle")
-                            return  # Done!
-
-                    elif event_type == "session.status":
-                        event_sid = properties.get("sessionID")
-                        status = properties.get("status", {})
-                        status_type = status.get("type", "idle")
-                        debug_log(f"session.status: sessionID={event_sid}, status={status_type}")
-                        # A subagent refused for lack of credit leaves the run waiting on it just the same.
-                        if status_type == "retry" and self._is_ours(event_sid):
-                            message = status.get("message", "")
-                            self.opencode_ui.session_retry(status.get("attempt", 1), message)
-                            if OUT_OF_CREDIT.search(message):
-                                self._last_error = f"The provider refused the request: {message}"
-                                await self._abort_sessions(client, {str(event_sid), str(self._session_id)})
-                                return
-                        elif event_sid == self._session_id:
-                            if status_type == "busy":
-                                import time
-
-                                self._busy_time = time.time()
-                                self.opencode_ui.session_status(status_type)
-                            else:
-                                self.opencode_ui.session_status(status_type)
-
-                            if status_type == "idle":
-                                # Check if this is suspiciously fast (< 1 second of work)
-                                import time
-
-                                if self._busy_time and (time.time() - self._busy_time) < 1.0 and not self._work_started:
-                                    debug_log("Suspiciously fast idle - checking for errors")
-                                    # Try to get session details to check for error
-                                    await self._check_session_error(client)
+            async with client.stream("GET", "/api/event", params=self._location, timeout=None) as response:
+                response.raise_for_status()
+                # A reader task feeds a queue: waiting on the stream itself with a timeout would cancel, and so
+                # close, the stream at the first quiet moment.
+                lines: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
+                self._lines = lines
+                reader = asyncio.create_task(_read_lines(response, lines))
+                try:
+                    while True:
+                        # A check falls due even under a steady flow of other sessions' events.
+                        if self._next_check() <= 0:
+                            if await self._turn_over(client):
                                 if self._last_error:
-                                    return
-                                if not await self._reconcile_pending_text_parts(client, seen_parts):
-                                    return
-                                debug_log("Our session status is idle, returning!")
-                                return  # Done!
-
-                    elif event_type in {"permission.updated", "permission.asked", "permission.v2.asked"}:
-                        # Auto-approve permissions so the agent can proceed
-                        permission_id = properties.get("id")
-                        perm_session = properties.get("sessionID")
-                        is_v2 = event_type == "permission.v2.asked"
-                        perm_type = properties.get("type") or properties.get("permission") or properties.get("action") or "permission"
-                        resources = properties.get("resources") or properties.get("patterns") or []
-                        perm_title = properties.get("title") or ", ".join(resources) or perm_type
-
-                        debug_log(f"{event_type}: id={permission_id}, type={perm_type}, title={perm_title}")
-
-                        # A subagent's request goes unanswered otherwise, and the run waits on it forever.
-                        if self._is_ours(perm_session) and permission_id:
-                            # Show permission request in UI
-                            self.opencode_ui.permission_requested(perm_type, perm_title)
-
-                            # Auto-approve the permission
-                            # OpenCode expects: "once" | "always" | "reject"
-                            debug_log(f"Auto-approving permission {permission_id}")
-                            try:
-                                if is_v2:
-                                    perm_response = await client.post(
-                                        f"/api/session/{perm_session}/permission/{permission_id}/reply",
-                                        json={"reply": "always"},
-                                    )
-                                else:
-                                    perm_response = await client.post(
-                                        f"/session/{perm_session}/permissions/{permission_id}",
-                                        json={"response": "always"},  # Legacy OpenCode permission API
-                                    )
-                                debug_log(f"Permission response: {perm_response.status_code}")
-                                if 200 <= perm_response.status_code < 300:
-                                    self.opencode_ui.permission_approved(perm_type)
-                                else:
-                                    self._last_error = (
-                                        f"Permission approval failed for {perm_type}: "
-                                        f"OpenCode returned HTTP {perm_response.status_code}."
-                                    )
-                                    debug_log(self._last_error)
-                                    return
-                            except Exception as pe:
-                                self._last_error = f"Permission approval failed for {perm_type}: {pe}"
-                                debug_log(self._last_error)
+                                    break
                                 return
-
-                    elif event_type == "todo.updated":
-                        todos = properties.get("todos", [])
-                        event_sid = properties.get("sessionID")
-                        if event_sid == self._session_id and todos:
-                            debug_log(f"todo.updated: {len(todos)} todos")
-                            self.opencode_ui.todo_updated(todos)
-
-                    elif event_type == "file.edited":
-                        file_path = properties.get("file", "")
-                        if file_path:
-                            debug_log(f"file.edited: {file_path}")
-                            self.opencode_ui.file_edited(file_path)
-
-                    elif event_type == "session.diff":
-                        event_sid = properties.get("sessionID")
-                        diffs = properties.get("diff", [])
-                        if event_sid == self._session_id and diffs:
-                            debug_log(f"session.diff: {len(diffs)} files changed")
-                            self.opencode_ui.session_diff(diffs)
-
-                    elif event_type == "session.compacted":
-                        event_sid = properties.get("sessionID")
-                        if event_sid == self._session_id:
-                            debug_log("session.compacted")
-                            self.opencode_ui.session_compacted()
-
-                    elif event_type == "session.error":
-                        event_sid = properties.get("sessionID")
-                        if event_sid and event_sid != self._session_id:
-                            debug_log(f"session.error for other session {event_sid}, ignoring")
                             continue
-
-                        error_obj = properties.get("error", {})
-                        debug_log(f"session.error: {error_obj}")
-
-                        # Parse error with type-specific handling
-                        if isinstance(error_obj, dict):
-                            error_name = error_obj.get("name", "UnknownError")
-                            error_data = error_obj.get("data", {})
-
-                            if error_name == "ProviderAuthError":
-                                provider = error_data.get("providerID", "unknown")
-                                msg = error_data.get("message", "Authentication failed")
-                                self._last_error = f"Auth error ({provider}): {msg}"
-                            elif error_name in ("ProviderModelNotFoundError", "ModelNotFoundError"):
-                                provider = error_data.get("providerID", "unknown")
-                                model = error_data.get("modelID", "unknown")
-                                suggestions = error_data.get("suggestions", [])
-                                self._last_error = f"Model not found: {provider}/{model}"
-                                if suggestions:
-                                    self._last_error += f"\n  Did you mean: {', '.join(suggestions)}?"
-                            elif error_name == "APIError":
-                                msg = error_data.get("message", "API error")
-                                status = error_data.get("statusCode", "")
-                                if str(status) == "401" and str(msg).casefold() == "no provider available":
-                                    self._last_error = (
-                                        "OpenCode has no serving provider available for this model right now. "
-                                        "Try another free model or retry later."
-                                    )
-                                else:
-                                    self._last_error = f"API error{' (' + str(status) + ')' if status else ''}: {msg}"
-                            elif error_name == "MessageAbortedError":
-                                self._last_error = "Aborted"
-                            else:
-                                msg = error_data.get("message", "") if isinstance(error_data, dict) else str(error_data)
-                                self._last_error = f"{error_name}: {msg}" if msg else error_name
-                        else:
-                            self._last_error = str(error_obj)
-
-                        return
-
-        except httpx.ReadError as e:
+                        try:
+                            line = await asyncio.wait_for(lines.get(), timeout=max(self._next_check(), 0.001))
+                        except TimeoutError:
+                            continue
+                        if isinstance(line, BaseException):
+                            raise line
+                        if line is None:
+                            if self._settle_at is not None and await self._quiet_twice(client):
+                                return  # the turn was over: OpenCode says nothing of the run still works
+                            self._last_error = self._last_error or "OpenCode closed its event stream before the turn ended."
+                            break
+                        # Comments such as ": heartbeat" keep the connection open and say nothing about the run.
+                        if not line.startswith("data:"):
+                            continue
+                        try:
+                            event = json.loads(line[5:].strip())
+                        except json.JSONDecodeError as e:
+                            debug_log(f"Unreadable event: {e}")
+                            continue
+                        kind = event.get("type")
+                        if kind == "server.connected":
+                            connected.set()
+                            continue
+                        data = event.get("data")
+                        if isinstance(kind, str) and isinstance(data, dict) and await self._on_event(client, kind, data):
+                            if self._last_error:
+                                break
+                            return
+                finally:
+                    reader.cancel()
+                    await asyncio.wait({reader}, timeout=1.0)
+        except httpx.HTTPStatusError as e:
+            self._last_error = self._untested(f"OpenCode refused its event stream (HTTP {e.response.status_code})")
+        except httpx.HTTPError as e:
             self._last_error = format_error(e)
-            debug_log(f"ReadError in _stream_events: {self._last_error}")
-        except Exception as e:
-            self._last_error = format_error(e)
-            debug_log(f"Exception in _stream_events: {self._last_error}")
+            debug_log(f"Event stream failed: {self._last_error}")
+        if self._prompted:
+            await self._stop_work()
 
-    async def _reconcile_pending_text_parts(self, client: httpx.AsyncClient, seen_parts: set) -> bool:
-        """Resolve buffered text roles from OpenCode's final session state."""
+    def _next_check(self) -> float:
+        """Seconds until the stream's silence, or a quiet turn, has to be looked at; 0 or less once due."""
+        due = self._last_activity + SILENCE_LIMIT
+        if self._settle_at is not None:
+            due = min(due, self._settle_at)
+        return due - time.monotonic()
 
-        if not self._pending_text_parts:
+    async def _turn_over(self, client: httpx.AsyncClient) -> bool:
+        """Called when a check is due: True once the turn has ended, well or not.
+
+        A turn is over when OpenCode twice says that nothing of the run works any more, with no event of the run in
+        between: an agent whose subagent or background command reports back starts again a moment after it stopped.
+        """
+        now = time.monotonic()
+        if self._failed():
+            return True
+        if self._settle_at is not None and now >= self._settle_at:
+            if await self._still_working(client):
+                self._idle_since = None
+            elif self._idle_since is not None:
+                self.opencode_ui.session_status("idle")
+                return True
+            else:
+                self._idle_since = now
+            self._settle(keep=True)
+        if self._form_tasks:
+            self._last_activity = now  # the user is answering the agent's question
+        elif now - self._last_activity >= SILENCE_LIMIT:
+            self._last_error = f"OpenCode sent nothing for {SILENCE_LIMIT / 60:.0f} minutes; the turn was stopped."
+            return True
+        return False
+
+    def _settle(self, keep: bool = False) -> None:
+        """Starts or stops the wait that ends a turn whose sessions have all gone quiet; ``keep`` starts it again
+        after a check that found the run still working."""
+        quiet = (
+            self._own_outcome() == "succeeded"
+            and not self._running
+            and not self._inbox
+            and not any(status == "running" for status in self._jobs.values())
+        )
+        if not quiet:
+            self._settle_at = None
+        elif keep or self._settle_at is None or self._settle_at > time.monotonic():
+            self._settle_at = time.monotonic() + SETTLE
+
+    async def _quiet_twice(self, client: httpx.AsyncClient) -> bool:
+        """With no stream left to watch: whether OpenCode says nothing of the run works, twice, a settle apart."""
+        if await self._still_working(client):
+            return False
+        await asyncio.sleep(SETTLE)
+        return not await self._still_working(client)
+
+    def _prompt_delivered(self) -> bool:
+        """Whether the agent has this turn's prompt: an execution that ends before that is an earlier turn's."""
+        return self._prompt_id is not None and self._prompt_id in self._delivered
+
+    def _own_end(self) -> tuple[str, dict[str, Any]] | None:
+        """How the session's execution of this turn's prompt went, once it is over: the last execution event after
+        the prompt's delivery, if that one is an end. Events can come in before rae knows the prompt's id."""
+        if self._prompt_id is None or self._prompt_id not in self._delivered:
+            return None
+        after = self._delivered[self._prompt_id]
+        last = next((event for event in reversed(self._own_log) if event[0] > after), None)
+        if last is None or last[1] == "session.execution.started":
+            return None
+        return last[1].removeprefix("session.execution."), last[2]
+
+    def _own_outcome(self) -> str | None:
+        end = self._own_end()
+        return end[0] if end else None
+
+    def _failed(self) -> bool:
+        """Records why the session's execution of this turn failed, if it did; True then."""
+        end = self._own_end()
+        if end is None:
+            return False
+        outcome, data = end
+        if outcome == "failed":
+            error = _dict(data.get("error"))
+            message = str(error.get("message") or "OpenCode could not finish the turn.")
+            if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
+                self._last_error = f"The provider refused the request: {message}"
+            else:
+                status = error.get("status")
+                self._last_error = f"{error.get('type') or 'error'}{f' ({status})' if status else ''}: {message}"
+            return True
+        if outcome == "interrupted" and not self._stopping:
+            self._last_error = f"OpenCode stopped the turn ({data.get('reason') or 'no reason given'})."
+            return True
+        return False
+
+    async def _running_jobs(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+        """The background work of the run's session tree: subagents, commands and the rest."""
+        params = {"sessionID": str(self._session_id), "descendants": "true", "status": "running"}
+        jobs = opencode_data(await client.get("/api/experimental/job", params=params))
+        return [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+
+    async def _still_working(self, client: httpx.AsyncClient) -> bool:
+        """Whether anything of the run still works: the prompt not taken yet, a session of the run active, or a job
+        running under it. A server that cannot say counts as still working: the silence limit ends the turn if it
+        never answers."""
+        if not self._prompt_delivered():
             return True
         try:
-            response = await client.get(f"/session/{self._session_id}/message")
+            active = opencode_data(await client.get("/api/session/active"))
+            if await self._running_jobs(client):
+                return True
+            # A finished job's result waits in the agent's inbox, and starts it again once delivered.
+            if opencode_data(await client.get(f"/api/session/{self._session_id}/inbox")):
+                return True
+        except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
+            debug_log(f"Run state unknown: {e}")
+            return True
+        for sid in active if isinstance(active, dict) else {}:
+            if self._is_ours(sid) or await self._belongs(client, sid, unknown=True):
+                return True
+        return False
+
+    async def _known_subagents(self, client: httpx.AsyncClient, sid: str) -> None:
+        """A reopened session's subagents from earlier turns, with the usage they had: they may work again."""
+        pending, seen = [sid], {sid}
+        while pending and len(seen) < 200:
+            parent = pending.pop()
+            children: list[Any] = []
+            cursor: str | None = None
+            try:
+                while True:
+                    params = {"parentID": parent, **({"cursor": cursor} if cursor else {})}
+                    page = await client.get("/api/session", params=params)
+                    found = opencode_data(page)
+                    children.extend(found if isinstance(found, list) else [])
+                    cursor = _dict(_dict(page.json()).get("cursor")).get("next")
+                    if not cursor or not found:
+                        break
+            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
+                debug_log(f"Subagents of {parent} unknown: {e}")
+            for child in children:
+                child_id = str(_dict(child).get("id") or "")
+                if child_id and child_id not in seen:
+                    seen.add(child_id)
+                    pending.append(child_id)
+                    self._child_sessions.add(child_id)
+                    self._lineage[child_id] = True
+                    self._baselines[child_id] = _usage_of(_dict(child))
+
+    def _ours(self) -> set[str]:
+        return {str(self._session_id), *self._child_sessions} if self._session_id else set(self._child_sessions)
+
+    async def _belongs(self, client: httpx.AsyncClient, sid: object, unknown: bool = False) -> bool:
+        """Whether a session is the run's or descends from it. A subagent reopened in this turn has no new
+        ``session.created``, so an unknown session is looked up once, through its parents."""
+        if not isinstance(sid, str) or not sid:
+            return False
+        if self._is_ours(sid):
+            return True
+        if sid in self._lineage:
+            return self._lineage[sid]
+        chain, current, ours = [], sid, False
+        for _ in range(8):
+            try:
+                info = _dict(opencode_data(await client.get(f"/api/session/{current}")))
+            except (httpx.HTTPError, OpenCodeSetupError, ValueError):
+                return unknown  # not remembered: asked again on the session's next event
+            chain.append((current, info))
+            parent = info.get("parentID")
+            if not parent or parent in self._lineage:
+                ours = bool(parent) and (self._is_ours(parent) or self._lineage.get(str(parent), False))
+                break
+            if self._is_ours(parent):
+                ours = True
+                break
+            current = str(parent)
+        for found, info in chain:
+            self._lineage[found] = ours
+            if ours:
+                self._child_sessions.add(found)
+                self._baselines.setdefault(found, _usage_of(info))
+        return ours
+
+    async def _on_event(self, client: httpx.AsyncClient, kind: str, data: dict[str, Any]) -> bool:  # noqa: C901 — one branch per event
+        """Shows one event of the run's sessions; True once the turn has to end now."""
+        if kind == "session.created":
+            parent, sid = data.get("parentID"), data.get("sessionID")
+            if parent and sid and await self._belongs(client, parent):
+                self._child_sessions.add(str(sid))
+                self._lineage[str(sid)] = True
+            return False
+        if kind == "form.created":
+            form = _dict(data.get("form"))
+            if await self._belongs(client, form.get("sessionID")):
+                self._last_activity = time.monotonic()
+                task = asyncio.create_task(self._answer_form(client, form))
+                self._form_tasks.add(task)
+                task.add_done_callback(self._form_tasks.discard)
+            return False
+        if kind == "experimental.job.updated":
+            info = _dict(data.get("info"))
+            # Any background job, a subagent or a command, reports back to its session, which then starts again.
+            if await self._belongs(client, info.get("sessionID")):
+                self._jobs[str(info.get("id"))] = str(info.get("status"))
+                self._last_activity = time.monotonic()
+                self._idle_since = None
+                self._settle()
+            return False
+        if not kind.startswith(_SESSION_EVENTS) or not await self._belongs(client, data.get("sessionID")):
+            return False
+
+        sid = str(data["sessionID"])
+        own = sid == self._session_id
+        self._last_activity = time.monotonic()
+        self._idle_since = None
+        # A subagent's tool calls and usage belong to the run; its text is the subagent talking to the agent.
+        if kind == "session.text.delta" and own:
+            key = f"{data.get('assistantMessageID')}:{data.get('ordinal')}"
+            delta = str(data.get("delta") or "")
+            self._texts[key] = self._texts.get(key, "") + delta
+            self.opencode_ui.update_text(self._texts[key], delta, part_id=key)
+        elif kind == "session.text.ended" and own:
+            key = f"{data.get('assistantMessageID')}:{data.get('ordinal')}"
+            text = str(data.get("text") or self._texts.get(key, ""))
+            self._texts[key] = text
+            self.opencode_ui.update_text(text, None, part_id=key)
+            if len(text) > 50:
+                self.message_store.save_thinking(text)
+        elif kind == "session.tool.input.started":
+            self._tool_names[str(data.get("id"))] = str(data.get("name") or "tool")
+        elif kind == "session.tool.called":
+            name = self._tool_names.get(str(data.get("id")), "tool")
+            tool_input = _dict(data.get("input"))
+            self.opencode_ui.tool_start(name, tool_input, call_id=str(data.get("id")))
+            self.message_store.save_tool_start(name, tool_input)
+        elif kind == "session.tool.success":
+            name = self._tool_names.get(str(data.get("id")), "tool")
+            output = _content_text(data.get("content"))
+            self.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))
+            self.message_store.save_tool_result(name, False, output)
+        elif kind == "session.tool.failed":
+            name = self._tool_names.get(str(data.get("id")), "tool")
+            error = _dict(data.get("error"))
+            output = str(error.get("message") or _content_text(data.get("content")) or "Tool error")
+            self.opencode_ui.tool_result(name, True, output, call_id=str(data.get("id")))
+            self.message_store.save_tool_result(name, True, output)
+        elif kind == "session.usage.updated":
+            self._session_totals[sid] = _usage_of(data)
+            self._update_usage()
+        elif kind == "session.retry.scheduled":
+            error = _dict(data.get("error"))
+            message = str(error.get("message") or "")
+            self.opencode_ui.session_retry(int(data.get("attempt") or 1), message)
+            # A subagent refused for lack of credit leaves the run waiting on it just the same.
+            if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
+                self._last_error = f"The provider refused the request: {message}"
+                return True
+        elif kind == "permission.asked" and data.get("id"):
+            # What the user's config would ask about is granted for this once only.
+            action = str(data.get("action") or "permission")
+            resources = data.get("resources")
+            resources = resources if isinstance(resources, list) else []
+            self.opencode_ui.permission_requested(action, ", ".join(map(str, resources)) or action)
+            response = await client.post(f"/api/session/{sid}/permission/{data['id']}/reply", json={"decision": "once"})
             if not 200 <= response.status_code < 300:
-                self._last_error = f"Could not reconcile final OpenCode messages: HTTP {response.status_code}."
-                return False
-            messages = response.json()
-        except Exception as e:
-            self._last_error = f"Could not reconcile final OpenCode messages: {e}"
-            return False
-        if not isinstance(messages, list):
-            self._last_error = "Could not reconcile final OpenCode messages: invalid response."
-            return False
+                self._last_error = f"Permission approval failed for {action}: OpenCode returned HTTP {response.status_code}."
+                return True
+            self.opencode_ui.permission_approved(action)
+        elif kind == "session.compaction.ended" and own:
+            self.opencode_ui.session_compacted()
+        elif kind == "session.inbox.enqueued":
+            self._inbox.add(str(data.get("inboxID")))
+        elif kind in ("session.inbox.delivered", "session.inbox.cancelled"):
+            self._inbox.discard(str(data.get("inboxID")))
+            if kind == "session.inbox.delivered" and own:
+                self._seq += 1
+                self._delivered[str(data.get("inboxID"))] = self._seq
+        elif kind.startswith("session.execution."):
+            if kind == "session.execution.started":
+                self._running.add(sid)
+            else:
+                self._running.discard(sid)
+            if own:
+                self._seq += 1
+                self._own_log.append((self._seq, kind, data))
+                if self._failed():
+                    return True
+        self._settle()
+        return False
 
-        for message in messages:
-            info = message.get("info", {}) if isinstance(message, dict) else {}
-            message_id = str(info.get("id") or "")
-            role = str(info.get("role") or "")
-            if not message_id or not role or message_id not in self._pending_text_parts:
-                continue
-            self._message_roles[message_id] = role
-            pending = self._pending_text_parts.pop(message_id)
-            if role == "assistant":
-                self._assistant_message_ids.add(message_id)
-                for pending_properties in pending:
-                    await self._handle_part_update(pending_properties, seen_parts)
+    def _update_usage(self) -> None:
+        """The turn's usage: what the run's sessions report, less what each had before this turn."""
+        totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write", "cost"), 0.0)
+        for sid, usage in self._session_totals.items():
+            before = self._baselines.get(sid, {})
+            for key in totals:
+                totals[key] += max(usage.get(key, 0.0) - before.get(key, 0.0), 0.0)
 
-        if self._pending_text_parts:
-            unresolved = ", ".join(sorted(self._pending_text_parts))
-            self._last_error = f"OpenCode completed without role metadata for buffered message(s): {unresolved}."
-            return False
-        return True
+        # A zero API cost is estimated only for a model with known prices: free models
+        # (opencode/big-pickle) and local Ollama ones really cost nothing.
+        from .pricing import calculate_cost, get_model_pricing
 
-    async def _check_session_error(self, client: httpx.AsyncClient) -> None:
-        """Check session for errors when we get suspiciously fast idle."""
+        model_id = self._model_ref()["id"]
+        cost = totals["cost"]
+        if cost == 0 and (totals["input"] or totals["output"]) and get_model_pricing(model_id) is not None:
+            cost = calculate_cost(
+                model_id=model_id,
+                input_tokens=int(totals["input"]),
+                output_tokens=int(totals["output"]),
+                cache_creation_tokens=int(totals["cache_write"]),
+                cache_read_tokens=int(totals["cache_read"]),
+                reasoning_tokens=int(totals["reasoning"]),
+            )
+        self.usage_metadata.update(
+            {
+                "input_tokens": int(totals["input"]),
+                "output_tokens": int(totals["output"]),
+                "reasoning_tokens": int(totals["reasoning"]),
+                "cache_read_tokens": int(totals["cache_read"]),
+                "cache_creation_tokens": int(totals["cache_write"]),
+                "cost": cost,
+                # The key the other engines use: --json usage, /history and /resume read it.
+                "estimated_cost_usd": cost,
+            }
+        )
+
+    async def _final_usage(self, client: httpx.AsyncClient) -> None:
+        """The sessions' own totals once the turn is over: usage can be reported after an execution ends."""
+        for sid in sorted(self._ours()):
+            try:
+                self._session_totals[sid] = _usage_of(_dict(opencode_data(await client.get(f"/api/session/{sid}"))))
+            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
+                debug_log(f"Usage of {sid} unknown: {e}")
+        self._update_usage()
+
+    async def _answer_form(self, client: httpx.AsyncClient, form: dict[str, Any]) -> None:
+        """Puts an agent's question to the user, the way the other engines do, and sends back the answers.
+
+        A form rae cannot fill is cancelled, so the agent goes on rather than waiting for an answer that never comes.
+        """
+        sid, form_id = form.get("sessionID"), form.get("id")
+        route = f"/api/session/{sid}/form/{form_id}"
+        fields = [f for f in form.get("fields") or [] if isinstance(f, dict) and not f.get("hidden")]
+        askable = [f for f in fields if f.get("type") in ("string", "multiselect") and f.get("key")]
         try:
-            # Get the session details to check for errors
-            r = await client.get(f"/session/{self._session_id}")
-            if r.status_code == 200:
-                session_data = r.json()
-                debug_log(f"Session data: {session_data}")
-
-                # Check for error in session status
-                status = session_data.get("status", {})
-                if status.get("type") == "error":
-                    error = status.get("error", {})
-                    error_name = error.get("name", "UnknownError")
-                    error_data = error.get("data", {})
-
-                    if error_name in ("ProviderModelNotFoundError", "ModelNotFoundError"):
-                        provider = error_data.get("providerID", "unknown")
-                        model = error_data.get("modelID", "unknown")
-                        suggestions = error_data.get("suggestions", [])
-                        self._last_error = f"Model not found: {provider}/{model}"
-                        if suggestions:
-                            self._last_error += f"\n  Did you mean: {', '.join(suggestions)}?"
-                    else:
-                        msg = error_data.get("message", "") if isinstance(error_data, dict) else str(error_data)
-                        self._last_error = f"{error_name}: {msg}" if msg else error_name
-
-            # Also check messages for errors
-            msg_r = await client.get(f"/session/{self._session_id}/message")
-            if msg_r.status_code == 200:
-                messages = msg_r.json()
-                # Look for error messages
-                for msg in messages:
-                    info = msg.get("info", {})
-                    if info.get("role") == "assistant":
-                        # Check parts for error info
-                        for part in msg.get("parts", []):
-                            if part.get("type") == "error":
-                                error_data = part.get("error", {})
-                                error_name = error_data.get("name", "Error")
-
-                                if error_name in ("ProviderModelNotFoundError", "ModelNotFoundError"):
-                                    provider = error_data.get("data", {}).get("providerID", "unknown")
-                                    model = error_data.get("data", {}).get("modelID", "unknown")
-                                    suggestions = error_data.get("data", {}).get("suggestions", [])
-                                    self._last_error = f"Model not found: {provider}/{model}"
-                                    if suggestions:
-                                        self._last_error += f"\n  Did you mean: {', '.join(suggestions)}?"
-                                    return
-        except Exception as e:
-            debug_log(f"Error checking session: {e}")
+            if not askable or len(askable) != len(fields):
+                await client.delete(route)
+                return
+            questions = _questions(form, askable)
+            async with self._asking:
+                answers = await self._ask_user_questions(questions)
+            answer = {field["key"]: _form_value(field, answers.get(q["question"], "")) for field, q in zip(askable, questions, strict=True)}
+            response = await client.post(f"{route}/reply", json={"answer": answer})
+            if response.status_code >= 400:
+                await client.delete(route)
+        except httpx.HTTPError as e:
+            debug_log(f"Form {form_id} could not be answered: {e}")
+            try:
+                await client.delete(route)
+            except httpx.HTTPError:
+                pass
 
     async def _stopped(self, event_task: asyncio.Task | None) -> None:
         """A run stopped from rae: its text ends, its event stream stops updating the UI, and OpenCode stops working."""
+        self._stopping = True
         self.opencode_ui.stop_streaming()
         if event_task is not None:
             event_task.cancel()
-        await self._abort_on_stop()
+        if self._prompted:
+            await self._stop_work()
 
-    async def _abort_on_stop(self) -> None:
-        """A run stopped from rae: OpenCode would otherwise keep the agent and its subagents working."""
-        if not self._session_id:
-            return
+    async def _abandon(self) -> None:
+        """A turn that failed on rae's side once the prompt was sent: OpenCode would go on working without it."""
+        if self._prompted:
+            await self._stop_work()
+
+    async def _stop_work(self) -> None:
+        """Stops all the run's work: its sessions, the subagents rae has not heard of yet, and background jobs, which
+        an interrupted session leaves running."""
         try:
-            async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=5.0, auth=self._get_auth()) as client:
-                await self._abort_sessions(client, {str(self._session_id), *(str(sid) for sid in self._child_sessions)})
+            async with self._client(5.0) as client:
+                sessions = set(self._ours())
+                try:
+                    for job in await self._running_jobs(client):
+                        if job.get("sessionID"):
+                            sessions.add(str(job["sessionID"]))
+                        if job.get("id"):
+                            r = await client.post(f"/api/experimental/job/{job['id']}/cancel")
+                            debug_log(f"Cancel job {job['id']}: HTTP {r.status_code}")
+                except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
+                    debug_log(f"Jobs unknown: {e}")
+                for sid in sorted(sessions):
+                    try:
+                        r = await client.post(f"/api/session/{sid}/interrupt")
+                        debug_log(f"Interrupt {sid}: HTTP {r.status_code}")
+                    except httpx.HTTPError as e:
+                        debug_log(f"Interrupt {sid} failed: {e}")
         except Exception as e:
-            debug_log(f"Abort on stop failed: {e}")
-
-    async def _abort_sessions(self, client: httpx.AsyncClient, session_ids: set[str]) -> None:
-        """Stops OpenCode's work on these sessions; stopping the run's own one ends the pending prompt request."""
-        for sid in sorted(session_ids):
-            try:
-                r = await client.post(f"/session/{sid}/abort")
-                debug_log(f"Abort {sid}: HTTP {r.status_code}")
-            except Exception as e:
-                debug_log(f"Abort {sid} failed: {e}")
-
-    async def _send_prompt(self, client: httpx.AsyncClient, body: dict[str, Any]) -> None:
-        """Posts the prompt, which OpenCode answers only once the session stops."""
-        try:
-            r = await client.post(f"/session/{self._session_id}/message", json=body)
-            r.raise_for_status()
-        except httpx.HTTPError:
-            # The stream records why it stopped the session before aborting it, so the request can end mid-abort.
-            if not self._last_error:
-                raise
+            debug_log(f"Interrupt failed: {e}")
 
     def _is_ours(self, session_id: object) -> bool:
         """The run's session or one of its subagents'."""
         return session_id == self._session_id or session_id in self._child_sessions
 
-    async def _handle_part_update(self, properties: dict, seen_parts: set) -> None:
-        """Handle message.part.updated events."""
-        part = properties.get("part", {})
-        delta = properties.get("delta")  # Incremental text update
 
-        part_id = part.get("id", "")
-        part_type = part.get("type")
-        part_session = part.get("sessionID")
+async def _read_lines(response: httpx.Response, lines: asyncio.Queue[str | BaseException | None]) -> None:
+    """Puts each line of a stream in the queue, then None at its end, or the error that ended it."""
+    try:
+        async for line in response.aiter_lines():
+            lines.put_nowait(line)
+    except Exception as e:  # noqa: BLE001  # handed to the reader of the queue
+        lines.put_nowait(e)
+        return
+    lines.put_nowait(None)
 
-        debug_log(f"Part update: type={part_type}, session={part_session}, our={self._session_id}")
 
-        # A subagent's tool calls and usage belong to the run; its text is the subagent talking to the agent.
-        subagent_part = part_session in self._child_sessions and part_type in ("tool", "step-finish")
-        if part_session != self._session_id and not subagent_part:
-            debug_log("Skipping part for other session")
-            return
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
 
-        if part_type == "text":
-            text = part.get("text", "")
-            debug_log(f"Handling text part: id={part_id}, delta={'yes' if delta else 'no'}, len={len(text)}")
 
-            message_id = str(part.get("messageID") or "")
-            if message_id and message_id not in self._message_roles and message_id not in self._assistant_message_ids:
-                debug_log(f"Buffering text until role is known for message {message_id}")
-                self._pending_text_parts.setdefault(message_id, []).append(properties)
-                return
-            if message_id not in self._assistant_message_ids:
-                debug_log(f"Skipping text for non-assistant message {message_id or 'unknown'}")
-                return
+def _usage_of(record: dict[str, Any]) -> dict[str, float]:
+    """A session's usage so far, from its info or a usage event."""
+    tokens = _dict(record.get("tokens"))
+    cache = _dict(tokens.get("cache"))
 
-            # Use delta for incremental updates if available
-            self.opencode_ui.update_text(text, delta, part_id=part_id or None)
+    def number(value: object) -> float:
+        return float(value) if isinstance(value, int | float) else 0.0
 
-            # Save to message store (only significant updates)
-            if len(text) > 50 and part_id not in seen_parts:
-                seen_parts.add(part_id)
-                self.message_store.save_thinking(text)
+    return {
+        "input": number(tokens.get("input")),
+        "output": number(tokens.get("output")),
+        "reasoning": number(tokens.get("reasoning")),
+        "cache_read": number(cache.get("read")),
+        "cache_write": number(cache.get("write")),
+        "cost": number(record.get("cost")),
+    }
 
-        elif part_type == "tool":
-            tool_name = part.get("tool", "tool")
-            state = part.get("state", {})
-            status = state.get("status")
 
-            debug_log(f"Handling tool part: id={part_id}, tool={tool_name}, status={status}")
+def _content_text(content: object) -> str:
+    """The text of a tool's result; files it returned are named."""
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for item in content:
+        if isinstance(item, dict) and item.get("type") == "text":
+            parts.append(str(item.get("text") or ""))
+        elif isinstance(item, dict) and item.get("type") == "file":
+            parts.append(f"[{item.get('name') or item.get('uri') or 'file'}]")
+    return "\n".join(parts)
 
-            if status == "running" and part_id not in seen_parts:
-                self._work_started = True  # Mark that real work has started
-                seen_parts.add(part_id)
-                tool_input = state.get("input", {})
-                self.opencode_ui.tool_start(tool_name, tool_input)
-                self.message_store.save_tool_start(tool_name, tool_input)
 
-            elif status == "completed":
-                output = state.get("output", "")
-                self.opencode_ui.tool_result(tool_name, False, output)
-                self.message_store.save_tool_result(tool_name, False, output)
+def _questions(form: dict[str, Any], fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One question per field, each worded differently: the answers come back keyed by the question."""
+    questions: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for field in fields:
+        # A field's title is a short header; its description, when there is one, is the question itself.
+        text = str(field.get("description") or field.get("title") or form.get("title") or field["key"])
+        base, n = text, 2
+        while text in seen:
+            text, n = f"{base} ({n})", n + 1
+        seen.add(text)
+        options = [o for o in field.get("options") or [] if isinstance(o, dict) and o.get("label")]
+        questions.append(
+            {
+                "question": text,
+                "header": str(field.get("title") or form.get("title") or ""),
+                "options": [{"label": str(o["label"]), "description": str(o.get("description") or "")} for o in options],
+                "multiSelect": field.get("type") == "multiselect",
+            }
+        )
+    return questions
 
-            elif status == "error":
-                error = state.get("error", "Tool error")
-                self.opencode_ui.tool_result(tool_name, True, error)
-                self.message_store.save_tool_result(tool_name, True, error)
 
-        elif part_type == "step-finish":
-            debug_log("Handling step-finish part")
-            # A part delivered again must not count its tokens and cost twice.
-            if part_id and part_id in seen_parts:
-                return
-            if part_id:
-                seen_parts.add(part_id)
-            # Extract usage stats
-            api_cost = part.get("cost", 0)
-            tokens = part.get("tokens", {})
+def _form_value(field: dict[str, Any], answer: str) -> str | list[str]:
+    """An answer in the field's terms: an option's value for its label, a list for a multiselect.
 
-            input_tokens = tokens.get("input", 0)
-            output_tokens = tokens.get("output", 0)
-            reasoning_tokens = tokens.get("reasoning", 0)
-            cache = tokens.get("cache", {})
-            cache_read = cache.get("read", 0)
-            cache_write = cache.get("write", 0)
-
-            # A zero API cost is estimated only for a model with known prices: free models
-            # (opencode/big-pickle) and local Ollama ones really cost nothing.
-            from .pricing import calculate_cost, get_model_pricing
-
-            model_id = self.MODEL_MAP.get(self.opencode_model, self.opencode_model)
-            if api_cost == 0 and (input_tokens > 0 or output_tokens > 0) and get_model_pricing(model_id) is not None:
-                calculated_cost = calculate_cost(
-                    model_id=model_id,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    cache_creation_tokens=cache_write,
-                    cache_read_tokens=cache_read,
-                    reasoning_tokens=reasoning_tokens,
-                )
-                cost = calculated_cost
-                debug_log(f"API cost was 0, calculated locally: ${cost:.4f}")
-            else:
-                cost = api_cost
-
-            self.usage_metadata["input_tokens"] = self.usage_metadata.get("input_tokens", 0) + input_tokens
-            self.usage_metadata["output_tokens"] = self.usage_metadata.get("output_tokens", 0) + output_tokens
-            self.usage_metadata["reasoning_tokens"] = self.usage_metadata.get("reasoning_tokens", 0) + reasoning_tokens
-            self.usage_metadata["cache_read_tokens"] = self.usage_metadata.get("cache_read_tokens", 0) + cache_read
-            self.usage_metadata["cache_creation_tokens"] = self.usage_metadata.get("cache_creation_tokens", 0) + cache_write
-            self.usage_metadata["cost"] = self.usage_metadata.get("cost", 0) + cost
-            # The key the other engines use: --json usage, /history and /resume read it.
-            self.usage_metadata["estimated_cost_usd"] = self.usage_metadata["cost"]
-
-        else:
-            # Log unhandled part types for debugging
-            debug_log(f"Unhandled part type: {part_type}")
+    The answers to a multiselect come back as one string of labels joined by commas, and a label may hold a comma
+    itself, so the options are found by their labels, the longest first.
+    """
+    options = [(str(o.get("label")), str(o.get("value"))) for o in field.get("options") or [] if isinstance(o, dict) and o.get("label")]
+    by_label = dict(options)
+    if field.get("type") != "multiselect":
+        return by_label.get(answer, answer or NON_INTERACTIVE_ASK_USER_MESSAGE)
+    rest, chosen = f", {answer},", []
+    for label, value in sorted(options, key=lambda option: len(option[0]), reverse=True):
+        marker = f", {label},"
+        if marker in rest:
+            at = rest.index(marker)
+            chosen.append((at, value))
+            # Masked in place: the positions of the other labels, and the comma two labels share, stay.
+            rest = rest[:at] + "," + "\0" * (len(marker) - 2) + "," + rest[at + len(marker) :]
+    extra = [part.strip() for part in rest.replace("\0", "").split(",") if part.strip()] if field.get("custom") else []
+    return [value for _, value in sorted(chosen)] + extra
 
 
 def run_opencode_engineering(

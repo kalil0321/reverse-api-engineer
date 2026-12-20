@@ -207,7 +207,7 @@ class TestDefaultConfig:
         assert DEFAULT_CONFIG["opencode_provider"] == "opencode"
         assert DEFAULT_CONFIG["opencode_model"] == "big-pickle"
         assert DEFAULT_CONFIG["opencode_auto_start"] is True
-        assert DEFAULT_CONFIG["opencode_npx_package"] == "opencode-ai@1.19.6"
+        assert DEFAULT_CONFIG["opencode_npx_package"] == "@opencode/cli@2.6.6"
         assert DEFAULT_CONFIG["ollama_auto_start"] is True
         assert DEFAULT_CONFIG["ollama_base_url"] == "http://127.0.0.1:11434"
 
@@ -257,5 +257,16 @@ def test_a_chosen_package_version_is_kept(tmp_path):
     from reverse_api.config import ConfigManager
 
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"opencode_npx_package": "opencode-ai@1.20.0"}))
-    assert ConfigManager(path).get("opencode_npx_package") == "opencode-ai@1.20.0"
+    path.write_text(json.dumps({"opencode_npx_package": "@opencode/cli@2.7.0"}))
+    assert ConfigManager(path).get("opencode_npx_package") == "@opencode/cli@2.7.0"
+
+
+@pytest.mark.parametrize("saved", ["opencode-ai", "opencode-ai@1.19.6", "opencode-ai@1.20.0"])
+def test_an_opencode_1_package_gives_way_to_the_default(tmp_path, saved):
+    import json
+
+    from reverse_api.config import DEFAULT_CONFIG, ConfigManager
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"opencode_npx_package": saved}))
+    assert ConfigManager(path).get("opencode_npx_package") == DEFAULT_CONFIG["opencode_npx_package"]
