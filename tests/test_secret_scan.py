@@ -1,0 +1,212 @@
+"""Tests for post-generation secret scanning in generated client directories."""
+
+import base64
+from pathlib import Path
+
+from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
+from reverse_api.secret_scan import scan_output_dir
+
+
+def _b64url(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode("ascii")).rstrip(b"=").decode("ascii")
+
+
+FAKE_JWT = ".".join(
+    [
+        _b64url('{"alg":"HS256","typ":"JWT"}'),
+        _b64url('{"sub":"1234567890","name":"Test"}'),
+        _b64url("dummy-signature-for-unit-test-only"),
+    ]
+)
+FAKE_GH_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+FAKE_SK_KEY = "sk-" + "proj-" + "aBcDeFgHiJkLmNoPqRsTuVwX"
+FAKE_SESSION = "s3ss10n_9f8e7d6c5b4a3210"
+
+
+def _write_clean_client(scripts_dir: Path) -> Path:
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    client = scripts_dir / "api_client.py"
+    client.write_text(
+        'import os\n'
+        'API_KEY = os.environ.get("ACME_API_KEY", "")\n'
+        'HEADERS = {"Authorization": f"Bearer {API_KEY}"}\n',
+        encoding="utf-8",
+    )
+    (scripts_dir / ".env").write_text(
+        f"ACME_API_KEY={FAKE_SESSION}\n"
+        "ACME_BASE_URL=https://api.example.com/v1\n"
+        "ACME_DEBUG=false\n"
+        "ACME_TIMEOUT=30\n",
+        encoding="utf-8",
+    )
+    (scripts_dir / ".env.example").write_text(
+        "ACME_API_KEY=your_api_key_here\n"
+        "ACME_BASE_URL=https://api.example.com/v1\n",
+        encoding="utf-8",
+    )
+    (scripts_dir / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (scripts_dir / "README.md").write_text(
+        "Set `ACME_API_KEY` in `.env` (see `https://api.example.com/v1`).\n",
+        encoding="utf-8",
+    )
+    return client
+
+
+def test_clean_dotenv_backed_output_passes(tmp_path: Path) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    assert scan_output_dir(client) == []
+
+    agent_payload = _build_agent_payload(
+        {"run_id": "r1", "mode": "auto", "script_path": str(client), "usage": {}},
+        prompt="capture acme",
+        url="https://api.example.com",
+    )
+    engineer_payload = _build_engineer_payload(
+        {"script_path": str(client), "usage": {}},
+        run_id="r1",
+        prompt="refine acme",
+        fresh=False,
+    )
+    assert agent_payload["status"] == "ok"
+    assert engineer_payload["status"] == "ok"
+
+
+def test_env_value_leaked_into_client_code_is_flagged(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r1"
+    client = _write_clean_client(scripts_dir)
+    client.write_text(f'TOKEN = "{FAKE_SESSION}"\n', encoding="utf-8")
+
+    findings = scan_output_dir(client)
+    assert len(findings) == 1
+    assert findings[0].path == client
+    assert findings[0].line == 1
+    assert "ACME_API_KEY" in findings[0].reason
+
+
+def test_env_value_leaked_into_env_example_is_flagged(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r1"
+    client = _write_clean_client(scripts_dir)
+    env_example = scripts_dir / ".env.example"
+    env_example.write_text(f"ACME_API_KEY={FAKE_SESSION}\n", encoding="utf-8")
+
+    findings = scan_output_dir(client)
+    assert len(findings) == 1
+    assert findings[0].path == env_example
+    assert findings[0].line == 1
+
+
+def test_hardcoded_secret_patterns_without_dotenv_are_flagged(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r2"
+    scripts_dir.mkdir(parents=True)
+    client = scripts_dir / "api_client.py"
+    client.write_text(
+        f'JWT = "{FAKE_JWT}"\n'
+        f'AUTH = "Bearer {FAKE_SESSION}"\n'
+        f'GH = "{FAKE_GH_TOKEN}"\n'
+        f'SK = "{FAKE_SK_KEY}"\n'
+        'COOKIE = "session_id=9f8e7d6c5b4a3210abcdef"\n',
+        encoding="utf-8",
+    )
+
+    findings = scan_output_dir(client)
+    assert [f.line for f in findings] == [1, 2, 3, 4, 5]
+    assert "JWT" in findings[0].reason
+    assert "Bearer" in findings[1].reason
+    assert "GitHub" in findings[2].reason
+    assert "API key" in findings[3].reason
+    assert "credential" in findings[4].reason
+
+
+def test_placeholders_and_skipped_dirs_and_binaries_are_ignored(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r3"
+    scripts_dir.mkdir(parents=True)
+    client = scripts_dir / "api_client.py"
+    client.write_text(
+        'TOKEN = "Bearer YOUR_API_TOKEN_HERE"\n'
+        'API_KEY = "YOUR_PLACEHOLDER_API_KEY_12345"\n'
+        'AUTH = "Bearer ${ACME_ACCESS_TOKEN}"\n'
+        'SESSION_COOKIE = "ACME_SESSION_COOKIE_NAME"\n',
+        encoding="utf-8",
+    )
+    node_modules = scripts_dir / "node_modules" / "pkg"
+    node_modules.mkdir(parents=True)
+    (node_modules / "index.js").write_text(f'const k = "{FAKE_GH_TOKEN}";\n', encoding="utf-8")
+    (scripts_dir / "blob.bin").write_bytes(b"\x00\x01" + FAKE_GH_TOKEN.encode("ascii"))
+
+    assert scan_output_dir(client) == []
+
+
+def test_json_payloads_report_secret_in_output_without_leaking_value(tmp_path: Path) -> None:
+    assert "secret_in_output" in ERROR_KINDS
+    # Include a keyword like "timeout" in the directory name to ensure _classify_error
+    # never overrides secret_in_output with "network".
+    scripts_dir = tmp_path / "timeout-api"
+    client = _write_clean_client(scripts_dir)
+    client.write_text(f'line1 = 1\nTOKEN = "{FAKE_SESSION}"\n', encoding="utf-8")
+
+    for payload in (
+        _build_agent_payload(
+            {"run_id": "r1", "mode": "auto", "script_path": str(client), "usage": {}},
+            prompt="capture",
+            url=None,
+        ),
+        _build_engineer_payload(
+            {"script_path": str(client), "usage": {}},
+            run_id="r1",
+            prompt="refine",
+            fresh=False,
+        ),
+    ):
+        assert payload["status"] == "error"
+        assert payload["error_kind"] == "secret_in_output"
+        assert f"{client}:2" in payload["error"]
+        assert FAKE_SESSION not in payload["error"]
+
+
+def test_nonexistent_script_path_returns_no_findings(tmp_path: Path) -> None:
+    assert scan_output_dir(tmp_path / "missing.py") == []
+
+
+def test_interpolated_cookie_and_bearer_headers_are_ignored(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r4"
+    scripts_dir.mkdir(parents=True)
+    client = scripts_dir / "client.py"
+    client.write_text(
+        '"Cookie": "acme_session={0}; acme_csrf={1}".format(s, c)\n'
+        'cookie = "acme_session=%s; acme_csrf=%s" % (s, c)\n'
+        '$cookie = "acme_session=$env:ACME_SESSION_COOKIE"\n'
+        'cookie = "acme_session=#{cookie}"\n'
+        'auth = "Bearer $env:ACME_ACCESS_TOKEN"\n'
+        'auth = "Bearer %s_token_placeholder_value"\n',
+        encoding="utf-8",
+    )
+    assert scan_output_dir(client) == []
+
+
+def test_env_non_secret_urls_paths_and_mime_types_are_ignored_while_inline_comment_secrets_caught(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r5"
+    scripts_dir.mkdir(parents=True)
+    (scripts_dir / ".env").write_text(
+        "ACME_URL=https://api.acme.com/v1/items?limit=50\n"
+        "ACME_PATH=/api/v1/orders/list\n"
+        "ACME_ACCEPT=application/json\n"
+        f"ACME_API_KEY={FAKE_SESSION} # from login response\n"
+        f"ACME_SIGNED_URL=https://api.acme.com/v1/items?api_key={FAKE_SESSION}\n",
+        encoding="utf-8",
+    )
+    client = scripts_dir / "client.py"
+    client.write_text(
+        'URL = "https://api.acme.com/v1/items?limit=50"\n'
+        'PATH = "/api/v1/orders/list"\n'
+        'ACCEPT = "application/json"\n',
+        encoding="utf-8",
+    )
+    assert scan_output_dir(client) == []
+
+    # Inline comment must not hide the live value from Tier A detection.
+    leaked = scripts_dir / "README.md"
+    leaked.write_text(f"curl -H 'X-Key: {FAKE_SESSION}'\n", encoding="utf-8")
+    findings = scan_output_dir(client)
+    assert len(findings) == 1
+    assert findings[0].path == leaked
+    assert findings[0].line == 1
