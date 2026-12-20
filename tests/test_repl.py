@@ -1407,7 +1407,7 @@ class TestResume:
         from reverse_api.auto_engineer import ClaudeAutoEngineer
 
         with (
-            patch("reverse_api.auto_engineer.get_har_dir", return_value=tmp_path / "har"),
+            patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"),
             patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
             patch("reverse_api.base_engineer.MessageStore"),
         ):

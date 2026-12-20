@@ -1182,11 +1182,10 @@ def run_auto_capture(
 
     try:
         output_language = config_manager.get("output_language", "python")
-        from .auto_engineer import ClaudeAutoEngineer, CopilotAutoEngineer, OpenCodeAutoEngineer
+        from .agent_mode import AgentMode
         from .codex_engineer import CodexAutoEngineer
-        from .cursor_engineer import CursorAutoEngineer
 
-        engineer: ClaudeAutoEngineer | CopilotAutoEngineer | OpenCodeAutoEngineer | CursorAutoEngineer | CodexAutoEngineer
+        engineer: AgentMode
         if sdk == "opencode":
             from .auto_engineer import OpenCodeAutoEngineer
 
@@ -1273,11 +1272,9 @@ def run_auto_capture(
                 start_url=url,
             )
 
-        # CopilotAutoEngineer wraps the CopilotEngineer that owns the session.
-        core = engineer._engineer if isinstance(engineer, CopilotAutoEngineer) else engineer
-        core.on_session = _session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
+        engineer.on_session = _session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
         if resume:
-            core.resume_session, core.cost_before = _resume_point(resume)
+            engineer.resume_session, engineer.cost_before = _resume_point(resume)
             # A new browser stretch records its own HAR instead of replacing the run's capture.
             engineer.mcp_run_id = f"{run_id}-{int(time.time())}"
 
@@ -1285,7 +1282,7 @@ def run_auto_capture(
             from .json_stream import attach_json_stream_to_engineer
 
             attach_json_stream_to_engineer(
-                core,
+                engineer,
                 json_event_sink,
                 mode=mode_label,
                 url=url,
@@ -1323,7 +1320,7 @@ def run_auto_capture(
                 usage=_run_totals(resume.get("usage") or {}, usage) if resume else usage,
                 paths={"script_path": result.get("script_path")},
             )
-            _keep_session_cost(run_id, core.cost_before, usage)
+            _keep_session_cost(run_id, engineer.cost_before, usage)
 
         return {
             "run_id": run_id,

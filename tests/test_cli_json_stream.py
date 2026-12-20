@@ -190,9 +190,8 @@ class TestJsonStreamBackends:
 
     @staticmethod
     async def _copilot_run(self):
-        eng = self._engineer
-        eng.ui.header(eng.run_id, eng.prompt, "gpt-5", eng.sdk, mode="agent")
-        eng.ui.tool_start("navigate", {"url": "https://example.com"}, call_id="c1")
+        self.ui.header(self.run_id, self.prompt, "gpt-5", self.sdk, mode="agent")
+        self.ui.tool_start("navigate", {"url": "https://example.com"}, call_id="c1")
         return None
 
     @staticmethod

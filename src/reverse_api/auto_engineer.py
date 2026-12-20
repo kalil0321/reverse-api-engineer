@@ -1,16 +1,10 @@
-"""Auto mode engineers: LLM-controlled browsing with real-time reverse engineering.
-
-Providers **auto** and **chrome-mcp** attach a browser MCP server to the SDK. Provider
-**agent-browser** shells the upstream Vercel ``agent-browser`` CLI (auto-install via npm
-when missing, validated with ``--help``) instead of attaching browser MCP here.
-"""
+"""Agent mode on the Claude, OpenCode and Copilot SDKs (see agent_mode.py)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from copilot import (
@@ -27,168 +21,28 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
 )
-from claude_agent_sdk.types import McpStdioServerConfig
 
-from .agent_browser import (
-    agent_browser_prompt_fields,
-    allowed_tools_agent_browser_agent_mode,
-    ensure_agent_browser_runtime,
-    print_agent_browser_setup_notices,
-)
-from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
-from .config import PLAYWRIGHT_MCP_PACKAGE, playwright_mcp_args
+from .agent_browser import allowed_tools_agent_browser_agent_mode
+from .agent_mode import AgentMode
+from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+from .config import PLAYWRIGHT_MCP_PACKAGE
+from .copilot_engineer import CopilotEngineer, tool_output_text
 from .engineer import ClaudeEngineer
 from .opencode_engineer import OpenCodeEngineer, debug_log, format_error
 from .repl.bridge import stream_options
-from .utils import SDK_MAX_BUFFER_SIZE, build_sdk_effort, build_sdk_env, build_sdk_settings, get_har_dir
+from .utils import SDK_MAX_BUFFER_SIZE, build_sdk_effort, build_sdk_env, build_sdk_settings
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
 logging.getLogger("claude_agent_sdk._internal.transport.subprocess_cli").setLevel(logging.WARNING)
 
 
-def _agent_browser_prompt_context(engineer: Any) -> tuple[str, bool]:
-    """Resolve run id + headless for agent-browser prompts without fragile getattr defaults."""
+class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
+    """Agent mode on the Claude SDK."""
 
-    if hasattr(engineer, "mcp_run_id"):
-        run_id = engineer.mcp_run_id
-    elif hasattr(engineer, "run_id"):
-        run_id = engineer.run_id
-    else:
-        run_id = "unknown"
-    headless = engineer.headless if hasattr(engineer, "headless") else False
-    return run_id, headless
-
-
-class AutoPromptEngineer(Protocol):
-    agent_provider: str
-    mcp_run_id: str
-    headless: bool
-    start_url: str | None
-    prompt: str
-    scripts_dir: Path
-    har_path: Path
-    ask_user_agent_browser: str
-
-    def _get_language_name(self) -> str: ...
-    def _get_codegen_instructions(self) -> str: ...
-    def _get_client_filename(self) -> str: ...
-    def _get_auto_output_files(self, language_name: str, client_filename: str) -> str: ...
-
-
-class ClaudeAutoEngineer(ClaudeEngineer):
-    """Auto mode using Claude SDK: LLM-led browsing plus reverse-engineering codegen."""
-
-    def __init__(
-        self,
-        run_id: str,
-        prompt: str,
-        model: str,
-        output_dir: str | None = None,
-        agent_provider: str = "auto",
-        **kwargs: Any,
-    ) -> None:
-        """Initialize Claude-backed agent engineer (HAR path derives from ``run_id``)."""
-        # `headless` is auto-engineer specific: for MCP providers it configures the MCP
-        # server's browser launch; for `agent-browser` it only adjusts prompt wording.
-        headless = kwargs.pop("headless", False)
-        start_url = kwargs.pop("start_url", None)
-        har_dir = get_har_dir(run_id, output_dir)
-        har_path = har_dir / "recording.har"
-
-        super().__init__(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            **kwargs,
-        )
-        self.mcp_run_id = run_id
-        self.agent_provider = agent_provider
-        self.headless = headless
-        self.start_url = start_url
-
-    def _build_auto_prompts(self: AutoPromptEngineer) -> tuple[str, str]:
-        """Build (system_prompt, user_message) for auto mode.
-
-        The system prompt contains the agent role, codegen instructions, and output
-        format. The user message contains the mission, workflow, and tool-specific
-        instructions.
-        """
-        from .prompts import load
-
-        language_name = self._get_language_name()
-        codegen_instructions = self._get_codegen_instructions()
-
-        client_filename = self._get_client_filename()
-        output_files = self._get_auto_output_files(language_name, client_filename)
-
-        browser_tool_label = (
-            "Chrome DevTools MCP"
-            if self.agent_provider == "chrome-mcp"
-            else ("Vercel agent-browser (shell CLI)" if self.agent_provider == "agent-browser" else "MCP")
-        )
-
-        system_prompt = load(
-            "auto/system",
-            browser_tool_label=browser_tool_label,
-            language_name=language_name,
-            codegen_instructions=codegen_instructions,
-            output_files=output_files,
-        )
-
-        if self.agent_provider == "chrome-mcp":
-            template = "auto/user_chrome_mcp"
-        elif self.agent_provider == "agent-browser":
-            template = "auto/user_agent_browser"
-        else:
-            template = "auto/user_playwright"
-
-        template_kwargs = {
-            "prompt": self.prompt,
-            "scripts_dir": str(self.scripts_dir),
-            "start_url_block": "\n" + load("auto/start_url", start_url=self.start_url) if self.start_url else "",
-        }
-        if self.agent_provider != "chrome-mcp":
-            template_kwargs["har_path"] = str(self.har_path)
-        if self.agent_provider == "agent-browser":
-            ab_run_id, ab_headless = _agent_browser_prompt_context(self)
-            template_kwargs.update(
-                agent_browser_prompt_fields(run_id=ab_run_id, headless=ab_headless),
-                ask_user_agent_browser=self.ask_user_agent_browser,
-            )
-
-        user_message = load(template, **template_kwargs)
-        return system_prompt, user_message
-
-    def _get_active_prompts(self) -> tuple[str, str]:
-        """Return (system_prompt, user_message) based on agent_provider."""
-        return self._build_auto_prompts()
-
-    def _get_mcp_config(self) -> tuple[str, McpStdioServerConfig]:
-        """Return ``(server_name, mcp_config)`` for Playwright or Chrome MCP providers.
-
-        Not applicable to ``agent-browser`` (calling this raises). Auto-connect Chrome
-        requires a headed instance with remote debugging unless ``headless`` is set.
-        """
-        if self.agent_provider == "agent-browser":
-            raise RuntimeError(
-                "agent-browser uses the Vercel agent-browser CLI from the shell, not a "
-                "registered browser MCP server (this helper only builds configs for MCP providers)"
-            )
-        if self.agent_provider == "chrome-mcp":
-            args = [CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
-            return "chrome-devtools", {
-                "type": "stdio",
-                "command": "npx",
-                "args": args,
-            }
-        return "playwright", {
-            "type": "stdio",
-            "command": "npx",
-            "args": playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless),
-        }
+    def _browser_servers(self) -> dict[str, Any]:
+        server = self._browser_server()
+        return {server.name: server.stdio()} if server else {}
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run agent mode with browser automation appropriate to ``agent_provider``.
@@ -202,65 +56,34 @@ class ClaudeAutoEngineer(ClaudeEngineer):
         # left over from a previous run on a reused engineer instance.
         self._context_overflowed = False
 
-        if self.agent_provider == "agent-browser":
-            ab_setup = ensure_agent_browser_runtime()
-            print_agent_browser_setup_notices(self.ui.console, ab_setup)
-            if not ab_setup.ok:
-                self.ui.error(ab_setup.error or "agent-browser setup failed")
-                self.message_store.save_error(ab_setup.error or "agent-browser setup failed")
-                return None
+        if not self._browser_ready():
+            return None
 
-        system_prompt, user_message = self._get_active_prompts()
+        system_prompt, user_message = self._build_auto_prompts()
 
-        # Every provider branch below needs the report_client_verified tool
-        # available (see engineer.py's _build_verification_mcp_server) —
-        # agent-drive sessions live-verify a generated client exactly the
-        # same way engineer-mode ones do.
-        verification_server = self._build_verification_mcp_server()
-
-        if self.agent_provider == "agent-browser":
-            options = ClaudeAgentOptions(
-                max_buffer_size=SDK_MAX_BUFFER_SIZE,
-                system_prompt=system_prompt,
-                mcp_servers={"verification": verification_server},
-                # allowed_tools is an explicit allow-list here (unlike the
-                # else branch below), so the verification tool needs its
-                # SDK-qualified name added alongside it — confirmed live
-                # this is how the SDK namespaces an in-process MCP tool
-                # (matches real chrome-devtools-mcp tool-use blocks, e.g.
-                # "mcp__chrome-devtools__navigate_page").
-                allowed_tools=[
-                    *allowed_tools_agent_browser_agent_mode(),
-                    "mcp__verification__report_client_verified",
-                ],
-                permission_mode="bypassPermissions",
-                can_use_tool=self._handle_tool_permission,
-                cwd=str(self.scripts_dir.parent.parent),
-                model=self.model,
-                env=build_sdk_env(),
+        # With agent-browser the tools are listed, the verification tool by the name the SDK gives
+        # an in-process MCP tool. [] is the SDK's default.
+        allowed_tools = (
+            [*allowed_tools_agent_browser_agent_mode(), "mcp__verification__report_client_verified"]
+            if self.agent_provider == "agent-browser"
+            else []
+        )
+        options = ClaudeAgentOptions(
+            max_buffer_size=SDK_MAX_BUFFER_SIZE,
+            system_prompt=system_prompt,
+            mcp_servers={**self._browser_servers(), "verification": self._build_verification_mcp_server()},
+            allowed_tools=allowed_tools,
+            permission_mode="bypassPermissions",
+            can_use_tool=self._handle_tool_permission,
+            cwd=str(self.scripts_dir.parent.parent),
+            model=self.model,
+            env=build_sdk_env(),
             **build_sdk_settings(),
             **build_sdk_effort(self.model),
             **stream_options(self.model),
             **self._resume_options(),
-                stderr=self._handle_cli_stderr,
-            )
-        else:
-            mcp_name, mcp_config = self._get_mcp_config()
-            options = ClaudeAgentOptions(
-                max_buffer_size=SDK_MAX_BUFFER_SIZE,
-                system_prompt=system_prompt,
-                mcp_servers={mcp_name: mcp_config, "verification": verification_server},
-                permission_mode="bypassPermissions",
-                can_use_tool=self._handle_tool_permission,
-                cwd=str(self.scripts_dir.parent.parent),
-                model=self.model,
-                env=build_sdk_env(),
-            **build_sdk_settings(),
-            **build_sdk_effort(self.model),
-            **stream_options(self.model),
-            **self._resume_options(),
-                stderr=self._handle_cli_stderr,
-            )
+            stderr=self._handle_cli_stderr,
+        )
 
         last_result: dict[str, Any] | None = None
 
@@ -332,66 +155,20 @@ class ClaudeAutoEngineer(ClaudeEngineer):
         return None
 
 
-class OpenCodeAutoEngineer(OpenCodeEngineer):
-    """Agent mode via OpenCode: registers a browser MCP server when the provider uses MCP."""
+class OpenCodeAutoEngineer(AgentMode, OpenCodeEngineer):
+    """Agent mode on OpenCode, whose server takes the browser MCP server for the session only."""
 
-    def __init__(self, run_id: str, prompt: str, output_dir: str | None = None, agent_provider: str = "auto", **kwargs: Any) -> None:
-        """Initialize OpenCode-backed agent engineer."""
-        headless = kwargs.pop("headless", False)
-        start_url = kwargs.pop("start_url", None)
-        har_dir = get_har_dir(run_id, output_dir)
-        har_path = har_dir / "recording.har"
-
-        super().__init__(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            output_dir=output_dir,
-            **kwargs,
-        )
-        self.mcp_run_id = run_id
-        self.agent_provider = agent_provider
-        self.mcp_name: str | None = None
-        self.headless = headless
-        self.start_url = start_url
-
-    def _get_active_prompts(self) -> tuple[str, str]:
-        return ClaudeAutoEngineer._build_auto_prompts(self)
+    mcp_name: str | None = None
 
     def _get_opencode_mcp_config(self) -> dict | None:
-        """Return OpenCode MCP registration payload based on agent_provider.
-
-        Auto-connect requires a headed Chrome with a remote debugging server,
-        so it is dropped in headless mode in favor of an MCP-spawned headless
-        Chromium.
-
-        agent-browser skips MCP—the model shells the upstream CLI directly.
-        """
-        if self.agent_provider == "agent-browser":
-            self.mcp_name = None
+        """The registration of this session's browser server, or None with agent-browser."""
+        server = self._browser_server()
+        self.mcp_name = f"{server.name}-{self._session_id}" if server else None
+        if server is None:
             return None
-        if self.agent_provider == "chrome-mcp":
-            self.mcp_name = f"chrome-devtools-{self._session_id}"
-            cmd = ["npx", "-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
-            return {
-                "name": self.mcp_name,
-                "config": {
-                    "type": "local",
-                    "command": cmd,
-                    "enabled": True,
-                    "timeout": 30000,
-                },
-            }
-        self.mcp_name = f"playwright-{self._session_id}"
-        cmd = ["npx", "-y", *playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)]
         return {
             "name": self.mcp_name,
-            "config": {
-                "type": "local",
-                "command": cmd,
-                "enabled": True,
-                "timeout": 30000,
-            },
+            "config": {"type": "local", "command": ["npx", *server.args], "enabled": True, "timeout": 30000},
         }
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
@@ -399,16 +176,10 @@ class OpenCodeAutoEngineer(OpenCodeEngineer):
         self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, mode="agent")
         self.opencode_ui.start_analysis()
 
-        if self.agent_provider == "agent-browser":
-            ab_setup = ensure_agent_browser_runtime()
-            print_agent_browser_setup_notices(self.opencode_ui.console, ab_setup)
-            if not ab_setup.ok:
-                msg = ab_setup.error or "agent-browser setup failed"
-                self.opencode_ui.error(msg)
-                self.message_store.save_error(msg)
-                return None
+        if not self._browser_ready():
+            return None
 
-        system_prompt, user_message = self._get_active_prompts()
+        system_prompt, user_message = self._build_auto_prompts()
         opening = await self._opening_message(user_message)
         if not opening:
             return {}
@@ -562,84 +333,36 @@ class OpenCodeAutoEngineer(OpenCodeEngineer):
                     pass  # Ignore cleanup errors
 
 
-class CopilotAutoEngineer:
-    """Agent mode via Copilot SDK.
+class CopilotAutoEngineer(AgentMode, CopilotEngineer):
+    """Agent mode on the Copilot SDK."""
 
-    Delegates to ``CopilotEngineer`` while wiring browser tooling: MCP for ``auto`` /
-    ``chrome-mcp``, validated ``agent-browser`` CLI bootstrap for ``agent-browser``.
-    Uses composition because ``CopilotEngineer`` relies on lazy imports.
-    """
-
-    def __init__(
-        self,
-        run_id: str,
-        prompt: str,
-        copilot_model: str | None = None,
-        output_dir: str | None = None,
-        agent_provider: str = "auto",
-        **kwargs: Any,
-    ) -> None:
-        from .copilot_engineer import CopilotEngineer
-
-        headless = kwargs.pop("headless", False)
-        start_url = kwargs.pop("start_url", None)
-        har_dir = get_har_dir(run_id, output_dir)
-        har_path = har_dir / "recording.har"
-
-        self._engineer = CopilotEngineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            copilot_model=copilot_model,
-            output_dir=output_dir,
-            **kwargs,
-        )
-        self.mcp_run_id = run_id
-        self.agent_provider = agent_provider
-        self.headless = headless
-        self.start_url = start_url
-
-    def start_sync(self) -> None:
-        self._engineer.start_sync()
-
-    def stop_sync(self) -> None:
-        self._engineer.stop_sync()
+    def _browser_servers(self) -> dict[str, Any]:
+        server = self._browser_server()
+        if server is None:
+            return {}
+        return {server.name: {"type": "local", "command": "npx", "args": server.args, "tools": ["*"], "timeout": 30000}}
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run agent mode with Copilot SDK (MCP browsers or agent-browser CLI per provider)."""
         try:
             from copilot import CopilotClient, PermissionHandler
         except ImportError:
-            self._engineer.ui.error(
+            self.ui.error(
                 "GitHub Copilot SDK not installed. From source: uv sync --extra copilot. Installed: pip install 'reverse-api-engineer[copilot]'"
             )
             return None
 
-        from .copilot_engineer import tool_output_text
+        self.ui.header(self.run_id, self.prompt, self.copilot_model, self.sdk, mode="agent")
+        self.ui.start_analysis()
 
-        eng = self._engineer
-        eng.ui.header(eng.run_id, eng.prompt, eng.copilot_model, eng.sdk, mode="agent")
-        eng.ui.start_analysis()
+        if not self._browser_ready():
+            return None
 
-        eng.agent_provider = self.agent_provider
-        eng.mcp_run_id = self.mcp_run_id
-        eng.headless = self.headless
-        eng.start_url = self.start_url
-
-        if self.agent_provider == "agent-browser":
-            ab_setup = ensure_agent_browser_runtime()
-            print_agent_browser_setup_notices(eng.ui.console, ab_setup)
-            if not ab_setup.ok:
-                err = ab_setup.error or "agent-browser setup failed"
-                eng.ui.error(err)
-                eng.message_store.save_error(err)
-                return None
-
-        system_prompt, user_message = ClaudeAutoEngineer._build_auto_prompts(eng)
-        opening = await eng._opening_message(user_message)
+        system_prompt, user_message = self._build_auto_prompts()
+        opening = await self._opening_message(user_message)
         if not opening:
             return {}
-        auto_prompt = opening if eng.resume_session else f"{system_prompt}\n\n{user_message}"
+        auto_prompt = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
 
         done_event = asyncio.Event()
         errors: list[str] = []
@@ -649,43 +372,18 @@ class CopilotAutoEngineer:
             client = CopilotClient(use_logged_in_user=True)
             await client.start()
 
-            if self.agent_provider == "chrome-mcp":
-                chrome_args = ["-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
-                mcp_servers_payload: dict[str, Any] = {
-                    "chrome-devtools": {
-                        "type": "local",
-                        "command": "npx",
-                        "args": chrome_args,
-                        "tools": ["*"],
-                        "timeout": 30000,
-                    },
-                }
-            elif self.agent_provider == "agent-browser":
-                mcp_servers_payload = {}
-            else:
-                pw_args = ["-y", *playwright_mcp_args(self.mcp_run_id, eng.har_path, headless=self.headless)]
-                mcp_servers_payload = {
-                    "playwright": {
-                        "type": "local",
-                        "command": "npx",
-                        "args": pw_args,
-                        "tools": ["*"],
-                        "timeout": 30000,
-                    },
-                }
-
             async def on_pre_tool_use(input: PreToolUseHookInput, _invocation: dict[str, str]) -> PreToolUseHookOutput:
                 tool_name = input.get("toolName", "unknown")
                 tool_args = input.get("toolArgs") or {}
-                eng.ui.tool_start(tool_name, tool_args)
-                eng.message_store.save_tool_start(tool_name, tool_args)
+                self.ui.tool_start(tool_name, tool_args)
+                self.message_store.save_tool_start(tool_name, tool_args)
                 return {"permissionDecision": "allow", "modifiedArgs": tool_args}
 
             async def on_post_tool_use(input: PostToolUseHookInput, _invocation: dict[str, str]) -> PostToolUseHookOutput:
                 tool_name = input.get("toolName", "unknown")
                 output = tool_output_text(input.get("toolResult"))
-                eng.ui.tool_result(tool_name, is_error=False, output=output)
-                eng.message_store.save_tool_result(tool_name, False, output)
+                self.ui.tool_result(tool_name, is_error=False, output=output)
+                self.message_store.save_tool_result(tool_name, False, output)
                 return {}
 
             async def on_post_tool_use_failure(
@@ -693,16 +391,16 @@ class CopilotAutoEngineer:
             ) -> PostToolUseFailureHookOutput:
                 tool_name = input.get("toolName", "unknown")
                 error = str(input.get("error") or "the tool failed")
-                eng.ui.tool_result(tool_name, is_error=True, output=error)
-                eng.message_store.save_tool_result(tool_name, True, error)
+                self.ui.tool_result(tool_name, is_error=True, output=error)
+                self.message_store.save_tool_result(tool_name, True, error)
                 return {}
 
-            session = await eng._open_copilot_session(
+            session = await self._open_copilot_session(
                 client,
-                model=eng.copilot_model,
+                model=self.copilot_model,
                 streaming=True,
                 infinite_sessions={"enabled": True},
-                mcp_servers=mcp_servers_payload,
+                mcp_servers=self._browser_servers(),
                 on_permission_request=PermissionHandler.approve_all,
                 hooks={
                     "on_pre_tool_use": on_pre_tool_use,
@@ -711,45 +409,45 @@ class CopilotAutoEngineer:
                 },
             )
 
-            session.on(eng._event_handler(done_event, errors))
+            session.on(self._event_handler(done_event, errors))
             await session.send(auto_prompt)
 
             # Wait with timeout protection (10 minutes)
             try:
                 await asyncio.wait_for(done_event.wait(), timeout=600)
             except TimeoutError:
-                eng.ui.error("Session timed out (10 min)")
-                eng.message_store.save_error("Session timed out")
+                self.ui.error("Session timed out (10 min)")
+                self.message_store.save_error("Session timed out")
                 return None
 
             if errors:
-                eng.ui.error(errors[-1])
-                eng.message_store.save_error(errors[-1])
+                self.ui.error(errors[-1])
+                self.message_store.save_error(errors[-1])
                 return None
 
-            script_path = str(eng.scripts_dir / eng._get_client_filename())
-            local_path = str(eng.local_scripts_dir / eng._get_client_filename()) if eng.local_scripts_dir else None
-            eng.ui.success(script_path, local_path)
-            eng.usage_metadata["estimated_cost_usd"] = 0.0
-            eng._report_usage()
+            script_path = str(self.scripts_dir / self._get_client_filename())
+            local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
+            self.ui.success(script_path, local_path)
+            self.usage_metadata["estimated_cost_usd"] = 0.0
+            self._report_usage()
 
             result: dict[str, Any] = {
                 "script_path": script_path,
-                "usage": eng.usage_metadata,
+                "usage": self.usage_metadata,
             }
-            eng.message_store.save_result(result)
+            self.message_store.save_result(result)
             return result
 
         except Exception as e:
             error_msg = str(e)
-            eng.ui.error(error_msg)
-            eng.message_store.save_error(error_msg)
+            self.ui.error(error_msg)
+            self.message_store.save_error(error_msg)
 
             if "buffer size" in error_msg.lower() or "1048576" in error_msg or "exceeded maximum buffer" in error_msg.lower():
-                eng.ui.console.print("\n[yellow]Screenshot too large (exceeds 1MB limit)[/yellow]")
-                eng.ui.console.print("[dim]Tip: The AI should take element-specific screenshots instead of full-page screenshots.[/dim]")
+                self.ui.console.print("\n[yellow]Screenshot too large (exceeds 1MB limit)[/yellow]")
+                self.ui.console.print("[dim]Tip: The AI should take element-specific screenshots instead of full-page screenshots.[/dim]")
             else:
-                eng.ui.console.print("\n[dim]Make sure GitHub Copilot CLI is installed and you are logged in: gh auth login[/dim]")
+                self.ui.console.print("\n[dim]Make sure GitHub Copilot CLI is installed and you are logged in: gh auth login[/dim]")
             return None
 
         finally:

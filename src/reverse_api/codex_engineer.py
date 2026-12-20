@@ -14,12 +14,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import __version__, verification_mcp
-from .agent_browser import ensure_agent_browser_runtime, print_agent_browser_setup_notices
+from .agent_mode import AgentMode
 from .base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
-from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
-from .config import playwright_mcp_args
 from .tui import ClaudeUI
-from .utils import get_app_dir, get_har_dir
+from .utils import get_app_dir
 
 INSTALL_HELP = "Codex SDK not installed. From source: uv sync --extra codex. Installed: pip install 'reverse-api-engineer[codex]'"
 SIGN_IN_HELP = (
@@ -438,47 +436,17 @@ class CodexEngineer(BaseEngineer):
         self.message_store.save_tool_result(name, failed, output, call_id=call_id)
 
 
-class CodexAutoEngineer(CodexEngineer):
-    """Agent mode via the Codex SDK: a browser MCP server for auto and chrome-mcp, the agent-browser CLI otherwise."""
-
-    def __init__(
-        self,
-        run_id: str,
-        prompt: str,
-        output_dir: str | None = None,
-        agent_provider: str = "auto",
-        headless: bool = False,
-        start_url: str | None = None,
-        **kwargs: Any,
-    ) -> None:
-        har_path = get_har_dir(run_id, output_dir) / "recording.har"
-        super().__init__(run_id=run_id, har_path=har_path, prompt=prompt, output_dir=output_dir, **kwargs)
-        self.mcp_run_id = run_id
-        self.agent_provider = agent_provider
-        self.headless = headless
-        self.start_url = start_url
+class CodexAutoEngineer(AgentMode, CodexEngineer):
+    """Agent mode on the Codex SDK."""
 
     def _browser_servers(self) -> dict[str, Any]:
-        if self.agent_provider == "agent-browser":
-            return {}  # the agent shells the agent-browser CLI
-        if self.agent_provider == "chrome-mcp":
-            name = "chrome-devtools"
-            args = [CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
-        else:
-            name = "playwright"
-            args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)
-        return {name: {"command": "npx", "args": ["-y", *args], "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SEC}}
+        server = self._browser_server()
+        return {server.name: {"command": "npx", "args": server.args, "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SEC}} if server else {}
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        from .auto_engineer import ClaudeAutoEngineer
-
         self.ui.header(self.run_id, self.prompt, self.codex_model, self.sdk, mode="agent")
         self.ui.start_analysis()
-        if self.agent_provider == "agent-browser":
-            setup = ensure_agent_browser_runtime()
-            print_agent_browser_setup_notices(self.ui.console, setup)
-            if not setup.ok:
-                self._fail(setup.error or "agent-browser setup failed")
-                return None
-        system_prompt, user_message = ClaudeAutoEngineer._build_auto_prompts(self)
+        if not self._browser_ready():
+            return None
+        system_prompt, user_message = self._build_auto_prompts()
         return await self._converse(system_prompt, user_message)
