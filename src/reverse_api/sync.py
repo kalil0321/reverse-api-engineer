@@ -102,6 +102,16 @@ class SyncHandler(FileSystemEventHandler):
         if not event.is_directory and not self._is_ignored_file(os.fsdecode(event.src_path)):
             self._queue_sync(os.fsdecode(event.src_path), is_delete=True)
 
+    def on_moved(self, event: FileSystemEvent) -> None:
+        """Handle a rename: editors and agents often write a temporary file and rename it over the real one."""
+        if event.is_directory:
+            return  # its files are reported one by one
+        source, dest = os.fsdecode(event.src_path), os.fsdecode(event.dest_path)
+        if not self._is_ignored_file(source):
+            self._queue_sync(source, is_delete=True)
+        if not self._is_ignored_file(dest):
+            self._queue_sync(dest)
+
     def _queue_sync(self, file_path: str, is_delete: bool = False) -> None:
         """Queue a file for syncing with debouncing."""
         with self._lock:

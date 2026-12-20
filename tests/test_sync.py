@@ -518,6 +518,30 @@ class TestFileSyncWatcher:
         # Final sync should have copied the file
         assert (dest / "pre_existing.py").exists()
 
+    def test_renames_are_synced_while_watching(self, tmp_path):
+        """A file written aside and renamed into place arrives, and a renamed file leaves no copy under its old name."""
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        source.mkdir()
+        watcher = FileSyncWatcher(source, dest, debounce_ms=50)
+
+        def wait_for(names):
+            deadline = time.time() + 5
+            while time.time() < deadline and {p.name for p in dest.iterdir()} != names:
+                time.sleep(0.05)
+            assert {p.name for p in dest.iterdir()} == names
+
+        watcher.start()
+        try:
+            (source / "old.py").write_text("1")
+            wait_for({"old.py"})
+            (source / "client.py.tmp.1").write_text("2")
+            os.replace(source / "client.py.tmp.1", source / "client.py")
+            os.replace(source / "old.py", source / "new.py")
+            wait_for({"client.py", "new.py"})
+        finally:
+            watcher.stop()
+        assert {p.name for p in dest.iterdir()} == {"client.py", "new.py"}
+
 
 def test_a_copy_replaced_by_other_content_of_the_same_size_and_time_is_kept(tmp_path):
     source, dest = tmp_path / "source", tmp_path / "dest"

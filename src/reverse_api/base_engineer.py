@@ -393,12 +393,8 @@ class BaseEngineer(ABC):
 
             try:
                 if multi_select:
-                    choices = [
-                        f"{self._get_opt_field(opt, 'label')} - {self._get_opt_field(opt, 'description')}"
-                        if self._get_opt_field(opt, "description")
-                        else self._get_opt_field(opt, "label")
-                        for opt in options
-                    ]
+                    labels_by_choice = self._labels_by_choice(options)
+                    choices = list(labels_by_choice)
                     if choices:
                         choices.append(OTHER_OPTION)
                         selected = await questionary.checkbox(
@@ -418,7 +414,7 @@ class BaseEngineer(ABC):
                             raise KeyboardInterrupt
 
                         has_other = OTHER_OPTION in selected
-                        labels = [s.split(" - ")[0] if " - " in s else s for s in selected if s != OTHER_OPTION]
+                        labels = [labels_by_choice.get(s, s) for s in selected if s != OTHER_OPTION]
 
                         if has_other:
                             other_text = await questionary.text(
@@ -442,12 +438,8 @@ class BaseEngineer(ABC):
                             raise KeyboardInterrupt
                         answers[question_text] = answer.strip()
                 else:
-                    choices = [
-                        f"{self._get_opt_field(opt, 'label')} - {self._get_opt_field(opt, 'description')}"
-                        if self._get_opt_field(opt, "description")
-                        else self._get_opt_field(opt, "label")
-                        for opt in options
-                    ]
+                    labels_by_choice = self._labels_by_choice(options)
+                    choices = list(labels_by_choice)
                     if choices:
                         choices.append(OTHER_OPTION)
                         answer = await questionary.select(
@@ -475,8 +467,7 @@ class BaseEngineer(ABC):
                                 raise KeyboardInterrupt
                             answers[question_text] = answer.strip()
                         else:
-                            label = answer.split(" - ")[0] if " - " in answer else answer
-                            answers[question_text] = label
+                            answers[question_text] = labels_by_choice.get(answer, answer)
                     else:
                         answer = await questionary.text(
                             f" > {question_text}",
@@ -536,6 +527,15 @@ class BaseEngineer(ABC):
         else:
             value = getattr(opt, field, "")
         return "" if value is None else str(value)
+
+    @classmethod
+    def _labels_by_choice(cls, options: list[Any]) -> dict[str, str]:
+        """Each option as the list shows it, "label - description", with the label to answer: a label can hold " - " too."""
+        shown = {}
+        for opt in options:
+            label, description = cls._get_opt_field(opt, "label"), cls._get_opt_field(opt, "description")
+            shown[f"{label} - {description}" if description else label] = label
+        return shown
 
     def _get_output_extension(self) -> str:
         """Return file extension based on output language."""

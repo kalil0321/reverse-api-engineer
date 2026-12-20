@@ -19,7 +19,7 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
         "input": 2.00,
         "output": 10.00,
         "cache_creation": 2.50,
-        "cache_read": 0.20,
+        "cache_read": 0.10,
         "reasoning": 10.00,
     },
     "claude-opus-5-5": {
