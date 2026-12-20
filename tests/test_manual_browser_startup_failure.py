@@ -34,3 +34,37 @@ class TestStartupFailureCleanup:
 
         fake_pw.stop.assert_called_once()
         assert browser._playwright is None
+
+
+class TestRealChromeTab:
+    """Real Chrome browses in the tab it opened: closing that tab first can leave Chrome no window for a new one."""
+
+    def test_the_first_tab_is_reused_and_extra_tabs_closed(self, tmp_path):
+        browser = _browser(tmp_path)
+        first, extra = MagicMock(), MagicMock()
+        context = MagicMock(pages=[first, extra])
+        browser._playwright = MagicMock()
+        browser._playwright.chromium.launch_persistent_context.return_value = context
+
+        with patch("reverse_api.browser.get_chrome_profile_dir", return_value=tmp_path), patch.object(browser, "_browse") as browse, patch.object(
+            browser, "close", return_value=browser.har_path
+        ):
+            browser._start_with_real_chrome("https://example.com")
+
+        browse.assert_called_once_with(first, "https://example.com")
+        first.close.assert_not_called()
+        extra.close.assert_called_once()
+        context.new_page.assert_not_called()
+
+    def test_a_context_without_tabs_opens_one(self, tmp_path):
+        browser = _browser(tmp_path)
+        context = MagicMock(pages=[])
+        browser._playwright = MagicMock()
+        browser._playwright.chromium.launch_persistent_context.return_value = context
+
+        with patch("reverse_api.browser.get_chrome_profile_dir", return_value=tmp_path), patch.object(browser, "_browse") as browse, patch.object(
+            browser, "close", return_value=browser.har_path
+        ):
+            browser._start_with_real_chrome(None)
+
+        browse.assert_called_once_with(context.new_page.return_value, "https://www.google.com")

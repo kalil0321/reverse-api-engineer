@@ -326,14 +326,14 @@ class ManualBrowser:
             )
             self._using_persistent = True
 
-            for existing_page in self._context.pages:
+            # Browse in the tab Chrome opened. Closing it to open another can leave Chrome with no
+            # window to open the tab in: "Target.createTarget: Failed to open a new tab".
+            page = self._context.pages[0] if self._context.pages else self._context.new_page()
+            for extra_page in self._context.pages[1:]:
                 try:
-                    existing_page.close()
+                    extra_page.close()
                 except Exception:
                     pass
-
-            # For HAR recording & context
-            page = self._context.new_page()
 
             self._browse(page, start_url or "https://www.google.com")
             return self.close()
