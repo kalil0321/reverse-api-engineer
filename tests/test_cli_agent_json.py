@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -287,6 +288,39 @@ class TestListAndShowCost:
             sm.get_run.return_value = run
             shown = json.loads(CliRunner().invoke(show_run, ["r1", "--json"]).stdout)
         assert (shown["input_tokens"], shown["cache_creation_input_tokens"], shown["cache_read_input_tokens"]) == (10, 50, 100)
+
+
+class TestListLocalCopies:
+    """`list --json` names the ./scripts folder that holds a copy of each run's scripts."""
+
+    def test_each_run_finds_its_copy_and_each_folder_is_read_once(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        base = tmp_path / "out"
+        runs = []
+        for i in range(3):
+            for folder in (base / "scripts" / f"r{i}", tmp_path / "scripts" / f"copy_{i}"):
+                folder.mkdir(parents=True)
+                for name in (f"client_{i}.py", "README.md"):
+                    (folder / name).write_text("")
+            runs.append({"run_id": f"r{i}", "prompt": "jobs", "mode": "agent"})
+        reads = []
+        real_iterdir = Path.iterdir
+
+        def iterdir(self):
+            if self.name.startswith("copy_"):
+                reads.append(self.name)
+            return real_iterdir(self)
+
+        with (
+            patch("reverse_api.cli.session_manager") as sm,
+            patch("reverse_api.cli.config_manager") as cm,
+            patch.object(Path, "iterdir", iterdir),
+        ):
+            sm.history = runs
+            cm.get.side_effect = lambda key, default=None: str(base) if key == "output_dir" else default
+            listed = json.loads(CliRunner().invoke(list_runs, ["--json"]).stdout)
+        assert [r["local_path"] for r in listed] == ["./scripts/copy_0/", "./scripts/copy_1/", "./scripts/copy_2/"]
+        assert sorted(reads) == ["copy_0", "copy_1", "copy_2"]
 
 
 # ---------------------------------------------------------------------------

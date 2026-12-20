@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -13,14 +12,12 @@ from pathlib import Path
 from typing import IO, Any, Protocol, TextIO
 
 import click
-import questionary
 import setproctitle
 from rich.console import Console
 from rich.markup import escape
 
 from . import __version__
 from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER, ConfigManager
-from .engineer import run_reverse_engineering
 from .session import SessionManager, run_sdk
 from .tui import (
     ERROR_CTA,
@@ -1101,6 +1098,8 @@ def run_auto_capture(
 
     ``resume`` is a past run's history entry: the run reopens its SDK session instead of starting one.
     """
+    import asyncio
+
     output_dir = output_dir or config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")
@@ -1601,6 +1600,8 @@ def run_engineer(
     resume: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session."""
+    from .engineer import run_reverse_engineering
+
     if not har_path or not prompt:
         # Load from history if possible
         run_data = session_manager.get_run(run_id)
@@ -1935,28 +1936,35 @@ def resume_run(run_id: str) -> dict[str, Any] | None:
     return run_engineer(run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run)
 
 
-def _get_run_details(run: dict) -> dict:
+def _local_copies() -> dict[frozenset[str], str]:
+    """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
+    copies: dict[frozenset[str], str] = {}
+    local_scripts = Path.cwd() / "scripts"
+    if local_scripts.is_dir():
+        for subdir in local_scripts.iterdir():
+            if subdir.is_dir():
+                names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
+                if names:
+                    copies.setdefault(names, f"./scripts/{subdir.name}/")
+    return copies
+
+
+def _get_run_details(
+    run: dict, base_dir: Path | None = None, local_copies: dict[frozenset[str], str] | None = None
+) -> dict:
     """Enrich a history entry with filesystem info."""
     run_id = run.get("run_id", "")
-    output_dir = config_manager.get("output_dir")
-    base_dir = get_base_output_dir(output_dir)
+    if base_dir is None:
+        base_dir = get_base_output_dir(config_manager.get("output_dir"))
     script_dir = base_dir / "scripts" / run_id
 
     files = []
     if script_dir.exists():
         files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
 
-    # Scan ./scripts/ subdirectories to find local copy
     local_path = None
-    local_scripts = Path.cwd() / "scripts"
-    if local_scripts.exists() and files:
-        files_set = set(files)
-        for subdir in local_scripts.iterdir():
-            if subdir.is_dir():
-                local_files = {f.name for f in subdir.iterdir() if f.is_file()}
-                if local_files and local_files == files_set:
-                    local_path = f"./scripts/{subdir.name}/"
-                    break
+    if files:
+        local_path = (_local_copies() if local_copies is None else local_copies).get(frozenset(files))
 
     cost = recorded_cost(run.get("usage"))
 
@@ -2016,7 +2024,10 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
     if limit is not None:
         runs = runs[:limit]
 
-    results = [_get_run_details(r) for r in runs]
+    base_dir = get_base_output_dir(config_manager.get("output_dir"))
+    # Only --json shows local_path.
+    local_copies = _local_copies() if as_json else {}
+    results = [_get_run_details(r, base_dir, local_copies) for r in runs]
 
     if as_json:
         click.echo(json.dumps(results, indent=2))
@@ -2675,7 +2686,8 @@ def run_script(
             f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}"
         )
     else:
-        # Interactive picker
+        import questionary
+
         choices = [questionary.Choice(title=s.name, value=s) for s in scripts]
         script = questionary.select(
             "Select script to run:",
@@ -2723,6 +2735,8 @@ def run_script(
                 elif no_interactive:
                     install = False
                 else:
+                    import questionary
+
                     install = questionary.confirm(
                         f"Install '{missing}' and retry?", default=True
                     ).ask()

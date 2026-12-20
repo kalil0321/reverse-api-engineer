@@ -317,7 +317,7 @@ class TestCheckForUpdates:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {"info": {"version": "0.0.0.dev"}}
-        with patch("reverse_api.utils.httpx.get", return_value=mock_response):
+        with patch("httpx2.get", return_value=mock_response):
             with patch("reverse_api.utils.__version__", "0.0.0.dev"):
                 assert check_for_updates() is None
 
@@ -326,21 +326,21 @@ class TestCheckForUpdates:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {"info": {"version": "99.0.0"}}
-        with patch("reverse_api.utils.httpx.get", return_value=mock_response):
+        with patch("httpx2.get", return_value=mock_response):
             result = check_for_updates()
             assert result is not None
             assert "99.0.0" in result
 
     def test_network_error_returns_none(self):
         """Returns None on network error."""
-        with patch("reverse_api.utils.httpx.get", side_effect=Exception("network error")):
+        with patch("httpx2.get", side_effect=Exception("network error")):
             assert check_for_updates() is None
 
     def test_non_200_returns_none(self):
         """Returns None on non-200 response."""
         mock_response = MagicMock()
         mock_response.status_code = 500
-        with patch("reverse_api.utils.httpx.get", return_value=mock_response):
+        with patch("httpx2.get", return_value=mock_response):
             assert check_for_updates() is None
 
 
@@ -361,58 +361,58 @@ class TestGenerateFolderName:
 
     def test_falls_back_on_exception(self):
         """Falls back to _slugify on exception."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", side_effect=Exception("fail")):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", side_effect=Exception("fail")):
                 result = generate_folder_name("test api", sdk="claude")
                 assert isinstance(result, str)
                 assert len(result) > 0
 
     def test_sdk_opencode_falls_back(self):
         """OpenCode SDK falls back to slugify when API unavailable."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", side_effect=Exception("no server")):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", side_effect=Exception("no server")):
                 result = generate_folder_name("apple jobs api", sdk="opencode")
                 assert isinstance(result, str)
 
     def test_sdk_default_from_config(self):
         """SDK defaults from config when not provided."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", side_effect=Exception("fail")):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", side_effect=Exception("fail")):
                 result = generate_folder_name("test prompt")
                 assert isinstance(result, str)
 
     def test_config_exception_defaults_to_claude(self):
         """Config exception defaults SDK to claude."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", side_effect=Exception("fail")):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", side_effect=Exception("fail")):
                 with patch("reverse_api.utils.get_config_path", side_effect=Exception("no config")):
                     result = generate_folder_name("test prompt")
                     assert isinstance(result, str)
 
     def test_hermes_slugifies_without_calling_claude(self):
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run") as run:
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run") as run:
                 assert generate_folder_name("apple jobs api", sdk="hermes") == "apple_jobs_api"
                 run.assert_not_called()
 
     def test_opencode_calls_opencode_async(self):
         """OpenCode SDK calls _generate_folder_name_opencode_async."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", return_value="opencode_result"):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", return_value="opencode_result"):
                 result = generate_folder_name("test prompt", sdk="opencode")
                 assert result == "opencode_result"
 
     def test_claude_calls_claude_async(self):
         """Claude SDK calls _generate_folder_name_async."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", return_value="claude_result"):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", return_value="claude_result"):
                 result = generate_folder_name("test prompt", sdk="claude")
                 assert result == "claude_result"
 
     @pytest.mark.parametrize("sdk", ["cursor", "codex"])
     def test_sdks_without_claude_use_the_slugify_path(self, sdk):
         """Cursor and Codex runs slugify instead of starting a Claude session to name the folder."""
-        with patch("reverse_api.utils._slugify", return_value="slug") as mock_slug, patch("reverse_api.utils.asyncio.run") as run:
+        with patch("reverse_api.utils._slugify", return_value="slug") as mock_slug, patch("asyncio.run") as run:
             result = generate_folder_name("My API!", sdk=sdk)
         assert result == "slug"
         mock_slug.assert_called_once()
@@ -420,8 +420,8 @@ class TestGenerateFolderName:
 
     def test_with_session_id(self):
         """OpenCode with session_id passes it through."""
-        with patch("reverse_api.utils.asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("reverse_api.utils.asyncio.run", return_value="test_result"):
+        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
+            with patch("asyncio.run", return_value="test_result"):
                 result = generate_folder_name("test prompt", sdk="opencode", session_id="sess123")
                 assert result == "test_result"
 

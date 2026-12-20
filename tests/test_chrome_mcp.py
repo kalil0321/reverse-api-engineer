@@ -166,7 +166,7 @@ class TestEngineerHarlessRuns:
 
         run = {"prompt": "fetch jobs", "mode": mode, "paths": {"har_dir": str(tmp_path / "har")}}
         with patch("reverse_api.cli.session_manager") as sessions, \
-             patch("reverse_api.cli.run_reverse_engineering") as engine:
+             patch("reverse_api.engineer.run_reverse_engineering") as engine:
             sessions.get_run.return_value = run
             result = CliRunner().invoke(engineer_cmd, ["abc123", *args])
         engine.assert_not_called()

@@ -269,7 +269,7 @@ class TestCli:
             "sdk_session": {"id": "agent-1", "mode": "engineer", "sdk": "cursor"},
         }
         history.get_run.return_value = run
-        with patch.object(cli, "run_reverse_engineering", return_value=None) as rre:
+        with patch("reverse_api.engineer.run_reverse_engineering", return_value=None) as rre:
             cli.run_engineer("r1", resume=run)
         kwargs = rre.call_args.kwargs
         assert kwargs["sdk"] == "cursor" and kwargs["resume_session"] == "agent-1"
@@ -285,7 +285,7 @@ class TestCli:
         session = {"id": "thread-1", "mode": "engineer", "sdk": "codex", **({"model": saved_model} if saved_model else {})}
         run = {"run_id": "r1", "prompt": "jobs", "paths": {"har_dir": str(tmp_path)}, "usage": {}, "sdk_session": session}
         history.get_run.return_value = run
-        with patch.object(cli, "run_reverse_engineering", return_value=None) as rre:
+        with patch("reverse_api.engineer.run_reverse_engineering", return_value=None) as rre:
             cli.run_engineer("r1", model=flag, resume=run)
         kwargs = rre.call_args.kwargs
         assert (kwargs["sdk"], kwargs["resume_session"], kwargs["codex_model"]) == ("codex", "thread-1", codex_model)
@@ -448,13 +448,13 @@ class TestStoppedEngineerRuns:
         return sm
 
     def test_a_run_stopped_before_its_first_turn_records_nothing(self, history):
-        with patch.object(cli, "run_reverse_engineering", return_value={"error": "interrupted"}):
+        with patch("reverse_api.engineer.run_reverse_engineering", return_value={"error": "interrupted"}):
             assert cli.run_engineer("r1") == {"error": "interrupted"}
         history.update_run.assert_not_called()
 
     def test_a_run_stopped_after_a_turn_keeps_that_turn(self, history):
         result = {"script_path": "/tmp/scripts/r1/api_client.py", "usage": {"input_tokens": 5}, "error": "interrupted"}
-        with patch.object(cli, "run_reverse_engineering", return_value=result):
+        with patch("reverse_api.engineer.run_reverse_engineering", return_value=result):
             cli.run_engineer("r1")
         assert history.update_run.call_args.kwargs["paths"] == {"script_path": "/tmp/scripts/r1/api_client.py"}
 
@@ -475,7 +475,7 @@ class TestReengineeredRunCost:
 
     def test_a_reengineer_adds_to_what_the_run_spent(self, history, tmp_path):
         result = {"script_path": str(tmp_path / "api_client.py"), "usage": {"estimated_cost_usd": 0.25, "input_tokens": 400}}
-        with patch.object(cli, "run_reverse_engineering", return_value=result):
+        with patch("reverse_api.engineer.run_reverse_engineering", return_value=result):
             cli.run_engineer("r1", additional_instructions="add pagination")
             cli.run_engineer("r1", additional_instructions="add retries")
         from reverse_api.session import SessionManager

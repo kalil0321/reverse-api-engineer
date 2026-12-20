@@ -1252,7 +1252,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch.object(cli, "run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
+    with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
         cli.run_engineer("a1")
     assert printed.getvalue() == "", "the classic end-of-run lines stay out of the session"
     joined = "".join(line.strip() for line in plain(t).splitlines())
@@ -1281,7 +1281,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch.object(cli, "run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
+    with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
         cli.run_engineer("a1", output_mode="docs")
     text = plain(t)
     assert printed.getvalue() == "" and "openapi.yaml documentation ready" in text
@@ -2486,10 +2486,10 @@ def test_an_update_is_only_a_newer_release():
 
     response = MagicMock(status_code=200)
     response.json.return_value = {"info": {"version": "0.14.0"}}
-    with patch.object(utils.httpx, "get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
+    with patch("httpx2.get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
         assert utils.check_for_updates() is None
     response.json.return_value = {"info": {"version": "0.15.1"}}
-    with patch.object(utils.httpx, "get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
+    with patch("httpx2.get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
         assert "0.15.0 → 0.15.1" in (utils.check_for_updates() or "")
     assert utils.version_key("0.10.0") > utils.version_key("0.9.3")
     assert utils.version_key("0.15.0") > utils.version_key("0.15.0rc1") > utils.version_key("0.15.0.dev1")
