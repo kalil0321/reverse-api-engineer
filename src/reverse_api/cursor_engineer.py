@@ -412,7 +412,7 @@ class CursorEngineer(BaseEngineer):
         return ret
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        self.ui.header(self.run_id, self.prompt, self.cursor_model, self.sdk, mode="engineer")
+        self.ui.header(self.run_id, self.prompt, self.cursor_model, self.sdk, mode=self.mode)
         self.ui.start_analysis()
 
         dep_err = _ensure_cursor_bridge_deps()
@@ -429,22 +429,22 @@ class CursorEngineer(BaseEngineer):
             self.ui.console.print("\n[dim]Create an API key at https://cursor.com/dashboard/integrations[/dim]")
             return None
 
-        system_prompt, user_message = self._build_prompts()
+        if not self._browser_ready():
+            return None
+
+        system_prompt, user_message = self._run_prompts()
         opening = await self._opening_message(user_message)
         if not opening:
             return {}
+        mcp_servers = self._browser_servers() or None
         # A resumed agent already holds the brief; it only gets the user's message.
         agent_id: str | None = self.resume_session
         last_result: dict[str, Any] | None = None
-        turn_prompt: str = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
+        turn_prompt: str = self._first_message(system_prompt, opening)
 
         try:
             while True:
-                res = await self._one_turn(
-                    turn_prompt,
-                    mcp_servers=None,
-                    resume_agent_id=agent_id,
-                )
+                res = await self._one_turn(turn_prompt, mcp_servers=mcp_servers, resume_agent_id=agent_id)
                 if res.get("error"):
                     self.ui.error(str(res["error"]))
                     self.message_store.save_error(str(res["error"]))
@@ -468,7 +468,7 @@ class CursorEngineer(BaseEngineer):
 
                 last_result = {
                     "script_path": script_path,
-                    "usage": self.usage_metadata,
+                    "usage": dict(self.usage_metadata),
                 }
                 self.message_store.save_result(last_result)
 
@@ -480,9 +480,10 @@ class CursorEngineer(BaseEngineer):
                     return last_result
                 turn_prompt = follow
                 self.message_store.save_prompt(turn_prompt)
-        except KeyboardInterrupt:
-            self.ui.console.print("\n  [dim]run aborted[/dim]")
-            return last_result
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            # The runner keeps what the run had finished.
+            exc.partial_result = last_result  # type: ignore[union-attr]
+            raise
 
 
 class CursorAutoEngineer(AgentMode, CursorEngineer):
@@ -491,78 +492,3 @@ class CursorAutoEngineer(AgentMode, CursorEngineer):
     def _browser_servers(self) -> dict[str, Any]:
         server = self._browser_server()
         return {server.name: server.stdio()} if server else {}
-
-    async def analyze_and_generate(self) -> dict[str, Any] | None:
-        self.ui.header(self.run_id, self.prompt, self.cursor_model, self.sdk, mode="agent")
-        self.ui.start_analysis()
-
-        dep_err = _ensure_cursor_bridge_deps()
-        if dep_err:
-            self.ui.error(dep_err)
-            self.message_store.save_error(dep_err)
-            return None
-
-        if not os.environ.get("CURSOR_API_KEY"):
-            msg = "CURSOR_API_KEY is not set"
-            self.ui.error(msg)
-            self.message_store.save_error(msg)
-            self.ui.console.print("\n[dim]Create an API key at https://cursor.com/dashboard/integrations[/dim]")
-            return None
-
-        if not self._browser_ready():
-            return None
-
-        system_prompt, user_message = self._build_auto_prompts()
-        opening = await self._opening_message(user_message)
-        if not opening:
-            return {}
-
-        mcp = self._browser_servers()
-        agent_id: str | None = self.resume_session
-        last_result: dict[str, Any] | None = None
-        turn_prompt: str = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
-
-        try:
-            while True:
-                res = await self._one_turn(
-                    turn_prompt,
-                    mcp_servers=mcp,
-                    resume_agent_id=agent_id,
-                )
-                if res.get("error"):
-                    self.ui.error(str(res["error"]))
-                    self.message_store.save_error(str(res["error"]))
-                    return None
-
-                aid = res.get("agentId")
-                if isinstance(aid, str) and aid:
-                    agent_id = aid
-
-                script_path = str(self.scripts_dir / self._get_client_filename())
-                local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
-                self.ui.success(script_path, local_path)
-                self._report_usage()
-                self.usage_metadata.setdefault("estimated_cost_usd", 0.0)
-
-                last_result = {"script_path": script_path, "usage": self.usage_metadata}
-                self.message_store.save_result(last_result)
-
-                if not self.interactive:
-                    return last_result
-
-                fu = await self._prompt_follow_up()
-                if not fu:
-                    return last_result
-                turn_prompt = fu
-                self.message_store.save_prompt(turn_prompt)
-        except asyncio.CancelledError as exc:
-            # Keep cancellation semantics for asyncio callers while retaining
-            # the partial result for the CLI, including SIGINT via Runner.
-            exc.partial_result = last_result  # type: ignore[attr-defined]
-            raise
-        except KeyboardInterrupt as exc:
-            if not self.interactive:
-                exc.partial_result = last_result  # type: ignore[attr-defined]
-                raise
-            self.ui.console.print("\n  [dim]run aborted[/dim]")
-            return {**(last_result or {}), "error": "interrupted"}

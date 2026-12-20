@@ -40,10 +40,6 @@ async def finished() -> dict[str, Any]:
     return PARTIAL
 
 
-async def handled_ctrl_c() -> dict[str, Any]:
-    return {**PARTIAL, "error": "interrupted"}
-
-
 async def raised_ctrl_c() -> None:
     exc = KeyboardInterrupt()
     exc.partial_result = PARTIAL  # type: ignore[attr-defined]
@@ -82,7 +78,6 @@ async def crashed() -> None:
     "end,outcome",
     [
         (finished, RunOutcome(PARTIAL)),
-        (handled_ctrl_c, RunOutcome({**PARTIAL, "error": "interrupted"}, "interrupted")),
         (raised_ctrl_c, RunOutcome(PARTIAL, "interrupted")),
         (cancelled, RunOutcome(PARTIAL, "cancelled")),
         (failed, RunOutcome(None)),
@@ -112,10 +107,13 @@ def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, caps
     config.config.update({"sdk": "claude", "real_time_sync": False})
     monkeypatch.setattr(cli, "config_manager", config)
     monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
-    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: Engine(raised_ctrl_c))
+    engine = Engine(raised_ctrl_c)
+    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: engine)
     result = cli.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
     assert result is not None and result["error"] == "interrupted" and result["script_path"] == PARTIAL["script_path"]
-    assert capsys.readouterr().out.count("run aborted") == 1
+    printed = [call.args[0] for call in engine.ui.console.print.call_args_list]
+    assert sum("run aborted" in line for line in printed) == 1
+    assert "run aborted" not in capsys.readouterr().out
 
 
 def test_an_engineer_run_stopped_by_the_session_keeps_its_partial_result(tmp_path):
@@ -236,5 +234,27 @@ async def test_ctrl_c_at_the_terminal_follow_up_prompt_finishes_the_run(tmp_path
     async def cancelled_wait(*_: Any) -> None:
         raise asyncio.CancelledError  # what asyncio.run's SIGINT handler does to the waiting prompt
 
-    monkeypatch.setattr(asyncio.get_event_loop(), "run_in_executor", cancelled_wait)
+    monkeypatch.setattr("reverse_api.base_engineer._read_line", cancelled_wait)
     assert await eng._prompt_follow_up() is None
+
+
+def test_a_stopped_prompt_does_not_keep_the_run_waiting_for_enter(monkeypatch):
+    import threading
+    import time
+
+    from reverse_api.base_engineer import _read_line
+
+    monkeypatch.setattr("builtins.input", lambda prompt="": threading.Event().wait())  # a user who never presses Enter
+
+    async def main() -> None:
+        prompt = asyncio.ensure_future(_read_line("  > "))
+        await asyncio.sleep(0.05)
+        prompt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await prompt
+
+    started = time.monotonic()
+    runner = threading.Thread(target=asyncio.run, args=(main(),), daemon=True)
+    runner.start()
+    runner.join(timeout=5)
+    assert not runner.is_alive() and time.monotonic() - started < 5

@@ -81,7 +81,7 @@ class Runtime:
             async def __aexit__(self, *exc: Any) -> bool:
                 return False
 
-        monkeypatch.setattr("reverse_api.auto_engineer.ClaudeSDKClient", Client)
+        monkeypatch.setattr("reverse_api.engineer.ClaudeSDKClient", Client)
 
     def _opencode(self, eng: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         runtime = self
@@ -116,7 +116,7 @@ class Runtime:
             async def __aexit__(self, *exc: Any) -> bool:
                 return False
 
-        monkeypatch.setattr("reverse_api.auto_engineer.httpx.AsyncClient", Client)
+        monkeypatch.setattr("reverse_api.opencode_engineer.httpx.AsyncClient", Client)
         monkeypatch.setattr(eng, "_prepare_server", AsyncMock(return_value=True))
         monkeypatch.setattr(eng, "_open_session", open_session)
         monkeypatch.setattr(eng, "_stream_events", AsyncMock(return_value=None))
@@ -137,7 +137,7 @@ class Runtime:
                 pass
 
             async def create_session(self, **config: Any) -> Any:
-                runtime._receive(config["mcp_servers"])
+                runtime._receive(config.get("mcp_servers", {}))  # none at all when the run has no browser server
                 raise Stop
 
         monkeypatch.setattr(copilot, "CopilotClient", Client)

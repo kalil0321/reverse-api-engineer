@@ -17,25 +17,23 @@ class RunOutcome:
     stopped: Literal["interrupted", "cancelled"] | None = None
     """How the run was cut short: Ctrl-C, or its task cancelled (Esc in the session)."""
 
-    @property
-    def announced(self) -> bool:
-        """The engine said itself that the run was aborted: it returned its result marked interrupted."""
-        return (self.result or {}).get("error") == "interrupted"
-
 
 def run_engine(engineer: BaseEngineer) -> RunOutcome:
-    """Runs the engine to its end with its file sync around it. A stopped run keeps its partial result."""
+    """Runs the engine to its end with its file sync around it. A stopped run keeps its partial result.
+
+    Engines raise a stop again with ``partial_result``; Ctrl-C is announced here, once.
+    """
     engineer.start_sync()
     try:
-        result = asyncio.run(engineer.analyze_and_generate())
-        # An engine that handles Ctrl-C itself returns what it had, marked interrupted.
-        return RunOutcome(result, "interrupted" if isinstance(result, dict) and result.get("error") == "interrupted" else None)
+        return RunOutcome(asyncio.run(engineer.analyze_and_generate()))
     except KeyboardInterrupt as exc:
         result = getattr(exc, "partial_result", None)
         # Python 3.11+ Runner translates SIGINT cancellation to KeyboardInterrupt,
         # with the tagged CancelledError as context.
         if result is None and isinstance(exc.__context__, asyncio.CancelledError):
             result = getattr(exc.__context__, "partial_result", None)
+        # On stderr in --json runs, which point stdout there while they run.
+        engineer.ui.console.print("\n  [dim]run aborted[/dim]")
         return RunOutcome(result, "interrupted")
     except asyncio.CancelledError as exc:
         return RunOutcome(getattr(exc, "partial_result", None), "cancelled")

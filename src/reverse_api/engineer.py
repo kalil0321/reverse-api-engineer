@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -311,7 +311,7 @@ class ClaudeEngineer(BaseEngineer):
 
                     result: dict[str, Any] = {
                         "script_path": script_path,
-                        "usage": self.usage_metadata,
+                        "usage": dict(self.usage_metadata),
                     }
                     # The model too, for the card a resume replays: a resumed run can change it.
                     self.message_store.save_result({**result, "model": self.model})
@@ -319,26 +319,32 @@ class ClaudeEngineer(BaseEngineer):
 
         return None
 
-    async def analyze_and_generate(self) -> dict[str, Any] | None:
-        """Run the reverse engineering analysis with Claude.
+    # Engineer runs accept the agent's edits; agent runs also drive a browser, so nothing waits for approval.
+    permission_mode: Literal["acceptEdits", "bypassPermissions"] = "acceptEdits"
 
-        Supports follow-up messages: after the initial analysis completes,
-        the user can send follow-ups in the same session for iterative refinement.
-        Press Enter or Ctrl+C to finish and return to the REPL.
-        """
-        self.ui.header(self.run_id, self.prompt, self.model, self.sdk, mode="engineer")
+    def _allowed_tools(self) -> list[str]:
+        """Tools approved up front; [] is the SDK's default."""
+        return []
+
+    async def analyze_and_generate(self) -> dict[str, Any] | None:
+        """Runs the conversation with Claude: the brief, then follow-ups in the same session."""
+        self.ui.header(self.run_id, self.prompt, self.model, self.sdk, mode=self.mode)
         self.ui.start_analysis()
 
         # Fresh SDK session, fresh context window: clear any overflow state
         # left over from a previous run on a reused engineer instance.
         self._context_overflowed = False
 
-        system_prompt, user_message = self._build_prompts()
+        if not self._browser_ready():
+            return None
+        system_prompt, user_message = self._run_prompts()
 
         options = ClaudeAgentOptions(
             max_buffer_size=SDK_MAX_BUFFER_SIZE,
             system_prompt=system_prompt,
-            permission_mode="acceptEdits",
+            mcp_servers={**self._browser_servers(), "verification": self._build_verification_mcp_server()},
+            allowed_tools=self._allowed_tools(),
+            permission_mode=self.permission_mode,
             can_use_tool=self._handle_tool_permission,
             cwd=str(self.scripts_dir.parent.parent),
             model=self.model,
@@ -348,7 +354,6 @@ class ClaudeEngineer(BaseEngineer):
             **stream_options(self.model),
             **self._resume_options(),
             stderr=self._handle_cli_stderr,
-            mcp_servers={"verification": self._build_verification_mcp_server()},
         )
 
         last_result: dict[str, Any] | None = None
@@ -360,12 +365,10 @@ class ClaudeEngineer(BaseEngineer):
                     return {}
                 await client.query(opening)
 
-                # Process initial response
                 last_result = await self._process_streaming_response(client)
                 if last_result is None:
                     return None
 
-                # Conversation loop: prompt for follow-ups
                 while True:
                     follow_up = await self._prompt_follow_up()
                     if not follow_up:
@@ -384,19 +387,14 @@ class ClaudeEngineer(BaseEngineer):
                         # follow-up loop instead of offering another turn.
                         return last_result
 
-        except KeyboardInterrupt:
-            self.ui.console.print("\n  [dim]run aborted[/dim]")
-            return last_result
-
-        except asyncio.CancelledError:
-            # Stopped from the session: the turns already done still reach history.
-            return {**(last_result or {}), "error": "interrupted"}
-
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+            # The runner keeps what the run had finished.
+            exc.partial_result = last_result  # type: ignore[union-attr]
+            raise
         except Exception as e:
-            self._report_failure(e)
+            self._failure_hint(self._report_failure(e))
             return None
-
-        return None
+        return last_result  # the client's exit swallowed an error
 
 
 # Keep old class name for backwards compatibility
@@ -434,7 +432,7 @@ def run_reverse_engineering(
     from .runner import run_engine
 
     outcome = run_engine(engineer)
-    if outcome.stopped and not outcome.announced:
+    if outcome.stopped:
         # A stopped run keeps what it had done, as an agent run does.
         return {**(outcome.result or {}), "error": "interrupted"}
     return outcome.result

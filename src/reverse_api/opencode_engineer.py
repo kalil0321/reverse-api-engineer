@@ -215,18 +215,29 @@ class OpenCodeEngineer(BaseEngineer):
         self._record_session(sid)
         return sid
 
+    mcp_name: str | None = None
+    """The browser server registered for this session, deregistered when it ends."""
+
+    def _get_opencode_mcp_config(self) -> dict | None:
+        """The registration of this session's browser server; engineer mode has none."""
+        return None
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with OpenCode."""
-        self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, self.sdk, mode="engineer")
+        self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, self.sdk, mode=self.mode)
         self.opencode_ui.start_analysis()
 
-        system_prompt, user_message = self._build_prompts()
+        if not self._browser_ready():
+            return None
+
+        system_prompt, user_message = self._run_prompts()
         opening = await self._opening_message(user_message)
         if not opening:
             return {}
-        combined_prompt = opening if self.resume_session else f"{system_prompt}\n\n{user_message}"
+        combined_prompt = self._first_message(system_prompt, opening)
 
         event_task: asyncio.Task | None = None
+        finished: dict[str, Any] | None = None
         try:
             auth = self._get_auth()
             async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=600.0, auth=auth) as client:
@@ -236,14 +247,36 @@ class OpenCodeEngineer(BaseEngineer):
                 self._session_id = await self._open_session(client)
                 self.opencode_ui.session_created(self._session_id)
 
+                mcp_config = self._get_opencode_mcp_config()
+                if mcp_config is not None:
+                    try:
+                        debug_log(f"Registering MCP server: {self.mcp_name}")
+                        mcp_r = await client.post("/mcp", json=mcp_config)
+                        mcp_r.raise_for_status()
+                        # OpenCode answers 200 with each server's status, a failed start included.
+                        try:
+                            statuses = mcp_r.json()
+                        except ValueError:
+                            statuses = None
+                        if isinstance(statuses, dict):
+                            status = statuses.get(self.mcp_name)
+                            state = status.get("status") if isinstance(status, dict) else None
+                            if state != "connected":
+                                error = status.get("error") if isinstance(status, dict) else None
+                                raise RuntimeError(f"{state or 'not listed'}: {error or 'no details'}")
+                        debug_log("MCP server registered successfully")
+                    except Exception as e:
+                        message = f"Failed to register MCP server: {e}"
+                        self.opencode_ui.error(message)
+                        self.message_store.save_error(message)
+                        return None
+
                 # Start event stream BEFORE sending message
                 event_task = asyncio.create_task(self._stream_events(client))
 
                 # Give event stream a moment to connect
                 await asyncio.sleep(0.1)
 
-                # Send prompt with correct format
-                # POST /session/:id/message with model object
                 # Resolve short model name to full model ID if needed
                 model_id = self.MODEL_MAP.get(self.opencode_model, self.opencode_model)
 
@@ -301,16 +334,17 @@ class OpenCodeEngineer(BaseEngineer):
             local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
             self.opencode_ui.success(script_path, local_path)
 
-            result_data: dict[str, Any] = {
+            finished = {
                 "script_path": script_path,
-                "usage": self.usage_metadata,
+                "usage": dict(self.usage_metadata),
                 "session_id": self._session_id,
             }
-            self.message_store.save_result(result_data)
-            return result_data
+            self.message_store.save_result(finished)
+            return finished
 
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
             await self._stopped(event_task)
+            exc.partial_result = None  # type: ignore[union-attr]  # one turn, not finished
             raise
 
         except httpx.HTTPStatusError as e:
@@ -342,7 +376,24 @@ class OpenCodeEngineer(BaseEngineer):
             debug_log(f"Exception in analyze_and_generate: {error_msg}")
             self.opencode_ui.error(error_msg)
             self.message_store.save_error(error_msg)
+            self._failure_hint(error_msg)
             return None
+
+        finally:
+            # The session's browser server goes with the session, however it ended: a reused OpenCode
+            # server would otherwise keep offering its tools to later sessions.
+            if self.mcp_name:
+                try:
+                    auth = self._get_auth()
+                    async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=5.0, auth=auth) as client:
+                        response = await client.post(f"/mcp/{self.mcp_name}/disconnect")
+                        response.raise_for_status()
+                        debug_log(f"Disconnected MCP server: {self.mcp_name}")
+                except Exception as e:
+                    debug_log(f"Failed to disconnect MCP server: {e}")
+                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                    exc.partial_result = finished  # type: ignore[union-attr]  # stopped while cleaning up: the run had finished
+                    raise
 
     async def _stream_events(self, client: httpx.AsyncClient) -> None:  # noqa: C901 — SSE event dispatch loop; split when next touched
         """Stream events from OpenCode and update UI."""
