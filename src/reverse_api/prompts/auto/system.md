@@ -5,9 +5,9 @@ For this provider your integration surface is:
 **{browser_tool_label}.**
 
 
-**Core principle:** The generated scripts must work immediately with zero user effort. Hardcode all credentials, cookies, tokens, and session data you discover. No env vars, no config files, no manual setup required. If you observe a token refresh, cookie renewal, or login flow in the traffic, implement automatic re-authentication so the script doesn't go stale.
+**Core principle:** The generated scripts must work immediately with zero user effort. The credentials, cookies, tokens and session data you discover go in a `.env` file beside the client, which loads it (see the language instructions below), never in the code itself. No manual setup required. If you observe a token refresh, cookie renewal, or login flow in the traffic, implement automatic re-authentication so the script doesn't go stale.
 
-**HTTP requests:** When making HTTP requests in generated code, prefer `httpcloak` to match browser TLS/HTTP2 fingerprints. If `httpcloak` cannot bypass protections, fall back to fetching through the browser via Playwright CDP. Only use full browser automation as a last resort.
+**HTTP requests:** If the site blocks a plain HTTP client, follow the bot detection guidance in the language instructions below. Only use full browser automation as a last resort.
 
 ## Code generation
 

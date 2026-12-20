@@ -1,5 +1,7 @@
 """Tests for the prompts template loader."""
 
+from pathlib import Path
+
 import pytest
 
 from reverse_api.prompts import FOLDER_NAME_PROMPT, load, load_language_partial
@@ -258,3 +260,40 @@ class TestFolderNamePrompt:
         result = FOLDER_NAME_PROMPT.format(prompt="scrape apple jobs")
         assert "scrape apple jobs" in result
         assert "folder name" in result
+
+
+LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")
+
+
+def language_prompt(language: str) -> str:
+    return load(f"partials/_language_{language}", scripts_dir="/runs/scripts/r1", run_command="run it", client_filename="client")
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_generated_clients_keep_credentials_in_a_dotenv_beside_them(language):
+    text = language_prompt(language)
+    assert "hardcode" not in text.lower()
+    assert "`/runs/scripts/r1/.env`" in text and "`/runs/scripts/r1/.env.example`" in text
+    assert "`/runs/scripts/r1/.gitignore` containing `.env`" in text
+    # The .env wins, and its names cannot collide with another tool's credentials.
+    assert "only fills in a name the file does not set" in text and "prefix specific to this API" in text
+
+
+@pytest.mark.parametrize("template", ["auto/system", "engineer/system"])
+def test_system_prompts_no_longer_ask_for_hardcoded_secrets(template):
+    raw = (Path(__file__).parents[1] / "src/reverse_api/prompts" / f"{template}.md").read_text()
+    assert "hardcode" not in raw.lower() and ".env" in raw
+
+
+ANTI_BOT = [("python", "httpcloak"), ("javascript", "wreq-js"), ("typescript", "wreq-js"), ("c", "curl-impersonate")]
+
+
+@pytest.mark.parametrize("language,library", ANTI_BOT)
+def test_each_language_gets_its_own_anti_bot_library(language, library):
+    text = language_prompt(language)
+    assert library in text[text.index("**Bot detection:**"):]
+
+
+def test_the_agent_prompt_no_longer_pushes_a_python_library_on_every_language():
+    raw = (Path(__file__).parents[1] / "src/reverse_api/prompts/auto/system.md").read_text()
+    assert "httpcloak" not in raw
