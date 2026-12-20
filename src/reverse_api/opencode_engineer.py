@@ -5,9 +5,11 @@ TypeScript SDK documentation.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,17 @@ DEBUG = os.environ.get("OPENCODE_DEBUG", "0") == "1"
 
 # Retry messages that waiting cannot fix: OpenCode retries them until the prompt request times out.
 OUT_OF_CREDIT = re.compile(r"credit|billing|insufficient|usage exceeded|exceeded your current quota|payment required", re.IGNORECASE)
+_SESSION_TIMEOUT_SECONDS = 600.0
+
+
+async def _cancel_task(task: asyncio.Task[Any] | None) -> None:
+    """Cancel a background task if still running and consume its terminal error."""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, Exception):
+        await task
 
 
 def debug_log(msg: str) -> None:
@@ -224,6 +237,34 @@ class OpenCodeEngineer(BaseEngineer):
         """The registration of this session's browser server; engineer mode has none."""
         return None
 
+    async def _register_mcp_server(self, client: httpx.AsyncClient) -> bool:
+        """Register the session's browser MCP server when configured."""
+        mcp_config = self._get_opencode_mcp_config()
+        if mcp_config is None:
+            return True
+        try:
+            debug_log(f"Registering MCP server: {self.mcp_name}")
+            mcp_r = await client.post("/mcp", json=mcp_config)
+            mcp_r.raise_for_status()
+            # OpenCode answers 200 with each server's status, a failed start included.
+            try:
+                statuses = mcp_r.json()
+            except ValueError:
+                statuses = None
+            if isinstance(statuses, dict):
+                status = statuses.get(self.mcp_name)
+                state = status.get("status") if isinstance(status, dict) else None
+                if state != "connected":
+                    error = status.get("error") if isinstance(status, dict) else None
+                    raise RuntimeError(f"{state or 'not listed'}: {error or 'no details'}")
+            debug_log("MCP server registered successfully")
+            return True
+        except Exception as e:
+            message = f"Failed to register MCP server: {e}"
+            self.opencode_ui.error(message)
+            self.message_store.save_error(message)
+            return False
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with OpenCode."""
         self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, self.sdk, mode=self.mode)
@@ -249,29 +290,8 @@ class OpenCodeEngineer(BaseEngineer):
                 self._session_id = await self._open_session(client)
                 self.opencode_ui.session_created(self._session_id)
 
-                mcp_config = self._get_opencode_mcp_config()
-                if mcp_config is not None:
-                    try:
-                        debug_log(f"Registering MCP server: {self.mcp_name}")
-                        mcp_r = await client.post("/mcp", json=mcp_config)
-                        mcp_r.raise_for_status()
-                        # OpenCode answers 200 with each server's status, a failed start included.
-                        try:
-                            statuses = mcp_r.json()
-                        except ValueError:
-                            statuses = None
-                        if isinstance(statuses, dict):
-                            status = statuses.get(self.mcp_name)
-                            state = status.get("status") if isinstance(status, dict) else None
-                            if state != "connected":
-                                error = status.get("error") if isinstance(status, dict) else None
-                                raise RuntimeError(f"{state or 'not listed'}: {error or 'no details'}")
-                        debug_log("MCP server registered successfully")
-                    except Exception as e:
-                        message = f"Failed to register MCP server: {e}"
-                        self.opencode_ui.error(message)
-                        self.message_store.save_error(message)
-                        return None
+                if not await self._register_mcp_server(client):
+                    return None
 
                 # Start event stream BEFORE sending message
                 event_task = asyncio.create_task(self._stream_events(client))
@@ -290,13 +310,7 @@ class OpenCodeEngineer(BaseEngineer):
                     "parts": [{"type": "text", "text": combined_prompt}],
                 }
 
-                await self._send_prompt(client, prompt_body)
-
-                # Wait for events to complete
-                try:
-                    await asyncio.wait_for(event_task, timeout=600.0)
-                except TimeoutError:
-                    self._last_error = "Session timed out (10 min)"
+                await self._run_prompt_with_events(client, prompt_body, event_task)
 
                 # Stop streaming UI
                 self.opencode_ui.stop_streaming()
@@ -304,6 +318,10 @@ class OpenCodeEngineer(BaseEngineer):
                 # Check for errors
                 if self._last_error:
                     self.opencode_ui.error(self._last_error)
+                    if "1MB limit" in self._last_error:
+                        self.opencode_ui.console.print(
+                            "[dim]Tip: Use browser_snapshot() for page structure or take smaller, element-specific screenshots.[/dim]"
+                        )
                     self.message_store.save_error(self._last_error)
                     return None
 
@@ -350,6 +368,7 @@ class OpenCodeEngineer(BaseEngineer):
             raise
 
         except httpx.HTTPStatusError as e:
+            self.opencode_ui.stop_streaming()
             if e.response.status_code == 401:
                 self.opencode_ui.error("Authentication failed. OpenCode server requires a password.", unexpected=False)
                 self.opencode_ui.console.print("\n[dim]Please set OPENCODE_SERVER_PASSWORD environment variable[/dim]")
@@ -365,6 +384,7 @@ class OpenCodeEngineer(BaseEngineer):
             return None
 
         except httpx.ConnectError as e:
+            self.opencode_ui.stop_streaming()
             error_msg = format_error(e)
             debug_log(f"ConnectError in analyze_and_generate: {error_msg}")
             self.opencode_ui.error("Connection error")
@@ -374,6 +394,7 @@ class OpenCodeEngineer(BaseEngineer):
             return None
 
         except Exception as e:
+            self.opencode_ui.stop_streaming()
             error_msg = format_error(e)
             debug_log(f"Exception in analyze_and_generate: {error_msg}")
             self.opencode_ui.error(error_msg)
@@ -382,6 +403,8 @@ class OpenCodeEngineer(BaseEngineer):
             return None
 
         finally:
+            if event_task is not None and not event_task.done():
+                event_task.cancel()
             # The session's browser server goes with the session, however it ended: a reused OpenCode
             # server would otherwise keep offering its tools to later sessions.
             if self.mcp_name:
@@ -413,6 +436,10 @@ class OpenCodeEngineer(BaseEngineer):
             debug_log("Connecting to GET /event")
             async with client.stream("GET", "/event", timeout=None) as response:
                 debug_log(f"Event stream connected, status={response.status_code}")
+                if isinstance(response.status_code, int) and not 200 <= response.status_code < 300:
+                    self._last_error = f"OpenCode event stream failed: HTTP {response.status_code}."
+                    await self._abort_sessions(client, self._active_session_ids())
+                    return
                 async for line in response.aiter_lines():
                     if not line:
                         continue
@@ -442,10 +469,7 @@ class OpenCodeEngineer(BaseEngineer):
                             self._last_error = (
                                 "Screenshot too large (exceeds 1MB limit). Try element-specific screenshots instead of full-page screenshots."
                             )
-                            self.opencode_ui.error(self._last_error)
-                            self.opencode_ui.console.print(
-                                "[dim]Tip: Use browser_snapshot() for page structure or take smaller, element-specific screenshots.[/dim]"
-                            )
+                            await self._abort_sessions(client, self._active_session_ids())
                             # Don't continue - this is a fatal error for the session
                             return
                         debug_log(f"JSON decode error: {e}, data: {line_data[:100]}")
@@ -500,7 +524,7 @@ class OpenCodeEngineer(BaseEngineer):
                             self.opencode_ui.session_retry(status.get("attempt", 1), message)
                             if OUT_OF_CREDIT.search(message):
                                 self._last_error = f"The provider refused the request: {message}"
-                                await self._abort_sessions(client, {str(event_sid), str(self._session_id)})
+                                await self._abort_sessions(client, self._active_session_ids(event_sid))
                                 return
                         elif event_sid == self._session_id:
                             if status_type == "busy":
@@ -565,10 +589,12 @@ class OpenCodeEngineer(BaseEngineer):
                                         f"OpenCode returned HTTP {perm_response.status_code}."
                                     )
                                     debug_log(self._last_error)
+                                    await self._abort_sessions(client, self._active_session_ids(perm_session))
                                     return
                             except Exception as pe:
                                 self._last_error = f"Permission approval failed for {perm_type}: {pe}"
                                 debug_log(self._last_error)
+                                await self._abort_sessions(client, self._active_session_ids(perm_session))
                                 return
 
                     elif event_type == "todo.updated":
@@ -642,12 +668,17 @@ class OpenCodeEngineer(BaseEngineer):
 
                         return
 
+                self._last_error = "OpenCode event stream closed before the session finished."
+                await self._abort_sessions(client, self._active_session_ids())
+
         except httpx.ReadError as e:
             self._last_error = format_error(e)
             debug_log(f"ReadError in _stream_events: {self._last_error}")
+            await self._abort_sessions(client, self._active_session_ids())
         except Exception as e:
             self._last_error = format_error(e)
             debug_log(f"Exception in _stream_events: {self._last_error}")
+            await self._abort_sessions(client, self._active_session_ids())
 
     async def _reconcile_pending_text_parts(self, client: httpx.AsyncClient, seen_parts: set) -> bool:
         """Resolve buffered text roles from OpenCode's final session state."""
@@ -738,11 +769,62 @@ class OpenCodeEngineer(BaseEngineer):
         except Exception as e:
             debug_log(f"Error checking session: {e}")
 
+    def _active_session_ids(self, *extra: object) -> set[str]:
+        """All OpenCode sessions owned by this run (the main session plus any subagents)."""
+        sessions = {str(sid) for sid in self._child_sessions if sid}
+        if self._session_id:
+            sessions.add(str(self._session_id))
+        for sid in extra:
+            if sid:
+                sessions.add(str(sid))
+        return sessions
+
+    async def _run_prompt_with_events(
+        self,
+        client: httpx.AsyncClient,
+        prompt_body: dict[str, Any],
+        event_task: asyncio.Task[Any],
+    ) -> None:
+        """Send the prompt while monitoring the SSE stream, unblocking if the stream fails or times out."""
+        if event_task.done() and self._last_error:
+            return
+
+        deadline = time.monotonic() + _SESSION_TIMEOUT_SECONDS
+        prompt_task = asyncio.create_task(self._send_prompt(client, prompt_body))
+        try:
+            done, _ = await asyncio.wait(
+                {prompt_task, event_task},
+                timeout=_SESSION_TIMEOUT_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                self._last_error = "Session timed out (10 min)"
+                await _cancel_task(event_task)
+                await self._abort_sessions(client, self._active_session_ids())
+                await _cancel_task(prompt_task)
+                return
+            if event_task in done and self._last_error and not prompt_task.done():
+                await _cancel_task(prompt_task)
+                return
+            await prompt_task
+        except BaseException:
+            await _cancel_task(prompt_task)
+            await _cancel_task(event_task)
+            raise
+
+        if not self._last_error:
+            try:
+                remaining = max(0.0, deadline - time.monotonic())
+                await asyncio.wait_for(event_task, timeout=remaining)
+            except TimeoutError:
+                self._last_error = "Session timed out (10 min)"
+                await _cancel_task(event_task)
+                await self._abort_sessions(client, self._active_session_ids())
+
     async def _stopped(self, event_task: asyncio.Task | None) -> None:
         """A run stopped from rae: its text ends, its event stream stops updating the UI, and OpenCode stops working."""
         self.opencode_ui.stop_streaming()
-        if event_task is not None:
-            event_task.cancel()
+        await _cancel_task(event_task)
         await self._abort_on_stop()
 
     async def _abort_on_stop(self) -> None:
@@ -751,7 +833,7 @@ class OpenCodeEngineer(BaseEngineer):
             return
         try:
             async with httpx.AsyncClient(base_url=self.BASE_URL, timeout=5.0, auth=self._get_auth()) as client:
-                await self._abort_sessions(client, {str(self._session_id), *(str(sid) for sid in self._child_sessions)})
+                await self._abort_sessions(client, self._active_session_ids())
         except Exception as e:
             debug_log(f"Abort on stop failed: {e}")
 

@@ -2030,3 +2030,276 @@ async def test_a_remote_server_failure_says_why_without_the_auto_start_hint(tmp_
     assert message.startswith("OpenCode at https://opencode.example.com could not be used:") and "providers" in message
     printed = " ".join(str(call.args[0]) for call in eng.opencode_ui.console.print.call_args_list)
     assert "auto-start" not in printed
+
+
+class TestStreamFailuresEndTheRun:
+    """Fatal /event stream failures abort OpenCode sessions and unblock the pending prompt request."""
+
+    @staticmethod
+    def _make_engineer(tmp_path):
+        har_path = tmp_path / "recording.har"
+        har_path.write_text("{}")
+        eng = OpenCodeEngineer(run_id="run1", har_path=har_path, prompt="test", output_dir=str(tmp_path), verbose=False)
+        eng.opencode_ui = eng.ui = MagicMock()
+        return eng
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("reply_effect", "expected_error"),
+        [
+            (MagicMock(status_code=403), "Permission approval failed for write: OpenCode returned HTTP 403."),
+            (httpx.ConnectError("socket closed"), "Permission approval failed for write: socket closed"),
+        ],
+    )
+    async def test_a_failed_permission_reply_aborts_sessions_and_ends_the_run(self, tmp_path, reply_effect, expected_error):
+        eng = self._make_engineer(tmp_path)
+        aborted = asyncio.Event()
+        aborted_paths: list[str] = []
+        health = MagicMock(status_code=200, json=MagicMock(return_value={"status": "ok"}))
+        session = MagicMock(json=MagicMock(return_value={"id": "sess_abc"}))
+
+        async def mock_get(path, **_kwargs):
+            return _valid_catalog_response() if path == "/config/providers" else health
+
+        async def mock_post(path, **_kwargs):
+            if path == "/session":
+                return session
+            if "/permission/" in path:
+                if isinstance(reply_effect, Exception):
+                    raise reply_effect
+                return reply_effect
+            if path.endswith("/abort"):
+                aborted_paths.append(path)
+                if "/sess_abc/abort" in path:
+                    aborted.set()
+                return MagicMock(status_code=200)
+            await aborted.wait()  # OpenCode answers POST /session/{id}/message only once the session stops
+            raise httpx.ReadError("connection closed")
+
+        events = [
+            {"type": "session.created", "properties": {"info": {"id": "ses_child", "parentID": "sess_abc"}}},
+            {"type": "permission.v2.asked", "properties": {"id": "perm1", "sessionID": "ses_child", "action": "write"}},
+        ]
+        stream_resp = AsyncMock(status_code=200)
+
+        async def mock_aiter_lines():
+            for event in events:
+                yield "data: " + json.dumps(event)
+            await aborted.wait()
+
+        stream_resp.aiter_lines = mock_aiter_lines
+        stream_cm = AsyncMock(__aenter__=AsyncMock(return_value=stream_resp), __aexit__=AsyncMock(return_value=False))
+        mock_client = AsyncMock(get=mock_get, post=mock_post)
+        mock_client.stream = MagicMock(return_value=stream_cm)
+
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
+            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=2.0)
+
+        assert result is None
+        assert sorted(aborted_paths) == ["/session/ses_child/abort", "/session/sess_abc/abort"]
+        eng.opencode_ui.error.assert_called_once_with(expected_error)
+
+    @pytest.mark.asyncio
+    async def test_a_dropped_event_stream_unblocks_a_wedged_prompt_request(self, tmp_path):
+        eng = self._make_engineer(tmp_path)
+        never = asyncio.Event()
+        health = MagicMock(status_code=200, json=MagicMock(return_value={"status": "ok"}))
+        session = MagicMock(json=MagicMock(return_value={"id": "sess_abc"}))
+
+        async def mock_get(path, **_kwargs):
+            return _valid_catalog_response() if path == "/config/providers" else health
+
+        async def mock_post(path, **_kwargs):
+            if path == "/session":
+                return session
+            if path.endswith("/abort"):
+                raise httpx.ConnectError("server unreachable")
+            await never.wait()  # half-open prompt connection that never answers
+
+        stream_resp = AsyncMock(status_code=200)
+
+        async def mock_aiter_lines():
+            raise httpx.ReadError("SSE stream dropped")
+            yield  # pragma: no cover
+
+        stream_resp.aiter_lines = mock_aiter_lines
+        stream_cm = AsyncMock(__aenter__=AsyncMock(return_value=stream_resp), __aexit__=AsyncMock(return_value=False))
+        mock_client = AsyncMock(get=mock_get, post=mock_post)
+        mock_client.stream = MagicMock(return_value=stream_cm)
+
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
+            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=2.0)
+
+        assert result is None
+        eng.opencode_ui.error.assert_called_once()
+        assert "SSE stream dropped" in eng.opencode_ui.error.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_a_non_200_event_stream_fails_the_run_instead_of_succeeding_empty(self, tmp_path):
+        eng = self._make_engineer(tmp_path)
+        posted_paths: list[str] = []
+        health = MagicMock(status_code=200, json=MagicMock(return_value={"status": "ok"}))
+        session = MagicMock(json=MagicMock(return_value={"id": "sess_abc"}))
+
+        async def mock_get(path, **_kwargs):
+            return _valid_catalog_response() if path == "/config/providers" else health
+
+        async def mock_post(path, **_kwargs):
+            posted_paths.append(path)
+            if path == "/session":
+                return session
+            return MagicMock(status_code=200, raise_for_status=MagicMock())
+
+        stream_resp = AsyncMock(status_code=502)
+
+        async def mock_aiter_lines():
+            yield "Bad Gateway"
+
+        stream_resp.aiter_lines = mock_aiter_lines
+        stream_cm = AsyncMock(__aenter__=AsyncMock(return_value=stream_resp), __aexit__=AsyncMock(return_value=False))
+        mock_client = AsyncMock(get=mock_get, post=mock_post)
+        mock_client.stream = MagicMock(return_value=stream_cm)
+
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
+            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=2.0)
+
+        assert result is None
+        assert "/session/sess_abc/message" not in posted_paths
+        eng.opencode_ui.error.assert_called_once_with("OpenCode event stream failed: HTTP 502.")
+
+    @pytest.mark.asyncio
+    async def test_a_buffer_size_overflow_aborts_the_session_and_reports_the_error_once(self, tmp_path):
+        eng = self._make_engineer(tmp_path)
+        aborted = asyncio.Event()
+        health = MagicMock(status_code=200, json=MagicMock(return_value={"status": "ok"}))
+        session = MagicMock(json=MagicMock(return_value={"id": "sess_abc"}))
+
+        async def mock_get(path, **_kwargs):
+            return _valid_catalog_response() if path == "/config/providers" else health
+
+        async def mock_post(path, **_kwargs):
+            if path == "/session":
+                return session
+            if path.endswith("/abort"):
+                aborted.set()
+                return MagicMock(status_code=200)
+            await aborted.wait()
+            raise httpx.ReadError("connection closed")
+
+        stream_resp = AsyncMock(status_code=200)
+
+        async def mock_aiter_lines():
+            yield 'data: {"oversized": "payload"}'
+            await aborted.wait()
+
+        stream_resp.aiter_lines = mock_aiter_lines
+        stream_cm = AsyncMock(__aenter__=AsyncMock(return_value=stream_resp), __aexit__=AsyncMock(return_value=False))
+        mock_client = AsyncMock(get=mock_get, post=mock_post)
+        mock_client.stream = MagicMock(return_value=stream_cm)
+
+        def fail_buffer_loads(s, *_args, **_kwargs):
+            raise json.JSONDecodeError("exceeded maximum buffer size 1048576", s, 0)
+
+        with (
+            patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async,
+            patch("reverse_api.opencode_engineer.json.loads", side_effect=fail_buffer_loads),
+        ):
+            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=2.0)
+
+        assert result is None
+        assert aborted.is_set()
+        eng.opencode_ui.error.assert_called_once()
+        assert "Screenshot too large" in eng.opencode_ui.error.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_a_stalled_session_times_out_and_aborts_active_sessions(self, tmp_path, monkeypatch):
+        import reverse_api.opencode_engineer as oc_mod
+
+        monkeypatch.setattr(oc_mod, "_SESSION_TIMEOUT_SECONDS", 0.15, raising=False)
+        eng = self._make_engineer(tmp_path)
+        aborted_paths: list[str] = []
+        never = asyncio.Event()
+        health = MagicMock(status_code=200, json=MagicMock(return_value={"status": "ok"}))
+        session = MagicMock(json=MagicMock(return_value={"id": "sess_abc"}))
+
+        async def mock_get(path, **_kwargs):
+            return _valid_catalog_response() if path == "/config/providers" else health
+
+        async def mock_post(path, **_kwargs):
+            if path == "/session":
+                return session
+            if path.endswith("/abort"):
+                aborted_paths.append(path)
+                return MagicMock(status_code=200)
+            await never.wait()
+
+        stream_resp = AsyncMock(status_code=200)
+
+        async def mock_aiter_lines():
+            yield 'data: {"type":"session.created","properties":{"info":{"id":"ses_child","parentID":"sess_abc"}}}'
+            await never.wait()
+
+        stream_resp.aiter_lines = mock_aiter_lines
+        stream_cm = AsyncMock(__aenter__=AsyncMock(return_value=stream_resp), __aexit__=AsyncMock(return_value=False))
+        mock_client = AsyncMock(get=mock_get, post=mock_post)
+        mock_client.stream = MagicMock(return_value=stream_cm)
+
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
+            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=2.0)
+
+        assert result is None
+        assert sorted(aborted_paths) == ["/session/ses_child/abort", "/session/sess_abc/abort"]
+        eng.opencode_ui.error.assert_called_once_with("Session timed out (10 min)")
+
+    @pytest.mark.asyncio
+    async def test_a_premature_event_stream_eof_aborts_and_fails_the_run(self, tmp_path):
+        eng = self._make_engineer(tmp_path)
+        prompt_started = asyncio.Event()
+        aborted = asyncio.Event()
+        catalog = _valid_catalog_response().json.return_value
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/global/health":
+                return httpx.Response(200, json={"version": "1.19.6"})
+            if path == "/config/providers":
+                return httpx.Response(200, json=catalog)
+            if path == "/session" and request.method == "POST":
+                return httpx.Response(200, json={"id": "sess_eof"})
+            if path == "/event":
+                await prompt_started.wait()
+                # Proxy closes the SSE stream cleanly with EOF before session.idle arrives.
+                busy = {"type": "session.status", "properties": {"sessionID": "sess_eof", "status": {"type": "busy"}}}
+                return httpx.Response(200, text=f"data: {json.dumps(busy)}\n\n")
+            if path == "/session/sess_eof/abort":
+                aborted.set()
+                return httpx.Response(200, json=True)
+            if path == "/session/sess_eof/message" and request.method == "POST":
+                prompt_started.set()
+                await aborted.wait()
+                return httpx.Response(500, text="aborted")
+            return httpx.Response(404)
+
+        transport = httpx.MockTransport(handler)
+        real_async_client = httpx.AsyncClient
+
+        def make_client(**kwargs):
+            kwargs["transport"] = transport
+            return real_async_client(**kwargs)
+
+        with patch("reverse_api.opencode_engineer.httpx.AsyncClient", side_effect=make_client):
+            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=2.0)
+
+        assert result is None
+        assert aborted.is_set()
+        eng.opencode_ui.error.assert_called_once_with("OpenCode event stream closed before the session finished.")
