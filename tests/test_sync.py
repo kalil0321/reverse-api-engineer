@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 
 from reverse_api.sync import (
     FileSyncWatcher,
@@ -561,3 +561,109 @@ def test_a_copy_replaced_by_other_content_of_the_same_size_and_time_is_kept(tmp_
     handler.process_pending()
 
     assert copy.read_text() == "print('b')"
+
+
+def _symlink(link, target, **kwargs):
+    try:
+        link.symlink_to(target, **kwargs)
+    except OSError:
+        pytest.skip("this system does not allow symlinks here")
+
+
+def _folders(tmp_path):
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    return source, dest
+
+
+def _newer(path):
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))
+
+
+def test_a_copy_never_replaces_a_file_the_watcher_did_not_copy(tmp_path):
+    source, dest = _folders(tmp_path)
+    (dest / "new.py").write_text("the user's own")
+    (source / "old.py").write_text("agent")
+    os.replace(source / "old.py", source / "new.py")
+    _newer(source / "new.py")
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    watcher.handler.on_moved(FileMovedEvent(str(source / "old.py"), str(source / "new.py")))
+    watcher.flush()  # the event, then the full pass
+    assert (dest / "new.py").read_text() == "the user's own"
+
+
+def test_a_copy_changed_since_the_watcher_made_it_is_not_replaced(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("v1")
+    watcher.flush()
+    (dest / "api_client.py").write_text("the user's edit")
+    (source / "api_client.py").write_text("v2")
+    _newer(source / "api_client.py")
+    watcher.handler._queue_sync(str(source / "api_client.py"))
+    watcher.flush()
+    assert (dest / "api_client.py").read_text() == "the user's edit"
+
+
+def test_a_copy_still_as_the_watcher_made_it_is_updated(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("v1")
+    watcher.flush()
+    (source / "api_client.py").write_text("v2")
+    watcher.handler._queue_sync(str(source / "api_client.py"))
+    watcher.flush()
+    assert (dest / "api_client.py").read_text() == "v2"
+
+
+def test_a_copy_never_writes_through_a_link_out_of_the_destination(tmp_path):
+    source, dest = _folders(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (source / "pkg").mkdir()
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("v1")
+    (source / "pkg" / "settings.json").write_text("{}")
+    watcher.flush()
+    # The copies become links to files that hold just what they did.
+    for relative in ("api_client.py", "pkg/settings.json"):
+        target = elsewhere / Path(relative).name
+        shutil.copy2(dest / relative, target)
+    (dest / "api_client.py").unlink()
+    _symlink(dest / "api_client.py", elsewhere / "api_client.py")
+    shutil.rmtree(dest / "pkg")
+    _symlink(dest / "pkg", elsewhere, target_is_directory=True)
+
+    for relative in ("api_client.py", "pkg/settings.json", "pkg/new.py"):
+        (source / relative).write_text("from the agent")
+        _newer(source / relative)
+        watcher.handler._queue_sync(str(source / relative))
+    watcher.flush()
+
+    assert (elsewhere / "api_client.py").read_text() == "v1"
+    assert (elsewhere / "settings.json").read_text() == "{}"
+    assert not (elsewhere / "new.py").exists()
+
+
+def test_a_source_that_is_a_link_is_not_copied(tmp_path):
+    source, dest = _folders(tmp_path)
+    (tmp_path / "secret.txt").write_text("not the run's")
+    _symlink(source / "alias.py", tmp_path / "secret.txt")
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    watcher.handler._queue_sync(str(source / "alias.py"))
+    watcher.flush()
+    assert not os.path.lexists(dest / "alias.py")
+
+
+def test_file_count_counts_each_copy_once(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    for content in ("v1", "v2", "v3"):  # the same file saved again and again
+        (source / "api_client.py").write_text(content)
+        watcher.handler._queue_sync(str(source / "api_client.py"))
+        watcher.handler.process_pending()
+    (source / "README.md").write_text("found by the full pass")
+    watcher.flush()
+    assert watcher.handler.file_count == 2
