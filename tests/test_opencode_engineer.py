@@ -236,7 +236,8 @@ def test_an_http_error_is_formatted_without_its_credentials_whatever_its_body():
 
     request = httpx.Request("GET", "https://opencode:x'y@server.example/api/session?location=%2Fw")
     response = httpx.Response(502, text="bad gateway from https://upstream.example", request=request)
-    error = httpx.HTTPStatusError("Server error '502 Bad Gateway' for url 'https://opencode:x'y@server.example/api/session?location=%2Fw'", request=request, response=response)
+    message = "Server error '502 Bad Gateway' for url 'https://opencode:x'y@server.example/api/session?location=%2Fw'"
+    error = httpx.HTTPStatusError(message, request=request, response=response)
 
     shown = format_error(error)
 
