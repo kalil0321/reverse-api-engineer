@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import cli, context
+from reverse_api import cli, context, history_view, run_command
 from reverse_api.base_engineer import OTHER_OPTION
 from reverse_api.engineer import ClaudeEngineer
 from reverse_api.session import SessionManager
@@ -22,7 +22,8 @@ def history(tmp_path, monkeypatch):
     monkeypatch.setattr(context, "session_manager", sm)
     config = MagicMock(get=lambda key, default=None: str(tmp_path / "default") if key == "output_dir" else default)
     monkeypatch.setattr(context, "config_manager", config)
-    monkeypatch.setattr(cli.console, "_width", 300)
+    for module in (cli, history_view, run_command):  # each prints through its own console
+        monkeypatch.setattr(module.console, "_width", 300)
     return sm
 
 

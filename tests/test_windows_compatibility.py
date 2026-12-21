@@ -254,7 +254,6 @@ def test_windows_probe_resolves_cmd_launcher(monkeypatch):
 
 @pytest.mark.parametrize("machine", [False, True])
 def test_windows_script_run_resolves_cmd_launcher(tmp_path, monkeypatch, machine):
-    from reverse_api import cli
 
     launcher = r"C:\Program Files\nodejs\npx.cmd"
     script = tmp_path / "api_client.ts"
@@ -296,7 +295,6 @@ def test_native_windows_cmd_probe(tmp_path, monkeypatch):
 def test_windows_batch_rejection_is_configuration_error(tmp_path, monkeypatch, machine):
     import click
 
-    from reverse_api import cli
 
     script = tmp_path / "api_client.ts"
     script.touch()
@@ -320,7 +318,6 @@ def test_windows_batch_rejection_is_configuration_error(tmp_path, monkeypatch, m
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows batch execution")
 @pytest.mark.parametrize("machine", [False, True])
 def test_windows_maven_uses_relative_pom_in_special_directory(tmp_path, monkeypatch, machine):
-    from reverse_api import cli
 
     project = tmp_path / "dev (ops) %PATH% !name! & 中文"
     project.mkdir()

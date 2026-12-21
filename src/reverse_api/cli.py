@@ -23,16 +23,13 @@ from .json_output import (
     AGENT_JSON_SCHEMA_VERSION,
     _build_agent_payload,
     _build_engineer_payload,
-    _classify_error,
     _missing_client_error,
-    _normalize_usage,
     _quiet_consoles_for_json,
     _write_json_line,
     _write_json_stdout,
 )
 from .model_choices import ModelChoice, default_model_for_configured_sdk
 from .sdks import SDKS, sdk_for
-from .session import run_output_dir, run_sdk
 from .tui import (
     ERROR_CTA,
 )
@@ -42,11 +39,9 @@ from .utils import (
     generate_run_id,
     get_base_output_dir,
     get_har_dir,
-    get_messages_path,
     get_timestamp,
     normalize_url,
     predates_effort,
-    recorded_cost,
     safe_folder_name,
 )
 
@@ -1136,62 +1131,6 @@ def resume_run(run_id: str) -> dict[str, Any] | None:
     return run_engineer(run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run)
 
 
-def _local_copies() -> dict[frozenset[str], str]:
-    """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
-    copies: dict[frozenset[str], str] = {}
-    local_scripts = Path.cwd() / "scripts"
-    if local_scripts.is_dir():
-        for subdir in local_scripts.iterdir():
-            if subdir.is_dir():
-                names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
-                if names:
-                    copies.setdefault(names, f"./scripts/{subdir.name}/")
-    return copies
-
-
-def _run_dir(recorded: Path | None, default: Path) -> Path:
-    """A run's folder where the run recorded it, such as under its --output-dir, else under the configured output folder."""
-    return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
-
-
-def _get_run_details(
-    run: dict, base_dir: Path | None = None, local_copies: dict[frozenset[str], str] | None = None
-) -> dict:
-    """Enrich a history entry with filesystem info."""
-    run_id = run.get("run_id", "")
-    if base_dir is None:
-        base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
-    # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
-    script_path = (run.get("paths") or {}).get("script_path")
-    run_base = Path(run_output_dir(run) or base_dir)
-    folder = "docs" if run.get("output_mode") == "docs" else "scripts"
-    script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
-
-    files = []
-    if script_dir.exists():
-        files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
-
-    local_path = None
-    if files:
-        local_path = (_local_copies() if local_copies is None else local_copies).get(frozenset(files))
-
-    cost = recorded_cost(run.get("usage"))
-
-    return {
-        "run_id": run_id,
-        "prompt": run.get("prompt", ""),
-        "timestamp": run.get("timestamp", ""),
-        "model": run.get("model", ""),
-        "mode": run.get("mode", ""),
-        "sdk": run_sdk(run) or "",
-        "cost": cost,
-        "script_dir": str(script_dir),
-        "files": files,
-        "file_count": len(files),
-        "local_path": local_path,
-    }
-
-
 @main.command(
     "list",
     epilog="""\b
@@ -1210,76 +1149,9 @@ JSON output (--json) is always a flat array (possibly empty []).
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
 def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, model: str | None, search: str | None) -> None:
     """List generated scripts and runs with optional filters."""
-    from rich.table import Table
-    from rich.text import Text
+    from . import history_view
 
-    runs = list(context.session_manager.history)
-
-    if mode:
-        runs = [r for r in runs if r.get("mode", "") == mode]
-    if model:
-        runs = [r for r in runs if model.lower() in (r.get("model") or "").lower()]
-    if search:
-        runs = [r for r in runs if search.lower() in (r.get("prompt") or "").lower()]
-
-    if not runs:
-        if as_json:
-            click.echo(json.dumps([]))
-        elif not context.session_manager.history:
-            console.print("No runs found.", style="dim")
-        else:
-            console.print("No matching runs found.")
-        return
-
-    if limit is not None:
-        runs = runs[:limit]
-
-    base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
-    # Only --json shows local_path.
-    local_copies = _local_copies() if as_json else {}
-    results = [_get_run_details(r, base_dir, local_copies) for r in runs]
-
-    if as_json:
-        click.echo(json.dumps(results, indent=2))
-        return
-
-    if full:
-        table = Table(show_lines=False)
-        table.add_column("run_id", style="cyan")
-        table.add_column("prompt", max_width=40)
-        table.add_column("timestamp")
-        table.add_column("model")
-        table.add_column("mode")
-        table.add_column("sdk")
-        table.add_column("cost", justify="right")
-        table.add_column("script_dir")
-        table.add_column("files", justify="right")
-        for r in results:
-            prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
-            cost_str = f"${r['cost']:.2f}" if r["cost"] is not None else ""
-            cells = (
-                r["run_id"],
-                prompt,
-                r["timestamp"] or "",
-                r["model"] or "",
-                r["mode"] or "",
-                r["sdk"] or "",
-                cost_str,
-                r["script_dir"],
-                str(r["file_count"]),
-            )
-            table.add_row(*map(Text, cells))
-    else:
-        table = Table(show_lines=False)
-        table.add_column("run_id", style="cyan")
-        table.add_column("prompt", max_width=40)
-        table.add_column("timestamp")
-        table.add_column("script_dir")
-        for r in results:
-            prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
-            table.add_row(*map(Text, (r["run_id"], prompt, r["timestamp"] or "", r["script_dir"])))
-
-    console.print(table)
+    history_view.list_runs(as_json, full, limit, mode, model, search)
 
 
 @main.command(
@@ -1299,126 +1171,9 @@ Exit codes (--json):
 @click.option("--json", "as_json", is_flag=True, help="Output as JSON object.")
 def show_run(run_id: str | None, as_json: bool) -> None:
     """Show detailed info for a specific run."""
-    from rich.table import Table
-    from rich.text import Text
+    from . import history_view
 
-    def _show_error_payload(message: str, rid: str | None = None) -> dict:
-        return {
-            "schema_version": AGENT_JSON_SCHEMA_VERSION,
-            "status": "error",
-            "run_id": rid,
-            "error": message,
-            "error_kind": _classify_error(message, default="engine_failure"),
-        }
-
-    if run_id:
-        run = context.session_manager.get_run(run_id)
-    elif context.session_manager.history:
-        run = context.session_manager.history[0]
-    else:
-        if as_json:
-            click.echo(json.dumps(_show_error_payload("no runs found")))
-            sys.exit(1)
-        console.print("No runs found.", style="dim")
-        return
-
-    if run is None:
-        if as_json:
-            click.echo(json.dumps(_show_error_payload("run not found", run_id)))
-            sys.exit(1)
-        console.print(f"Run not found: {escape(run_id or '')}")
-        return
-
-    details = _get_run_details(run)
-    rid = details["run_id"]
-    output_dir = context.config_manager.get("output_dir")
-    base_dir = get_base_output_dir(output_dir)
-
-    # Extra fields
-    details["url"] = run.get("url")
-    details["output_mode"] = run.get("output_mode", "client")
-
-    # Each SDK names its cache counts differently; the keys of show --json stay Claude's.
-    usage = _normalize_usage(run.get("usage"))
-    details["input_tokens"] = usage.get("input_tokens", 0)
-    details["output_tokens"] = usage.get("output_tokens", 0)
-    details["cache_creation_input_tokens"] = usage.get("cache_write_tokens", 0)
-    details["cache_read_input_tokens"] = usage.get("cache_read_tokens", 0)
-
-    # Artifact paths with existence
-    recorded_har = (run.get("paths") or {}).get("har_dir")
-    har_dir = _run_dir(Path(recorded_har) if recorded_har else None, base_dir / "har" / rid)
-    messages_path = _run_dir(get_messages_path(rid, run_output_dir(run) or output_dir), get_messages_path(rid, output_dir))
-    script_dir = Path(details["script_dir"])
-
-    details["har_dir"] = str(har_dir)
-    details["har_dir_exists"] = har_dir.exists()
-    details["messages_path"] = str(messages_path)
-    details["messages_path_exists"] = messages_path.exists()
-    details["script_dir_exists"] = script_dir.exists()
-
-    # HAR entry count
-    har_entries = None
-    if har_dir.exists():
-        recording = har_dir / "recording.har"
-        if recording.exists():
-            try:
-                har_data = json.loads(recording.read_text(encoding="utf-8-sig"))
-                har_entries = len(har_data.get("log", {}).get("entries", []))
-            except Exception:
-                pass
-    details["har_entries"] = har_entries
-
-    if as_json:
-        details["schema_version"] = AGENT_JSON_SCHEMA_VERSION
-        details["status"] = "ok"
-        details["error"] = None
-        details["error_kind"] = None
-        click.echo(json.dumps(details, indent=2))
-        return
-
-    # Rich table output
-    table = Table(show_header=False, show_lines=True)
-    table.add_column(style="bold cyan")
-    table.add_column()
-
-    def _path_val(path_str: str, exists: bool) -> Text:
-        t = Text(path_str + " ")
-        t.append("✓" if exists else "✗", style="green" if exists else "red")
-        return t
-
-    rows: list[tuple[str, Text | str | None]] = [
-        ("prompt", details["prompt"]),
-        ("timestamp", details["timestamp"]),
-        ("model", details["model"]),
-        ("mode", details["mode"]),
-        ("sdk", details["sdk"]),
-        ("output_mode", details["output_mode"]),
-        ("url", details.get("url")),
-        ("cost", f"${details['cost']:.2f}" if details["cost"] is not None else None),
-        ("input_tokens", str(details["input_tokens"])),
-        ("output_tokens", str(details["output_tokens"])),
-        ("cache_creation", str(details["cache_creation_input_tokens"])),
-        ("cache_read", str(details["cache_read_input_tokens"])),
-        ("har_dir", _path_val(details["har_dir"], details["har_dir_exists"])),
-        ("har_entries", str(har_entries) if har_entries is not None else None),
-        ("script_dir", _path_val(details["script_dir"], details["script_dir_exists"])),
-    ]
-
-    files = details["files"]
-    if files:
-        rows.append(("files", ", ".join(files) + f" ({len(files)})"))
-
-    rows.append(("local_path", details.get("local_path")))
-    rows.append(("messages", _path_val(details["messages_path"], details["messages_path_exists"])))
-
-    for key, val in rows:
-        if val is None or val == "":
-            continue
-        table.add_row(key, val if isinstance(val, Text) else Text(str(val)))
-
-    console.print(f"\nRun {rid}")
-    console.print(table)
+    history_view.show_run(run_id, as_json)
 
 
 @main.command(
