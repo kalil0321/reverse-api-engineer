@@ -150,7 +150,8 @@ def test_uv_is_found_only_in_absolute_path_directories_other_than_the_working_on
     monkeypatch.setenv("PATH", os.pathsep.join([".", str(here)]))
     assert _find_uv() is None
     monkeypatch.setenv("PATH", os.pathsep.join([".", str(here), str(trusted)]))
-    assert _find_uv() == str(trusted / name)
+    found = _find_uv()
+    assert found is not None and Path(found) == trusted / name  # on Windows, with the extension as PATHEXT spells it
 
 
 def test_uv_starts_through_the_windows_launcher_check(tmp_path, uv, monkeypatch):
@@ -413,8 +414,8 @@ def test_an_installer_that_cannot_start_is_a_clean_json_error(tmp_path, monkeypa
     result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx\n")
 
     assert result.exit_code == 1
-    pip = SharedVenv(tmp_path / ".venv").pip
-    assert (events[-1]["error_kind"], events[-1]["error"]) == (kind, f"requirements: could not start pip install: [Errno 2] cannot start: '{pip}'")
+    pip = str(SharedVenv(tmp_path / ".venv").pip)
+    assert (events[-1]["error_kind"], events[-1]["error"]) == (kind, f"requirements: could not start pip install: [Errno 2] cannot start: {pip!r}")
 
 
 def test_an_installer_that_cannot_start_is_a_clean_terminal_error(tmp_path, monkeypatch):
