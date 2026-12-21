@@ -83,3 +83,32 @@ def test_model_flag_accepts_retired_ids_but_lists_current_ones():
     assert choice.convert("claude-haiku-5-5", None, None) == "claude-haiku-5-5"
     help_text = CliRunner().invoke(cli.main, ["agent", "--help"]).output
     assert "claude-haiku-5-5" in help_text and "claude-sonnet-4-6" not in help_text
+
+
+async def test_the_settings_keep_the_catalog_the_server_lists_last(monkeypatch):
+    from reverse_api import opencode_runtime
+
+    def snapshot(tools: bool) -> dict:
+        model = {"status": "active", "capabilities": {"tools": tools}}
+        return {"default": {}, "providers": [{"id": "opencode", "name": "OpenCode", "models": {"big-pickle": model}}]}
+
+    # A server that just started finds the model's tools a moment later: the number of models stays the same.
+    snapshots = [snapshot(False), snapshot(False), snapshot(True), snapshot(True)]
+
+    async def catalog(*args, **kwargs):
+        return snapshots.pop(0) if len(snapshots) > 1 else snapshots[0]
+
+    monkeypatch.setattr(opencode_runtime, "ensure_opencode_server", MagicMock(side_effect=_started))
+    monkeypatch.setattr(opencode_runtime, "get_opencode_model_catalog", catalog)
+    monkeypatch.setattr(cli, "_CATALOG_POLL", 0.01)
+    monkeypatch.setattr(cli, "_CATALOG_SETTLE", 0.1)
+
+    listed = await cli._load_opencode_catalog_for_settings()
+
+    assert [c for c, _ in cli.opencode_model_choices(listed, "opencode")] == ["big-pickle"]
+
+
+async def _started(*args, **kwargs):
+    from reverse_api.opencode_runtime import OpenCodeServerStatus
+
+    return OpenCodeServerStatus(health={"version": "2.6.6"}, started=True)

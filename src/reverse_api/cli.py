@@ -87,6 +87,12 @@ def default_model_for_configured_sdk(sdk: str | None = None) -> str:
     return sdk_for(str(sdk or config_manager.get("sdk", "claude") or "claude").lower()).configured_model(config_manager)
 
 
+# A server that just started lists its slower providers' models over its first seconds.
+_CATALOG_WAIT = 15.0  # at most this long after the start
+_CATALOG_SETTLE = 3.0  # until no model was added for this long
+_CATALOG_POLL = 1.0
+
+
 async def _load_opencode_catalog_for_settings() -> dict:
     """Start or reuse OpenCode and load its live provider/model catalog."""
     import asyncio
@@ -105,15 +111,15 @@ async def _load_opencode_catalog_for_settings() -> dict:
         # Reading the catalog takes the server as it runs: a run may be using it with its own provider settings.
         status = await ensure_opencode_server(client, base_url=base_url)
         catalog = await get_opencode_model_catalog(client, location)
-        # A server that just started adds its slower providers' models over its first seconds: the list is taken
-        # once it has not grown for 3 s, and at most 15 s after the start.
+        # The latest list is the one kept: a model can also change, its tools found after it was listed.
         loop = asyncio.get_running_loop()
-        deadline, last_growth = loop.time() + 15.0, loop.time()
-        while status.started and loop.time() < deadline and loop.time() - last_growth < 3.0:
-            await asyncio.sleep(1.0)
+        deadline, last_growth = loop.time() + _CATALOG_WAIT, loop.time()
+        while status.started and loop.time() < deadline and loop.time() - last_growth < _CATALOG_SETTLE:
+            await asyncio.sleep(_CATALOG_POLL)
             later = await get_opencode_model_catalog(client, location, wait=0)
             if _model_count(later) > _model_count(catalog):
-                catalog, last_growth = later, loop.time()
+                last_growth = loop.time()
+            catalog = later
         return catalog
 
 
