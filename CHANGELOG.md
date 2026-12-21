@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **Run history is no longer lost**: an unreadable `history.json` was replaced by the next run's entry alone; it is now kept as `history.json.corrupt-<time>`. Two rae processes open at once, such as a session and a scripted `agent`, no longer drop each other's runs.
+- **Run history is no longer lost**: a `history.json` that does not parse is kept as `history.json.corrupt-<time>` instead of being replaced by the next run alone, and one that cannot be read is left as it is. Each save also takes in what another rae process, such as a scripted `agent` next to a session, saved since; there is no lock, so two saves at the very same moment can still race.
 - **A failed follow-up keeps the finished client on Cursor and Hermes**: the run ended as if it had produced nothing, so its client, tokens and cost never reached the history. The user can now also send another message, as on Codex.
 - `list`, `show` and `run` no longer crash on a prompt holding something like `[/api/v1]`, nor leave out text like `[slug]`.
 - `show` and `list` find the files of runs saved with `--output-dir`, and of documentation runs.
