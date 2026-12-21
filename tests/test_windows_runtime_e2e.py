@@ -13,7 +13,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-import httpx2
 import pytest
 
 pytestmark = pytest.mark.skipif(
@@ -119,7 +118,7 @@ def test_managed_opencode_releases_listener(tmp_path, monkeypatch):
     base_url = f"http://127.0.0.1:{port}"
 
     async def start():
-        async with httpx2.AsyncClient(base_url=base_url) as client:
+        async with opencode_runtime.opencode_client(base_url) as client:
             return await opencode_runtime.ensure_opencode_server(client, base_url=base_url)
 
     try:

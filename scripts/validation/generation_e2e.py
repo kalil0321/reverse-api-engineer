@@ -21,11 +21,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
 from pathlib import Path
 
-import httpx2
-
 from reverse_api.opencode_runtime import (
     ensure_opencode_server,
     get_opencode_model_catalog,
+    opencode_client,
     opencode_model_is_free,
     opencode_model_is_selectable,
     opencode_password,
@@ -77,7 +76,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
 
 async def require_free_model(base_url, model_id):
-    async with httpx2.AsyncClient(base_url=base_url) as client:
+    async with opencode_client(base_url) as client:
         await ensure_opencode_server(client, base_url=base_url)
         catalog = await get_opencode_model_catalog(client)
     provider = next((p for p in catalog["providers"] if p.get("id") == "opencode"), {})
