@@ -16,6 +16,7 @@ from reverse_api.cli import (
     main,
     show_run,
 )
+from reverse_api.json_output import ERROR_KINDS
 from reverse_api.session import SessionManager
 
 EXPECTED_PAYLOAD_KEYS = {
@@ -136,6 +137,15 @@ class TestBuildAgentPayload:
 
         gethar.assert_called_with(run_id, str(tmp_path))
         assert payload["har_path"] == str(run_har_dir / "recording.har")
+
+
+@pytest.mark.parametrize("command", ["agent", "engineer"])
+def test_the_help_schema_lists_every_error_kind(command):
+    lines = CliRunner().invoke(main, [command, "--help"]).output.splitlines()
+    start = next(i for i, line in enumerate(lines) if '"error_kind":' in line)
+    end = next(i for i in range(start, len(lines)) if "null" in lines[i])
+    schema = " ".join(lines[start : end + 1])
+    assert [kind for kind in ERROR_KINDS if f'"{kind}"' not in schema] == []
 
 
 class TestAgentCommandJson:

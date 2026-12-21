@@ -484,7 +484,8 @@ JSON output schema (--json):
       "raw": { ... }
     },
     "error": "<message>" | null,
-    "error_kind": "misuse" | "config_invalid" | "permission_denied" | "network" | "engine_failure" | "interrupted" | "unknown" | null
+    "error_kind": "misuse" | "config_invalid" | "permission_denied" | "network" | "engine_failure"
+                | "secret_in_output" | "interrupted" | "unknown" | null
   }
 
 \b
@@ -1019,7 +1020,8 @@ JSON output schema (--json):
       "raw": { ... }
     },
     "error": "<message>" | null,
-    "error_kind": "misuse" | "config_invalid" | "permission_denied" | "network" | "engine_failure" | "interrupted" | "unknown" | null
+    "error_kind": "misuse" | "config_invalid" | "permission_denied" | "network" | "engine_failure"
+                | "secret_in_output" | "interrupted" | "unknown" | null
   }
 
 \b
