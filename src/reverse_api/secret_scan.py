@@ -104,7 +104,10 @@ _ASSIGNMENT_RE = re.compile(
 
 @dataclass(frozen=True)
 class SecretFinding:
-    """A single suspected hardcoded credential. No value is stored, and ``path`` masks any known value in its name."""
+    """A suspected hardcoded credential, or on line 0 a client that could not be scanned.
+
+    No value is stored, and ``path`` masks any known value in its name.
+    """
 
     path: Path
     line: int
@@ -269,10 +272,8 @@ def _read_text_lines(path: Path) -> list[str]:
         raise _Unscannable("over 2 MiB")
     if b"\x00" in raw:
         raise _Unscannable("binary")
-    try:
-        return raw.decode("utf-8").splitlines()
-    except UnicodeDecodeError:
-        raise _Unscannable("not UTF-8") from None
+    # Credentials are ASCII, so a file in another encoding is still scanned whole.
+    return raw.decode("utf-8", errors="replace").splitlines()
 
 
 def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> str | None:
@@ -305,49 +306,58 @@ def _mask(text: str, env_secrets: list[tuple[str, str]]) -> str:
     return text
 
 
+def _scan_lines(path: Path, lines: list[str], env_secrets: list[tuple[str, str]]) -> Iterator[SecretFinding]:
+    shown = Path(_mask(str(path), env_secrets))
+    dotenv_style = _is_dotenv_style(path.name)
+    for lineno, line in enumerate(lines, start=1):
+        reason = next((f"value from .env ({_mask(key, env_secrets)})" for key, value in env_secrets if value in line), None)
+        reason = reason or _match_line_pattern(line, dotenv_style=dotenv_style)
+        if reason is not None:
+            yield SecretFinding(path=shown, line=lineno, reason=reason)
+
+
 def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
-    """Scan generated files alongside ``script_path`` for leaked secrets.
+    """Scan the client at ``script_path`` and the files beside it for leaked secrets, the client first.
 
     ``.env`` and ``.gitignore`` are intentionally excluded because ``.env`` is
-    where generated clients store live captured credentials. Any non-trivial
-    value from ``.env`` appearing literally in another file (including
+    where generated clients store live captured credentials. Any credential
+    from ``.env`` appearing literally in another file (including
     ``.env.example``) is flagged, along with high-confidence secret literals.
+
+    A client that cannot be scanned is a finding of its own, on line 0. Other files that cannot be are skipped,
+    and a missing client is left to the caller.
     """
-    target = Path(script_path)
-    if target.is_dir():
-        scripts_dir = target
-    elif target.exists():
-        scripts_dir = target.parent
-    else:
+    client = Path(script_path)
+    if not os.path.lexists(client):
         return []
+    scripts_dir = client.parent
     # A folder that is a link leads outside the run.
     if not _is_real_dir(str(scripts_dir)):
-        return []
+        return [SecretFinding(path=client, line=0, reason="its folder is a link")]
 
     env_secrets = _load_env_secrets(scripts_dir)
-    findings: list[SecretFinding] = []
+    try:
+        findings = list(_scan_lines(client, _read_text_lines(client), env_secrets))
+    except _Unscannable as e:
+        findings = [SecretFinding(path=Path(_mask(str(client), env_secrets)), line=0, reason=str(e))]
     for path in _iter_scannable_files(scripts_dir):
+        if path == client:
+            continue
         try:
             lines = _read_text_lines(path)
         except _Unscannable:
             continue
-        for lineno, line in enumerate(lines, start=1):
-            reason: str | None = None
-            for key, value in env_secrets:
-                if value in line:
-                    reason = f"value from .env ({_mask(key, env_secrets)})"
-                    break
-            if reason is None:
-                reason = _match_line_pattern(line, dotenv_style=_is_dotenv_style(path.name))
-            if reason is not None:
-                findings.append(SecretFinding(path=Path(_mask(str(path), env_secrets)), line=lineno, reason=reason))
+        findings.extend(_scan_lines(path, lines, env_secrets))
     return findings
 
 
 def format_findings(findings: list[SecretFinding]) -> str:
     """Format scan findings into a concise error message without leaking secret values."""
     first = findings[0]
-    message = f"possible hardcoded secret in {first.path}:{first.line} ({first.reason})"
+    if first.line == 0:
+        message = f"could not scan {first.path} for hardcoded secrets ({first.reason})"
+    else:
+        message = f"possible hardcoded secret in {first.path}:{first.line} ({first.reason})"
     extra = len(findings) - 1
     if extra > 0:
         message += f" (+{extra} more)"

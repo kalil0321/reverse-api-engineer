@@ -493,3 +493,62 @@ def test_a_placeholder_word_inside_a_real_value_does_not_hide_it(tmp_path: Path)
 @pytest.mark.parametrize("example", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir()))
 def test_the_repository_examples_scan_clean(example: str) -> None:
     assert scan_output_dir(EXAMPLES / example / "api_client.py") == []
+
+
+def _oversized(client: Path) -> None:
+    client.write_text("x = 1\n" * (2 * 1024 * 1024 // 6 + 1), encoding="utf-8")
+
+
+def _binary(client: Path) -> None:
+    client.write_bytes(b"\x00\x01" + FAKE_GH_TOKEN.encode("ascii"))
+
+
+def _unreadable(client: Path) -> None:
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("file modes do not stop this user reading")
+    client.chmod(0)
+
+
+def _linked(client: Path) -> None:
+    target = client.parent.parent / "elsewhere.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+    client.unlink()
+    _symlink_or_skip(client, target)
+
+
+def _in_linked_folder(client: Path) -> None:
+    real = client.parent.parent / "real"
+    client.parent.rename(real)
+    _symlink_or_skip(client.parent, real)
+
+
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [
+        (_oversized, "over 2 MiB"),
+        (_binary, "binary"),
+        (_unreadable, "unreadable"),
+        (_linked, "not a regular file"),
+        (_in_linked_folder, "its folder is a link"),
+    ],
+)
+def test_a_client_that_cannot_be_scanned_fails_the_scan(tmp_path: Path, spoil, reason: str) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    spoil(client)
+
+    for payload in _payloads(client):
+        assert payload["status"] == "error"
+        assert payload["error_kind"] == "secret_in_output"
+        assert payload["error"] == f"could not scan {client} for hardcoded secrets ({reason})"
+
+
+def test_a_client_that_is_not_utf8_is_still_scanned(tmp_path: Path) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    client.write_bytes(f'# caf\xe9\nGH = "{FAKE_GH_TOKEN}"\n'.encode("latin-1"))
+
+    assert [(f.line, f.reason) for f in scan_output_dir(client)] == [(2, "GitHub token")]
+
+
+def test_a_missing_client_is_an_engine_failure_before_any_scan(tmp_path: Path) -> None:
+    for payload in _payloads(tmp_path / "scripts" / "r1" / "api_client.py"):
+        assert payload["error_kind"] == "engine_failure"
