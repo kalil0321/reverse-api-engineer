@@ -261,9 +261,10 @@ async def test_a_refused_permission_answer_ends_the_turn(tmp_path, monkeypatch):
 
 
 async def test_a_refused_permission_answer_for_a_subagent_stops_every_session_of_the_run(tmp_path, monkeypatch):
-    child = "ses_child"
+    child, sibling = "ses_child", "ses_sibling"
     turn = [
         event("session.created", sessionID=child, parentID=SESSION),
+        event("session.created", sessionID=sibling, parentID=SESSION),
         event("permission.asked", id="per_2", sessionID=child, action="shell", resources=[]),
         succeeded(),
     ]
@@ -274,7 +275,8 @@ async def test_a_refused_permission_answer_for_a_subagent_stops_every_session_of
     assert await eng.analyze_and_generate() is None
 
     assert errors(eng) == ["Permission approval failed for shell: OpenCode returned HTTP 500."]
-    assert {f"POST /api/session/{SESSION}/interrupt", f"POST /api/session/{child}/interrupt"} <= set(fake.paths())
+    interrupted = {p for p in fake.paths() if p.endswith("/interrupt")}
+    assert interrupted == {f"POST /api/session/{sid}/interrupt" for sid in (SESSION, child, sibling)}
 
 
 async def test_a_permission_answer_lost_on_the_network_ends_the_turn_and_stops_the_session(tmp_path, monkeypatch):
