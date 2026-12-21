@@ -58,18 +58,6 @@ def run_manual_capture(
     timestamp = get_timestamp()
     sdk = context.config_manager.get("sdk", "claude")
 
-    # Record initial session
-    context.session_manager.add_run(
-        run_id=run_id,
-        prompt=prompt,
-        timestamp=timestamp,
-        url=url,
-        model=model,
-        mode="manual",  # Track mode in history
-        sdk=sdk,
-        paths={"har_dir": str(get_har_dir(run_id, output_dir))},
-    )
-
     from .repl.bridge import active
 
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir)
@@ -81,6 +69,20 @@ def run_manual_capture(
     finally:
         if session is not None:
             session.on_stop = None
+
+    # Record the run once the browser has actually started: a launch failure
+    # must not leave a phantom manual run in history.
+    context.session_manager.add_run(
+        run_id=run_id,
+        prompt=prompt,
+        timestamp=timestamp,
+        url=url,
+        model=model,
+        mode="manual",  # Track mode in history
+        sdk=sdk,
+        paths={"har_dir": str(get_har_dir(run_id, output_dir))},
+    )
+
     if browser.stopped:
         # Stopped rather than finished: the capture is saved, and /history can engineer it later.
         return {"run_id": run_id, "error": "interrupted"}
