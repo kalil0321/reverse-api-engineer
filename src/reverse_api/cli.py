@@ -1129,11 +1129,10 @@ def engineer(
         )
         if isinstance(result, dict) and result.get("error_kind") == "misuse":
             sys.exit(2)
-        if isinstance(result, dict) and not result.get("error"):
-            return
-        if interactive and isinstance(result, dict) and result["error"] == "interrupted":
-            return
-        sys.exit(1)
+        error = result.get("error") if isinstance(result, dict) else "failed" if result is None else None
+        if error and not (interactive and error == "interrupted"):
+            sys.exit(1)
+        return
 
     from .json_stream import make_json_stream_sink
 

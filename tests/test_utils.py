@@ -129,20 +129,17 @@ class TestPathHelpers:
         app_dir = get_app_dir()
         assert app_dir == Path.home() / ".reverse-api"
 
-    def test_get_config_path(self):
+    def test_get_config_path(self, app_dir):
         """get_config_path returns config.json in app dir."""
-        config_path = get_config_path()
-        assert config_path == Path.home() / ".reverse-api" / "config.json"
+        assert get_config_path() == app_dir / "config.json"
 
-    def test_get_history_path(self):
+    def test_get_history_path(self, app_dir):
         """get_history_path returns history.json in app dir."""
-        history_path = get_history_path()
-        assert history_path == Path.home() / ".reverse-api" / "history.json"
+        assert get_history_path() == app_dir / "history.json"
 
-    def test_get_base_output_dir_default(self):
+    def test_get_base_output_dir_default(self, app_dir):
         """get_base_output_dir returns runs/ in app dir by default."""
-        base = get_base_output_dir()
-        assert base == Path.home() / ".reverse-api" / "runs"
+        assert get_base_output_dir() == app_dir / "runs"
 
     def test_get_base_output_dir_custom(self):
         """get_base_output_dir returns custom dir when specified."""

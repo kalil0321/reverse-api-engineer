@@ -1,8 +1,28 @@
 """Shared test fixtures."""
 
 import json
+import sys
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def app_dir(tmp_path_factory, monkeypatch):
+    """rae's data directory for the test, so runs, messages and settings never reach the user's ~/.reverse-api."""
+    from reverse_api import utils
+
+    app = tmp_path_factory.mktemp("reverse-api")
+    real = utils.get_app_dir
+    for name, module in list(sys.modules.items()):
+        if name.startswith("reverse_api") and getattr(module, "get_app_dir", None) is real:
+            monkeypatch.setattr(module, "get_app_dir", lambda: app)
+    if (cli := sys.modules.get("reverse_api.cli")) is not None:
+        from reverse_api.config import ConfigManager
+        from reverse_api.session import SessionManager
+
+        monkeypatch.setattr(cli, "config_manager", ConfigManager(app / "config.json"))
+        monkeypatch.setattr(cli, "session_manager", SessionManager(app / "history.json"))
+    return app
 
 
 @pytest.fixture
