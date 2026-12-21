@@ -408,6 +408,25 @@ class TestFileSyncWatcher:
         time.sleep(0.2)
         watcher.stop()
 
+    def test_stopping_syncs_at_once_what_was_still_waiting(self, tmp_path):
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        source.mkdir()
+        (source / "old.py").write_text("old")
+        (dest).mkdir()
+        (dest / "old.py").write_text("old")
+        watcher = FileSyncWatcher(source, dest, debounce_ms=60_000)  # nothing would leave before its debounce
+        watcher.start()
+        (source / "api_client.py").write_text("print('jobs')\n")
+        (source / "old.py").unlink()
+        watcher.handler._queue_sync(str(source / "old.py"), is_delete=True)
+
+        started = time.monotonic()
+        watcher.stop()
+
+        assert time.monotonic() - started < 0.5
+        assert (dest / "api_client.py").read_text() == "print('jobs')\n"
+        assert not (dest / "old.py").exists()
+
     def test_get_status_before_start(self, tmp_path):
         """Status before starting shows observer not alive."""
         source = tmp_path / "source"

@@ -103,15 +103,15 @@ class SyncHandler(FileSystemEventHandler):
                 "is_delete": is_delete,
             }
 
-    def process_pending(self) -> None:
-        """Process pending sync events (debounced)."""
+    def process_pending(self, *, everything: bool = False) -> None:
+        """Process pending sync events (debounced), or all of them once no more can come."""
         with self._lock:
             current_time = time.time()
             to_sync = []
 
             # Find events that have passed the debounce period
             for file_path, event_data in list(self.pending_events.items()):
-                if current_time - event_data["time"] >= self.debounce_ms:
+                if everything or current_time - event_data["time"] >= self.debounce_ms:
                     to_sync.append((file_path, event_data["is_delete"]))
                     del self.pending_events[file_path]
 
@@ -205,17 +205,14 @@ class FileSyncWatcher:
     def stop(self) -> None:
         """Stop watching and syncing."""
         self.stop_event.set()
-
-        # Process any remaining pending events before stopping
-        # Give it a moment to process debounced events
-        time.sleep(self.debounce_ms / 1000.0 + 0.1)
-        self.handler.process_pending()
-
         self.observer.stop()
         self.observer.join(timeout=2)
 
         if self.process_thread:
             self.process_thread.join(timeout=2)
+
+        # No event can come any more: what still waits for its debounce is synced now, deletions included.
+        self.handler.process_pending(everything=True)
 
         # Perform final sync of all existing files to ensure nothing is missed
         self._final_sync()
