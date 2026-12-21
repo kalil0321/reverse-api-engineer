@@ -113,6 +113,10 @@ def _too_old(version: object, base_url: str) -> str:
 
 def _auth_message(base_url: str) -> str:
     where = "" if not is_local_url(base_url) else ", or stop that server so rae can start its own"
+    sent = opencode_password(base_url)
+    source = next((name for name in _PASSWORD_ENV if sent and os.environ.get(name) == sent), None)
+    if source:
+        return f"OpenCode at {base_url} refused the password in {source} (user {OPENCODE_USERNAME}): set it to the server's{where}."
     return (
         f"OpenCode at {base_url} wants a password: set OPENCODE_PASSWORD to the one `opencode serve` printed "
         f"(user {OPENCODE_USERNAME}){where}."
@@ -239,6 +243,15 @@ def _offers(payload: dict[str, Any], provider_id: str, model_id: str) -> bool:
     return isinstance(provider, dict) and isinstance(_dict_of(provider.get("models")).get(model_id), dict)
 
 
+def _resolve(payload: dict[str, Any], provider_id: str, model_id: str) -> tuple[str, str]:
+    """The pair to use. A model written as `provider/model`, as OpenCode itself writes models, names its provider."""
+    if not _offers(payload, provider_id, model_id):
+        prefix, slash, rest = model_id.partition("/")
+        if slash and _offers(payload, prefix, rest):
+            return prefix, rest
+    return provider_id, model_id
+
+
 def _dict_of(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -250,29 +263,29 @@ async def validate_opencode_model(
     location: Mapping[str, str] | None = None,
     *,
     wait: float = 0.0,
-) -> None:
-    """Validate the configured pair before creating a session or starting agent work.
+) -> tuple[str, str]:
+    """Validate the configured pair before creating a session or starting agent work, and return the pair to use.
 
     ``wait`` gives a server that just started time to list the models of its slower providers.
     """
 
     payload = await get_opencode_model_catalog(client, location)
     deadline = time.monotonic() + wait
-    while not _offers(payload, provider_id, model_id) and time.monotonic() < deadline:
+    while not _offers(payload, *_resolve(payload, provider_id, model_id)) and time.monotonic() < deadline:
         await asyncio.sleep(1.0)
         payload = await get_opencode_model_catalog(client, location, wait=0)
+    provider_id, model_id = _resolve(payload, provider_id, model_id)
     providers = [provider for provider in payload["providers"] if isinstance(provider, dict)]
     raw_defaults = payload.get("default")
     defaults = raw_defaults if isinstance(raw_defaults, dict) else {}
     provider = next((item for item in providers if item.get("id") == provider_id), None)
     free_models = _model_references(providers, defaults, free_only=True)
-    free_hint = f" Free options currently available: {', '.join(free_models)}." if free_models else ""
 
     if provider is None:
         available = ", ".join(str(item.get("id")) for item in providers if item.get("id")) or "none"
         raise OpenCodeSetupError(
             f"Invalid OpenCode model pairing: provider {provider_id!r} is not connected. "
-            f"Connected providers: {available}.{free_hint} Change OpenCode Provider and OpenCode Model in /settings."
+            f"Connected providers: {available}.{_hints([], free_models)} Change OpenCode Provider and OpenCode Model in /settings."
         )
 
     models = provider.get("models")
@@ -280,18 +293,23 @@ async def validate_opencode_model(
     model = models.get(model_id)
     if not isinstance(model, dict):
         suggestions = _model_references(providers, defaults, provider_id=provider_id)
-        suggestion_hint = f" Try: {', '.join(suggestions)}." if suggestions else ""
         raise OpenCodeSetupError(
             f"Invalid OpenCode model pairing: {provider_id}/{model_id} is not available."
-            f"{suggestion_hint}{free_hint} Change OpenCode Model in /settings."
+            f"{_hints(suggestions, free_models)} Change OpenCode Model in /settings."
         )
     if not _tool_capable(model):
         suggestions = _model_references(providers, defaults, provider_id=provider_id)
-        suggestion_hint = f" Try: {', '.join(suggestions)}." if suggestions else ""
         raise OpenCodeSetupError(
             f"OpenCode model {provider_id}/{model_id} does not support tool calling, which RAE requires."
-            f"{suggestion_hint}{free_hint}"
+            f"{_hints(suggestions, free_models)}"
         )
+    return provider_id, model_id
+
+
+def _hints(suggestions: list[str], free_models: list[str]) -> str:
+    free = [model for model in free_models if model not in suggestions]
+    tried = f" Try: {', '.join(suggestions)}." if suggestions else ""
+    return tried + (f" Free options currently available: {', '.join(free)}." if free else "")
 
 
 def _config_manager_snapshot() -> dict[str, Any]:

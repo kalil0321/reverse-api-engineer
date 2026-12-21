@@ -196,7 +196,27 @@ def test_free_and_selectable_models_read_opencode_2_fields():
 
 async def test_validates_connected_provider_model_pair():
     async with opencode(catalog_routes()) as client:
-        await opencode_runtime.validate_opencode_model(client, "opencode", "big-pickle")
+        assert await opencode_runtime.validate_opencode_model(client, "opencode", "big-pickle") == ("opencode", "big-pickle")
+
+
+GATEWAY_MODELS = [
+    *MODELS,
+    {"id": "qwen38-flash", "providerID": "llama-server-local", "status": "active", "cost": [], "capabilities": {"tools": True}},
+    {"id": "anthropic/claude-sonnet-5.5", "providerID": "openrouter", "status": "active", "cost": [{"input": 3, "output": 15}]},
+]
+
+
+@pytest.mark.parametrize(
+    "provider,model,used",
+    [
+        ("opencode", "llama-server-local/qwen38-flash", ("llama-server-local", "qwen38-flash")),
+        ("openrouter", "anthropic/claude-sonnet-5.5", ("openrouter", "anthropic/claude-sonnet-5.5")),
+        ("opencode", "openrouter/anthropic/claude-sonnet-5.5", ("openrouter", "anthropic/claude-sonnet-5.5")),
+    ],
+)
+async def test_a_model_written_as_provider_slash_model_runs_on_that_provider(provider, model, used):
+    async with opencode(catalog_routes(GATEWAY_MODELS)) as client:
+        assert await opencode_runtime.validate_opencode_model(client, provider, model) == used
 
 
 async def test_a_catalog_the_server_cannot_give_says_which_route_failed():
@@ -219,8 +239,13 @@ async def test_invalid_provider_suggests_connected_and_free_models():
 
 async def test_invalid_model_suggests_valid_pair_for_provider():
     async with opencode(catalog_routes()) as client:
-        with pytest.raises(opencode_runtime.OpenCodeSetupError, match=r"opencode/gone is not available\. Try: opencode/big-pickle\."):
+        with pytest.raises(opencode_runtime.OpenCodeSetupError) as refused:
             await opencode_runtime.validate_opencode_model(client, "opencode", "gone")
+
+    # The free model is already among the suggestions: it is not listed twice.
+    assert str(refused.value) == (
+        "Invalid OpenCode model pairing: opencode/gone is not available. Try: opencode/big-pickle. Change OpenCode Model in /settings."
+    )
 
 
 async def test_rejects_model_without_tool_calling():

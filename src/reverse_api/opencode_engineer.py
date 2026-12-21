@@ -243,7 +243,7 @@ class OpenCodeEngineer(BaseEngineer):
             if server.version_warning:
                 self.opencode_ui.compatibility_warning(server.version_warning)
             # A server lists the models of its slower providers a few seconds after it starts.
-            await validate_opencode_model(
+            self.opencode_provider, self.opencode_model = await validate_opencode_model(
                 client, self.opencode_provider, self._model_ref()["id"], self._location, wait=MODEL_WAIT * (3 if server.started else 1)
             )
             return True

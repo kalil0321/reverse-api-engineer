@@ -362,7 +362,7 @@ async def _generate_folder_name_opencode_async(prompt: str, session_id: str | No
             await ensure_opencode_server(client, base_url=base_url, env_overrides=env_overrides)
             if provider == "ollama":
                 await validate_opencode_ollama_provider(client, model, location)
-            await validate_opencode_model(client, provider, model, location)
+            provider, model = await validate_opencode_model(client, provider, model, location)
         except Exception as e:
             raise Exception(f"OpenCode server not responding: {e}") from e
 

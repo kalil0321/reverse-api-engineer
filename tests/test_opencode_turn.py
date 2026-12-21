@@ -12,6 +12,7 @@ import pytest
 
 from reverse_api import opencode_engineer
 from reverse_api.opencode_engineer import OpenCodeEngineer
+from tests.fake_opencode import MODELS as FAKE_MODELS
 from tests.fake_opencode import SESSION, FakeOpenCode, event, failed, jobs, pause, running, said, started, succeeded, tool, usage, waiting, zero
 
 
@@ -393,6 +394,40 @@ async def test_a_model_the_server_does_not_offer_is_refused_before_the_session(t
 
     assert "opencode/gone-model is not available" in errors(eng)[0]
     assert fake.sent("POST", "/api/session") == []
+
+
+async def test_a_password_protected_server_on_another_machine_runs_the_model_its_config_names(tmp_path, monkeypatch):
+    def info(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("authorization") != httpx.BasicAuth("opencode", "s3cret")._auth_header:
+            return httpx.Response(401, json={"_tag": "UnauthorizedError"})
+        return httpx.Response(200, json={"version": "2.6.6"})
+
+    local = {"id": "qwen38-flash", "providerID": "llama-server-local", "capabilities": {"tools": True}, "cost": [], "status": "active"}
+    fake = FakeOpenCode(models=[*FAKE_MODELS, local], routes={("GET", "/api/info"): info}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_model="llama-server-local/qwen38-flash")
+    eng.BASE_URL = "https://opencode.example.com"
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "s3cret")
+
+    assert await eng.analyze_and_generate() is not None
+
+    session = fake.sent("POST", "/api/session")[0]
+    assert session["model"] == {"providerID": "llama-server-local", "id": "qwen38-flash"}
+    assert "location" not in session  # the server works in its own directory
+    assert errors(eng) == []
+
+
+async def test_a_refused_password_names_the_variable_it_came_from(tmp_path, monkeypatch):
+    FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+    eng.BASE_URL = "https://opencode.example.com"
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "stale")
+
+    assert await eng.analyze_and_generate() is None
+
+    assert errors(eng) == [
+        "OpenCode at https://opencode.example.com refused the password in OPENCODE_SERVER_PASSWORD (user opencode): "
+        "set it to the server's."
+    ]
 
 
 async def test_a_model_without_tools_is_refused(tmp_path, monkeypatch):
