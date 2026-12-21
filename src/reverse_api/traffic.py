@@ -275,8 +275,9 @@ def _tokens(document: str) -> list[tuple[str, str]] | None:
         if c in " \t\n\r,﻿":
             i += 1
         elif c == "#":
-            end = document.find("\n", i)
-            i = n if end < 0 else end
+            # A comment ends at a line terminator, \r alone included.
+            ends = [e for e in (document.find("\n", i), document.find("\r", i)) if e >= 0]
+            i = min(ends) if ends else n
         elif document.startswith("...", i):
             tokens.append(("punct", "..."))
             i += 3
@@ -515,13 +516,29 @@ class _Scripts(HTMLParser):
 
 class _Shaper:
     def __init__(self, blocked: set[str]) -> None:
-        self.blocked = blocked
-        """Credential values seen in the capture, in the spellings a name could take: none may come out as a name."""
+        self.blocked = sorted({b.lower() for b in blocked}, key=len)
+        """Credential values seen in the capture, in the spellings a name could take, lowercased: no name that holds
+        one comes out."""
+
+    def holds_credential(self, text: str) -> bool:
+        low = text.lower()
+        return any(b in low for b in self.blocked)
 
     def safe(self, name: object, pattern: re.Pattern[str] = _NAME) -> bool:
         if not isinstance(name, str) or not pattern.fullmatch(name) or _datum(name):
             return False
-        return name not in self.blocked and name.lower() not in self.blocked
+        return not self.holds_credential(name)
+
+    def media(self, value: object) -> str | None:
+        found = media(value)
+        return None if found is None or self.holds_credential(found) else found
+
+    def header_value(self, name: str, value: str) -> str:
+        if name == "content-type":
+            return self.media(value) or "<VALUE>"
+        if name == "accept":
+            return ", ".join(m for m in _media_list(value) if not self.holds_credential(m)) or "<VALUE>"
+        return _header_value(name, value)
 
     def name(self, name: object, stand_in: str) -> str:
         return name if isinstance(name, str) and self.safe(name) else stand_in
@@ -540,15 +557,16 @@ class _Shaper:
             return "{email}"
         if _hex_run(text):
             return "{hex}"
-        if _opaque(text) or text in self.blocked or text.lower() in self.blocked or raw in self.blocked:
+        if _opaque(text) or self.holds_credential(text) or self.holds_credential(raw):
             return "{token}"
         if _SEGMENT.fullmatch(text) and not _datum(text):
             return text
         return "{segment}"
 
-    def schema(self, value: Any, depth: int = 0, key: object = None) -> Any:
-        """The shape of a JSON value, with every value replaced by its type. A credential's value is opaque: JSON
-        inside it is not read."""
+    def schema(self, value: Any, depth: int = 0, key: object = None, opaque: bool = False) -> Any:
+        """The shape of a JSON value, with every value replaced by its type. What a credential's field holds is opaque:
+        its keys are not shown and JSON inside its strings is not read."""
+        opaque = opaque or _secret_name(key)
         if depth >= MAX_DEPTH:
             return "..."
         if isinstance(value, bool):
@@ -560,7 +578,7 @@ class _Shaper:
         if value is None:
             return "null"
         if isinstance(value, str):
-            if _secret_name(key):
+            if opaque:
                 return "string"
             found = kind(value, depth, self)
             if not isinstance(found, str):
@@ -572,7 +590,7 @@ class _Shaper:
                 return []
             merged: Any = None
             for item in value[:MAX_ITEMS]:
-                shaped = self.schema(item, depth + 1, key)
+                shaped = self.schema(item, depth + 1, key, opaque)
                 merged = shaped if merged is None else merge(merged, shaped)
             return [merged]
         if isinstance(value, dict):
@@ -581,8 +599,8 @@ class _Shaper:
                 if count >= MAX_KEYS:
                     out["..."] = f"{len(value) - MAX_KEYS} more keys"
                     break
-                name = self.name(k, "<key>")
-                shaped = self.schema(item, depth + 1, k)
+                name = "<key>" if opaque else self.name(k, "<key>")
+                shaped = self.schema(item, depth + 1, k, opaque)
                 out[name] = merge(out[name], shaped) if name in out else shaped
             return out
         return "unknown"
@@ -638,7 +656,7 @@ class _Shaper:
                 cookies |= {self.name(n, "<cookie>") for n in _set_cookie_names(value)}
                 out["set-cookie"] = "<COOKIE>"
             elif len(out) < MAX_NAMES:
-                out[self.name(low, "<header>")] = _header_value(low, value)
+                out[low if self.safe(name) else "<header>"] = self.header_value(low, value)
         return out, set(list(cookies)[:MAX_NAMES])
 
     def cookies(self, cookies: object) -> set[str]:
@@ -689,7 +707,7 @@ class _Shaper:
     def body(self, content: object, *, request: bool, mime: str | None = None, params: object = None) -> dict[str, Any] | None:
         if not isinstance(content, dict):
             return None
-        mime = media(content.get("mimeType")) or media(mime) or ""
+        mime = self.media(content.get("mimeType")) or self.media(mime) or ""
         if isinstance(params, list) and params:
             fields: dict[str, Any] = {}
             for param in params[: MAX_NAMES * 4]:
@@ -812,80 +830,174 @@ def _spellings(value: str) -> set[str]:
     return {s for s in spellings if s}
 
 
+_GRAPHQL_STRING_ARGUMENT = re.compile(r'([_A-Za-z][_0-9A-Za-z]{0,63})\s*:\s*"((?:[^"\\\n]|\\.){0,4096})"')
+
+
+class _Credentials:
+    """Every credential value in the capture, in the spellings a name could take. A credential is the value of an
+    Authorization header or a cookie, or of a header, parameter, field or GraphQL argument whose name says it holds a
+    secret, wherever it is: requests and responses, URLs, forms, JSON nested in strings, base64 bodies, page scripts."""
+
+    def __init__(self) -> None:
+        self.found: set[str] = set()
+
+    def add(self, value: object) -> None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)
+        if isinstance(value, str):
+            text = value.strip().strip('"').strip()
+            if len(text) >= 6:
+                self.found |= _spellings(text)
+
+    def everything(self, value: Any, depth: int = 0) -> None:
+        """Every leaf under a field that holds a secret, its keys included."""
+        if depth > MAX_DEPTH:
+            return
+        if isinstance(value, dict):
+            for k, v in list(value.items())[: MAX_KEYS * 4]:
+                self.add(k)
+                self.everything(v, depth + 1)
+        elif isinstance(value, list):
+            for v in value[: MAX_ITEMS * 4]:
+                self.everything(v, depth + 1)
+        else:
+            self.add(value)
+
+    def json(self, value: Any, key: object = None, depth: int = 0) -> None:
+        if depth > MAX_DEPTH:
+            return
+        if _secret_name(key):
+            self.everything(value)
+            return
+        if isinstance(value, dict):
+            for k, v in list(value.items())[: MAX_KEYS * 4]:
+                self.json(v, k, depth + 1)
+        elif isinstance(value, list):
+            for v in value[: MAX_ITEMS * 4]:
+                self.json(v, key, depth + 1)
+        elif isinstance(value, str):
+            self.text(value, depth + 1)
+
+    def text(self, text: object, depth: int = 0) -> None:
+        """A body, a parameter or a string: JSON, a form, a GraphQL document or a page, as it parses."""
+        if not isinstance(text, str) or len(text) > MAX_BODY_CHARS or depth > MAX_DEPTH or len(text) < 6:
+            return
+        head = text.lstrip()[:1]
+        if head in ("{", "["):
+            try:
+                self.json(json.loads(text), None, depth + 1)
+                return
+            except (ValueError, RecursionError):
+                pass
+        if "=" in text and "<" not in text:
+            for key, value in parse_qsl(text, keep_blank_values=True)[: MAX_NAMES * 16]:
+                if _secret_name(key):
+                    self.add(value)
+                elif value[:1] in ("{", "["):
+                    self.text(value, depth + 1)
+        if '"' in text and ":" in text:
+            for name, value in _GRAPHQL_STRING_ARGUMENT.findall(text[:MAX_DOCUMENT_CHARS * 4]):
+                if _secret_name(name):
+                    self.add(value)
+        if "<script" in text[:MAX_BODY_CHARS].lower():
+            scripts = _ScriptText()
+            try:
+                scripts.feed(text)
+                scripts.close()
+            except (AssertionError, ValueError):
+                pass
+            for body in scripts.bodies:
+                self.text(body, depth + 1)
+
+    def header(self, name: str, value: str) -> None:
+        if name in ("authorization", "proxy-authorization"):
+            scheme, _, credential = value.strip().partition(" ")
+            self.add(value)
+            self.add(credential)
+            if scheme.lower() == "basic":
+                try:
+                    user, _, password = base64.b64decode(credential.strip(), validate=True).decode("utf-8").partition(":")
+                except (binascii.Error, ValueError, UnicodeDecodeError):
+                    return
+                self.add(user)
+                self.add(password)
+        elif name == "cookie":
+            for part in value.split(";"):
+                self.add(part.partition("=")[2])
+        elif name == "set-cookie":
+            for line in value.split("\n"):
+                self.add(line.split(";", 1)[0].partition("=")[2])
+        elif _secret_name(name):
+            self.add(value)
+
+    def message(self, message: dict[str, Any]) -> None:
+        headers = message.get("headers")
+        for header in headers if isinstance(headers, list) else []:
+            if isinstance(header, dict) and isinstance(header.get("name"), str) and isinstance(header.get("value"), str):
+                self.header(header["name"].lower(), header["value"])
+        cookies = message.get("cookies")
+        for cookie in cookies if isinstance(cookies, list) else []:
+            if isinstance(cookie, dict):
+                self.add(cookie.get("value"))
+        for content in (message.get("postData"), message.get("content")):
+            if not isinstance(content, dict):
+                continue
+            params = content.get("params")
+            for param in params if isinstance(params, list) else []:
+                if isinstance(param, dict) and _secret_name(param.get("name")):
+                    self.add(param.get("value"))
+            text = content.get("text")
+            if content.get("encoding") == "base64" and isinstance(text, str) and len(text) <= MAX_BODY_CHARS * 4 // 3 + 4:
+                try:
+                    text = base64.b64decode(text, validate=True).decode("utf-8")
+                except (binascii.Error, ValueError, UnicodeDecodeError):
+                    text = None
+            self.text(text)
+        url = message.get("url")
+        if isinstance(url, str):
+            try:
+                query = urlsplit(url).query
+            except ValueError:
+                query = ""
+            for key, value in parse_qsl(query, keep_blank_values=True)[: MAX_NAMES * 16]:
+                if _secret_name(key):
+                    self.add(value)
+                else:
+                    self.text(value)
+
+
+class _ScriptText(HTMLParser):
+    """The text of a page's script tags, whatever their type."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.bodies: list[str] = []
+        self.reading = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script" and len(self.bodies) < MAX_SCRIPTS * 4:
+            self.reading = True
+            self.bodies.append("")
+
+    def handle_data(self, data: str) -> None:
+        if self.reading:
+            self.bodies[-1] += data
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self.reading = False
+
+
 def _credentials(entries: list[Any]) -> set[str]:
-    """Every credential value in the capture, in the spellings a name could take: an authorization token, cookie
-    values, and the values of headers, parameters and fields whose names say they hold a secret."""
-    found: set[str] = set()
-
-    def add(value: object) -> None:
-        if isinstance(value, str) and len(value.strip()) >= 6:
-            found.update(_spellings(value.strip()))
-
+    found = _Credentials()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         for side in ("request", "response"):
             message = entry.get(side)
             if isinstance(message, dict):
-                _message_credentials(message, add)
-        request = entry.get("request")
-        if isinstance(request, dict) and isinstance(request.get("url"), str):
-            _request_credentials(request, add)
-    return found
-
-
-def _message_credentials(message: dict[str, Any], add: Any) -> None:
-    headers = message.get("headers")
-    for header in headers if isinstance(headers, list) else []:
-        if not isinstance(header, dict) or not isinstance(header.get("value"), str) or not isinstance(header.get("name"), str):
-            continue
-        name, value = header["name"].lower(), header["value"]
-        if name in ("authorization", "proxy-authorization"):
-            add(value)
-            add(value.strip().partition(" ")[2])
-        elif name == "cookie":
-            for part in value.split(";"):
-                add(part.partition("=")[2])
-        elif name == "set-cookie":
-            for line in value.split("\n"):
-                add(line.split(";", 1)[0].partition("=")[2])
-        elif _secret_name(name):
-            add(value)
-    cookies = message.get("cookies")
-    for cookie in cookies if isinstance(cookies, list) else []:
-        if isinstance(cookie, dict):
-            add(cookie.get("value"))
-
-
-def _request_credentials(request: dict[str, Any], add: Any) -> None:
-    def walk(value: Any, key: object = None, depth: int = 0) -> None:
-        if depth > MAX_DEPTH:
-            return
-        if isinstance(value, dict):
-            for k, v in list(value.items())[:MAX_KEYS]:
-                walk(v, k, depth + 1)
-        elif isinstance(value, list):
-            for v in value[:MAX_ITEMS]:
-                walk(v, key, depth + 1)
-        elif _secret_name(key):
-            add(value)
-
-    try:
-        query = urlsplit(request["url"]).query
-    except ValueError:
-        return
-    for key, value in parse_qsl(query, keep_blank_values=True)[:MAX_NAMES]:
-        if _secret_name(key):
-            add(value)
-    post = request.get("postData")
-    text = post.get("text") if isinstance(post, dict) else None
-    if isinstance(text, str) and len(text) <= MAX_BODY_CHARS:
-        try:
-            walk(json.loads(text))
-        except (ValueError, RecursionError):
-            for key, value in parse_qsl(text, keep_blank_values=True)[:MAX_NAMES]:
-                if _secret_name(key):
-                    add(value)
+                found.message(message)
+    return found.found
 
 
 def _static(path: str, response_media: str | None) -> bool:

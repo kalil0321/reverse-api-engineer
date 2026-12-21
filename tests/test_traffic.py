@@ -633,3 +633,71 @@ def test_there_is_a_limit_on_observations(monkeypatch):
     monkeypatch.setattr(traffic, "MAX_OBSERVATIONS", 2)
     out = observe([entry("GET", f"https://a.example/{w}", body="{}") for w in ("alpha", "bravo", "charlie", "delta", "echo")])
     assert len(out["observations"]) == 2 and out["left_out"] == {"over_limit": 3}
+
+
+class TestCredentialsWherever:
+    """A secret found in any place a credential lives never comes out as a name, a segment or a media type anywhere."""
+
+    @staticmethod
+    def sources(secret: str) -> dict[str, dict[str, Any]]:
+        def body(text: str, **content: Any) -> dict[str, Any]:
+            return {"mimeType": "application/json", "text": text, **content}
+
+        basic = base64.b64encode(f"alice:{secret}".encode()).decode()
+        many = "&".join(f"x{i}=1" for i in range(100)) + f"&token={secret}"
+        return {
+            "authorization": entry("GET", "https://a.example/s", headers={"Authorization": f"Bearer {secret}"}, body="{}"),
+            "basic": entry("GET", "https://a.example/s", headers={"Authorization": f"Basic {basic}"}, body="{}"),
+            "quoted cookie": entry("GET", "https://a.example/s", headers={"Cookie": f'sid="{secret}"'}, body="{}"),
+            "response json": entry("GET", "https://a.example/s", body=json.dumps({"access_token": secret})),
+            "response form": entry("GET", "https://a.example/s", body=f"password={secret}", mime="application/x-www-form-urlencoded"),
+            "base64 request": entry(
+                "POST",
+                "https://a.example/s",
+                post=body(base64.b64encode(json.dumps({"token": secret}).encode()).decode(), encoding="base64"),
+                body="{}",
+            ),
+            "json in a string": entry("POST", "https://a.example/s", post=body(json.dumps({"nested": json.dumps({"token": secret})})), body="{}"),
+            "get variables": entry("GET", "https://a.example/s?variables=" + quote(json.dumps({"token": secret})), body="{}"),
+            "page script": entry(
+                "GET", "https://a.example/s", mime="text/html", body=f'<script type="application/json">{{"token": "{secret}"}}</script>'
+            ),
+            "graphql literal": gql({"query": f'mutation {{ login(password: "{secret}") {{ ok }} }}'}),
+            "past the first names": entry("GET", "https://a.example/s?" + many, body="{}"),
+            "a request without a url": {"request": {"postData": body(json.dumps({"token": secret}))}},
+        }
+
+    @pytest.mark.parametrize("source", list(sources.__func__(alpha_secret()).keys()))
+    def test_it_is_found_wherever_it_lives(self, source):
+        secret = alpha_secret()
+        mirror = entry(
+            "GET",
+            f"https://a.example/reset/{secret}?{secret}=1",
+            headers={f"x-{secret}": "1", "Accept": f"application/{secret.lower()}"},
+            body=json.dumps({secret: 1}),
+        )
+        out = json.dumps(observe([self.sources(secret)[source], mirror]))
+        assert secret.lower() not in out.lower()
+
+    def test_a_name_that_holds_it_is_replaced_too(self):
+        secret = alpha_secret()
+        b64 = base64.b64encode(secret.encode()).decode().rstrip("=")
+        entries = [
+            entry("GET", "https://a.example/me", headers={"Authorization": f"Bearer {secret}"}, body="{}"),
+            gql({"query": f"query Q {{ user {{ {secret}_suffix {b64}_suffix }} }}"}),
+            entry("GET", "https://a.example/x", headers={b64: "1"}, body=json.dumps({b64.lower(): 1})),
+        ]
+        out = json.dumps(observe(entries)).lower()
+        assert secret.lower() not in out and b64.lower() not in out
+
+    def test_what_a_secret_field_holds_is_opaque_keys_included(self):
+        assert only(observe([entry("GET", "https://a.example/x", body=json.dumps({"token": {"bluejayish": 1}}))]))["response_body"] == {
+            "type": "json",
+            "schema": {"token": {"<key>": "integer"}},
+        }
+
+
+def test_a_carriage_return_ends_a_graphql_comment():
+    text = 'query Q { id #\r f(x:"""\nBlueJay\n#""")\n}'
+    rebuilt = document(text)
+    assert rebuilt is None or "BlueJay" not in rebuilt
