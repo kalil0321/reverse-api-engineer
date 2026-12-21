@@ -28,7 +28,16 @@ class TestCheckAutoConnect:
 
     def test_unreadable_port_file(self, tmp_path):
         (tmp_path / "DevToolsActivePort").write_text("not-a-port\n")
-        assert not check_auto_connect(tmp_path).ok
+        status = check_auto_connect(tmp_path)
+        assert not status.ok
+        assert "invalid port 'not-a-port'" in status.reason
+
+    def test_empty_port_file(self, tmp_path):
+        (tmp_path / "DevToolsActivePort").write_text("")
+        status = check_auto_connect(tmp_path)
+        assert not status.ok
+        assert "the file is empty" in status.reason
+        assert "index out of range" not in status.reason
 
     def test_closed_port(self, tmp_path):
         with socket.socket() as sock:
