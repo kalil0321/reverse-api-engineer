@@ -107,7 +107,7 @@ def format_error(e: Exception) -> str:
         if hasattr(e, "response") and e.response is not None:
             try:
                 status_code = e.response.status_code
-                status_text = escape(e.response.reason_phrase or "Unknown")
+                status_text = escape(redact_urls(e.response.reason_phrase or "Unknown"))
                 lines.append(f"\n[dim]HTTP Status:[/dim] [yellow]{status_code}[/yellow] {status_text}")
 
                 # Try to parse JSON response for better formatting
@@ -287,7 +287,7 @@ class OpenCodeEngineer(BaseEngineer):
             return True
         except (OllamaSetupError, OpenCodeSetupError) as e:
             debug_log(f"OpenCode setup failed: {e}")
-            self._report(str(e), unexpected=False)
+            self._report(redact_urls(str(e)), unexpected=False)
             return False
         except Exception as e:
             debug_log(f"Health check failed: {e}")
@@ -393,7 +393,7 @@ class OpenCodeEngineer(BaseEngineer):
                 try:
                     await self._register_browser(client)
                 except Exception as e:
-                    self._report(f"Failed to register MCP server: {e}")
+                    self._report(redact_urls(f"Failed to register MCP server: {e}"))
                     return None
 
                 # The stream is open before the prompt goes, so no event of the turn is missed.
@@ -479,7 +479,7 @@ class OpenCodeEngineer(BaseEngineer):
             debug_log(f"ConnectError in analyze_and_generate: {error_msg}")
             self.opencode_ui.error("Connection error")
             self.opencode_ui.console.print(f"\n[dim]Details:[/dim] {error_msg}")
-            self.message_store.save_error(redact_urls(f"Connection error: {error_msg}"))
+            self.message_store.save_error(f"Connection error: {error_msg}")
             return None
 
         except Exception as e:
@@ -760,7 +760,7 @@ class OpenCodeEngineer(BaseEngineer):
         if self._state_unknown_since is None:
             self._state_unknown_since = now
         if now - self._state_unknown_since >= STATE_RETRY_LIMIT:
-            self._last_error = f"OpenCode could not say for {STATE_RETRY_LIMIT:.0f}s whether the run still works ({reason})."
+            self._last_error = f"OpenCode could not say for {STATE_RETRY_LIMIT:.0f}s whether the run still works ({redact_urls(reason)})."
             return False
         debug_log(f"Run state unknown: {reason}")
         return True

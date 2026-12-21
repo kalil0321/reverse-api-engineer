@@ -668,3 +668,31 @@ def test_a_url_in_any_text_is_shown_without_its_credentials_or_query():
 )
 def test_redacting_never_fails_and_never_leaves_a_credential(text, shown):
     assert opencode_runtime.redact_urls(text) == shown
+
+
+
+@pytest.mark.parametrize(
+    "text,shown",
+    [
+        ("GET https://host.example/api?filter[id]=3&token=SECRET failed", "GET https://host.example/api failed"),
+        ("for url 'https://u:p@host.example/a?x=1#frag'", "for url 'https://host.example/a'"),
+        ("plain words, no address", "plain words, no address"),
+        ("https://u:p@[bad/path?token=SECRET", "https://[bad"),
+    ],
+)
+def test_every_url_in_a_text_loses_its_credentials_query_and_fragment(text, shown):
+    assert opencode_runtime.redact_urls(text) == shown
+
+
+def test_a_server_address_with_a_space_in_its_password_is_shown_without_it():
+    assert opencode_runtime.display_url("https://opencode:pass word@server.example:8443/oc") == "https://server.example:8443/oc"
+
+
+def test_redacting_a_very_long_url_takes_linear_time():
+    import time
+
+    path = "a1" * 32_000
+    started = time.perf_counter()
+    shown = opencode_runtime.redact_urls(f"see https://u:SECRET@host.example/{path}?token=SECRET and {'a.' * 32_000}")
+    assert time.perf_counter() - started < 0.05
+    assert "SECRET" not in shown

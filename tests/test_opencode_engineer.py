@@ -242,3 +242,14 @@ def test_an_http_error_is_formatted_without_its_credentials_whatever_its_body():
     shown = format_error(error)
 
     assert "x'y" not in shown and "location=" not in shown and "upstream.example" in shown
+
+
+
+def test_a_reason_phrase_carrying_a_url_is_shown_without_its_credentials():
+    from reverse_api.opencode_engineer import format_error
+
+    request = httpx.Request("GET", "https://host.test/api/session/ses_1")
+    response = httpx.Response(502, request=request, extensions={"reason_phrase": b"Bad upstream https://me:SECRET@host.test/path"})
+    shown = format_error(httpx.HTTPStatusError("Server error '502'", request=request, response=response))
+
+    assert "SECRET" not in shown and "https://host.test/path" in shown

@@ -21,7 +21,7 @@ import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx2 as httpx
 
@@ -426,21 +426,43 @@ def opencode_auto_start() -> bool:
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
-# A URL's credentials: everything between its scheme and the last @ before its path. A query or fragment runs to the
-# first character that cannot be in a URL, and stops before Rich markup; brackets before it are an IPv6 host's.
-_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#]*@")
-_QUERY = re.compile(r"(?P<url>[A-Za-z][A-Za-z0-9+.-]*://[^\s?#'\"<>]*)[?#][^\s'\"<>\[\]]*")
+# A URL starts at a word boundary with a short scheme, and runs to whitespace or a quote after its credentials, which
+# may hold a quote themselves. The bounded scheme keeps the search linear on any text.
+_URL_START = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}://")
+_AUTHORITY_END = re.compile(r"[/?#\s]")
+_URL_END = re.compile(r"[\s'\"]")
+
+
+def _without_secrets(url: str) -> str:
+    """The URL without credentials, query or fragment, which may hold secrets; only its scheme and host when it does
+    not parse."""
+    try:
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+    except ValueError:
+        scheme, _, rest = url.partition("://")
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        return f"{scheme}://{authority.rpartition('@')[2]}"
 
 
 def redact_urls(text: str) -> str:
-    """Text, an error's say, with every URL in it stripped of credentials, query and fragment, which may hold secrets.
-    Plain pattern replacement: it cannot fail on a malformed URL."""
-    return _QUERY.sub(r"\g<url>", _USERINFO.sub(r"\g<scheme>", text))
+    """Text, an error's say, with every URL in it stripped of what may hold a secret. It never fails, and is meant for
+    text before any markup is added around it."""
+    pieces, at = [], 0
+    while (start := _URL_START.search(text, at)) is not None:
+        authority = _AUTHORITY_END.search(text, start.end())
+        credentials = text.rfind("@", start.end(), authority.start() if authority else len(text))
+        stop = _URL_END.search(text, credentials + 1 if credentials >= 0 else start.end())
+        end = stop.start() if stop else len(text)
+        pieces += [text[at : start.start()], _without_secrets(text[start.start() : end])]
+        at = end
+    pieces.append(text[at:])
+    return "".join(pieces)
 
 
 def display_url(url: str) -> str:
-    """A server's address as rae shows and saves it."""
-    return redact_urls(url)
+    """A server's address as rae shows and saves it. The whole string is the URL: a password with a space stays out."""
+    return _without_secrets(url.strip())
 
 
 def is_local_url(base_url: str) -> bool:
