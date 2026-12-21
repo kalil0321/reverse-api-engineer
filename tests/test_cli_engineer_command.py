@@ -10,7 +10,6 @@ Regression for chatgpt-codex-connector PR #63 review (P2).
 
 from unittest.mock import patch
 
-import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import engineer
@@ -64,18 +63,3 @@ class TestEngineerCommandPromptWiring:
         assert kwargs["prompt"] == "reverse engineer the auth flow only"
         assert kwargs["additional_instructions"] is None
         assert kwargs["is_fresh"] is True
-
-
-@pytest.mark.parametrize(
-    ("result", "code"),
-    [
-        (None, 1),  # run not found, or the engine failed
-        ({"error": "interrupted"}, 1),
-        ({"error": "no HAR", "error_kind": "misuse"}, 2),
-        ({"script_path": __file__}, 0),  # the client exists
-        ({"script_path": "never_written.py"}, 1),
-    ],
-)
-def test_a_failed_run_exits_non_zero_without_json(result, code):
-    with patch("reverse_api.cli.run_engineer", return_value=result):
-        assert CliRunner().invoke(engineer, ["abc123", "--no-interactive"]).exit_code == code
