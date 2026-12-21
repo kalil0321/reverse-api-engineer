@@ -960,7 +960,7 @@ def run_auto_capture(
                 if interrupted
                 else {"error": "Agent analysis cancelled."}
                 if cancelled
-                else {"error": "Agent analysis produced no result."}
+                else outcome.failed() or {"error": "Agent analysis produced no result."}
                 if result is None
                 else {}
             ),
@@ -1129,7 +1129,11 @@ def engineer(
         )
         if isinstance(result, dict) and result.get("error_kind") == "misuse":
             sys.exit(2)
-        return
+        if isinstance(result, dict) and not result.get("error"):
+            return
+        if interactive and isinstance(result, dict) and result["error"] == "interrupted":
+            return
+        sys.exit(1)
 
     from .json_stream import make_json_stream_sink
 

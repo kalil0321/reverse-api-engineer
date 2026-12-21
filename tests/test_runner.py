@@ -258,3 +258,91 @@ def test_a_stopped_prompt_does_not_keep_the_run_waiting_for_enter(monkeypatch):
     runner.start()
     runner.join(timeout=5)
     assert not runner.is_alive() and time.monotonic() - started < 5
+
+
+QUOTA = "Free usage exceeded, subscribe to Go"
+
+
+class TerminalUI:
+    def __init__(self) -> None:
+        self.shown: list[str] = []
+        self.console = MagicMock()
+
+    def error(self, message: str, *, unexpected: bool | None = None) -> None:
+        self.shown.append(message)
+
+
+class RefusedEngine(Engine):
+    """An engine whose provider refuses the run: it shows why, then returns no result, as every engine does."""
+
+    def __init__(self, ui: Any = None) -> None:
+        super().__init__(failed)
+        self.ui = ui if ui is not None else TerminalUI()
+
+    async def analyze_and_generate(self) -> None:
+        self.ui.error("first try failed")
+        self.ui.error(QUOTA, unexpected=False)
+        return None
+
+
+def test_a_run_without_a_result_keeps_what_its_engine_said_and_leaves_its_ui_as_it_was():
+    engine = RefusedEngine()
+    outcome = run_engine(engine)  # type: ignore[arg-type]
+    assert outcome == RunOutcome(None, failure=QUOTA)
+    assert outcome.failed() == {"error": QUOTA, "error_kind": "engine_failure", "error_reported": True}
+    assert engine.ui.shown == ["first try failed", QUOTA]
+    assert "error" not in vars(engine.ui)
+
+
+def test_an_error_shown_by_a_run_that_still_finished_is_not_its_failure():
+    async def recovered() -> dict[str, Any]:
+        engine.ui.error("a retry was needed")
+        return PARTIAL
+
+    engine = Engine(recovered)
+    outcome = run_engine(engine)  # type: ignore[arg-type]
+    assert outcome.result == PARTIAL and outcome.failed() is None
+    engine.ui.error.assert_called_once_with("a retry was needed")
+
+
+def test_an_agent_json_run_refused_by_its_provider_says_why(tmp_path, monkeypatch):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+    from reverse_api.config import ConfigManager
+    from reverse_api.session import SessionManager
+
+    config = ConfigManager(tmp_path / "config.json")
+    config.config.update({"sdk": "claude", "real_time_sync": False, "agent_provider": "auto", "output_dir": str(tmp_path)})
+    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: RefusedEngine())
+
+    result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--json", "--headless"])
+
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert result.exit_code == 1, result.output
+    assert (payload["status"], payload["error"], payload["error_kind"]) == ("error", QUOTA, "engine_failure")
+
+
+@pytest.mark.parametrize("flags", [["--json"], []])
+def test_an_engineer_run_refused_by_its_provider_says_why_and_fails(tmp_path, monkeypatch, flags):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    engineer_setup(tmp_path, monkeypatch, "done")
+    engine = RefusedEngine()
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
+
+    result = CliRunner().invoke(cli.main, ["engineer", "run1", "--no-interactive", *flags])
+
+    assert result.exit_code == 1, result.output
+    if flags:
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        assert (payload["error"], payload["error_kind"]) == (QUOTA, "engine_failure")
+    assert engine.ui.shown[-1] == QUOTA

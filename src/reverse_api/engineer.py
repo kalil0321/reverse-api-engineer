@@ -435,4 +435,4 @@ def run_reverse_engineering(
     if outcome.stopped:
         # A stopped run keeps what it had done, as an agent run does.
         return {**(outcome.result or {}), "error": "interrupted"}
-    return outcome.result
+    return outcome.failed() or outcome.result
