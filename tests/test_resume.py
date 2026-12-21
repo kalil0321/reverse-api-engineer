@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api import cli
+from reverse_api import cli, context, model_choices, run_records
 
 
 @pytest.fixture
@@ -203,12 +203,12 @@ class TestCli:
         sm = MagicMock()
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
-        monkeypatch.setattr(cli, "session_manager", sm)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", sm)
+        monkeypatch.setattr(context, "config_manager", config)
         return sm
 
     def test_sessions_are_recorded_with_what_reopening_them_needs(self, history):
-        cli._session_recorder("r1", "agent", "cursor", "composer-2.5", "/custom")("agent-1")
+        run_records.session_recorder("r1", "agent", "cursor", "composer-2.5", "/custom")("agent-1")
         history.update_run.assert_called_once_with(
             run_id="r1",
             sdk_session={
@@ -224,32 +224,32 @@ class TestCli:
 
     def test_the_cost_baseline_is_the_session_own_not_the_run_total(self, history):
         resume = {"usage": {"estimated_cost_usd": 5.0}, "sdk_session": {"id": "s-new", "cost": 0.5}}
-        assert cli._resume_point(resume) == ("s-new", 0.5)
+        assert run_records.resume_point(resume) == ("s-new", 0.5)
         older = {"usage": {"estimated_cost_usd": 1.0}, "sdk_session": {"id": "s-old"}}
-        assert cli._resume_point(older) == ("s-old", 1.0), "sessions saved before they kept their own cost"
+        assert run_records.resume_point(older) == ("s-old", 1.0), "sessions saved before they kept their own cost"
         history.get_run.return_value = {"sdk_session": {"id": "s-new", "cost": 0.5}}
-        cli._keep_session_cost("r1", 0.5, {"estimated_cost_usd": 0.25})
+        run_records.keep_session_cost("r1", 0.5, {"estimated_cost_usd": 0.25})
         history.update_run.assert_called_once_with(run_id="r1", sdk_session={"id": "s-new", "cost": 0.75})
 
     def test_totals_add_every_counter_of_any_sdk(self):
         before = {"cost": 1.0, "reasoning_tokens": 10, "cache_write_tokens": 3, "input_tokens": 100, "model": "x", "is_estimate": True}
         now = {"cost": 0.25, "reasoning_tokens": 5, "cache_write_tokens": 2, "input_tokens": 50, "model": "x", "is_estimate": True}
-        totals = cli._run_totals(before, now)
+        totals = run_records.run_totals(before, now)
         assert totals == {"cost": 1.25, "reasoning_tokens": 15, "cache_write_tokens": 5, "input_tokens": 150, "model": "x", "is_estimate": True}
 
     def test_a_relative_output_folder_is_saved_absolute(self, history, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        cli._session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", "./outputs")("s-1")
+        run_records.session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", "./outputs")("s-1")
         assert history.update_run.call_args.kwargs["sdk_session"]["output_dir"] == str((tmp_path / "outputs").resolve())
 
     def test_a_claude_session_keeps_the_effort_it_runs_at(self, history, monkeypatch):
-        monkeypatch.setattr(cli, "build_sdk_effort", lambda model: {"effort": "xhigh"})
-        cli._session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", None)("s-1")
+        monkeypatch.setattr(run_records, "build_sdk_effort", lambda model: {"effort": "xhigh"})
+        run_records.session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", None)("s-1")
         assert history.update_run.call_args.kwargs["sdk_session"]["effort"] == "xhigh"
-        monkeypatch.setattr(cli, "build_sdk_effort", lambda model: {})
-        cli._session_recorder("r1", "agent", "claude", "claude-opus-5-5", None)("s-1")
+        monkeypatch.setattr(run_records, "build_sdk_effort", lambda model: {})
+        run_records.session_recorder("r1", "agent", "claude", "claude-opus-5-5", None)("s-1")
         assert history.update_run.call_args.kwargs["sdk_session"]["effort"] == "medium", "the model's own default"
-        cli._session_recorder("r1", "agent", "claude", "claude-haiku-4-5", None)("s-1")
+        run_records.session_recorder("r1", "agent", "claude", "claude-haiku-4-5", None)("s-1")
         assert "effort" not in history.update_run.call_args.kwargs["sdk_session"]
 
     def test_a_reopened_session_is_not_recorded_again(self, tmp_path, har_path):
@@ -261,9 +261,9 @@ class TestCli:
         assert seen == ["agent-2"]
 
     def test_a_resume_uses_the_run_sdk_even_when_settings_changed(self):
-        assert cli._session_sdk({"sdk_session": {"id": "s", "sdk": "copilot"}}) == "copilot"
-        assert cli._session_sdk({"sdk_session": {"id": "s"}}) == "claude", "sessions saved before the sdk was recorded"
-        assert cli._session_sdk(None) is None
+        assert run_records.session_sdk({"sdk_session": {"id": "s", "sdk": "copilot"}}) == "copilot"
+        assert run_records.session_sdk({"sdk_session": {"id": "s"}}) == "claude", "sessions saved before the sdk was recorded"
+        assert run_records.session_sdk(None) is None
 
     def test_run_engineer_reopens_a_cursor_session_with_cursor(self, history, tmp_path):
         run = {
@@ -316,9 +316,9 @@ def test_opencode_resume_runs_in_the_session(monkeypatch):
     config.get.side_effect = lambda key, default=None: default
     history = MagicMock()
     history.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "sdk_session": {"id": "ses_1", "mode": "agent", "sdk": "opencode"}}
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(model_choices, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
     session = Session()
     session.app = MagicMock()
     with patch.object(session, "work") as work:
@@ -347,9 +347,9 @@ class TestReviewedEdges:
     def test_opencode_sessions_keep_their_provider(self, monkeypatch):
         history, config = MagicMock(), MagicMock()
         config.get.side_effect = lambda key, default=None: {"opencode_provider": "opencode"}.get(key, default)
-        monkeypatch.setattr(cli, "session_manager", history)
-        monkeypatch.setattr(cli, "config_manager", config)
-        cli._session_recorder("r1", "agent", "opencode", "big-pickle", None)("ses_1")
+        monkeypatch.setattr(context, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
+        run_records.session_recorder("r1", "agent", "opencode", "big-pickle", None)("ses_1")
         assert history.update_run.call_args.kwargs["sdk_session"]["provider"] == "opencode"
         from reverse_api.sdks import SDKS
 
@@ -388,9 +388,9 @@ class TestReviewedResumeAgain:
     def test_a_headless_run_resumes_headless(self, monkeypatch):
         history, config = MagicMock(), MagicMock()
         config.get.side_effect = lambda key, default=None: default
-        monkeypatch.setattr(cli, "session_manager", history)
-        monkeypatch.setattr(cli, "config_manager", config)
-        cli._session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", None, headless=True)("s-1")
+        monkeypatch.setattr(context, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
+        run_records.session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", None, headless=True)("s-1")
         session = history.update_run.call_args.kwargs["sdk_session"]
         assert session["headless"] is True
         history.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "mode": "chrome-mcp", "sdk_session": session}
@@ -449,8 +449,8 @@ class TestStoppedEngineerRuns:
     def history(self, monkeypatch, tmp_path):
         sm, config = MagicMock(), MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
-        monkeypatch.setattr(cli, "session_manager", sm)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", sm)
+        monkeypatch.setattr(context, "config_manager", config)
         (tmp_path / "recording.har").write_text("{}")
         sm.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "paths": {"har_dir": str(tmp_path)}}
         return sm
@@ -474,11 +474,11 @@ class TestReengineeredRunCost:
 
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "config_manager", config)
         (tmp_path / "recording.har").write_text("{}")
         sm = SessionManager(tmp_path / "history.json")
         sm.add_run("r1", "jobs", mode="auto", paths={"har_dir": str(tmp_path)}, usage={"estimated_cost_usd": 0.5, "input_tokens": 1000})
-        monkeypatch.setattr(cli, "session_manager", sm)
+        monkeypatch.setattr(context, "session_manager", sm)
         return sm
 
     def test_a_reengineer_adds_to_what_the_run_spent(self, history, tmp_path):

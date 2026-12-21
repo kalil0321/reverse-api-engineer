@@ -43,6 +43,7 @@ from prompt_toolkit.styles import Style
 from rich.console import Console, RenderableType
 from rich.text import Text
 
+from .. import capture, context, engineering, model_choices, run_records
 from ..messages import MessageStore
 from ..session import run_output_dir, run_sdk
 from ..utils import recorded_cost, usage_tokens
@@ -208,12 +209,12 @@ class Session:
         from .. import cli
 
         self.cli = cli
-        sdk = cli.config_manager.get("sdk", "claude")
+        sdk = context.config_manager.get("sdk", "claude")
         self.st = SessionState(
             sdk=sdk,
-            model=cli.default_model_for_configured_sdk(sdk),
-            effort=cli.config_manager.get("claude_effort"),
-            codex_effort=cli.config_manager.get("codex_effort"),
+            model=model_choices.default_model_for_configured_sdk(sdk),
+            effort=context.config_manager.get("claude_effort"),
+            codex_effort=context.config_manager.get("codex_effort"),
         )
         self.transcript = Transcript(on_link=open_target)
         self.view = LedgerView(self.st, self.transcript)
@@ -364,7 +365,7 @@ class Session:
             return
         old = model_label(st.model)
         st.model = value
-        self.cli.config_manager.set("claude_code_model", value)
+        context.config_manager.set("claude_code_model", value)
         self.view.event("model", old, model_label(value), "from the next run" if st.run_open else "")
 
     def set_effort(self, value: str | None) -> None:
@@ -372,7 +373,7 @@ class Session:
             return
         old = self.st.effort_label
         self.st.effort = value
-        self.cli.config_manager.set("claude_effort", value)
+        context.config_manager.set("claude_effort", value)
         self.view.event("effort", old, value, "from the next run" if self.st.run_open else "")
 
     def set_mode(self, value: str | None) -> None:
@@ -385,7 +386,7 @@ class Session:
         """Unless a run was chosen, engineer mode works on the latest one with a HAR."""
         st = self.st
         if st.mode == "engineer" and not st.engineer_chosen:
-            run = self.cli.latest_capture()
+            run = engineering.latest_capture()
             st.engineer_target = (run["run_id"], str(run.get("prompt") or "")) if run else None
 
     def placeholder(self) -> str:
@@ -401,11 +402,11 @@ class Session:
         if not run_id:
             return
         st, view = self.st, self.view
-        run = self.cli.session_manager.get_run(run_id)
+        run = context.session_manager.get_run(run_id)
         view.command("/engineer", run_id)
         if run is None:
             view.notice(f"no run {run_id}")
-        elif not self.cli.has_capture(run):
+        elif not engineering.has_capture(run):
             view.notice(f"run {run_id} has no HAR, so engineer cannot work on it · /engineer lists the runs that have one")
         else:
             st.engineer_target, st.engineer_chosen = (run_id, str(run.get("prompt") or "")), True
@@ -420,7 +421,7 @@ class Session:
         level = EFFORTS.index(self.st.effort_label) if self.st.effort_label in EFFORTS else 2
         value = EFFORTS[(level + 1) % len(EFFORTS)]
         self.st.effort = value
-        self.cli.config_manager.set("claude_effort", value)
+        context.config_manager.set("claude_effort", value)
 
     def run_command(self, text: str) -> None:
         cmd, _, arg = text.partition(" ")
@@ -464,7 +465,9 @@ class Session:
                 self.choose_target(arg)
             else:
                 current = st.engineer_target[0] if st.engineer_target else None
-                self.pick_run(cmd, "engineer which run", self.choose_target, keep=self.cli.has_capture, empty=self.cli.NO_CAPTURE, current=current)
+                self.pick_run(
+                    cmd, "engineer which run", self.choose_target, keep=engineering.has_capture, empty=engineering.NO_CAPTURE, current=current
+                )
         elif cmd == "/output":
             self.show_output()
         elif cmd == "/open":
@@ -492,7 +495,7 @@ class Session:
             if arg:
                 self.resume(arg)
             else:
-                self.pick_run(cmd, "resume a run", self.resume, keep=self.cli.resumable, empty="no run can be resumed yet · runs from now on can")
+                self.pick_run(cmd, "resume a run", self.resume, keep=run_records.resumable, empty="no run can be resumed yet · runs from now on can")
         else:
             view.notice(f"unknown command {cmd} · / lists them")
         self.invalidate()
@@ -501,7 +504,7 @@ class Session:
 
     def open_settings(self, at: str | None = None) -> None:
         """Every setting with its value; enter changes the highlighted one and comes back here."""
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
         items = [(key, label, settings.shown(cfg, key)) for key, label, _ in settings.SETTINGS]
         index = next((i for i, (key, _, _) in enumerate(items) if key == at), 0)
         title = "settings · enter changes one, esc closes"
@@ -511,7 +514,7 @@ class Session:
     def change_setting(self, key: str | None) -> None:
         if key is None:
             return
-        cfg, kind, label = self.cli.config_manager, settings.KINDS[key], settings.LABELS[key]
+        cfg, kind, label = context.config_manager, settings.KINDS[key], settings.LABELS[key]
 
         def picked(value: str | None) -> None:
             if value is not None:
@@ -549,7 +552,7 @@ class Session:
 
     def save_setting(self, key: str, value: Any, values: dict[str, Any] | None = None) -> None:
         """Saves a setting, or the config ``values`` behind it, and notes the change in the conversation."""
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
         values = values or {key: value}
         if all(cfg.get(k) == v for k, v in values.items()):
             return
@@ -603,7 +606,7 @@ class Session:
 
         def load() -> None:
             try:
-                catalog = asyncio.run(self.cli._load_opencode_catalog_for_settings())
+                catalog = asyncio.run(model_choices.load_opencode_catalog())
             except Exception as exc:  # noqa: BLE001  # shown in the conversation, the settings stay open
                 message = f"could not load opencode models: {exc}"
                 self.when_loaded(p, lambda: self.settings_failed(message))
@@ -615,10 +618,10 @@ class Session:
     def pick_opencode_provider(self, catalog: dict[str, Any]) -> None:
         from ..opencode_runtime import is_local_url, opencode_base_url
 
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
         # A server on another machine runs its own Ollama: its catalog says which models, not this machine.
         local = is_local_url(opencode_base_url())
-        items = [(provider_id, title, "") for provider_id, title in self.cli.opencode_provider_choices(catalog, local)]
+        items = [(provider_id, title, "") for provider_id, title in model_choices.opencode_provider_choices(catalog, local)]
 
         def picked(provider_id: str | None) -> None:
             if provider_id is None:
@@ -634,9 +637,9 @@ class Session:
         self.invalidate()
 
     def pick_opencode_model(self, catalog: dict[str, Any], provider_id: str) -> None:
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
         current = cfg.get("opencode_model") if cfg.get("opencode_provider") == provider_id else ""
-        items = [(model_id, title, "") for model_id, title in self.cli.opencode_model_choices(catalog, provider_id, current or "")]
+        items = [(model_id, title, "") for model_id, title in model_choices.opencode_model_choices(catalog, provider_id, current or "")]
         default = str((catalog.get("default") or {}).get(provider_id) or "") if isinstance(catalog.get("default"), dict) else ""
         ids = [model_id for model_id, _, _ in items]
         index = ids.index(current) if current in ids else ids.index(default) if default in ids else 0  # enter keeps what is set
@@ -661,7 +664,7 @@ class Session:
                 self.when_loaded(p, lambda: self.settings_failed(none))
                 return
             items = [(m.name, m.name, f"{m.parameter_size or '?'} · {m.context_length // 1024}k context") for m in models]
-            current = self.cli.config_manager.get("opencode_model")
+            current = context.config_manager.get("opencode_model")
 
             def show() -> None:
                 save = lambda name: self.save_opencode("ollama", name)  # noqa: E731
@@ -680,7 +683,7 @@ class Session:
             from ..codex_engineer import codex_models
 
             try:
-                models = asyncio.run(codex_models(self.cli.config_manager.get("codex_home")))
+                models = asyncio.run(codex_models(context.config_manager.get("codex_home")))
             except Exception as exc:  # noqa: BLE001  # shown in the conversation, the settings stay open
                 message = f"could not load codex models: {exc}"
                 self.when_loaded(p, lambda: self.settings_failed(message, key))
@@ -690,7 +693,7 @@ class Session:
         threading.Thread(target=load, name="rae-codex-models", daemon=True).start()
 
     def pick_codex_model(self) -> None:
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
 
         def show(models: list[Any]) -> None:
             default = next((m.name for m in models if m.is_default), "")
@@ -719,7 +722,7 @@ class Session:
 
     def pick_codex_effort(self, key: str | None = None) -> None:
         """The efforts the Codex model offers; from /settings with ``key``, else from /effort."""
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
 
         def show(models: list[Any]) -> None:
             model = cfg.get("codex_model")
@@ -749,10 +752,10 @@ class Session:
         self.open_settings("opencode")
 
     def reload_settings(self) -> None:
-        cfg = self.cli.config_manager
+        cfg = context.config_manager
         cfg.load()
         self.st.sdk = cfg.get("sdk", "claude")
-        self.st.model = self.cli.default_model_for_configured_sdk(self.st.sdk)
+        self.st.model = model_choices.default_model_for_configured_sdk(self.st.sdk)
         self.st.effort = cfg.get("claude_effort")
         self.st.codex_effort = cfg.get("codex_effort")
 
@@ -771,7 +774,7 @@ class Session:
             # A run wrapping up records its cost last: the list waits for it rather than show the cost before.
             self.after_run = lambda: self.pick_run(cmd, title, then, keep, empty, current)
             return
-        runs = self.cli.session_manager.get_history(limit=len(self.cli.session_manager.history))
+        runs = context.session_manager.get_history(limit=len(context.session_manager.history))
         runs = [r for r in runs if keep is None or keep(r)][:HISTORY_RUNS]
         if not runs:
             self.view.command(cmd)
@@ -781,13 +784,13 @@ class Session:
         self.open_picker(title, items, current, lambda value: then(value) if value else None)
 
     def show_run(self, run_id: str) -> None:
-        run = self.cli.session_manager.get_run(run_id)
+        run = context.session_manager.get_run(run_id)
         self.view.command("/history", run_id)
         if run is None:
             self.view.notice(f"no run {run_id}")
             return
         self.view.run_details(run)
-        actions = [("resume", "resume", "continue its conversation")] if self.cli.resumable(run) else []
+        actions = [("resume", "resume", "continue its conversation")] if run_records.resumable(run) else []
         actions += [("engineer", "re-engineer", "write its client again from the capture"), ("", "back", "")]
 
         def act(value: str | None) -> None:
@@ -802,13 +805,13 @@ class Session:
     def resume(self, run_id: str) -> None:
         """Reopen a past run's SDK session; the next message in the bar continues its conversation."""
         st = self.st
-        run = self.cli.session_manager.get_run(run_id)
+        run = context.session_manager.get_run(run_id)
         self.view.command("/resume", run_id)
         if st.running and not self.bridge.stopping:
             self.view.notice("a run is in progress · esc stops it")
         elif run is None:
             self.view.notice(f"no run {run_id}")
-        elif not self.cli.resumable(run):
+        elif not run_records.resumable(run):
             # Its conversation can still be read; there is just no session to continue it in.
 
             def show() -> None:
@@ -934,7 +937,6 @@ class Session:
         self.invalidate()
 
     def start(self, prompt: str, mode: str | None = None, echo: bool = True) -> None:
-        cli = self.cli
         mode = mode or self.st.mode
         model = self.st.model if self.st.sdk == "claude" else None
         run: Callable[[], Any]
@@ -943,11 +945,11 @@ class Session:
         if runner is not None:
             run = (lambda: runner(prompt, model, target)) if mode == "engineer" else (lambda: runner(prompt, model))
         elif mode == "manual":
-            run = lambda: cli.run_manual_capture(prompt=prompt, url=None, reverse_engineer=True, model=model)  # noqa: E731
+            run = lambda: capture.run_manual_capture(prompt=prompt, url=None, reverse_engineer=True, model=model)  # noqa: E731
         elif mode == "engineer":
-            run = lambda: cli.engineer_from_prompt(prompt, model, run_id=target)  # noqa: E731
+            run = lambda: engineering.engineer_from_prompt(prompt, model, run_id=target)  # noqa: E731
         else:
-            run = lambda: cli.run_agent_capture(prompt=prompt, model=model)  # noqa: E731
+            run = lambda: capture.run_agent_capture(prompt=prompt, model=model)  # noqa: E731
         self.launch(prompt, run, mode, echo)
 
     def launch(self, prompt: str, run: Callable[[], Any], mode: str | None = None, echo: bool = True) -> None:
@@ -1441,7 +1443,7 @@ def run_session(
     session.first = first
     if runner is not None:
         session.runners[mode] = runner
-    run = session.cli.session_manager.get_run(target) if target else None
+    run = context.session_manager.get_run(target) if target else None
     if run is not None:
         session.st.engineer_target, session.st.engineer_chosen = (str(target), str(run.get("prompt") or "")), True
     session.find_target()

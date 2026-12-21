@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from reverse_api import context
 from reverse_api.sdks import SDKS
 from tests import test_agent_mode
 
@@ -203,8 +204,8 @@ def test_ctrl_c_in_an_agent_json_run_is_announced_once_on_stderr(tmp_path, monke
 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "auto", "real_time_sync": False})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
 
     async def ctrl_c(self: Any) -> None:
         raise KeyboardInterrupt

@@ -15,6 +15,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
+from reverse_api import capture, context, engineering, model_choices
 from reverse_api.codex_engineer import CodexModel
 from reverse_api.repl import bridge as bridge_mod
 from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
@@ -38,15 +39,14 @@ def session():
 @pytest.fixture
 def app_session(monkeypatch):
     """A Session on a fake config and history, so commands run without touching ~/.reverse-api."""
-    from reverse_api import cli
     from reverse_api.repl.app import Session
 
     config = MagicMock()
     config.get.side_effect = lambda key, default=None: default
     history = MagicMock()
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(model_choices, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
     return Session(), history
 
 
@@ -825,12 +825,11 @@ class FakeConfig:
 
 @pytest.fixture
 def settings_session(monkeypatch):
-    from reverse_api import cli
     from reverse_api.repl.app import Session
 
     config = FakeConfig(sdk="claude", claude_code_model="claude-sonnet-5-5")
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", MagicMock())
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", MagicMock())
     session = Session()
     session.app = MagicMock()
     monkeypatch.setattr(session, "call_soon", lambda fn: fn())
@@ -940,7 +939,6 @@ class TestSettings:
         assert p.items[p.index][0] == "z-current", "enter keeps the model that is set"
 
     def test_opencode_models_come_from_its_server_and_can_be_searched(self, settings_session, monkeypatch):
-        from reverse_api import cli
         from reverse_api.repl import app
 
         session, config = settings_session
@@ -967,7 +965,7 @@ class TestSettings:
             ],
         }
         monkeypatch.setattr(app.threading, "Thread", Inline)
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value=catalog))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value=catalog))
         session.run_command("/settings")
         pick(session.st, "opencode")
         p = session.st.picker
@@ -984,7 +982,6 @@ class TestSettings:
     def test_a_remote_servers_ollama_models_come_from_its_catalog(self, settings_session, monkeypatch):
         from unittest.mock import AsyncMock
 
-        from reverse_api import cli
         from reverse_api.repl import app
 
         session, config = settings_session
@@ -1002,7 +999,7 @@ class TestSettings:
         }
         monkeypatch.setenv("OPENCODE_BASE_URL", "https://gpu.example")
         monkeypatch.setattr(app.threading, "Thread", Inline)
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value=catalog))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value=catalog))
         monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
         session.run_command("/settings")
         pick(session.st, "opencode")
@@ -1013,7 +1010,6 @@ class TestSettings:
         assert (config.get("opencode_provider"), config.get("opencode_model")) == ("ollama", "qwen3:32b")
 
     def test_typing_while_opencode_loads_is_no_prompt_and_esc_gives_up_on_it(self, settings_session, monkeypatch):
-        from reverse_api import cli
         from reverse_api.repl import app
 
         session, _config = settings_session
@@ -1027,7 +1023,7 @@ class TestSettings:
                 pass
 
         monkeypatch.setattr(app.threading, "Thread", Later)
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value={"providers": []}))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value={"providers": []}))
         session.run_command("/settings")
         pick(session.st, "opencode")
         loading = session.st.picker
@@ -1053,12 +1049,11 @@ class TestSettings:
         monkeypatch.setattr(app.threading, "Thread", Inline)
 
     def test_a_password_protected_opencode_says_which_variable_to_set(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api import cli
         from reverse_api.opencode_runtime import OpenCodeAuthError, _auth_message
 
         session, _config = settings_session
         denied = OpenCodeAuthError(_auth_message("http://127.0.0.1:4096"))
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(side_effect=denied))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(side_effect=denied))
         session.run_command("/settings")
         pick(session.st, "opencode")
         assert "OPENCODE_PASSWORD" in plain(session.transcript)
@@ -1184,12 +1179,11 @@ class TestSettings:
         assert session.st.run_effort == "xhigh"
 
     def test_ollama_lists_the_installed_models_that_fit(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api import cli
         from reverse_api.ollama_runtime import OllamaModel, OllamaStatus
 
         session, config = settings_session
         model = OllamaModel(name="qwen3:8b", size=5_000_000_000, capabilities=("completion", "tools"), context_length=131_072, parameter_size="8B")
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value={"providers": []}))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value={"providers": []}))
         monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(return_value=OllamaStatus(base_url="", models=(model,))))
         session.run_command("/settings")
         pick(session.st, "opencode")
@@ -1277,10 +1271,10 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     config = MagicMock()
     config.get.side_effect = lambda key, default=None: {"real_time_sync": False}.get(key, default)
     printed = io.StringIO()
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
-    monkeypatch.setattr(cli, "console", Console(file=printed))
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
+    monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
         cli.run_engineer("a1")
@@ -1306,10 +1300,10 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     config = MagicMock()
     config.get.side_effect = lambda key, default=None: {"real_time_sync": sync}.get(key, default)
     printed = io.StringIO()
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
-    monkeypatch.setattr(cli, "console", Console(file=printed))
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
+    monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
         cli.run_engineer("a1", output_mode="docs")
@@ -1545,8 +1539,8 @@ class TestResume:
         history.get_run.side_effect = runs.get
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: default
-        monkeypatch.setattr(cli, "session_manager", history)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
         with patch.object(cli, "run_auto_capture") as auto, patch.object(cli, "run_engineer") as engineer:
             cli.resume_run("a1")
             cli.resume_run("e1")
@@ -1557,7 +1551,7 @@ class TestResume:
         engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run)
 
     def test_run_totals_add_up_across_a_resume(self):
-        from reverse_api.cli import _run_totals
+        from reverse_api.run_records import run_totals as _run_totals
 
         before = {"input_tokens": 100, "output_tokens": 10, "estimated_cost_usd": 1.0, "service_tier": "standard"}
         now = {"input_tokens": 50, "output_tokens": 5, "estimated_cost_usd": 0.25}
@@ -2005,7 +1999,7 @@ class TestEngineerTarget:
         runs.run_command("/engineer nba1")
         with patch.object(runs, "work") as work:
             runs.start("add pagination")
-        with patch.object(runs.cli, "engineer_from_prompt") as engineer:
+        with patch.object(engineering, "engineer_from_prompt") as engineer:
             work.call_args.args[0]()
         assert engineer.call_args == call("add pagination", runs.st.model, run_id="nba1")
 
@@ -2077,7 +2071,7 @@ class TestSubcommands:
         later.assert_called_once_with("add pagination", None, "/out", "abc123")
 
     def test_an_engineer_prompt_is_a_run_id_or_an_instruction_for_its_target(self, monkeypatch, tmp_path):
-        from reverse_api import cli
+        from reverse_api import engineering
 
         def run(run_id: str, har: bool) -> dict[str, Any]:
             if har:
@@ -2090,17 +2084,17 @@ class TestSubcommands:
         history.history = [run("chrome1", har=False), run("capture1", har=True), run("capture0", har=True)]
         history.get_history.side_effect = lambda limit=10: history.history[:limit]
         history.get_run.side_effect = lambda text: {"run_id": text} if text == "abc123" else None
-        monkeypatch.setattr(cli, "session_manager", history)
-        with patch.object(cli, "run_engineer") as engineer:
-            cli.engineer_from_prompt("abc123", "m", "/out")
-            cli.engineer_from_prompt("add pagination", "m", "/out")
-            cli.engineer_from_prompt("add pagination", "m", "/out", run_id="capture0")
+        monkeypatch.setattr(context, "session_manager", history)
+        with patch.object(engineering, "run_engineer") as engineer:
+            engineering.engineer_from_prompt("abc123", "m", "/out")
+            engineering.engineer_from_prompt("add pagination", "m", "/out")
+            engineering.engineer_from_prompt("add pagination", "m", "/out", run_id="capture0")
         assert engineer.call_args_list[0] == call("abc123", model="m", output_dir="/out")
         assert engineer.call_args_list[1] == call("capture1", model="m", output_dir="/out", additional_instructions="add pagination")
         assert engineer.call_args_list[2] == call("capture0", model="m", output_dir="/out", additional_instructions="add pagination")
         history.history = history.history[:1]
         with pytest.raises(RuntimeError, match="no run has a HAR"):
-            cli.engineer_from_prompt("add pagination")
+            engineering.engineer_from_prompt("add pagination")
 
     def test_without_a_terminal_a_prompt_is_required(self, monkeypatch):
         from click.testing import CliRunner
@@ -2389,10 +2383,10 @@ class TestReviewedAgain:
         session, _history = app_session
         session.st.mode = mode
         session.set_model("claude-opus-5-5")
-        session.cli.config_manager.set.assert_called_with("claude_code_model", "claude-opus-5-5")
+        context.config_manager.set.assert_called_with("claude_code_model", "claude-opus-5-5")
         with patch.object(session, "work") as work:
             session.start("jobs on example.com")
-        with patch.object(session.cli, engine) as run:
+        with patch.object(engineering if engine == "engineer_from_prompt" else capture, engine) as run:
             work.call_args.args[0]()
         call_ = run.call_args
         assert (call_.kwargs["model"] if "model" in call_.kwargs else call_.args[1]) == "claude-opus-5-5"
@@ -2432,7 +2426,6 @@ class TestPortedScreens:
     def test_esc_ends_the_browsing_and_keeps_the_capture(self, app_session, tmp_path, monkeypatch):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import cli
 
         session, _history = app_session
         stopped: list[bool] = []
@@ -2453,8 +2446,8 @@ class TestPortedScreens:
                 return tmp_path / "recording.har"
 
         monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
-        with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(cli, "run_engineer") as engineer:
-            result = cli.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
+        with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
+            result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
 

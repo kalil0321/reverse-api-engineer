@@ -215,8 +215,8 @@ class TestJsonStreamBackends:
         config = ConfigManager(tmp_path / "config.json")
         config.config.update({"sdk": sdk, "agent_provider": "chrome-mcp", "real_time_sync": False})
         with (
-            patch("reverse_api.cli.config_manager", config),
-            patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+            patch("reverse_api.context.config_manager", config),
+            patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
             patch(f"{engine}.analyze_and_generate", new=getattr(self, run)),
         ):
             result = CliRunner().invoke(main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path), "--json-stream"])

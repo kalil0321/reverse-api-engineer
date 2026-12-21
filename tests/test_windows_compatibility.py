@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from reverse_api import context, run_command
 from reverse_api.config import ConfigManager
 from reverse_api.messages import MessageStore
 from reverse_api.opencode_engineer import OpenCodeEngineer
@@ -185,8 +186,8 @@ def test_run_json_real_unicode_output(tmp_path, monkeypatch, language):
     config.set("output_dir", str(output_dir))
     session = SessionManager(tmp_path / "history.json")
     session.add_run("unicode-run", "unicode output", paths={"script_path": str(script)})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", session)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", session)
     monkeypatch.setattr(subprocess, "_text_encoding", lambda: "gbk")
     # Configuring the parent decoder alone would still leave the child using GBK.
     monkeypatch.setenv("PYTHONIOENCODING", "gbk")
@@ -215,8 +216,8 @@ def test_interactive_dependency_retry_preserves_unicode(tmp_path, monkeypatch):
     config.set("output_dir", str(tmp_path))
     session = SessionManager(tmp_path / "history.json")
     session.add_run("retry-run", "retry output", paths={"script_path": str(script)})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", session)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", session)
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     real_run = subprocess.run
     executions = []
@@ -253,18 +254,17 @@ def test_windows_probe_resolves_cmd_launcher(monkeypatch):
 
 @pytest.mark.parametrize("machine", [False, True])
 def test_windows_script_run_resolves_cmd_launcher(tmp_path, monkeypatch, machine):
-    from reverse_api import cli
 
     launcher = r"C:\Program Files\nodejs\npx.cmd"
     script = tmp_path / "api_client.ts"
     script.touch()
     monkeypatch.setattr("shutil.which", lambda _: launcher)
-    monkeypatch.setattr(cli, "resolve_run", lambda *args, **kwargs: {"run_id": "test"})
-    monkeypatch.setattr(cli, "discover_scripts", lambda *args, **kwargs: [script])
+    monkeypatch.setattr(run_command, "resolve_run", lambda *args, **kwargs: {"run_id": "test"})
+    monkeypatch.setattr(run_command, "discover_scripts", lambda *args, **kwargs: [script])
     with patch.object(sys, "platform", "win32"), patch.object(subprocess, "run") as run:
         run.return_value = subprocess.CompletedProcess([], 0, stdout="ok", stderr="")
         if machine:
-            payload = cli._run_script_machine_payload(
+            payload = run_command._run_script_machine_payload(
                 identifier="test",
                 script_args=(),
                 file_name=None,
@@ -275,7 +275,7 @@ def test_windows_script_run_resolves_cmd_launcher(tmp_path, monkeypatch, machine
             assert payload["status"] == "ok"
         else:
             with pytest.raises(SystemExit) as exit_info:
-                cli._run_non_python_script(script, ())
+                run_command._run_non_python_script(script, ())
             assert exit_info.value.code == 0
     assert run.call_args.args[0][0] == launcher
     assert not run.call_args.kwargs.get("shell", False)
@@ -295,16 +295,15 @@ def test_native_windows_cmd_probe(tmp_path, monkeypatch):
 def test_windows_batch_rejection_is_configuration_error(tmp_path, monkeypatch, machine):
     import click
 
-    from reverse_api import cli
 
     script = tmp_path / "api_client.ts"
     script.touch()
     monkeypatch.setattr("shutil.which", lambda _: "custom.cmd")
-    monkeypatch.setattr(cli, "resolve_run", lambda *args, **kwargs: {"run_id": "test"})
-    monkeypatch.setattr(cli, "discover_scripts", lambda *args, **kwargs: [script])
+    monkeypatch.setattr(run_command, "resolve_run", lambda *args, **kwargs: {"run_id": "test"})
+    monkeypatch.setattr(run_command, "discover_scripts", lambda *args, **kwargs: [script])
     with patch.object(sys, "platform", "win32"), patch.object(subprocess, "run") as run:
         if machine:
-            payload = cli._run_script_machine_payload(
+            payload = run_command._run_script_machine_payload(
                 identifier="test", script_args=("a&b",), file_name=None,
                 list_scripts=False, auto_install=False, emit_event=lambda *a, **kw: None,
             )
@@ -312,14 +311,13 @@ def test_windows_batch_rejection_is_configuration_error(tmp_path, monkeypatch, m
             assert "Cannot safely" in payload["error"]
         else:
             with pytest.raises(click.ClickException, match="Cannot safely"):
-                cli._run_non_python_script(script, ("a&b",))
+                run_command._run_non_python_script(script, ("a&b",))
         run.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows batch execution")
 @pytest.mark.parametrize("machine", [False, True])
 def test_windows_maven_uses_relative_pom_in_special_directory(tmp_path, monkeypatch, machine):
-    from reverse_api import cli
 
     project = tmp_path / "dev (ops) %PATH% !name! & 中文"
     project.mkdir()
@@ -334,10 +332,10 @@ def test_windows_maven_uses_relative_pom_in_special_directory(tmp_path, monkeypa
         b'if not "%~3"=="pom.xml" exit /b 99\r\necho relative-pom-ok\r\nexit /b 0\r\n'
     )
     monkeypatch.setattr("shutil.which", lambda command: str(launcher) if command == "mvn" else None)
-    monkeypatch.setattr(cli, "resolve_run", lambda *args, **kwargs: {"run_id": "test"})
-    monkeypatch.setattr(cli, "discover_scripts", lambda *args, **kwargs: [script])
+    monkeypatch.setattr(run_command, "resolve_run", lambda *args, **kwargs: {"run_id": "test"})
+    monkeypatch.setattr(run_command, "discover_scripts", lambda *args, **kwargs: [script])
     if machine:
-        payload = cli._run_script_machine_payload(
+        payload = run_command._run_script_machine_payload(
             identifier="test", script_args=(), file_name=None,
             list_scripts=False, auto_install=False, emit_event=lambda *a, **kw: None,
         )
@@ -345,5 +343,5 @@ def test_windows_maven_uses_relative_pom_in_special_directory(tmp_path, monkeypa
         assert payload["stdout"].strip() == "relative-pom-ok"
     else:
         with pytest.raises(SystemExit) as exit_info:
-            cli._run_non_python_script(script, ())
+            run_command._run_non_python_script(script, ())
         assert exit_info.value.code == 0

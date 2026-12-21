@@ -265,7 +265,7 @@ class TestSchemaV2Normalization:
         """Claude SDK emits cache_creation_input_tokens / estimated_cost_usd;
         Copilot/OpenCode use different keys. Normalization gives a stable
         subset and parks everything under .raw."""
-        from reverse_api.cli import _normalize_usage
+        from reverse_api.json_output import _normalize_usage
 
         out = _normalize_usage({
             "input_tokens": 10,
@@ -290,14 +290,14 @@ class TestSchemaV2Normalization:
     def test_normalize_usage_alt_legacy_keys(self):
         """`total_cost` (Copilot) and direct `cache_read_tokens` (already-normalized
         input) map cleanly through the same pipeline."""
-        from reverse_api.cli import _normalize_usage
+        from reverse_api.json_output import _normalize_usage
 
         out = _normalize_usage({"total_cost": 0.42, "cache_read_tokens": 5})
         assert out["total_cost_usd"] == 0.42
         assert out["cache_read_tokens"] == 5
 
     def test_normalize_usage_opencode_keys(self):
-        from reverse_api.cli import _normalize_usage
+        from reverse_api.json_output import _normalize_usage
 
         out = _normalize_usage({"cache_creation_tokens": 50, "cache_read_tokens": 100, "cost": 0.15, "estimated_cost_usd": 0.15})
         assert out["cache_write_tokens"] == 50
@@ -305,14 +305,14 @@ class TestSchemaV2Normalization:
         assert out["total_cost_usd"] == 0.15
 
     def test_normalize_usage_empty(self):
-        from reverse_api.cli import _normalize_usage
+        from reverse_api.json_output import _normalize_usage
 
         assert _normalize_usage(None) == {}
         assert _normalize_usage({}) == {}
         assert _normalize_usage("not a dict") == {}
 
     def test_classify_error_kinds(self):
-        from reverse_api.cli import _classify_error
+        from reverse_api.json_output import _classify_error
 
         assert _classify_error(None) is None
         assert _classify_error(KeyboardInterrupt()) == "interrupted"
@@ -384,7 +384,7 @@ class TestAgentDryRun:
 
         runner = CliRunner()
         # Patch config_manager so we don't depend on the user's real config
-        with patch("reverse_api.cli.config_manager") as cm, \
+        with patch("reverse_api.context.config_manager") as cm, \
              patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake"}, clear=False):
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
@@ -418,7 +418,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -437,7 +437,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -455,7 +455,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -474,7 +474,7 @@ class TestAgentDryRun:
         runner = CliRunner()
         # /sys is not protected on Windows, and chmod is ineffective as root.
         # Simulate a denied write at the actual filesystem boundary instead.
-        with patch("reverse_api.cli.config_manager") as cm, patch(
+        with patch("reverse_api.context.config_manager") as cm, patch(
             "pathlib.Path.write_text", side_effect=PermissionError("Access denied")
         ) as write_probe:
             cm.get.side_effect = lambda key, default=None: {
@@ -497,7 +497,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm, \
+        with patch("reverse_api.context.config_manager") as cm, \
              patch("reverse_api.cli.run_agent_capture") as mock_run:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
@@ -533,7 +533,7 @@ class TestAgentDryRun:
                 return None
             return None
 
-        with patch("reverse_api.cli.config_manager") as cm, \
+        with patch("reverse_api.context.config_manager") as cm, \
              patch("shutil.which", side_effect=fake_which):
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
@@ -563,7 +563,7 @@ class TestAgentDryRun:
         canary.write_text("user data — do not delete")
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -585,7 +585,7 @@ class TestAgentDryRun:
         runner = CliRunner()
 
         # Configure opencode SDK with a custom opencode_model
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "opencode",
@@ -606,7 +606,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "copilot",
@@ -624,7 +624,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.config_manager") as cm:
+        with patch("reverse_api.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "cursor",
@@ -644,7 +644,7 @@ class TestAgentDryRun:
         from reverse_api.cli import agent as agent_cmd
 
         check = {"name": "sdk:codex", "status": "ok", "message": "signed in"}
-        with patch("reverse_api.cli.config_manager") as cm, patch("reverse_api.codex_engineer.codex_check", return_value=check) as codex_check:
+        with patch("reverse_api.context.config_manager") as cm, patch("reverse_api.codex_engineer.codex_check", return_value=check) as codex_check:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "codex",

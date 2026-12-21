@@ -60,7 +60,7 @@ class TestDryRunAutoConnect:
     def _invoke(self, tmp_path, status, *args):
         from reverse_api.cli import agent as agent_cmd
 
-        with patch("reverse_api.cli.config_manager") as cm, \
+        with patch("reverse_api.context.config_manager") as cm, \
              patch("reverse_api.chrome_mcp.check_auto_connect", return_value=status), \
              patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake"}, clear=False):
             cm.get.side_effect = _config(tmp_path)
@@ -88,9 +88,9 @@ class TestDryRunAutoConnect:
 def test_agent_json_fails_fast_without_auto_connect(tmp_path):
     from reverse_api.cli import agent as agent_cmd
 
-    with patch("reverse_api.cli.config_manager") as cm, \
+    with patch("reverse_api.context.config_manager") as cm, \
          patch("reverse_api.chrome_mcp.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
-         patch("reverse_api.cli.session_manager") as sessions:
+         patch("reverse_api.context.session_manager") as sessions:
         cm.get.side_effect = _config(tmp_path)
         result = CliRunner().invoke(agent_cmd, ["--json", "-p", "fetch jobs", "-u", "https://example.com"])
 
@@ -145,11 +145,11 @@ def test_unreadable_port_file_is_not_reported_as_disabled(tmp_path):
 
 
 def test_interactive_run_prints_setup_once(tmp_path, capsys):
-    from reverse_api.cli import run_auto_capture
+    from reverse_api.capture import run_auto_capture
 
-    with patch("reverse_api.cli.config_manager") as cm, \
+    with patch("reverse_api.context.config_manager") as cm, \
          patch("reverse_api.chrome_mcp.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
-         patch("reverse_api.cli.session_manager") as sessions:
+         patch("reverse_api.context.session_manager") as sessions:
         cm.get.side_effect = _config(tmp_path)
         result = run_auto_capture(prompt="fetch jobs", url="https://example.com", agent_provider="chrome-mcp")
 
@@ -165,7 +165,7 @@ class TestEngineerHarlessRuns:
         from reverse_api.cli import engineer as engineer_cmd
 
         run = {"prompt": "fetch jobs", "mode": mode, "paths": {"har_dir": str(tmp_path / "har")}}
-        with patch("reverse_api.cli.session_manager") as sessions, \
+        with patch("reverse_api.context.session_manager") as sessions, \
              patch("reverse_api.engineer.run_reverse_engineering") as engine:
             sessions.get_run.return_value = run
             result = CliRunner().invoke(engineer_cmd, ["abc123", *args])
@@ -278,7 +278,7 @@ class TestDryRunBrowserUrl:
             "output_dir": str(tmp_path),
             "chrome_browser_url": "http://10.0.0.5:9222",
         }
-        with patch("reverse_api.cli.config_manager") as cm, \
+        with patch("reverse_api.context.config_manager") as cm, \
              patch("reverse_api.chrome_mcp.check_browser_url", return_value=status) as probe, \
              patch("reverse_api.chrome_mcp.check_auto_connect") as auto, \
              patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake"}, clear=False):

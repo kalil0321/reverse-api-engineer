@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import cli
+from reverse_api import capture, cli, context
 from reverse_api.config import ConfigManager
 from reverse_api.session import SessionManager
 
@@ -115,8 +115,8 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
 def observe(mode: str, sdk: str, how: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({**CONFIG, "sdk": sdk})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = MagicMock()
     engine.return_value.analyze_and_generate = AsyncMock(return_value=None)
     monkeypatch.setattr(ENGINES[(mode, sdk)], engine)
@@ -134,7 +134,7 @@ def observe(mode: str, sdk: str, how: str, tmp_path: Path, monkeypatch: pytest.M
         har.write_text("{}")
         cli.run_engineer("run1", har_path=har, prompt="the jobs api", model=model, output_dir=str(tmp_path), interactive=False, resume=resume)
     else:
-        cli.run_auto_capture(
+        capture.run_auto_capture(
             prompt="the jobs api", url="https://jobs.example", model=model, output_dir=str(tmp_path),
             agent_provider="auto", interactive=False, headless=True, resume=resume,
         )
@@ -179,8 +179,8 @@ def test_the_engine_gets_the_sdks_options(tmp_path, monkeypatch, mode, sdk, how)
 def run_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sdk: str, engine_path: str, **config: Any) -> MagicMock:
     settings = ConfigManager(tmp_path / "config.json")
     settings.config.update({**CONFIG, "sdk": sdk, **config})
-    monkeypatch.setattr(cli, "config_manager", settings)
-    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr(context, "config_manager", settings)
+    monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = MagicMock()
     engine.return_value.analyze_and_generate = AsyncMock(return_value=None)
     monkeypatch.setattr(engine_path, engine)
@@ -221,12 +221,12 @@ def test_hermes_refuses_agent_mode_before_recording_a_run(tmp_path, monkeypatch)
 
     run_engine(tmp_path, monkeypatch, "hermes", ENGINES[("engineer", "hermes")])
     with pytest.raises(click.ClickException, match="hermes backend engineers a saved capture"):
-        cli.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
-    assert cli.session_manager.get_history() == []
+        capture.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
+    assert context.session_manager.get_history() == []
 
 
 @pytest.mark.parametrize("sdk,key,expected", [("opencode", "opencode_model", "big-pickle"), ("copilot", "copilot_model", "gpt-6")])
 def test_an_empty_agent_model_leaves_the_choice_to_the_settings(tmp_path, monkeypatch, sdk, key, expected):
     engine = run_engine(tmp_path, monkeypatch, sdk, ENGINES[("agent", sdk)])
-    cli.run_auto_capture(prompt="p", model="", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
+    capture.run_auto_capture(prompt="p", model="", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
     assert engine.call_args.kwargs[key] == expected
