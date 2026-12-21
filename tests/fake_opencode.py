@@ -116,6 +116,11 @@ def gate(opened: asyncio.Event) -> dict[str, Any]:
     return {"gate": opened}
 
 
+def broken(error: Exception) -> dict[str, Any]:
+    """Not an event: the stream fails here with ``error``."""
+    return {"fail": error}
+
+
 class FakeOpenCode:
     """Install with ``fake.install(monkeypatch)``; read ``requests`` or ``sent(method, path)`` afterwards.
 
@@ -309,6 +314,8 @@ class FakeOpenCode:
             if "gate" in item:
                 await item["gate"].wait()
                 continue
+            if "fail" in item:
+                raise item["fail"]
             if item.get("type") in ("session.inbox.delivered", "session.inbox.cancelled"):
                 gone = (item.get("data") or {}).get("inboxID")
                 self.inbox = [waiting_item for waiting_item in self.inbox if waiting_item.get("id") != gone]
