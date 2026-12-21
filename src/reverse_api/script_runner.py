@@ -81,15 +81,8 @@ def run_installer(action: str, cmd: list[str], *, step: str, capture: bool = Tru
         raise InstallError(f"{step}: could not start {action}: {e}", error_kind=kind) from None
 
 
-# pip settings uv ignores. With one of them set, pip installs, so the user's index, links and certificates still apply.
-PIP_SETTINGS = (
-    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE",
-    "PIP_FIND_LINKS", "PIP_NO_INDEX", "PIP_TRUSTED_HOST", "PIP_CERT", "PIP_CLIENT_CERT",
-)
-
-
-def _pip_config_files() -> list[Path]:
-    """Where pip looks for configuration files, on every platform."""
+def _pip_config_files(venv_dir: Path) -> list[Path]:
+    """Where pip looks for configuration files, on every platform and in the venv itself."""
     home = Path(os.path.expanduser("~"))
     files = [
         home / ".config" / "pip" / "pip.conf",
@@ -101,11 +94,13 @@ def _pip_config_files() -> list[Path]:
         files.append(Path(xdg_home) / "pip" / "pip.conf")
     files += [Path(d) / "pip" / "pip.conf" for d in os.environ.get("XDG_CONFIG_DIRS", "/etc/xdg").split(os.pathsep) if d]
     files += [Path(os.environ[name]) / "pip" / "pip.ini" for name in ("APPDATA", "PROGRAMDATA") if os.environ.get(name)]
-    return files
+    return [*files, venv_dir / "pip.conf", venv_dir / "pip.ini"]
 
 
-def _pip_configured() -> bool:
-    return any(os.environ.get(name) for name in PIP_SETTINGS) or any(os.path.isfile(path) for path in _pip_config_files())
+def _pip_configured(venv_dir: Path) -> bool:
+    """Whether pip has settings, a PIP_ variable or a configuration file. uv ignores them all, so pip installs then: the
+    user's index, hash policy, constraints and certificates still apply."""
+    return any(name.upper().startswith("PIP_") for name in os.environ) or any(os.path.isfile(path) for path in _pip_config_files(venv_dir))
 
 
 def _find_uv() -> str | None:
@@ -115,12 +110,12 @@ def _find_uv() -> str | None:
     return trusted_which("uv")
 
 
-def _uv_command(*args: str) -> list[str] | None:
+def _uv_command(venv_dir: Path, *args: str) -> list[str] | None:
     """A uv command, or None when pip should install: uv is missing, or pip has settings uv would ignore.
 
     With ``--no-config``, no uv settings file applies, such as a ``uv.toml`` of the project in the working directory.
     """
-    if _pip_configured() or (uv := _find_uv()) is None:
+    if _pip_configured(venv_dir) or (uv := _find_uv()) is None:
         return None
     from .runtime_commands import resolve_windows_command
 
@@ -132,17 +127,17 @@ def _uv_command(*args: str) -> list[str] | None:
 
 def _create_venv_command(venv_dir: Path) -> tuple[str, list[str]]:
     """The installer that creates the shared venv, and its command. uv seeds pip, which a run without uv installs with."""
-    if uv := _uv_command("venv", "--seed", "--python", sys.executable, str(venv_dir)):
+    if uv := _uv_command(venv_dir, "venv", "--seed", "--python", sys.executable, str(venv_dir)):
         return "uv venv", uv
     return "python -m venv", [sys.executable, "-m", "venv", str(venv_dir)]
 
 
-def _install_command(packages: list[str], *, venv_python: Path, venv_pip: Path, quiet: bool) -> tuple[str, list[str]]:
+def _install_command(venv: SharedVenv, packages: list[str], *, quiet: bool) -> tuple[str, list[str]]:
     """The installer that installs packages into the shared venv, and its command: uv when it may, else the venv's pip."""
     quiet_args = ["-q"] if quiet else []
-    if uv := _uv_command("pip", "install", "--python", str(venv_python), *quiet_args, *packages):
+    if uv := _uv_command(venv.dir, "pip", "install", "--python", str(venv.python), *quiet_args, *packages):
         return "uv pip install", uv
-    return "pip install", [str(venv_pip), "install", *quiet_args, *packages]
+    return "pip install", [str(venv.pip), "install", *quiet_args, *packages]
 
 
 @dataclass(frozen=True)
@@ -183,7 +178,7 @@ class SharedVenv:
 
     def install(self, *packages: str, step: str, capture: bool = True) -> None:
         """Install packages into the venv: uv when it may, else the venv's pip."""
-        action, cmd = _install_command(list(packages), venv_python=self.python, venv_pip=self.pip, quiet=capture)
+        action, cmd = _install_command(self, list(packages), quiet=capture)
         run_installer(action, cmd, step=step, capture=capture)
 
 

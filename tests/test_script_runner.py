@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from reverse_api.node_packages import trusted_which
-from reverse_api.script_runner import PIP_SETTINGS, ScriptChoiceError, SharedVenv, _find_uv, _pip_config_files, choose_script
+from reverse_api.script_runner import ScriptChoiceError, SharedVenv, _find_uv, _pip_config_files, choose_script
 
 SCRIPTS = [Path("/runs/scripts/r1/api_client.py"), Path("/runs/scripts/r1/api_client.ts")]
 
@@ -74,10 +74,14 @@ def test_a_venv_whose_setup_fails_is_removed(tmp_path, capture):
 def uv(monkeypatch):
     """uv on PATH, and no pip setting it would ignore."""
     monkeypatch.setattr("reverse_api.script_runner._find_uv", lambda: "/opt/uv/bin/uv")
-    monkeypatch.setattr("reverse_api.script_runner._pip_config_files", lambda: [])
-    for name in PIP_SETTINGS:
-        monkeypatch.delenv(name, raising=False)
+    _without_pip_settings(monkeypatch)
     return "/opt/uv/bin/uv"
+
+
+def _without_pip_settings(monkeypatch):
+    monkeypatch.setattr("reverse_api.script_runner._pip_config_files", lambda venv_dir: [])
+    for name in [name for name in os.environ if name.upper().startswith("PIP_")]:
+        monkeypatch.delenv(name)
 
 
 def _create_commands(venv: SharedVenv) -> list[list[str]]:
@@ -102,9 +106,9 @@ def test_a_venv_uses_uv_when_it_is_available(tmp_path, uv):
     ]
 
 
-@pytest.mark.parametrize("name", PIP_SETTINGS)
+@pytest.mark.parametrize("name", ["PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE", "PIP_REQUIRE_HASHES", "PIP_CONSTRAINT"])
 def test_a_pip_setting_in_the_environment_keeps_pip(tmp_path, uv, monkeypatch, name):
-    monkeypatch.setenv(name, "https://pypi.example/simple")
+    monkeypatch.setenv(name, "1")  # uv ignores them all: a hash policy or constraints, for one
     venv = SharedVenv(tmp_path / ".venv")
 
     assert _create_commands(venv) == [[sys.executable, "-m", "venv", str(venv.dir)], [str(venv.pip), "install", "-q", "requests"]]
@@ -135,7 +139,21 @@ def test_a_pip_config_file_keeps_pip(tmp_path, uv, monkeypatch, variable, locati
     venv = SharedVenv(tmp_path / ".venv")
 
     assert _create_commands(venv)[0] == [sys.executable, "-m", "venv", str(venv.dir)]
-    assert Path("/etc/pip.conf") in _pip_config_files()
+    assert Path("/etc/pip.conf") in _pip_config_files(venv.dir)
+
+
+@pytest.mark.parametrize("name", ["pip.conf", "pip.ini"])
+def test_the_venvs_own_pip_config_keeps_pip(tmp_path, uv, monkeypatch, name):
+    venv = SharedVenv(tmp_path / ".venv")
+    venv.dir.mkdir()
+    (venv.dir / name).write_text("[install]\nrequire-hashes = true\n")
+    monkeypatch.setattr("reverse_api.script_runner._pip_config_files", _pip_config_files)
+    calls: list[list[str]] = []
+
+    with patch("subprocess.run", side_effect=lambda cmd, **kwargs: calls.append(cmd) or subprocess.CompletedProcess(cmd, 0)):
+        venv.install("httpx", step="dependency")
+
+    assert calls == [[str(venv.pip), "install", "-q", "httpx"]]
 
 
 def test_uv_is_found_only_in_absolute_path_directories_other_than_the_working_one(tmp_path, monkeypatch):
@@ -182,13 +200,10 @@ def test_a_real_uv_venv_keeps_pip_for_a_run_without_uv(tmp_path, monkeypatch):
     # Seed from the pip wheel Python bundles, never from the network.
     for name, value in {
         "UV_OFFLINE": "1", "UV_NO_INDEX": "1", "UV_FIND_LINKS": str(wheels), "UV_CACHE_DIR": str(tmp_path / "uv-cache"),
-        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
     }.items():
         monkeypatch.setenv(name, value)
-    for name in PIP_SETTINGS:
-        monkeypatch.delenv(name, raising=False)
+    _without_pip_settings(monkeypatch)
     monkeypatch.setattr("reverse_api.script_runner._find_uv", _find_uv)
-    monkeypatch.setattr("reverse_api.script_runner._pip_config_files", lambda: [])
     # uv would refuse this project's settings; rae's venv never reads them.
     project = tmp_path / "project"
     project.mkdir()
