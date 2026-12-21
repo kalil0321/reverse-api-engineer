@@ -319,6 +319,19 @@ def test_an_ollama_reference_under_the_default_provider_is_an_ollama_model(confi
     assert opencode_runtime.opencode_model_reference(*configured) == used
 
 
+@pytest.mark.parametrize(
+    "provider,model,expected",
+    [
+        ("ollama", "ollama/qwen3:4b", ("ollama", "qwen3:4b")),
+        ("opencode", "ollama/qwen3:4b", ("ollama", "qwen3:4b")),
+        ("ollama", "qwen3:4b", ("ollama", "qwen3:4b")),
+        ("openrouter", "ollama/qwen3:4b", ("openrouter", "ollama/qwen3:4b")),
+    ],
+)
+def test_an_ollama_model_written_with_its_provider_names_the_installed_model(provider, model, expected):
+    assert opencode_runtime.opencode_model_reference(provider, model) == expected
+
+
 async def test_a_catalog_the_server_cannot_give_says_which_route_failed():
     routes = {**catalog_routes(), "/api/model": httpx.Response(500)}
     async with opencode(routes) as client:

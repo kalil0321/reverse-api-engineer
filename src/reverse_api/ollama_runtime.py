@@ -16,12 +16,14 @@ from urllib.parse import urlparse
 
 import httpx2 as httpx
 
+from .opencode_runtime import display_url
 from .utils import get_config_path
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 MIN_OPENCODE_CONTEXT = 65_536
 _START_TIMEOUT_SECONDS = 30.0
 _LOAD_TIMEOUT_SECONDS = 180.0
+_PROBE_RETRY_SECONDS = 10.0  # how long a failing /api/ps that may pass is asked again
 
 _PROCESS: subprocess.Popen[bytes] | None = None
 _PROCESS_URL: str | None = None
@@ -151,7 +153,7 @@ async def _load_models(client: httpx.AsyncClient, base_url: str, payload: dict[s
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as e:
-            raise OllamaSetupError(f"Ollama at {base_url} returned HTTP {e.response.status_code} for /api/show ({name}).") from e
+            raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/show ({name}).") from e
         show = response.json()
         if not isinstance(show, dict):
             raise OllamaSetupError(f"Ollama returned invalid /api/show metadata for {name!r}.")
@@ -189,7 +191,7 @@ def _start_managed_server(base_url: str) -> tuple[subprocess.Popen[bytes], bool]
     with _PROCESS_LOCK:
         if _PROCESS is not None and _PROCESS.poll() is None:
             if _PROCESS_URL != base_url:
-                raise OllamaSetupError(f"RAE already manages Ollama at {_PROCESS_URL}; it cannot also start {base_url}.")
+                raise OllamaSetupError(f"RAE already manages Ollama at {display_url(_PROCESS_URL)}; it cannot also start {display_url(base_url)}.")
             return _PROCESS, False
 
         host, port = _server_address(base_url)
@@ -235,11 +237,11 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
                 allocated_context_length=_managed_context_length(base_url),
             )
         except httpx.HTTPStatusError as e:
-            raise OllamaSetupError(f"Ollama at {base_url} returned HTTP {e.response.status_code} for /api/tags.") from e
+            raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags.") from e
         except httpx.RequestError as initial_error:
             if not ollama_auto_start():
                 raise OllamaSetupError(
-                    f"Ollama is not responding at {base_url} and automatic startup is disabled. Run `ollama serve` first."
+                    f"Ollama is not responding at {display_url(base_url)} and automatic startup is disabled. Run `ollama serve` first."
                 ) from initial_error
 
         process, started = _start_managed_server(base_url)
@@ -260,14 +262,14 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
             except httpx.HTTPStatusError as e:
                 if started:
                     stop_managed_ollama_server()
-                raise OllamaSetupError(f"Ollama at {base_url} returned HTTP {e.response.status_code} for /api/tags.") from e
+                raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags.") from e
             except httpx.RequestError as e:
                 last_error = e
                 await asyncio.sleep(0.25)
 
     if started:
         stop_managed_ollama_server()
-    raise OllamaSetupError(f"Timed out after {timeout:.0f}s waiting for Ollama at {base_url}.") from last_error
+    raise OllamaSetupError(f"Timed out after {timeout:.0f}s waiting for Ollama at {display_url(base_url)}.") from last_error
 
 
 async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
@@ -289,38 +291,73 @@ async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
     runtime = await _runtime_context_length(status.base_url, model_name)
     if runtime is not None and runtime < MIN_OPENCODE_CONTEXT:
         raise OllamaSetupError(
-            f"Ollama at {status.base_url} runs {model_name!r} with a {runtime:,}-token context; OpenCode requires at least 65,536. "
+            f"Ollama at {display_url(status.base_url)} runs {model_name!r} with a {runtime:,}-token context; OpenCode requires at least 65,536. "
             "Set Context length to 64k or more in the Ollama app's settings, or start Ollama with OLLAMA_CONTEXT_LENGTH=65536."
         )
     return OllamaProviderSetup(status=status, model=selected, runtime_context_length=runtime)
 
 
 async def _runtime_context_length(base_url: str, model_name: str) -> int | None:
-    """The context Ollama loads the model with for requests that set none, as OpenCode's; None when it does not say."""
+    """The context Ollama loads the model with for requests that set none, as OpenCode's; None when this Ollama does
+    not report it. A check that cannot be done raises: the run could be cut without anyone knowing."""
 
+    shown = display_url(base_url)
     async with httpx.AsyncClient(base_url=base_url, timeout=_LOAD_TIMEOUT_SECONDS) as client:
         try:
             # An empty prompt only loads the model.
             loading = await client.post("/api/generate", json={"model": model_name, "prompt": ""})
-            if loading.status_code >= 400:
-                try:
-                    body = loading.json()
-                except ValueError:
-                    body = None
-                reason = str(body.get("error") or "") if isinstance(body, dict) else ""
-                raise OllamaSetupError(f"Ollama could not load {model_name!r}: {reason or f'HTTP {loading.status_code}'}.")
-            running = (await client.get("/api/ps")).json()
-        except (httpx.RequestError, ValueError):
-            return None
-    loaded = running.get("models") if isinstance(running, dict) else None
-    for entry in loaded if isinstance(loaded, list) else []:
-        if isinstance(entry, dict) and model_name in (entry.get("name"), entry.get("model")):
+        except httpx.TimeoutException as e:
+            raise OllamaSetupError(
+                f"Ollama at {shown} did not load {model_name!r} within {_LOAD_TIMEOUT_SECONDS:.0f}s: "
+                f"load it once with `ollama run {model_name}`, then retry."
+            ) from e
+        except httpx.RequestError as e:
+            raise OllamaSetupError(f"Ollama at {shown} could not be reached to load {model_name!r}: {e or type(e).__name__}.") from e
+        if loading.status_code >= 400:
             try:
-                context = int(entry["context_length"])
-            except (KeyError, TypeError, ValueError):
-                return None
-            return context if context > 0 else None
-    return None
+                body = loading.json()
+            except ValueError:
+                body = None
+            reason = str(body.get("error") or "") if isinstance(body, dict) else ""
+            raise OllamaSetupError(f"Ollama could not load {model_name!r}: {reason or f'HTTP {loading.status_code}'}.")
+        running = await _running_models(client, shown, model_name)
+    entry = next((e for e in running if isinstance(e, dict) and model_name in (e.get("name"), e.get("model"))), None)
+    if entry is None:
+        raise OllamaSetupError(
+            f"Ollama at {shown} loaded {model_name!r} but does not list it in /api/ps, so rae cannot check the context it "
+            "runs it with. With OLLAMA_KEEP_ALIVE=0 Ollama unloads a model at once: give it a few minutes."
+        )
+    try:
+        context = int(entry["context_length"])
+    except (KeyError, TypeError, ValueError):
+        return None  # an Ollama that does not report it
+    return context if context > 0 else None
+
+
+async def _running_models(client: httpx.AsyncClient, shown: str, model_name: str) -> list[Any]:
+    """Ollama's /api/ps list, asked again for a while when it fails in a way that may pass."""
+    deadline = time.monotonic() + _PROBE_RETRY_SECONDS
+    while True:
+        try:
+            response = await client.get("/api/ps", timeout=10.0)
+            failure, passing = (None, False) if response.status_code < 400 else (f"HTTP {response.status_code}", response.status_code in (429, 502, 503, 504))
+        except httpx.RequestError as e:
+            failure, passing = str(e) or type(e).__name__, True
+        if failure is None:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            models = payload.get("models") if isinstance(payload, dict) else None
+            if isinstance(models, list):
+                return models
+            raise OllamaSetupError(
+                f"Ollama at {shown} answered /api/ps with something rae cannot read, so it cannot check the context it runs "
+                f"{model_name!r} with. Check ollama_base_url, and any proxy in front of Ollama."
+            )
+        if not passing or time.monotonic() >= deadline:
+            raise OllamaSetupError(f"Ollama at {shown} could not say which context it runs {model_name!r} with ({failure} from /api/ps).")
+        await asyncio.sleep(0.25)
 
 
 def opencode_ollama_env(setup: OllamaProviderSetup) -> dict[str, str]:
@@ -402,14 +439,14 @@ async def validate_opencode_ollama_provider(
             address = str(settings.get("baseURL") or "") if isinstance(settings, dict) else ""
             if address and address.rstrip("/").removesuffix("/v1") != checked:
                 raise OllamaSetupError(
-                    f"OpenCode sends ollama/{model_name} to {address}, not to the Ollama rae checked at {checked}. "
+                    f"OpenCode sends ollama/{model_name} to {display_url(address)}, not to the Ollama rae checked at {display_url(checked)}. "
                     "Stop that OpenCode server so rae can start its own, or set ollama_base_url to that Ollama."
                 )
             return
         if time.monotonic() >= deadline:
             raise OllamaSetupError(
                 f"OpenCode does not list ollama/{model_name}. Check that OpenCode reaches Ollama at "
-                f"{checked}, or stop the OpenCode server so rae can start one that does."
+                f"{display_url(checked)}, or stop the OpenCode server so rae can start one that does."
             )
         await asyncio.sleep(1.0)
 

@@ -217,8 +217,7 @@ async def test_the_ollama_rae_started_is_checked_too_as_a_modelfile_can_shrink_i
     "ps",
     [
         httpx.Response(200, json={"models": [{"name": "qwen3:4b", "context_length": 0}]}),
-        httpx.Response(200, json=["not", "an", "object"]),
-        httpx.Response(200, text="not json"),
+        httpx.Response(200, json={"models": [{"name": "qwen3:4b", "context_length": "unknown"}]}),
     ],
 )
 async def test_a_context_ollama_does_not_really_report_does_not_block_the_run(monkeypatch: pytest.MonkeyPatch, ps: httpx.Response):
@@ -229,6 +228,79 @@ async def test_a_context_ollama_does_not_really_report_does_not_block_the_run(mo
         setup = await ollama_runtime.prepare_ollama_model("qwen3:4b")
 
     assert setup.runtime_context_length is None
+
+
+def ollama_sequence(monkeypatch: pytest.MonkeyPatch, generate: httpx.Response | Exception, *ps: httpx.Response | Exception) -> list[str]:
+    """The load answer, then one /api/ps answer per call, the last one repeated; an exception is raised instead."""
+    asked: list[str] = []
+    answers = list(ps)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        answer = generate if request.url.path == "/api/generate" else answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    real = httpx.AsyncClient
+
+    class Client(real):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(ollama_runtime.httpx, "AsyncClient", Client)
+    return asked
+
+
+LOADED = httpx.Response(200, json={"done_reason": "load"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "generate,ps,reason",
+    [
+        (LOADED, httpx.Response(403, text="forbidden"), r"could not say which context it runs 'qwen3:4b' with \(HTTP 403 from /api/ps\)"),
+        (LOADED, httpx.Response(503, text="busy"), r"\(HTTP 503 from /api/ps\)"),
+        (LOADED, httpx.Response(200, json=["not", "an", "object"]), r"answered /api/ps with something rae cannot read"),
+        (LOADED, httpx.Response(200, text="<html>proxy</html>"), r"answered /api/ps with something rae cannot read"),
+        (LOADED, httpx.Response(200, json={"models": []}), r"does not list it in /api/ps"),
+        (httpx.ReadTimeout("slow"), loaded(65_536), r"did not load 'qwen3:4b' within 180s"),
+        (httpx.ConnectError("refused"), loaded(65_536), r"could not be reached to load 'qwen3:4b'"),
+    ],
+)
+async def test_a_context_check_that_cannot_be_done_stops_the_run_with_why(monkeypatch: pytest.MonkeyPatch, generate, ps, reason):
+    monkeypatch.setattr(ollama_runtime, "_PROBE_RETRY_SECONDS", 0.2)
+    ollama_sequence(monkeypatch, generate, ps)
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        with pytest.raises(ollama_runtime.OllamaSetupError, match=reason):
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+
+@pytest.mark.asyncio
+async def test_a_passing_failure_to_list_the_running_models_is_retried(monkeypatch: pytest.MonkeyPatch):
+    asked = ollama_sequence(monkeypatch, LOADED, httpx.Response(503), httpx.ConnectError("reset"), loaded(65_536))
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        setup = await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert setup.runtime_context_length == 65_536
+    assert asked == ["/api/generate", "/api/ps", "/api/ps", "/api/ps"]
+
+
+@pytest.mark.asyncio
+async def test_an_ollama_address_with_credentials_is_never_shown_with_them(monkeypatch: pytest.MonkeyPatch):
+    ollama_sequence(monkeypatch, LOADED, loaded(4096))
+    status = ollama_runtime.OllamaStatus(base_url="https://rae:example-secret@gpu.example/ollama", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        with pytest.raises(ollama_runtime.OllamaSetupError) as refused:
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert "example-secret" not in str(refused.value) and "https://gpu.example/ollama" in str(refused.value)
 
 
 @pytest.mark.asyncio

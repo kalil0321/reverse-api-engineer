@@ -284,8 +284,9 @@ def _resolve(payload: dict[str, Any], provider_id: str, model_id: str) -> tuple[
 
 
 def opencode_model_reference(provider_id: str, model_id: str) -> tuple[str, str]:
-    """`ollama/<model>` under the default provider is an Ollama model, which rae checks and configures itself."""
-    if provider_id == DEFAULT_OPENCODE_PROVIDER and isinstance(model_id, str) and model_id.startswith("ollama/"):
+    """`ollama/<model>` under the default provider, or the ollama provider itself, is the installed Ollama model, which
+    rae checks and configures itself."""
+    if provider_id in (DEFAULT_OPENCODE_PROVIDER, "ollama") and isinstance(model_id, str) and model_id.startswith("ollama/"):
         return "ollama", model_id.removeprefix("ollama/")
     return provider_id, model_id
 
