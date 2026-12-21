@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import secrets
 import threading
 from concurrent.futures import Future
 from pathlib import Path
@@ -980,6 +981,37 @@ class TestSettings:
         assert "opencode provider / model  opencode / big-pickle → google / gemini-3-pro" in plain(session.transcript)
         assert session.st.picker.title.startswith("settings")
 
+    def test_a_remote_servers_ollama_models_come_from_its_catalog(self, settings_session, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from reverse_api import cli
+        from reverse_api.repl import app
+
+        session, config = settings_session
+
+        class Inline:
+            def __init__(self, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        catalog = {
+            "default": {},
+            "providers": [{"id": "ollama", "name": "Ollama", "models": {"qwen3:32b": {"status": "active", "capabilities": {"tools": True}}}}],
+        }
+        monkeypatch.setenv("OPENCODE_BASE_URL", "https://gpu.example")
+        monkeypatch.setattr(app.threading, "Thread", Inline)
+        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value=catalog))
+        monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
+        session.run_command("/settings")
+        pick(session.st, "opencode")
+        assert [v for v, _, _ in session.st.picker.items] == ["ollama"]  # this machine's models are not the server's
+        pick(session.st, "ollama")
+        assert [v for v, _, _ in session.st.picker.items] == ["qwen3:32b"]
+        pick(session.st, "qwen3:32b")
+        assert (config.get("opencode_provider"), config.get("opencode_model")) == ("ollama", "qwen3:32b")
+
     def test_typing_while_opencode_loads_is_no_prompt_and_esc_gives_up_on_it(self, settings_session, monkeypatch):
         from reverse_api import cli
         from reverse_api.repl import app
@@ -1021,17 +1053,15 @@ class TestSettings:
         monkeypatch.setattr(app.threading, "Thread", Inline)
 
     def test_a_password_protected_opencode_says_which_variable_to_set(self, settings_session, inline_threads, monkeypatch):
-        import httpx2 as httpx
-
         from reverse_api import cli
+        from reverse_api.opencode_runtime import OpenCodeAuthError, _auth_message
 
         session, _config = settings_session
-        request = httpx.Request("GET", "http://127.0.0.1:4096/config/providers")
-        denied = httpx.HTTPStatusError("unauthorized", request=request, response=httpx.Response(401, request=request))
+        denied = OpenCodeAuthError(_auth_message("http://127.0.0.1:4096"))
         monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(side_effect=denied))
         session.run_command("/settings")
         pick(session.st, "opencode")
-        assert "OPENCODE_SERVER_PASSWORD" in plain(session.transcript)
+        assert "OPENCODE_PASSWORD" in plain(session.transcript)
         assert session.st.picker.title.startswith("settings")
 
     CODEX_MODELS = [
@@ -1249,7 +1279,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     printed = io.StringIO()
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
+    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
@@ -1278,7 +1308,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     printed = io.StringIO()
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
+    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
@@ -2780,3 +2810,48 @@ class TestInputKeys:
 
         _session, app = built
         assert app.ttimeoutlen == ESC_WAIT == app.timeoutlen
+
+
+def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
+    from reverse_api.repl.bridge import short_name
+
+    # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
+    assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
+    assert short_name("chrome-devtools-0f3a9c2b7d41_navigate_page") == short_name("navigate_page")
+    # A resumed run's browser stretch registers its server with the stretch's own id.
+    assert short_name("chrome-devtools-0f3a9c2b7d41-1766300000-a1b2c3_navigate_page") == short_name("navigate_page")
+
+
+TYPED = "typed-" + secrets.token_hex(6)  # what the agent types, made up for each run of the tests
+
+
+@pytest.mark.parametrize(
+    "name,args,shown",
+    [
+        ("fill", {"pageId": 1, "uid": "e12", "value": TYPED}, "e12"),
+        ("browser_type", {"element": "Password textbox", "ref": "e3", "text": TYPED}, "Password textbox"),
+        ("fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}, "a form"),
+        ("type_text", {"text": TYPED}, "a field"),
+        ("press_key", {"key": "Enter"}, "Enter"),
+    ],
+)
+def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
+    from reverse_api.repl.bridge import describe
+
+    verb, target, *_ = describe(name, args)
+    assert (verb, target) == ("type", shown) and TYPED not in target
+    assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
+
+
+def test_code_blocks_keep_the_terminal_background():
+    from rich.markdown import Markdown
+
+    from reverse_api.repl.style import CODE_THEME
+
+    buf = io.StringIO()
+    Console(file=buf, force_terminal=True, color_system="truecolor", width=60).print(
+        Markdown("```bash\npython api_client.py --limit 10\n```", code_theme=CODE_THEME)
+    )
+    out = buf.getvalue()
+    assert "api_client.py" in out
+    assert "\x1b[48;" not in out and ";48;" not in out

@@ -124,25 +124,26 @@ class TestPathHelpers:
         root = get_project_root()
         assert isinstance(root, Path)
 
-    def test_get_app_dir(self):
-        """get_app_dir returns ~/.reverse-api."""
-        app_dir = get_app_dir()
-        assert app_dir == Path.home() / ".reverse-api"
+    def test_get_app_dir(self, tmp_path, monkeypatch):
+        """get_app_dir returns ~/.reverse-api, or RAE_HOME when set."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("RAE_HOME")
+        assert get_app_dir() == tmp_path / ".reverse-api"
+        monkeypatch.setenv("RAE_HOME", str(tmp_path / "rae"))
+        assert get_app_dir() == (tmp_path / "rae").resolve() and (tmp_path / "rae").is_dir()
 
-    def test_get_config_path(self):
+    def test_get_config_path(self, app_dir):
         """get_config_path returns config.json in app dir."""
-        config_path = get_config_path()
-        assert config_path == Path.home() / ".reverse-api" / "config.json"
+        assert get_config_path() == app_dir / "config.json"
 
-    def test_get_history_path(self):
+    def test_get_history_path(self, app_dir):
         """get_history_path returns history.json in app dir."""
-        history_path = get_history_path()
-        assert history_path == Path.home() / ".reverse-api" / "history.json"
+        assert get_history_path() == app_dir / "history.json"
 
-    def test_get_base_output_dir_default(self):
+    def test_get_base_output_dir_default(self, app_dir):
         """get_base_output_dir returns runs/ in app dir by default."""
-        base = get_base_output_dir()
-        assert base == Path.home() / ".reverse-api" / "runs"
+        assert get_base_output_dir() == app_dir / "runs"
 
     def test_get_base_output_dir_custom(self):
         """get_base_output_dir returns custom dir when specified."""
@@ -344,6 +345,18 @@ class TestCheckForUpdates:
             assert check_for_updates() is None
 
 
+def _closes_then(outcome):
+    """A stand-in for asyncio.run that closes the coroutine it is given, so none is left never awaited."""
+
+    def run(coroutine):
+        coroutine.close()
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return run
+
+
 class TestGenerateFolderName:
     """Test generate_folder_name function."""
 
@@ -362,7 +375,7 @@ class TestGenerateFolderName:
     def test_falls_back_on_exception(self):
         """Falls back to _slugify on exception."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("fail")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
                 result = generate_folder_name("test api", sdk="claude")
                 assert isinstance(result, str)
                 assert len(result) > 0
@@ -370,21 +383,21 @@ class TestGenerateFolderName:
     def test_sdk_opencode_falls_back(self):
         """OpenCode SDK falls back to slugify when API unavailable."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("no server")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("no server"))):
                 result = generate_folder_name("apple jobs api", sdk="opencode")
                 assert isinstance(result, str)
 
     def test_sdk_default_from_config(self):
         """SDK defaults from config when not provided."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("fail")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
                 result = generate_folder_name("test prompt")
                 assert isinstance(result, str)
 
     def test_config_exception_defaults_to_claude(self):
         """Config exception defaults SDK to claude."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("fail")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
                 with patch("reverse_api.utils.get_config_path", side_effect=Exception("no config")):
                     result = generate_folder_name("test prompt")
                     assert isinstance(result, str)
@@ -395,36 +408,31 @@ class TestGenerateFolderName:
                 assert generate_folder_name("apple jobs api", sdk="hermes") == "apple_jobs_api"
                 run.assert_not_called()
 
-    def test_opencode_calls_opencode_async(self):
-        """OpenCode SDK calls _generate_folder_name_opencode_async."""
-        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", return_value="opencode_result"):
-                result = generate_folder_name("test prompt", sdk="opencode")
-                assert result == "opencode_result"
-
     def test_claude_calls_claude_async(self):
         """Claude SDK calls _generate_folder_name_async."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", return_value="claude_result"):
+            with patch("asyncio.run", side_effect=_closes_then("claude_result")):
                 result = generate_folder_name("test prompt", sdk="claude")
                 assert result == "claude_result"
 
-    @pytest.mark.parametrize("sdk", ["cursor", "codex"])
+    def test_a_claude_name_that_never_comes_falls_back_in_time(self, monkeypatch):
+        import asyncio
+
+        async def hangs(prompt):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", hangs)
+        monkeypatch.setattr("reverse_api.utils.FOLDER_NAME_WAIT", 0.05)
+        assert generate_folder_name("apple jobs api", sdk="claude", show_progress=False) == "apple_jobs_api"
+
+    @pytest.mark.parametrize("sdk", ["cursor", "codex", "copilot", "opencode"])
     def test_sdks_without_claude_use_the_slugify_path(self, sdk):
-        """Cursor and Codex runs slugify instead of starting a Claude session to name the folder."""
+        """Their runs slugify: naming never sends the prompt to a provider the run does not use."""
         with patch("reverse_api.utils._slugify", return_value="slug") as mock_slug, patch("asyncio.run") as run:
             result = generate_folder_name("My API!", sdk=sdk)
         assert result == "slug"
         mock_slug.assert_called_once()
         run.assert_not_called()
-
-    def test_with_session_id(self):
-        """OpenCode with session_id passes it through."""
-        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", return_value="test_result"):
-                result = generate_folder_name("test prompt", sdk="opencode", session_id="sess123")
-                assert result == "test_result"
-
 
 class TestGenerateFolderNameAsync:
     """Test _generate_folder_name_async function."""
@@ -505,256 +513,6 @@ class TestGenerateFolderNameAsync:
 
             result = await _generate_folder_name_async("my cool api")
             assert result == "my_cool_api_v2"
-
-
-class TestGenerateFolderNameOpencodeAsync:
-    """Test _generate_folder_name_opencode_async function."""
-
-    @pytest.mark.asyncio
-    async def test_health_check_fails(self):
-        """Raises when OpenCode server not responding."""
-        from reverse_api.utils import _generate_folder_name_opencode_async
-
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=ConnectionError("refused"))
-
-        with patch("reverse_api.config.ConfigManager"):
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    with pytest.raises(Exception, match="not responding"):
-                        await _generate_folder_name_opencode_async("test prompt")
-
-    @pytest.mark.asyncio
-    async def test_creates_session_when_no_id(self):
-        """Creates a new session when session_id is None."""
-        from reverse_api.utils import _generate_folder_name_opencode_async
-
-        mock_session_create = MagicMock()
-        mock_session_create.raise_for_status = MagicMock()
-        mock_session_create.json.return_value = {"id": "new_sess_123"}
-
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = [
-            {
-                "info": {"role": "assistant"},
-                "parts": [{"type": "text", "text": "apple_jobs_api"}],
-            }
-        ]
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session_create
-            return MagicMock()
-
-        # Mock the stream context manager
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"new_sess_123"}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("Get Apple jobs")
-                    assert result == "apple_jobs_api"
-                    # Session should be cleaned up
-                    mock_client.delete.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_reuses_existing_session(self):
-        """Reuses session_id when provided."""
-        from reverse_api.utils import _generate_folder_name_opencode_async
-
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = [
-            {
-                "info": {"role": "assistant"},
-                "parts": [{"type": "text", "text": "test_api"}],
-            }
-        ]
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            return MagicMock()
-
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"existing_sess"}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("test", session_id="existing_sess")
-                    assert result == "test_api"
-                    # Should NOT delete session since we didn't create it
-                    mock_client.delete.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_no_assistant_messages_returns_slugified(self):
-        """Falls back to slugify when no assistant messages found."""
-        from reverse_api.utils import _generate_folder_name_opencode_async
-
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = []  # No messages
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            return MagicMock()
-
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"sess1"}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("test api", session_id="sess1")
-                    # Falls through to the final return
-                    assert result == "test_api"
-
-    @pytest.mark.asyncio
-    async def test_session_status_idle_event(self):
-        """Handles session.status with idle type."""
-        from reverse_api.utils import _generate_folder_name_opencode_async
-
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = [
-            {
-                "info": {"role": "assistant"},
-                "parts": [{"type": "text", "text": "data_api"}],
-            }
-        ]
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            return MagicMock()
-
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.status","properties":{"sessionID":"sess1","status":{"type":"idle"}}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("test", session_id="sess1")
-                    assert result == "data_api"
 
 
 class TestPathValidationExceptions:
@@ -906,7 +664,7 @@ class TestBuildSdkSettings:
     @pytest.mark.parametrize("value", [[], None])
     def test_empty_values_stay_isolated_quietly(self, tmp_path, value, recwarn):
         self._assert_isolated(self._settings(tmp_path, {"claude_setting_sources": value}))
-        assert len(recwarn) == 0
+        assert [w for w in recwarn if issubclass(w.category, UserWarning)] == []
 
     @pytest.mark.parametrize("value", ["user", ["all"], ["User"], ["user", 1]])
     def test_invalid_values_warn_and_stay_isolated(self, tmp_path, value):

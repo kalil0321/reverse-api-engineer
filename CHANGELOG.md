@@ -10,6 +10,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `run` sets up Python dependencies faster and more reliably: the shared venv and requirements install through `uv` when it is on PATH (falling back to pip), an unchanged `requirements.txt` is not reinstalled on every run, and a failed install now reports its exit code and the last lines of pip's output instead of a bare command error.
 
+## [0.18.0] - 2026-12-21
+
+### Added
+- **OpenCode 2**: rae speaks OpenCode 2's server API (tested with 2.6.6) and, when it manages the server, starts the pinned `@opencode/cli@2.6.6` through npx with a password of its own. An OpenCode 1 server, or an OpenCode 1 package in `RAE_OPENCODE_PACKAGE`, is refused with what to do. A server on another machine works with `opencode_base_url`, `opencode_auto_start: false` and its password in `OPENCODE_PASSWORD` (user `opencode`; `OPENCODE_SERVER_PASSWORD` is still read). A refused password names the variable it came from, and a password sent over plain http to another machine is warned about first. A turn waits for its background subagents and commands, never ends as a success after a failure, and a stopped run interrupts its sessions and cancels its jobs. The agent's questions come to you.
+- **`RAE_HOME`** sets rae's data directory, instead of `~/.reverse-api`.
+- **Model references as OpenCode writes them**: with the default `opencode` provider, `opencode_model` takes a full reference such as `llama-server-local/qwen3-coder`, and `ollama/<model>` counts as the `ollama` provider. A provider set on purpose is kept, so gateway model IDs such as OpenRouter's `openai/gpt-5` stay on that gateway.
+- **Ollama context check**: an Ollama that runs the model with less than 65,536 tokens of context, such as the Ollama app's 4,096 default, is refused before the run with how to raise it, instead of silently cutting rae's prompt. OpenCode is told the context Ollama really gives the model. With a remote OpenCode server, its own catalog checks the Ollama model instead.
+
+### Changed
+- **Faster runs**: a "hey" on Claude went from about 9.4 s to about 6.5 s before its answer ends.
+  - The model that names a run's `./scripts` copy answers while the run starts, instead of before it (about 2 s).
+  - The pinned browser MCP servers (Chrome DevTools MCP, Playwright MCP) start from rae's own copy under `~/.reverse-api/node`, instead of through npx on every run (about 1.5 s). The first run goes through npx while a separate process installs the copy, so no run waits for it. A remote OpenCode server still starts them through npx.
+  - The file sync stops at once instead of waiting out its debounce.
+  - Read-only commands (`--help`, `--version`, `list`, `show`) start without loading the agent SDKs: `--help` went from 0.6 s to 0.15 s.
+- **Generated clients keep captured credentials out of their code**: the agent writes cookies, tokens and keys to a `.env` beside the client, with a `.env.example` and a `.gitignore`, and each variable carries a prefix specific to the API. Each output language gets its own anti-bot advice: `wreq-js` for JavaScript and TypeScript, `libcurl-impersonate` for C. Related: #191, #165.
+- **Folder names never send the prompt elsewhere**: only Claude runs ask a model (Haiku) to name the `./scripts` copy; every other SDK names it from the prompt's words. A prompt without usable letters gets `run_<id>`, and each run gets a folder of its own.
+- A stopped `engineer` run keeps what it had done and reports `error_kind: interrupted`, as an agent run does. Copilot shows its tool calls and has its ask-user tool in both modes.
+- Cursor's bridge uses `@cursor/sdk` 1.6.1.
+
+### Fixed
+- **A failed run says why**: when a provider refuses a run (a quota, an Ollama context too small), `--json` and `--json-stream` report its message, as plain text, with `error_kind: engine_failure` instead of "produced no result". A failed `engineer` command exits with status 1, and a run that wrote no client fails in the terminal as it does in `--json`, without being announced or copied.
+- The file sync removes the copies of files the agent deleted, only ever its own unchanged copies.
+- A resumed agent-browser run gets its own session and HAR, instead of overwriting the run's first capture.
+- A re-engineer that writes no client keeps the run's client that works in its history, so `rae run` still runs it.
+- Code blocks in the session keep the terminal's background; since 0.15.0 they were white on white.
+- Manual capture with real Chrome browses in the tab Chrome opened, instead of closing it and failing to open another (#185, #143).
+- A remote OpenCode server that cannot be used is reported with its cause (#188).
+- `--json-stream` on Copilot agent runs no longer crashes, OpenCode streams its events, and Claude sends `tool_end`.
+- Claude agent mode answers `AskUserQuestion` like the other engines in non-interactive runs.
+- Cursor handles bridge events over 64 KiB, and a cancelled turn stops at once.
+- The `auto` provider records its HAR under a custom `output_dir`, so `engineer` finds it.
+- A relative `output_dir` resolves to an absolute path (#186).
+- A config file that is not a JSON object, or a malformed entry in `history.json`, gives a warning instead of a crash (#196, #190).
+- `pip install` in `rae run` stops after 300 seconds, and a half-built shared venv is removed (#195).
+- Isolated Claude sessions keep auto-compaction on even when `~/.claude.json` turns it off.
+
+### Security
+- The session never shows what the agent types into a page, a password for one: a typing step names the field.
+- `rae run` starts generated clients without other tools' credentials (API keys, tokens, cloud credentials); `RAE_RUN_PASS_ENV` lets a chosen name through.
+- Every npx package rae runs is pinned to an exact release, and the browser MCP servers install without install scripts.
+- OpenCode passwords never go through an environment proxy to a local server, and credentials, queries and fragments are removed from every URL rae shows, logs or saves.
+- Website dependencies: cross-spawn, minimatch and semver raised to patched versions.
+
 ## [0.17.0] - 2026-11-29
 
 ### Added

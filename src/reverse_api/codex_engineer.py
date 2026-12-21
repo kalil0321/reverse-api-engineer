@@ -429,4 +429,7 @@ class CodexAutoEngineer(AgentMode, CodexEngineer):
 
     def _browser_servers(self) -> dict[str, Any]:
         server = self._browser_server()
-        return {server.name: {"command": "npx", "args": server.args, "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SEC}} if server else {}
+        if server is None:
+            return {}
+        command = server.command()
+        return {server.name: {"command": command[0], "args": command[1:], "startup_timeout_sec": MCP_STARTUP_TIMEOUT_SEC}}

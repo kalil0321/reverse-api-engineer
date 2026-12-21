@@ -197,7 +197,7 @@ def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypat
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "done")
     monkeypatch.setattr("shutil.copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    monkeypatch.setattr("reverse_api.cli.generate_folder_name", lambda prompt, sdk=None: "jobs_api")
+    monkeypatch.setattr("reverse_api.cli.generate_folder_name", lambda prompt, **_: "jobs_api")
 
     with pytest.raises(OSError, match="disk full"):
         cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
@@ -258,3 +258,165 @@ def test_a_stopped_prompt_does_not_keep_the_run_waiting_for_enter(monkeypatch):
     runner.start()
     runner.join(timeout=5)
     assert not runner.is_alive() and time.monotonic() - started < 5
+
+
+QUOTA = "Free usage exceeded, subscribe to Go"
+
+
+class TerminalUI:
+    def __init__(self) -> None:
+        self.shown: list[str] = []
+        self.console = MagicMock()
+
+    def error(self, message: str, *, unexpected: bool | None = None) -> None:
+        self.shown.append(message)
+
+
+class RefusedEngine(Engine):
+    """An engine whose provider refuses the run: it shows why, then returns no result, as every engine does."""
+
+    def __init__(self, ui: Any = None) -> None:
+        super().__init__(failed)
+        self.ui = ui if ui is not None else TerminalUI()
+
+    async def analyze_and_generate(self) -> None:
+        self.ui.error("first try failed")
+        self.ui.error(QUOTA, unexpected=False)
+        return None
+
+
+def test_a_run_without_a_result_keeps_what_its_engine_said_and_leaves_its_ui_as_it_was():
+    engine = RefusedEngine()
+    outcome = run_engine(engine)  # type: ignore[arg-type]
+    assert outcome == RunOutcome(None, failure=QUOTA)
+    assert outcome.failed() == {"error": QUOTA, "error_kind": "engine_failure", "error_reported": True}
+    assert engine.ui.shown == ["first try failed", QUOTA]
+    assert "error" not in vars(engine.ui)
+
+
+def test_an_error_shown_by_a_run_that_still_finished_is_not_its_failure():
+    async def recovered() -> dict[str, Any]:
+        engine.ui.error("a retry was needed")
+        return PARTIAL
+
+    engine = Engine(recovered)
+    outcome = run_engine(engine)  # type: ignore[arg-type]
+    assert outcome.result == PARTIAL and outcome.failed() is None
+    engine.ui.error.assert_called_once_with("a retry was needed")
+
+
+def test_an_agent_json_run_refused_by_its_provider_says_why(tmp_path, monkeypatch):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+    from reverse_api.config import ConfigManager
+    from reverse_api.session import SessionManager
+
+    config = ConfigManager(tmp_path / "config.json")
+    config.config.update({"sdk": "claude", "real_time_sync": False, "agent_provider": "auto", "output_dir": str(tmp_path)})
+    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: RefusedEngine())
+
+    result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--json", "--headless"])
+
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert result.exit_code == 1, result.output
+    assert (payload["status"], payload["error"], payload["error_kind"]) == ("error", QUOTA, "engine_failure")
+
+
+@pytest.mark.parametrize("flags", [["--json"], []])
+def test_an_engineer_run_refused_by_its_provider_says_why_and_fails(tmp_path, monkeypatch, flags):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    engineer_setup(tmp_path, monkeypatch, "done")
+    engine = RefusedEngine()
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
+
+    result = CliRunner().invoke(cli.main, ["engineer", "run1", "--no-interactive", *flags])
+
+    assert result.exit_code == 1, result.output
+    if flags:
+        payload = json.loads(result.stdout.strip().splitlines()[-1])
+        assert (payload["error"], payload["error_kind"]) == (QUOTA, "engine_failure")
+    assert engine.ui.shown[-1] == QUOTA
+
+
+def test_a_failure_shown_with_rich_markup_is_reported_as_text():
+    class MarkedUp(RefusedEngine):
+        async def analyze_and_generate(self) -> None:
+            self.ui.error("[red]OpenCode refused[/red] the session: [bold]quota[/bold]")
+            return None
+
+    assert run_engine(MarkedUp()).failure == "OpenCode refused the session: quota"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("command", ["engineer", "agent"])
+def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, monkeypatch, command):
+    from click.testing import CliRunner
+
+    from reverse_api import auto_engineer, cli  # auto_engineer first: its classes derive from the engine replaced below
+
+    engineer_setup(tmp_path, monkeypatch, "done")
+    cli.config_manager.config["agent_provider"] = "auto"
+    missing = tmp_path / "scripts" / "run1" / "nothing_here.py"
+
+    async def finished_without_a_client() -> dict[str, Any]:
+        return {"script_path": str(missing), "usage": {}}
+
+    engine = Engine(finished_without_a_client)
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
+    monkeypatch.setattr(auto_engineer, "ClaudeAutoEngineer", lambda **_: engine)
+    args = ["engineer", "run1"] if command == "engineer" else ["agent", "-p", "the jobs api", "--headless"]
+
+    result = CliRunner().invoke(cli.main, [*args, "--no-interactive"])
+
+    assert result.exit_code == 1, result.output
+    assert f"without writing a client at {missing}" in result.output.replace("\n", "")  # the terminal wraps it
+    # Nothing announced or copied; the path stays recorded, so `run --ls` still finds what the agent wrote there.
+    assert "decoding complete" not in result.output
+    assert sorted(p.name for p in (tmp_path / "scripts").iterdir()) == ["run1"]
+    if command == "engineer":
+        assert cli.session_manager.get_run("run1")["paths"]["script_path"] == str(missing)
+
+
+def test_a_json_stream_error_event_carries_text_not_markup():
+    from reverse_api.json_stream import StreamingUIWrapper
+
+    events: list[dict[str, Any]] = []
+    StreamingUIWrapper(MagicMock(), events.append).error("[bold red]OpenCode refused[/bold red] the session")
+    assert events == [{"event": "error", "message": "OpenCode refused the session"}]
+
+
+def test_dry_run_checks_the_data_directory_rae_home_names(app_dir):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--dry-run", "--headless"])
+    output_dir = next(c for c in json.loads(result.stdout)["checks"] if c["name"] == "output_dir")
+    assert output_dir["message"] == str(app_dir / "runs")
+
+
+def test_a_re_engineer_that_writes_no_client_keeps_the_one_that_works(tmp_path, monkeypatch):
+    from reverse_api import cli
+
+    history, partial = engineer_setup(tmp_path, monkeypatch, "done")
+    history.update_run(run_id="run1", paths={"script_path": partial["script_path"]})  # the client a first run wrote
+
+    async def wrote_another_file() -> dict[str, Any]:
+        return {"script_path": str(tmp_path / "other" / "api_client.py"), "usage": {}}
+
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: Engine(wrote_another_file))
+    result = cli.run_engineer("run1", output_dir=str(tmp_path / "other"), interactive=False)
+
+    assert result is not None and result["error_kind"] == "engine_failure"
+    assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]

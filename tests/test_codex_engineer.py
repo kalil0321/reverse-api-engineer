@@ -424,7 +424,9 @@ class TestBrowserServers:
         server = eng._browser_servers()["playwright"]
         assert server["command"] == "npx"
         har_root = str(eng.har_path.parent.parent)
-        assert server["args"] == ["-y", PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless"]
+        assert server["args"] == [
+            "-y", "--ignore-scripts", PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless",
+        ]
         assert server["startup_timeout_sec"] == codex_engineer.MCP_STARTUP_TIMEOUT_SEC
 
     @pytest.mark.parametrize("headless,flag", [(False, "--autoConnect"), (True, "--headless")])
@@ -432,7 +434,8 @@ class TestBrowserServers:
         from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
 
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=headless)
-        assert eng._browser_servers()["chrome-devtools"]["args"] == ["-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", flag]
+        args = eng._browser_servers()["chrome-devtools"]["args"]
+        assert args == ["-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", flag]
 
     def test_agent_browser_has_no_mcp_server(self, tmp_path):
         assert engineer(tmp_path, CodexAutoEngineer, agent_provider="agent-browser")._browser_servers() == {}
@@ -443,7 +446,7 @@ class TestBrowserServers:
         monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "http://10.0.0.5:9222")
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=False)
         assert eng._browser_servers()["chrome-devtools"]["args"] == [
-            "-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--browserUrl", "http://10.0.0.5:9222",
+            "-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--browserUrl", "http://10.0.0.5:9222",
         ]
 
     async def test_a_relative_output_dir_reaches_codex_as_absolute_paths(self, tmp_path, fake_codex, monkeypatch):

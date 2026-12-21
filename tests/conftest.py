@@ -1,8 +1,42 @@
 """Shared test fixtures."""
 
+import atexit
 import json
+import os
+import shutil
+import tempfile
 
 import pytest
+
+# Before any test module imports rae, whose CLI reads its settings and history on import; subprocesses inherit it.
+_SESSION_HOME = tempfile.mkdtemp(prefix="rae-tests-")
+os.environ["RAE_HOME"] = _SESSION_HOME
+atexit.register(shutil.rmtree, _SESSION_HOME, True)
+
+
+class _NoClaude:
+    def __init__(self, *args, **kwargs):
+        raise RuntimeError("tests never reach Claude")
+
+
+@pytest.fixture(autouse=True)
+def app_dir(tmp_path_factory, monkeypatch):
+    """rae's data directory for the test, so runs, messages and settings never reach the user's ~/.reverse-api."""
+    import sys
+
+    app = tmp_path_factory.mktemp("reverse-api")
+    monkeypatch.setenv("RAE_HOME", str(app))
+    # Tests never install npm packages: a browser server without rae's own copy goes through npx.
+    monkeypatch.setattr("reverse_api.node_packages._install_later", lambda spec, root: None)
+    # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.
+    monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", _NoClaude)
+    if (cli := sys.modules.get("reverse_api.cli")) is not None:
+        from reverse_api.config import ConfigManager
+        from reverse_api.session import SessionManager
+
+        monkeypatch.setattr(cli, "config_manager", ConfigManager(app / "config.json"))
+        monkeypatch.setattr(cli, "session_manager", SessionManager(app / "history.json"))
+    return app.resolve()
 
 
 @pytest.fixture
@@ -71,3 +105,11 @@ def _no_chrome_browser_url(monkeypatch):
     """Keep a developer's own chrome_browser_url (config or env) out of chrome-mcp argument tests."""
     monkeypatch.delenv("RAE_CHROME_BROWSER_URL", raising=False)
     monkeypatch.setattr("reverse_api.chrome_mcp._configured_browser_url", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def quick_opencode_turns(monkeypatch):
+    """An OpenCode turn ends after its sessions have stayed quiet for a moment; tests need not wait that long."""
+    monkeypatch.setattr("reverse_api.opencode_engineer.SETTLE", 0.01)
+    monkeypatch.setattr("reverse_api.opencode_engineer.SILENCE_LIMIT", 5.0)  # a turn that never ends fails fast
+    monkeypatch.setattr("reverse_api.opencode_engineer.MODEL_WAIT", 0.05)

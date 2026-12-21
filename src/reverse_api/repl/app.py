@@ -615,12 +615,7 @@ class Session:
             try:
                 catalog = asyncio.run(self.cli._load_opencode_catalog_for_settings())
             except Exception as exc:  # noqa: BLE001  # shown in the conversation, the settings stay open
-                denied = getattr(getattr(exc, "response", None), "status_code", None) == 401
-                message = (
-                    "opencode authentication failed · set OPENCODE_SERVER_PASSWORD, and OPENCODE_SERVER_USERNAME if it is not opencode"
-                    if denied
-                    else f"could not load opencode models: {exc}"
-                )
+                message = f"could not load opencode models: {exc}"
                 self.when_loaded(p, lambda: self.settings_failed(message))
                 return
             self.when_loaded(p, lambda: self.pick_opencode_provider(catalog))
@@ -628,13 +623,17 @@ class Session:
         threading.Thread(target=load, name="rae-opencode-catalog", daemon=True).start()
 
     def pick_opencode_provider(self, catalog: dict[str, Any]) -> None:
+        from ..opencode_runtime import is_local_url, opencode_base_url
+
         cfg = self.cli.config_manager
-        items = [(provider_id, title, "") for provider_id, title in self.cli.opencode_provider_choices(catalog)]
+        # A server on another machine runs its own Ollama: its catalog says which models, not this machine.
+        local = is_local_url(opencode_base_url())
+        items = [(provider_id, title, "") for provider_id, title in self.cli.opencode_provider_choices(catalog, local)]
 
         def picked(provider_id: str | None) -> None:
             if provider_id is None:
                 self.open_settings("opencode")
-            elif provider_id == "ollama":
+            elif provider_id == "ollama" and local:
                 self.pick_ollama_model()
             else:
                 self.pick_opencode_model(catalog, provider_id)

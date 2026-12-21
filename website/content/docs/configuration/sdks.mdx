@@ -33,14 +33,15 @@ or use a non-Anthropic provider.
   "opencode_auto_start": true,
   "opencode_base_url": "http://127.0.0.1:4096",
   "opencode_model": "big-pickle",
-  "opencode_npx_package": "opencode-ai@1.19.6",
+  "opencode_npx_package": "@opencode/cli@2.6.6",
   "opencode_provider": "opencode"
 }
 ```
 
-RAE reuses an existing OpenCode server. If none is listening, it downloads and
-starts the pinned `opencode-ai@1.19.6` release through `npx`, then stops that child
-process when RAE exits. A global OpenCode installation is not required.
+RAE needs OpenCode 2 and is tested with 2.6.6. It reuses an OpenCode server already
+listening at `opencode_base_url`. If none is, it downloads and starts the pinned
+`@opencode/cli@2.6.6` release through `npx`, with a password of its own, then stops
+that child process when RAE exits. A global OpenCode installation is not required.
 Automatic setup needs Node.js 20+; the first run downloads the OpenCode npm
 package and later runs use npm's cache. Fresh configurations use the free
 `opencode/big-pickle` model by default.
@@ -48,18 +49,18 @@ package and later runs use npm's cache. Fresh configurations use the free
 Set `opencode_auto_start` to `false` when you manage the server yourself. The
 environment variables `OPENCODE_BASE_URL`, `RAE_OPENCODE_PACKAGE`, and
 `RAE_OPENCODE_AUTO_START` override the matching settings. Provider credentials
-and model identifiers remain OpenCode configuration. Password-protected servers
-use `OPENCODE_SERVER_PASSWORD` and optional `OPENCODE_SERVER_USERNAME`; these
-variables are inherited by an auto-started server. See
+and model identifiers remain OpenCode configuration. OpenCode 2 always asks for a
+password, as user `opencode`. For a server you start yourself, set
+`OPENCODE_PASSWORD` where RAE runs: use the password `opencode serve` printed, or
+start it with `OPENCODE_PASSWORD` set to one you chose. See
 [OpenCode providers](https://opencode.ai/docs/providers/) and
 [models.dev](https://models.dev).
 
 ### OpenCode on another machine
 
 RAE can drive an OpenCode server that runs elsewhere. Start it on that machine
-with `opencode serve --hostname 0.0.0.0 --port 4096` (protect it with
-`OPENCODE_SERVER_PASSWORD` if it is reachable from a network), then point RAE at
-it and turn automatic startup off:
+with `OPENCODE_PASSWORD=<a password> opencode serve --hostname 0.0.0.0 --port 4096`,
+then point RAE at it and turn automatic startup off:
 
 ```json
 {
@@ -69,8 +70,7 @@ it and turn automatic startup off:
 }
 ```
 
-Set `OPENCODE_SERVER_PASSWORD` (and `OPENCODE_SERVER_USERNAME` if it is not
-`opencode`) where RAE runs. The agent's file and shell tools run on the server's
+Set the same `OPENCODE_PASSWORD` where RAE runs. The agent's file and shell tools run on the server's
 machine, not on RAE's: it reads the capture and writes the client at the paths
 RAE gives it. So the server must see RAE's output folder at the same path, for
 example a shared mount, or run RAE on the server's machine. In agent mode the
@@ -79,8 +79,10 @@ browser also opens on the server's machine.
 RAE validates the configured provider/model pair against OpenCode's connected
 provider catalog before creating a session. Invalid pairs fail immediately and
 include valid alternatives plus currently exposed free, tool-capable models.
-Existing compatible servers are reused; versions older than RAE's tested
-OpenCode release display an upgrade warning.
+An OpenCode 1 server is refused with what to do: stop it so RAE starts its own,
+or update it with `npm i -g @opencode/cli`. An OpenCode 2 release older than the
+tested one, or a newer major version, is used with a warning, and a route the
+server lacks is reported with the version gap.
 
 ### Ollama through OpenCode
 
@@ -100,10 +102,11 @@ one updates both `opencode_provider` and `opencode_model`.
 ```
 
 RAE reuses a running Ollama daemon or starts `ollama serve` when the CLI is
-installed. It passes an inline provider definition to an auto-started OpenCode
-server, so it does not overwrite `opencode.json`. If you run OpenCode yourself,
-that existing server must already expose the selected Ollama model; RAE reports
-the exact remediation when it does not.
+installed. OpenCode 2 finds the models of an Ollama at its default address on its
+own. For an Ollama elsewhere, or one RAE started with a smaller context, RAE passes
+an inline provider setting to the OpenCode server it starts, so it does not
+overwrite `opencode.json`. If you run OpenCode yourself, that server must already
+list the selected Ollama model; RAE reports what to do when it does not.
 
 Model downloads are intentionally explicit because they can consume many
 gigabytes: run `ollama pull <model>` yourself, then select it. Override daemon

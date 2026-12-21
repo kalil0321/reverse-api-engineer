@@ -457,15 +457,17 @@ class TestOpenCodeChromeMcpConfig:
         """OpenCode chrome-mcp config uses chrome-devtools-mcp."""
         eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp")
         config = eng._get_opencode_mcp_config()
-        assert "chrome-devtools" in eng.mcp_name
-        assert CHROME_DEVTOOLS_MCP_PACKAGE in config["config"]["command"]
+        assert eng.mcp_name == "chrome-devtools-test123"
+        assert CHROME_DEVTOOLS_MCP_PACKAGE in config["command"]
+        assert config["codemode"] is False  # the prompts name the tools: OpenCode must not hide them behind code
 
     def test_opencode_auto_mcp_config(self, tmp_path):
         """OpenCode auto config uses rae-playwright-mcp."""
         eng = self._make_engineer(tmp_path, agent_provider="auto")
         config = eng._get_opencode_mcp_config()
-        assert "playwright" in eng.mcp_name
-        assert "rae-playwright-mcp@0.0.9" in config["config"]["command"]
+        assert eng.mcp_name == "playwright-test123"
+        assert "rae-playwright-mcp@0.0.9" in config["command"]
+        assert config["type"] == "local" and config["codemode"] is False
 
     def test_opencode_agent_browser_skips_mcp(self, tmp_path):
         """CLI-only agent-browser mode does not register OpenCode MCP."""
@@ -486,50 +488,20 @@ class TestOpenCodeChromeMcpConfig:
         sys_p, user_p = eng._build_auto_prompts()
         assert "browser_navigate" in user_p
 
-    @pytest.mark.asyncio
-    async def test_a_provider_refusal_ends_an_agent_run_with_its_message(self, tmp_path):
-        import json
+    async def test_a_provider_refusal_ends_an_agent_run_with_its_message(self, tmp_path, monkeypatch):
+        from tests.fake_opencode import SESSION, FakeOpenCode, event
 
+        error = {"type": "x", "message": "Insufficient credits"}
+        retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error=error)
+        fake = FakeOpenCode(turn=[retry], hold=True).install(monkeypatch)
         eng = self._make_engineer(tmp_path, agent_provider="auto")
-        aborted = asyncio.Event()
-        posted: list[str] = []
+        eng.opencode_ui = eng.ui = MagicMock()
 
-        async def mock_post(path, **kwargs):
-            posted.append(path)
-            if path.endswith("/abort"):
-                aborted.set()
-                await asyncio.sleep(0.3)  # the prompt request ends before the abort is answered
-            elif path.endswith("/message"):
-                await aborted.wait()  # OpenCode answers the prompt request only once the session stops
-                raise httpx.ReadError("connection closed")
-            return MagicMock(status_code=200)
+        assert await asyncio.wait_for(eng.analyze_and_generate(), timeout=5) is None
 
-        refusal = {"sessionID": "sess_test", "status": {"type": "retry", "attempt": 1, "message": "Insufficient credits"}}
-        stream_resp = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield "data: " + json.dumps({"type": "session.status", "properties": refusal})
-
-        stream_resp.aiter_lines = mock_aiter_lines
-        stream_cm = AsyncMock()
-        stream_cm.__aenter__ = AsyncMock(return_value=stream_resp)
-        stream_cm.__aexit__ = AsyncMock(return_value=False)
-        client = AsyncMock(post=mock_post)
-        client.stream = MagicMock(return_value=stream_cm)
-
-        with (
-            patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async,
-            patch.object(eng, "_prepare_server", AsyncMock(return_value=True)),
-            patch.object(eng, "_open_session", AsyncMock(return_value="sess_test")),
-        ):
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-            result = await asyncio.wait_for(eng.analyze_and_generate(), timeout=5)
-
-        assert result is None
         eng.opencode_ui.error.assert_called_once_with("The provider refused the request: Insufficient credits")
-        assert "/session/sess_test/abort" in posted
-        assert f"/mcp/{eng.mcp_name}/disconnect" in posted  # how OpenCode drops a session's browser server
+        assert f"POST /api/session/{SESSION}/interrupt" in fake.paths()
+        assert f"DELETE /api/experimental/mcp/{eng.mcp_name}" in fake.paths()  # how OpenCode drops a session's browser server
 
 
 class TestClaudeAutoEngineerAnalyze:
@@ -987,569 +959,107 @@ class TestOpenCodeAutoEngineerInit:
                         assert "Python" in sys_p
 
 
+async def _no_sleep(_seconds: float) -> None:
+    return None
+
+
 class TestOpenCodeAutoEngineerAnalyze:
-    """Test OpenCodeAutoEngineer analyze_and_generate."""
+    """An OpenCode agent run against an OpenCode 2 server in memory."""
 
-    def _make_engineer(self, tmp_path):
+    def _make_engineer(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("OPENCODE_BASE_URL", "http://127.0.0.1:4096")
         with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
-                    mock_ms.return_value = MagicMock()
-                    with patch("reverse_api.opencode_engineer.OpenCodeUI") as mock_ui:
-                        mock_ui.return_value = MagicMock()
-                        eng = OpenCodeAutoEngineer(
-                            run_id="test123",
-                            prompt="browse and capture",
-                            output_dir=str(tmp_path),
-                            opencode_provider="anthropic",
-                            opencode_model="claude-opus-4-6",
-                        )
-                        eng.scripts_dir = tmp_path / "scripts"
-                        eng.scripts_dir.mkdir(parents=True, exist_ok=True)
-                        return eng
-
-    @pytest.mark.asyncio
-    async def test_health_check_401(self, tmp_path):
-        """401 on health check returns None."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_response = MagicMock()
-        mock_response.status_code = 401
-        error = httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
-
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=error)
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is None
-
-    @pytest.mark.asyncio
-    async def test_connect_error(self, tmp_path):
-        """ConnectError returns None."""
-        eng = self._make_engineer(tmp_path)
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(
-                side_effect=httpx.ConnectError("Connection refused")
+            eng = OpenCodeAutoEngineer(
+                run_id="test123",
+                prompt="browse and capture",
+                output_dir=str(tmp_path),
+                opencode_provider="anthropic",
+                opencode_model="claude-opus-4-6",
+                agent_provider="auto",
             )
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        eng.opencode_ui = eng.ui = MagicMock()
+        return eng
 
-            result = await eng.analyze_and_generate()
-            assert result is None
+    async def test_the_browser_server_is_registered_connected_and_removed(self, tmp_path, monkeypatch):
+        from tests.fake_opencode import FakeOpenCode, succeeded
 
-    @pytest.mark.asyncio
-    async def test_general_exception(self, tmp_path):
-        """General exception returns None."""
-        eng = self._make_engineer(tmp_path)
+        fake = FakeOpenCode(turn=[succeeded()]).install(monkeypatch)
+        eng = self._make_engineer(tmp_path, monkeypatch)
 
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(
-                side_effect=RuntimeError("unexpected")
-            )
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        assert await eng.analyze_and_generate() is not None
 
-            result = await eng.analyze_and_generate()
-            assert result is None
+        route = f"/api/experimental/mcp/{eng.mcp_name}"
+        order = [p for p in fake.paths() if "mcp" in p or p.endswith("/prompt")]
+        assert order == [f"PUT {route}", "GET /api/mcp", "POST /api/session/ses_test1/prompt", f"DELETE {route}"]
+        config = fake.sent("PUT", route)[0]["config"]
+        assert config["command"][:4] == ["npx", "-y", "--ignore-scripts", "rae-playwright-mcp@0.0.9"] and config["codemode"] is False
+        assert fake.mcp == {}
 
-    @pytest.mark.asyncio
-    async def test_buffer_size_exception(self, tmp_path):
-        """Buffer size exception shows specific message."""
-        eng = self._make_engineer(tmp_path)
+    @pytest.mark.parametrize("answers,warned", [([500, 500], True), ([500, 204], False), ([404], False)])
+    async def test_a_browser_server_that_cannot_be_removed_is_warned_about_and_the_run_kept(self, tmp_path, monkeypatch, answers, warned):
+        from tests.fake_opencode import FakeOpenCode, succeeded
 
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(
-                side_effect=Exception("exceeded maximum buffer size 1048576")
-            )
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        statuses = list(answers)
+        route = ("DELETE", "/api/experimental/mcp/playwright-test123")
+        fake = FakeOpenCode(turn=[succeeded()], routes={route: lambda request: httpx.Response(statuses.pop(0))}).install(monkeypatch)
+        eng = self._make_engineer(tmp_path, monkeypatch)
 
-            result = await eng.analyze_and_generate()
-            assert result is None
+        assert await eng.analyze_and_generate() is not None
 
-    @pytest.mark.asyncio
-    async def test_http_error_non_401(self, tmp_path):
-        """HTTP error with non-401 status."""
-        eng = self._make_engineer(tmp_path)
+        assert fake.paths().count("DELETE /api/experimental/mcp/playwright-test123") == len(answers)
+        shown = [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list]
+        assert shown == (
+            ["rae could not remove the browser server playwright-test123 from OpenCode (HTTP 500): "
+             "later sessions on that server keep its tools until it restarts."]
+            if warned
+            else []
+        )
 
-        mock_response = MagicMock()
-        mock_response.status_code = 500
-        mock_response.reason_phrase = "Internal Server Error"
-        error = httpx.HTTPStatusError("500", request=MagicMock(), response=mock_response)
+    async def test_a_browser_server_still_starting_is_waited_for(self, tmp_path, monkeypatch):
+        from tests.fake_opencode import FakeOpenCode
 
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(side_effect=error)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        fake = FakeOpenCode(mcp_status=[{"status": "pending"}, {"status": "pending"}, {"status": "connected"}]).install(monkeypatch)
+        monkeypatch.setattr("reverse_api.opencode_engineer.asyncio.sleep", _no_sleep)
+        eng = self._make_engineer(tmp_path, monkeypatch)
 
-            result = await eng.analyze_and_generate()
-            assert result is None
+        assert await eng.analyze_and_generate() is not None
+        assert fake.paths().count("GET /api/mcp") == 3
+        assert not any(p.endswith("/connect") for p in fake.paths())  # adding the server already connects it
 
-    @pytest.mark.asyncio
-    async def test_health_check_401_with_custom_username(self, tmp_path):
-        """401 with custom username shows username in output."""
-        eng = self._make_engineer(tmp_path)
-        eng.opencode_username = "custom_user"
+    async def test_a_browser_server_that_did_not_connect_stops_the_run_and_is_removed(self, tmp_path, monkeypatch):
+        from tests.fake_opencode import FakeOpenCode
 
-        mock_response = MagicMock()
-        mock_response.status_code = 401
-        error = httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
+        fake = FakeOpenCode(mcp_status={"status": "failed", "error": "npx exited with 1"}).install(monkeypatch)
+        eng = self._make_engineer(tmp_path, monkeypatch)
 
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=error)
+        assert await eng.analyze_and_generate() is None
 
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        eng.opencode_ui.error.assert_called_once_with("Failed to register MCP server: failed: npx exited with 1")
+        assert fake.sent("POST", "/api/session/ses_test1/prompt") == []
+        assert f"DELETE /api/experimental/mcp/{eng.mcp_name}" in fake.paths()
 
-            result = await eng.analyze_and_generate()
-            assert result is None
+    async def test_a_server_without_the_mcp_route_names_the_version_gap(self, tmp_path, monkeypatch):
+        from tests.fake_opencode import FakeOpenCode
 
-    @pytest.mark.asyncio
-    async def test_health_check_success_then_session_fail(self, tmp_path):
-        """Health check succeeds but session creation raises."""
-        eng = self._make_engineer(tmp_path)
+        eng = self._make_engineer(tmp_path, monkeypatch)
+        route = ("PUT", f"/api/experimental/mcp/playwright-{eng.run_id}")
+        FakeOpenCode(version="2.9.1", routes={route: httpx.Response(404)}).install(monkeypatch)
 
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
+        assert await eng.analyze_and_generate() is None
 
-        mock_client = AsyncMock()
+        eng.opencode_ui.error.assert_called_once_with(
+            "Failed to register MCP server: OpenCode has no route to add an MCP server (OpenCode v2.9.1; rae is tested with v2.6.6)"
+        )
 
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            raise Exception("unexpected get")
+    async def test_a_removal_that_fails_does_not_fail_a_finished_run(self, tmp_path, monkeypatch):
+        from tests.fake_opencode import FakeOpenCode, succeeded
 
-        mock_client.get = mock_get
-        mock_client.post = AsyncMock(side_effect=Exception("session creation failed"))
+        eng = self._make_engineer(tmp_path, monkeypatch)
+        route = ("DELETE", f"/api/experimental/mcp/playwright-{eng.run_id}")
+        FakeOpenCode(turn=[succeeded()], routes={route: httpx.Response(500)}).install(monkeypatch)
 
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is None
-
-    @pytest.mark.asyncio
-    async def test_health_check_general_exception(self, tmp_path):
-        """General exception on health check shows server not responding."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=ConnectionError("refused"))
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is None
-
-    @pytest.mark.asyncio
-    async def test_full_success_flow(self, tmp_path):
-        """Full success flow with MCP registration, streaming, and result."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
-
-        mock_session = MagicMock()
-        mock_session.json.return_value = {"id": "sess_success"}
-        mock_session.raise_for_status = MagicMock()
-
-        mock_mcp = MagicMock()
-        mock_mcp.raise_for_status = MagicMock()
-
-        mock_prompt = MagicMock()
-        mock_prompt.raise_for_status = MagicMock()
-
-        mock_messages = MagicMock()
-        mock_messages.status_code = 200
-        mock_messages.json.return_value = [
-            {
-                "info": {"role": "assistant", "providerID": "anthropic", "modelID": "claude-opus-4-6"},
-                "parts": [{"type": "text", "text": "API client"}],
-            }
-        ]
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            if path == "/config/providers":
-                return _valid_catalog_response()
-            if "/message" in path:
-                return mock_messages
-            return MagicMock()
-
-        post_calls = [0]
-
-        async def mock_post(path, **kwargs):
-            post_calls[0] += 1
-            if path == "/session":
-                return mock_session
-            if path == "/mcp":
-                return mock_mcp
-            return mock_prompt
-
-        mock_stream_resp = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"sess_success"}}'
-
-        mock_stream_resp.aiter_lines = mock_aiter_lines
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_resp)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is not None
-            assert "script_path" in result
-            assert result["session_id"] == "sess_success"
-
-    @pytest.mark.asyncio
-    async def test_http_401_outer_with_username(self, tmp_path):
-        """Outer 401 HTTPStatusError with custom username shows username."""
-        eng = self._make_engineer(tmp_path)
-        eng.opencode_username = "custom_user"
-
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
-
-        mock_session = MagicMock()
-        mock_session.json.return_value = {"id": "sess_auth"}
-        mock_session.raise_for_status = MagicMock()
-
-        mock_mcp = MagicMock()
-        mock_mcp.raise_for_status = MagicMock()
-
-        mock_response = MagicMock()
-        mock_response.status_code = 401
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            raise httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session
-            if path == "/mcp":
-                return mock_mcp
-            raise httpx.HTTPStatusError("401", request=MagicMock(), response=mock_response)
-
-        mock_stream_resp = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"sess_auth"}}'
-
-        mock_stream_resp.aiter_lines = mock_aiter_lines
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_resp)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is None
-
-    @pytest.mark.asyncio
-    async def test_event_timeout(self, tmp_path):
-        """Event stream timeout sets last error and returns None."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
-
-        mock_session = MagicMock()
-        mock_session.json.return_value = {"id": "sess_timeout"}
-        mock_session.raise_for_status = MagicMock()
-
-        mock_mcp = MagicMock()
-        mock_mcp.raise_for_status = MagicMock()
-
-        mock_prompt = MagicMock()
-        mock_prompt.raise_for_status = MagicMock()
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            return MagicMock(status_code=200, json=MagicMock(return_value=[]))
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session
-            if path == "/mcp":
-                return mock_mcp
-            return mock_prompt
-
-        mock_stream_resp = AsyncMock()
-
-        async def mock_aiter_lines():
-            # Never yield session.idle - simulates hanging
-            await asyncio.sleep(100)
-            yield "never reached"
-
-        mock_stream_resp.aiter_lines = mock_aiter_lines
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_resp)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            # Patch asyncio.wait_for to raise TimeoutError immediately
-            async def mock_wait_for(coro, timeout=None):
-                coro.close()  # Clean up the coroutine
-                raise TimeoutError()
-
-            with patch("reverse_api.opencode_engineer.asyncio.wait_for", side_effect=mock_wait_for):
-                result = await eng.analyze_and_generate()
-                assert result is None
-
-    @pytest.mark.asyncio
-    async def test_mcp_deregistration_exception(self, tmp_path):
-        """MCP deregistration exception is silently ignored."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
-
-        mock_session = MagicMock()
-        mock_session.json.return_value = {"id": "sess_dereg"}
-        mock_session.raise_for_status = MagicMock()
-
-        mock_mcp = MagicMock()
-        mock_mcp.raise_for_status = MagicMock()
-
-        mock_prompt = MagicMock()
-        mock_prompt.raise_for_status = MagicMock()
-
-        mock_messages = MagicMock()
-        mock_messages.status_code = 200
-        mock_messages.json.return_value = [
-            {"info": {"role": "assistant", "providerID": "anthropic", "modelID": "claude-sonnet-4-6"}, "parts": []}
-        ]
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            if path == "/config/providers":
-                return _valid_catalog_response()
-            if "/message" in path:
-                return mock_messages
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session
-            if path == "/mcp":
-                return mock_mcp
-            if path.endswith("/disconnect"):
-                raise Exception("disconnect failed")
-            return mock_prompt
-
-        mock_stream_resp = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"sess_dereg"}}'
-
-        mock_stream_resp.aiter_lines = mock_aiter_lines
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_resp)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            # Should succeed despite deregistration failure
-            assert result is not None
-            assert "script_path" in result
-
-    @pytest.mark.asyncio
-    async def test_message_fetch_exception(self, tmp_path):
-        """Message fetch exception is silently handled."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
-
-        mock_session = MagicMock()
-        mock_session.json.return_value = {"id": "sess_msgfail"}
-        mock_session.raise_for_status = MagicMock()
-
-        mock_mcp = MagicMock()
-        mock_mcp.raise_for_status = MagicMock()
-
-        mock_prompt = MagicMock()
-        mock_prompt.raise_for_status = MagicMock()
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            if path == "/config/providers":
-                return _valid_catalog_response()
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session
-            if path == "/mcp":
-                return mock_mcp
-            return mock_prompt
-
-        mock_stream_resp = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"sess_msgfail"}}'
-
-        mock_stream_resp.aiter_lines = mock_aiter_lines
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_resp)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        # Patch the second httpx.AsyncClient (for message fetch) to fail
-        call_count = [0]
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            def side_effect(*args, **kwargs):
-                call_count[0] += 1
-                if call_count[0] == 1:
-                    # First call - the main client
-                    cm = MagicMock()
-                    cm.__aenter__ = AsyncMock(return_value=mock_client)
-                    cm.__aexit__ = AsyncMock(return_value=False)
-                    return cm
-                else:
-                    # Second call - message fetch client
-                    cm = MagicMock()
-                    cm.__aenter__ = AsyncMock(side_effect=Exception("fetch failed"))
-                    cm.__aexit__ = AsyncMock(return_value=False)
-                    return cm
-
-            mock_async.side_effect = side_effect
-
-            result = await eng.analyze_and_generate()
-            # Should still succeed despite message fetch failure
-            assert result is not None
-            assert "script_path" in result
-
-    @pytest.mark.asyncio
-    async def test_finally_cleanup_with_mcp_name(self, tmp_path):
-        """Finally block cleans up MCP server even on exception."""
-        eng = self._make_engineer(tmp_path)
-        eng.mcp_name = "playwright-test_sess"
-
-        # Trigger exception to go through finally block
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(
-                side_effect=RuntimeError("test error")
-            )
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is None
-
-    @pytest.mark.asyncio
-    async def test_health_check_non_401_reraise(self, tmp_path):
-        """Non-401 HTTPStatusError in health check is re-raised (line 414)."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_response = MagicMock()
-        mock_response.status_code = 503
-        mock_response.text = "Service Unavailable"
-        error = httpx.HTTPStatusError("503", request=MagicMock(), response=mock_response)
-
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=error)
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            # Non-401 is re-raised and caught by outer HTTPStatusError handler
-            assert result is None
-
-    @pytest.mark.asyncio
-    async def test_mcp_registration_failure(self, tmp_path):
-        """MCP server registration failure returns None."""
-        eng = self._make_engineer(tmp_path)
-
-        mock_health = MagicMock()
-        mock_health.json.return_value = {"status": "ok"}
-        mock_health.raise_for_status = MagicMock()
-
-        mock_session = MagicMock()
-        mock_session.json.return_value = {"id": "sess_123"}
-        mock_session.raise_for_status = MagicMock()
-
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return mock_health
-            raise Exception("unexpected get")
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session
-            if path == "/mcp":
-                raise Exception("MCP registration failed")
-            raise Exception(f"unexpected post to {path}")
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-
-        with patch("reverse_api.opencode_engineer.httpx.AsyncClient") as mock_async:
-            mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-            result = await eng.analyze_and_generate()
-            assert result is None
+        assert await eng.analyze_and_generate() is not None
+        eng.opencode_ui.error.assert_not_called()
 
 
 @pytest.mark.parametrize("backend", ["claude", "opencode"])
@@ -1563,7 +1073,7 @@ def test_the_playwright_mcp_records_the_har_where_rae_reads_it(tmp_path, backend
         args = eng._browser_servers()["playwright"]["args"]
     else:
         eng = OpenCodeAutoEngineer(**common)
-        args = eng._get_opencode_mcp_config()["config"]["command"]
+        args = eng._get_opencode_mcp_config()["command"]
 
     root = Path(args[args.index("--save-har-path") + 1])
     assert root / args[args.index("--run-id") + 1] / "recording.har" == eng.har_path

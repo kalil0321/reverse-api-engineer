@@ -13,7 +13,6 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
-import httpx2
 import pytest
 
 pytestmark = pytest.mark.skipif(
@@ -112,14 +111,14 @@ def test_managed_opencode_releases_listener(tmp_path, monkeypatch):
     for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR"):
         monkeypatch.setenv(key, str(tmp_path / key))
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", '{"share":"disabled"}')
-    monkeypatch.setenv("RAE_OPENCODE_PACKAGE", "opencode-ai@1.18.31")
+    monkeypatch.delenv("RAE_OPENCODE_PACKAGE", raising=False)  # the pinned OpenCode 2 release
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     base_url = f"http://127.0.0.1:{port}"
 
     async def start():
-        async with httpx2.AsyncClient(base_url=base_url) as client:
+        async with opencode_runtime.opencode_client(base_url) as client:
             return await opencode_runtime.ensure_opencode_server(client, base_url=base_url)
 
     try:

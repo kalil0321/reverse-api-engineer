@@ -21,8 +21,11 @@ def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool) -> list[
         args.append("--headless")
     return args
 
-# Defaults that once named a moving npm version; a config that saved them gets today's pinned default.
-_FLOATING_DEFAULTS = {"opencode_npx_package": "opencode-ai@latest", "agent_browser_npx_package": "agent-browser@0"}
+# Saved values rae can no longer use, a moving npm version or OpenCode 1's package: such a config gets today's default.
+_RETIRED_VALUES: dict[str, Any] = {
+    "opencode_npx_package": lambda value: value == "opencode-ai" or str(value).startswith("opencode-ai@"),
+    "agent_browser_npx_package": lambda value: value == "agent-browser@0",
+}
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "agent_provider": "chrome-mcp",  # "chrome-mcp" | "auto" (Playwright MCP) | "agent-browser"
@@ -58,7 +61,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "opencode_provider": DEFAULT_OPENCODE_PROVIDER,
     "opencode_auto_start": True,
     "opencode_base_url": "http://127.0.0.1:4096",
-    "opencode_npx_package": "opencode-ai@1.19.6",
+    "opencode_npx_package": "@opencode/cli@2.6.6",
     "ollama_auto_start": True,
     "ollama_base_url": "http://127.0.0.1:11434",
     "output_dir": None,  # None means use ~/.reverse-api/runs
@@ -100,9 +103,8 @@ class ConfigManager:
             if user_config.get("agent_provider") in ("browser-use", "stagehand"):
                 user_config["agent_provider"] = "auto"
 
-            # Saved copies of the old floating defaults take the pinned ones.
-            for key, floating in _FLOATING_DEFAULTS.items():
-                if user_config.get(key) == floating:
+            for key, retired in _RETIRED_VALUES.items():
+                if key in user_config and retired(user_config[key]):
                     del user_config[key]
 
             # Only keep valid keys
