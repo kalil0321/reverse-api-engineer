@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from reverse_api import context
 from reverse_api.config import ConfigManager
 from reverse_api.messages import MessageStore
 from reverse_api.opencode_engineer import OpenCodeEngineer
@@ -185,8 +186,8 @@ def test_run_json_real_unicode_output(tmp_path, monkeypatch, language):
     config.set("output_dir", str(output_dir))
     session = SessionManager(tmp_path / "history.json")
     session.add_run("unicode-run", "unicode output", paths={"script_path": str(script)})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", session)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", session)
     monkeypatch.setattr(subprocess, "_text_encoding", lambda: "gbk")
     # Configuring the parent decoder alone would still leave the child using GBK.
     monkeypatch.setenv("PYTHONIOENCODING", "gbk")
@@ -215,8 +216,8 @@ def test_interactive_dependency_retry_preserves_unicode(tmp_path, monkeypatch):
     config.set("output_dir", str(tmp_path))
     session = SessionManager(tmp_path / "history.json")
     session.add_run("retry-run", "retry output", paths={"script_path": str(script)})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", session)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", session)
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
     real_run = subprocess.run
     executions = []

@@ -359,8 +359,8 @@ def mock_cli_env(tmp_path, session_with_runs):
     scripts_dir3.mkdir(parents=True)
 
     patches = [
-        patch("reverse_api.cli.session_manager", session_with_runs),
-        patch("reverse_api.cli.config_manager", MagicMock(get=MagicMock(return_value=None))),
+        patch("reverse_api.context.session_manager", session_with_runs),
+        patch("reverse_api.context.config_manager", MagicMock(get=MagicMock(return_value=None))),
         patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path),
     ]
     for p in patches:

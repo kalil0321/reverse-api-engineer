@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api import cli
+from reverse_api import cli, context
 from reverse_api.config import DEFAULT_OPENCODE_MODEL
 
 
@@ -19,7 +19,7 @@ from reverse_api.config import DEFAULT_OPENCODE_MODEL
 @pytest.mark.parametrize("saved", [None, "", "custom-model"])
 @pytest.mark.parametrize("infer_sdk", [False, True])
 def test_default_model_handles_empty_settings(sdk, key, default, saved, infer_sdk):
-    with patch.object(cli.config_manager, "get", side_effect=lambda name, fallback=None: {"sdk": sdk, key: saved}.get(name, fallback)):
+    with patch.object(context.config_manager, "get", side_effect=lambda name, fallback=None: {"sdk": sdk, key: saved}.get(name, fallback)):
         assert cli.default_model_for_configured_sdk(None if infer_sdk else sdk) == (saved or default)
 
 
@@ -66,7 +66,7 @@ def test_model_flag_takes_another_sdks_own_model_ids(monkeypatch):
     import click
 
     config = MagicMock()
-    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(context, "config_manager", config)
     config.get.side_effect = lambda key, default=None: {"sdk": "codex"}.get(key, default)
     assert cli.ModelChoice().convert("gpt-6.1-sol", None, None) == "gpt-6.1-sol"
     config.get.side_effect = lambda key, default=None: {"sdk": "claude"}.get(key, default)

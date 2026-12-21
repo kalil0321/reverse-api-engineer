@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from reverse_api import context
 from reverse_api.runner import RunOutcome, run_engine
 
 
@@ -105,8 +106,8 @@ def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, caps
 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "real_time_sync": False})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = Engine(raised_ctrl_c)
     monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: engine)
     result = cli.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
@@ -127,7 +128,6 @@ def test_an_engineer_run_stopped_by_the_session_keeps_its_partial_result(tmp_pat
 
 
 def engineer_setup(tmp_path, monkeypatch, end: Any, **config: Any) -> Any:
-    from reverse_api import cli
     from reverse_api.config import ConfigManager
     from reverse_api.session import SessionManager
 
@@ -138,8 +138,8 @@ def engineer_setup(tmp_path, monkeypatch, end: Any, **config: Any) -> Any:
     har.parent.mkdir(parents=True)
     har.write_text("{}")
     history.add_run(run_id="run1", prompt="the jobs api", paths={"har_dir": str(har.parent)})
-    monkeypatch.setattr(cli, "config_manager", settings)
-    monkeypatch.setattr(cli, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", settings)
+    monkeypatch.setattr(context, "session_manager", history)
     client = tmp_path / "scripts" / "run1" / "api_client.py"
     client.parent.mkdir(parents=True)
     client.write_text("print('jobs')\n")
@@ -212,8 +212,8 @@ def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monk
     from reverse_api.config import ConfigManager
     from reverse_api.session import SessionManager
 
-    monkeypatch.setattr(cli, "config_manager", ConfigManager(tmp_path / "config.json"))
-    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr(context, "config_manager", ConfigManager(tmp_path / "config.json"))
+    monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     browser = MagicMock(stopped=False)
     browser.start.return_value = tmp_path / "recording.har"
     monkeypatch.setattr("reverse_api.browser.ManualBrowser", lambda **_: browser)
@@ -316,8 +316,8 @@ def test_an_agent_json_run_refused_by_its_provider_says_why(tmp_path, monkeypatc
 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "real_time_sync": False, "agent_provider": "auto", "output_dir": str(tmp_path)})
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", SessionManager(tmp_path / "history.json"))
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: RefusedEngine())
 
     result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--json", "--headless"])
@@ -364,7 +364,7 @@ def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, 
     from reverse_api import auto_engineer, cli  # auto_engineer first: its classes derive from the engine replaced below
 
     engineer_setup(tmp_path, monkeypatch, "done")
-    cli.config_manager.config["agent_provider"] = "auto"
+    context.config_manager.config["agent_provider"] = "auto"
     missing = tmp_path / "scripts" / "run1" / "nothing_here.py"
 
     async def finished_without_a_client() -> dict[str, Any]:
@@ -383,7 +383,7 @@ def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, 
     assert "decoding complete" not in result.output
     assert sorted(p.name for p in (tmp_path / "scripts").iterdir()) == ["run1"]
     if command == "engineer":
-        assert cli.session_manager.get_run("run1")["paths"]["script_path"] == str(missing)
+        assert context.session_manager.get_run("run1")["paths"]["script_path"] == str(missing)
 
 
 def test_a_json_stream_error_event_carries_text_not_markup():

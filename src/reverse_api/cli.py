@@ -16,8 +16,8 @@ import setproctitle
 from rich.console import Console
 from rich.markup import escape
 
-from . import __version__
-from .config import DEFAULT_OPENCODE_PROVIDER, ConfigManager
+from . import __version__, context
+from .config import DEFAULT_OPENCODE_PROVIDER
 from .json_output import (
     AGENT_JSON_SCHEMA_VERSION,
     CliEventEmitter,
@@ -34,7 +34,7 @@ from .json_output import (
 )
 from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
-from .session import SessionManager, run_output_dir, run_sdk
+from .session import run_output_dir, run_sdk
 from .tui import (
     ERROR_CTA,
     RETIRED_MODEL_IDS,
@@ -46,9 +46,7 @@ from .utils import (
     generate_folder_name,
     generate_run_id,
     get_base_output_dir,
-    get_config_path,
     get_har_dir,
-    get_history_path,
     get_messages_path,
     get_timestamp,
     normalize_url,
@@ -62,8 +60,6 @@ setproctitle.setproctitle("reverse-api-engineer")
 setproctitle.setthreadtitle("reverse-api-engineer")
 
 console = Console()
-config_manager = ConfigManager(get_config_path())
-session_manager = SessionManager(get_history_path())
 
 
 class ModelChoice(click.Choice):
@@ -80,14 +76,14 @@ class ModelChoice(click.Choice):
         return "[" + "|".join(self.current) + "]"
 
     def convert(self, value: Any, param: Any, ctx: Any) -> Any:
-        if str(config_manager.get("sdk", "claude") or "claude").lower() != "claude":
+        if str(context.config_manager.get("sdk", "claude") or "claude").lower() != "claude":
             return value
         return super().convert(value, param, ctx)
 
 
 def default_model_for_configured_sdk(sdk: str | None = None) -> str:
     """The configured model of ``sdk``, else of the configured SDK. Empty for Codex: it picks the account's default."""
-    return sdk_for(str(sdk or config_manager.get("sdk", "claude") or "claude").lower()).configured_model(config_manager)
+    return sdk_for(str(sdk or context.config_manager.get("sdk", "claude") or "claude").lower()).configured_model(context.config_manager)
 
 
 # A server that just started lists its slower providers' models over its first seconds.
@@ -193,7 +189,7 @@ def _build_dry_run_payload(
     from .agent_browser import check_agent_browser_runtime
 
     checks: list[dict] = []
-    agent_provider = config_manager.get("agent_provider", "chrome-mcp")
+    agent_provider = context.config_manager.get("agent_provider", "chrome-mcp")
     global_agent_browser = shutil.which("agent-browser")
 
     # 1. Prompt
@@ -227,11 +223,11 @@ def _build_dry_run_payload(
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
     # Codex and Hermes authenticate through their own setup, so their checks are their own, not a key.
-    sdk = config_manager.get("sdk", "claude")
+    sdk = context.config_manager.get("sdk", "claude")
     spec = SDKS.get(sdk)
     sdk_env_var = spec.key_env if spec else None
     if spec is not None and spec.check is not None:
-        checks.append(spec.check(config_manager))
+        checks.append(spec.check(context.config_manager))
     elif sdk_env_var is None:
         checks.append({
             "name": "sdk",
@@ -299,7 +295,7 @@ def _build_dry_run_payload(
     if agent_provider == "chrome-mcp" and not headless:
         from .chrome_mcp import check_chrome_connection
 
-        check_name, connection = check_chrome_connection(config_manager.get)
+        check_name, connection = check_chrome_connection(context.config_manager.get)
         checks.append({
             "name": check_name,
             "status": "ok" if connection.ok else "error",
@@ -327,9 +323,9 @@ def _build_dry_run_payload(
     # could legitimately exist in someone's output dir).
     import secrets
 
-    base: Path | str = output_dir or config_manager.get("output_dir") or "the default output directory"
+    base: Path | str = output_dir or context.config_manager.get("output_dir") or "the default output directory"
     try:
-        base = get_base_output_dir(output_dir or config_manager.get("output_dir"))
+        base = get_base_output_dir(output_dir or context.config_manager.get("output_dir"))
         base.mkdir(parents=True, exist_ok=True)
         probe = base / f".rae_dry_run_probe_{os.getpid()}_{secrets.token_hex(4)}"
         # If somehow this exact filename already exists, refuse to touch it.
@@ -667,7 +663,7 @@ def run_manual_capture(
     output_dir: str | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for manual capture."""
-    output_dir = output_dir or config_manager.get("output_dir")
+    output_dir = output_dir or context.config_manager.get("output_dir")
 
     # Manual mode drives a local Playwright browser, which ships in the optional
     # [manual] extra. Fail fast — before prompting the user or recording a run —
@@ -688,10 +684,10 @@ def run_manual_capture(
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
-    sdk = config_manager.get("sdk", "claude")
+    sdk = context.config_manager.get("sdk", "claude")
 
     # Record initial session
-    session_manager.add_run(
+    context.session_manager.add_run(
         run_id=run_id,
         prompt=prompt,
         timestamp=timestamp,
@@ -743,11 +739,11 @@ def run_agent_capture(
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for agent capture mode."""
-    output_dir = output_dir or config_manager.get("output_dir")
+    output_dir = output_dir or context.config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")
 
-    agent_provider = config_manager.get("agent_provider", "chrome-mcp")
+    agent_provider = context.config_manager.get("agent_provider", "chrome-mcp")
     return run_auto_capture(
         prompt=prompt,
         url=url,
@@ -781,7 +777,7 @@ def _chrome_mcp_preflight() -> tuple[str | None, dict[str, Any] | None]:
     """Headed chrome-mcp: ``(browser_url, None)`` when Chrome is reachable, else the run's error result."""
     from .chrome_mcp import check_auto_connect, check_browser_url, chrome_browser_url
 
-    browser_url = chrome_browser_url(config_manager.get)
+    browser_url = chrome_browser_url(context.config_manager.get)
     if browser_url:
         connection = check_browser_url(browser_url)
         if connection.ok:
@@ -825,12 +821,12 @@ def run_auto_capture(
 
     ``resume`` is a past run's history entry: the run reopens its SDK session instead of starting one.
     """
-    output_dir = output_dir or config_manager.get("output_dir")
+    output_dir = output_dir or context.config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")
 
     # Read once: /settings may change the SDK while the browser is being prepared.
-    sdk = _session_sdk(resume) or config_manager.get("sdk", "claude")
+    sdk = _session_sdk(resume) or context.config_manager.get("sdk", "claude")
     spec = sdk_for(sdk)
     if spec.agent is None:
         # Say it before any browser setup: this backend never drives one. A resumed run keeps
@@ -897,7 +893,7 @@ def run_auto_capture(
 
     mode_label = agent_provider if agent_provider in ("chrome-mcp", "agent-browser") else "auto"
     if not resume:
-        session_manager.add_run(
+        context.session_manager.add_run(
             run_id=run_id,
             prompt=prompt,
             timestamp=timestamp,
@@ -909,20 +905,20 @@ def run_auto_capture(
         )
 
     try:
-        output_language = config_manager.get("output_language", "python")
+        output_language = context.config_manager.get("output_language", "python")
         engineer = spec.agent_class()(
             run_id=run_id,
             prompt=prompt,
             output_dir=output_dir,
             agent_provider=agent_provider,
-            enable_sync=config_manager.get("real_time_sync", False),
+            enable_sync=context.config_manager.get("real_time_sync", False),
             sdk=sdk,
             output_language=output_language,
             interactive=interactive,
             headless=headless,
             start_url=url,
             # An empty --model leaves the choice to the settings.
-            **spec.options(config_manager, model or spec.configured_model(config_manager), resume),
+            **spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume),
         )
 
         engineer.on_session = _session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
@@ -953,7 +949,7 @@ def run_auto_capture(
         if result:
             usage = result.get("usage", {})
             missing = not outcome.stopped and _missing_client_error(result)
-            session_manager.update_run(
+            context.session_manager.update_run(
                 run_id=run_id,
                 usage=_run_totals(resume.get("usage") or {}, usage) if resume else usage,
                 paths={} if missing and _has_client(run_id) else {"script_path": result.get("script_path")},
@@ -1198,7 +1194,7 @@ def has_capture(run: dict[str, Any]) -> bool:
 
 
 def latest_capture() -> dict[str, Any] | None:
-    return next((r for r in session_manager.get_history(limit=len(session_manager.history)) if has_capture(r)), None)
+    return next((r for r in context.session_manager.get_history(limit=len(context.session_manager.history)) if has_capture(r)), None)
 
 
 def engineer_from_prompt(
@@ -1206,7 +1202,7 @@ def engineer_from_prompt(
 ) -> dict[str, Any] | None:
     """A prompt in engineer mode: a known run id re-engineers that run; anything else is an instruction for
     ``run_id``, else for the latest run with a HAR."""
-    if session_manager.get_run(text):
+    if context.session_manager.get_run(text):
         return run_engineer(text, model=model, output_dir=output_dir)
     target = run_id or (latest_capture() or {}).get("run_id")
     if target is None:
@@ -1232,7 +1228,7 @@ def run_engineer(
 
     if not har_path or not prompt:
         # Load from history if possible
-        run_data = session_manager.get_run(run_id)
+        run_data = context.session_manager.get_run(run_id)
         if not run_data:
             # Fallback to file search if not in history
             har_dir = get_har_dir(run_id, output_dir)
@@ -1260,16 +1256,16 @@ def run_engineer(
                 console.print(f" [red]error:[/red] {escape(message)}")
                 return {"error": message, "error_kind": "misuse", "error_reported": True}
 
-    sdk = _session_sdk(resume) or config_manager.get("sdk", "claude")
-    enable_sync = config_manager.get("real_time_sync", True)
-    output_language = config_manager.get("output_language", "python")
+    sdk = _session_sdk(resume) or context.config_manager.get("sdk", "claude")
+    enable_sync = context.config_manager.get("real_time_sync", True)
+    output_language = context.config_manager.get("output_language", "python")
     resume_session, cost_before = _resume_point(resume) if resume else (None, 0.0)
     # The run keeps what it spent before, its capture included: a re-engineer adds to it.
-    spent_before = dict((resume or session_manager.get_run(run_id) or {}).get("usage") or {})
+    spent_before = dict((resume or context.session_manager.get_run(run_id) or {}).get("usage") or {})
     spec = sdk_for(sdk)
-    session_model = spec.model_for_engineer(config_manager, model, resume)
+    session_model = spec.model_for_engineer(context.config_manager, model, resume)
     on_session = _session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)
-    options = spec.options(config_manager, session_model, resume)
+    options = spec.options(context.config_manager, session_model, resume)
     result = run_reverse_engineering(
         run_id=run_id,
         har_path=har_path,
@@ -1297,7 +1293,7 @@ def run_engineer(
         # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too,
         # so `run --ls` finds what the agent wrote there, unless the run already has a client that works.
         usage = result.get("usage", {})
-        session_manager.update_run(
+        context.session_manager.update_run(
             run_id=run_id,
             sdk=sdk,
             output_mode=output_mode,
@@ -1367,7 +1363,7 @@ def run_engineer(
 
 def _has_client(run_id: str) -> bool:
     """Whether the run's recorded client exists, which a later attempt that wrote none must not replace."""
-    recorded = ((session_manager.get_run(run_id) or {}).get("paths") or {}).get("script_path")
+    recorded = ((context.session_manager.get_run(run_id) or {}).get("paths") or {}).get("script_path")
     return isinstance(recorded, str) and Path(recorded).is_file()
 
 
@@ -1407,25 +1403,25 @@ def _session_recorder(
         "output_mode": output_mode,
     }
     if sdk == "opencode":
-        session["provider"] = config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
+        session["provider"] = context.config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
     if sdk == "claude" and not predates_effort(model):
         from .repl.view import default_effort
 
         # The effort the run thinks at, for the card a resume replays.
         session["effort"] = build_sdk_effort(model).get("effort") or default_effort(model)
-    if sdk == "codex" and config_manager.get("codex_effort"):
-        session["effort"] = config_manager.get("codex_effort")
+    if sdk == "codex" and context.config_manager.get("codex_effort"):
+        session["effort"] = context.config_manager.get("codex_effort")
     if headless:
         session["headless"] = True  # a resume keeps its own browser rather than attaching to the user's Chrome
-    return lambda sid: session_manager.update_run(run_id=run_id, sdk_session={**session, "id": sid, "cost": 0.0})
+    return lambda sid: context.session_manager.update_run(run_id=run_id, sdk_session={**session, "id": sid, "cost": 0.0})
 
 
 def _keep_session_cost(run_id: str, cost_before: float, usage: dict[str, Any]) -> None:
     """Stores the session's own running cost: what a later resume takes off the SDK's whole-session total."""
-    session = (session_manager.get_run(run_id) or {}).get("sdk_session")
+    session = (context.session_manager.get_run(run_id) or {}).get("sdk_session")
     if session:
         cost = cost_before + float(usage.get("estimated_cost_usd") or 0)
-        session_manager.update_run(run_id=run_id, sdk_session={**session, "cost": cost})
+        context.session_manager.update_run(run_id=run_id, sdk_session={**session, "cost": cost})
 
 
 def _counter(value: Any) -> bool:
@@ -1443,7 +1439,7 @@ def _run_totals(before: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
 
 def resume_run(run_id: str) -> dict[str, Any] | None:
     """Reopen a past run's SDK session with the SDK it ran on; the user's next message continues that conversation."""
-    run = session_manager.get_run(run_id)
+    run = context.session_manager.get_run(run_id)
     if run is None or not resumable(run):
         console.print(f" [dim]run {escape(run_id)} has no saved session to resume[/dim]")
         return None
@@ -1488,7 +1484,7 @@ def _get_run_details(
     """Enrich a history entry with filesystem info."""
     run_id = run.get("run_id", "")
     if base_dir is None:
-        base_dir = get_base_output_dir(config_manager.get("output_dir"))
+        base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
     # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
     script_path = (run.get("paths") or {}).get("script_path")
     run_base = Path(run_output_dir(run) or base_dir)
@@ -1541,7 +1537,7 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
     from rich.table import Table
     from rich.text import Text
 
-    runs = list(session_manager.history)
+    runs = list(context.session_manager.history)
 
     if mode:
         runs = [r for r in runs if r.get("mode", "") == mode]
@@ -1553,7 +1549,7 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
     if not runs:
         if as_json:
             click.echo(json.dumps([]))
-        elif not session_manager.history:
+        elif not context.session_manager.history:
             console.print("No runs found.", style="dim")
         else:
             console.print("No matching runs found.")
@@ -1562,7 +1558,7 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
     if limit is not None:
         runs = runs[:limit]
 
-    base_dir = get_base_output_dir(config_manager.get("output_dir"))
+    base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
     # Only --json shows local_path.
     local_copies = _local_copies() if as_json else {}
     results = [_get_run_details(r, base_dir, local_copies) for r in runs]
@@ -1640,9 +1636,9 @@ def show_run(run_id: str | None, as_json: bool) -> None:
         }
 
     if run_id:
-        run = session_manager.get_run(run_id)
-    elif session_manager.history:
-        run = session_manager.history[0]
+        run = context.session_manager.get_run(run_id)
+    elif context.session_manager.history:
+        run = context.session_manager.history[0]
     else:
         if as_json:
             click.echo(json.dumps(_show_error_payload("no runs found")))
@@ -1659,7 +1655,7 @@ def show_run(run_id: str | None, as_json: bool) -> None:
 
     details = _get_run_details(run)
     rid = details["run_id"]
-    output_dir = config_manager.get("output_dir")
+    output_dir = context.config_manager.get("output_dir")
     base_dir = get_base_output_dir(output_dir)
 
     # Extra fields
@@ -1812,9 +1808,9 @@ def _run_script_machine_payload(
     scripts: list[Path] = []
 
     try:
-        run = resolve_run(identifier, session_manager, interactive=False)
+        run = resolve_run(identifier, context.session_manager, interactive=False)
         run_id = run["run_id"]
-        output_dir = config_manager.get("output_dir")
+        output_dir = context.config_manager.get("output_dir")
         scripts = discover_scripts(run_id, output_dir, run_metadata=run)
         emit_event("run_resolved", run_id=run_id, script_count=len(scripts))
 
@@ -2114,9 +2110,9 @@ def run_script(
         raise SystemExit(0 if payload["status"] == "ok" else 1)
 
     # Resolve which run
-    run = resolve_run(identifier, session_manager, interactive=not no_interactive)
+    run = resolve_run(identifier, context.session_manager, interactive=not no_interactive)
     run_id = run["run_id"]
-    output_dir = config_manager.get("output_dir")
+    output_dir = context.config_manager.get("output_dir")
 
     # Discover scripts (prefer stored path from run metadata, fall back to output_dir)
     scripts = discover_scripts(run_id, output_dir, run_metadata=run)

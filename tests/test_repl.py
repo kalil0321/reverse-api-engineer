@@ -15,6 +15,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
+from reverse_api import context
 from reverse_api.codex_engineer import CodexModel
 from reverse_api.repl import bridge as bridge_mod
 from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
@@ -44,8 +45,8 @@ def app_session(monkeypatch):
     config = MagicMock()
     config.get.side_effect = lambda key, default=None: default
     history = MagicMock()
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(cli, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
     return Session(), history
 
@@ -825,12 +826,11 @@ class FakeConfig:
 
 @pytest.fixture
 def settings_session(monkeypatch):
-    from reverse_api import cli
     from reverse_api.repl.app import Session
 
     config = FakeConfig(sdk="claude", claude_code_model="claude-sonnet-5-5")
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", MagicMock())
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", MagicMock())
     session = Session()
     session.app = MagicMock()
     monkeypatch.setattr(session, "call_soon", lambda fn: fn())
@@ -1277,8 +1277,8 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     config = MagicMock()
     config.get.side_effect = lambda key, default=None: {"real_time_sync": False}.get(key, default)
     printed = io.StringIO()
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
@@ -1306,8 +1306,8 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     config = MagicMock()
     config.get.side_effect = lambda key, default=None: {"real_time_sync": sync}.get(key, default)
     printed = io.StringIO()
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
@@ -1545,8 +1545,8 @@ class TestResume:
         history.get_run.side_effect = runs.get
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: default
-        monkeypatch.setattr(cli, "session_manager", history)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
         with patch.object(cli, "run_auto_capture") as auto, patch.object(cli, "run_engineer") as engineer:
             cli.resume_run("a1")
             cli.resume_run("e1")
@@ -2090,7 +2090,7 @@ class TestSubcommands:
         history.history = [run("chrome1", har=False), run("capture1", har=True), run("capture0", har=True)]
         history.get_history.side_effect = lambda limit=10: history.history[:limit]
         history.get_run.side_effect = lambda text: {"run_id": text} if text == "abc123" else None
-        monkeypatch.setattr(cli, "session_manager", history)
+        monkeypatch.setattr(context, "session_manager", history)
         with patch.object(cli, "run_engineer") as engineer:
             cli.engineer_from_prompt("abc123", "m", "/out")
             cli.engineer_from_prompt("add pagination", "m", "/out")
@@ -2389,7 +2389,7 @@ class TestReviewedAgain:
         session, _history = app_session
         session.st.mode = mode
         session.set_model("claude-opus-5-5")
-        session.cli.config_manager.set.assert_called_with("claude_code_model", "claude-opus-5-5")
+        context.config_manager.set.assert_called_with("claude_code_model", "claude-opus-5-5")
         with patch.object(session, "work") as work:
             session.start("jobs on example.com")
         with patch.object(session.cli, engine) as run:

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from reverse_api import context
 from reverse_api.node_packages import trusted_which
 from reverse_api.script_runner import ScriptChoiceError, SharedVenv, _find_uv, _pip_config_files, choose_script
 
@@ -357,8 +358,8 @@ def run_json(tmp_path, monkeypatch, args, *, run_client, requirements: str | Non
         (client.parent / "requirements.txt").write_text(requirements)
     history = SessionManager(tmp_path / "history.json")
     history.add_run("run1", "the jobs api", paths={"script_path": str(client)})
-    monkeypatch.setattr(cli, "session_manager", history)
-    monkeypatch.setattr(cli.config_manager, "get", lambda key, default=None: str(tmp_path) if key == "output_dir" else default)
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(context.config_manager, "get", lambda key, default=None: str(tmp_path) if key == "output_dir" else default)
     monkeypatch.setattr("reverse_api.utils.get_base_output_dir", lambda output_dir: tmp_path)
     (tmp_path / ".venv").mkdir(exist_ok=True)
     with patch("subprocess.run", side_effect=run_client):

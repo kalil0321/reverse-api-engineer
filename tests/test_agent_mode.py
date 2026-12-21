@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import agent_browser
+from reverse_api import agent_browser, context
 from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
 from reverse_api.config import PLAYWRIGHT_MCP_PACKAGE
 
@@ -293,8 +293,8 @@ class TestCopilotAgentRun:
         config = ConfigManager(tmp_path / "config.json")
         config.config.update({"sdk": "copilot", "agent_provider": "auto", "real_time_sync": False})
         history = SessionManager(tmp_path / "history.json")
-        monkeypatch.setattr(cli, "config_manager", config)
-        monkeypatch.setattr(cli, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", history)
 
         result = CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path), "--json-stream"])
 

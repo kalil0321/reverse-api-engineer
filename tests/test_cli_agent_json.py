@@ -208,7 +208,7 @@ class TestListJsonEmpty:
     def test_empty_history_emits_empty_array(self, tmp_path):
         runner = CliRunner()
         # Repoint session_manager.history to empty list for the test
-        with patch("reverse_api.cli.session_manager") as sm:
+        with patch("reverse_api.context.session_manager") as sm:
             sm.history = []
             result = runner.invoke(list_runs, ["--json"])
         assert result.exit_code == 0
@@ -220,7 +220,7 @@ class TestShowJsonNotFound:
 
     def test_unknown_run_id_emits_error(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.session_manager") as sm:
+        with patch("reverse_api.context.session_manager") as sm:
             sm.get_run.return_value = None
             sm.history = []
             result = runner.invoke(show_run, ["doesnotexist", "--json"])
@@ -251,7 +251,7 @@ class TestListAndShowCost:
         monkeypatch.chdir(tmp_path)
         run = {"run_id": "r1", "prompt": "jobs", "mode": "agent", "usage": usage}
         runner = CliRunner()
-        with patch("reverse_api.cli.session_manager") as sm:
+        with patch("reverse_api.context.session_manager") as sm:
             sm.history = [run]
             sm.get_run.return_value = run
             listed = runner.invoke(list_runs, ["--json"])
@@ -264,7 +264,7 @@ class TestListAndShowCost:
         monkeypatch.chdir(tmp_path)
         run = {"run_id": "r1", "prompt": "jobs", "mode": "chrome-mcp", "sdk": None, "usage": {}, "sdk_session": {"id": "t", "sdk": "codex"}}
         runner = CliRunner()
-        with patch("reverse_api.cli.session_manager") as sm:
+        with patch("reverse_api.context.session_manager") as sm:
             sm.history = [run]
             sm.get_run.return_value = run
             listed = runner.invoke(list_runs, ["--json"])
@@ -275,7 +275,7 @@ class TestListAndShowCost:
         monkeypatch.chdir(tmp_path)
         run = {"run_id": "r1", "prompt": "jobs", "mode": "agent", "usage": {"estimated_cost_usd": 0.42}}
         runner = CliRunner()
-        with patch("reverse_api.cli.session_manager") as sm:
+        with patch("reverse_api.context.session_manager") as sm:
             sm.history = [run]
             sm.get_run.return_value = run
             listed = runner.invoke(list_runs, ["--full"])
@@ -294,7 +294,7 @@ class TestListAndShowCost:
     def test_show_reads_each_sdks_cache_counts(self, tmp_path, monkeypatch, usage):
         monkeypatch.chdir(tmp_path)
         run = {"run_id": "r1", "prompt": "jobs", "mode": "agent", "usage": {"input_tokens": 10, **usage}}
-        with patch("reverse_api.cli.session_manager") as sm:
+        with patch("reverse_api.context.session_manager") as sm:
             sm.get_run.return_value = run
             shown = json.loads(CliRunner().invoke(show_run, ["r1", "--json"]).stdout)
         assert (shown["input_tokens"], shown["cache_creation_input_tokens"], shown["cache_read_input_tokens"]) == (10, 50, 100)
@@ -322,8 +322,8 @@ class TestListLocalCopies:
             return real_iterdir(self)
 
         with (
-            patch("reverse_api.cli.session_manager") as sm,
-            patch("reverse_api.cli.config_manager") as cm,
+            patch("reverse_api.context.session_manager") as sm,
+            patch("reverse_api.context.config_manager") as cm,
             patch.object(Path, "iterdir", iterdir),
         ):
             sm.history = runs
@@ -355,8 +355,8 @@ def multi_script_env(tmp_path):
     (scripts_dir / "example_usage.py").write_text("print('example')")
 
     patches = [
-        patch("reverse_api.cli.session_manager", sm),
-        patch("reverse_api.cli.config_manager", MagicMock(get=MagicMock(return_value=None))),
+        patch("reverse_api.context.session_manager", sm),
+        patch("reverse_api.context.config_manager", MagicMock(get=MagicMock(return_value=None))),
         patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path),
     ]
     for p in patches:
@@ -464,7 +464,7 @@ class TestRunCommandNonInteractive:
 
         runner = CliRunner()
         with (
-            patch("reverse_api.cli.session_manager", sm),
+            patch("reverse_api.context.session_manager", sm),
             patch("questionary.select") as mock_select,
         ):
             result = runner.invoke(main, ["run", "api", "--no-interactive"])
@@ -653,8 +653,8 @@ def test_provider_failure_is_not_reported_as_success(tmp_path, output_flag):
     engine = MagicMock()
     engine.analyze_and_generate = AsyncMock(return_value=None)
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
         patch("reverse_api.auto_engineer.ClaudeAutoEngineer", return_value=engine),
     ):
         result = CliRunner().invoke(main, ["agent", "-p", "test provider failure", "--headless", "-o", str(tmp_path), output_flag])
@@ -687,8 +687,8 @@ def test_provider_interrupt_output_modes(tmp_path, monkeypatch, sdk, output_flag
     monkeypatch.setenv("CURSOR_API_KEY", "test-only")
     SessionManager(tmp_path / "history.json").add_run("older-run", "previous prompt")
     with ExitStack() as stack:
-        stack.enter_context(patch("reverse_api.cli.config_manager", config))
-        stack.enter_context(patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")))
+        stack.enter_context(patch("reverse_api.context.config_manager", config))
+        stack.enter_context(patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")))
         if sdk == "claude":
             client = stack.enter_context(patch("reverse_api.engineer.ClaudeSDKClient"))
             client.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -761,8 +761,8 @@ def test_empty_provider_exception_is_failure(tmp_path, monkeypatch, error_type, 
     engine = MagicMock()
     engine.start_sync.side_effect = error_type()
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
         patch("reverse_api.auto_engineer.ClaudeAutoEngineer", return_value=engine),
     ):
         args = ["agent", "-p", "test empty failure", "--headless", "-o", str(tmp_path)]
@@ -791,8 +791,8 @@ def test_direct_interrupt_after_claude_result_keeps_partial_run(tmp_path, output
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "chrome-mcp", "real_time_sync": False})
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
         patch("reverse_api.engineer.ClaudeSDKClient") as client,
         patch("reverse_api.auto_engineer.ClaudeAutoEngineer._process_streaming_response",
               new=AsyncMock(return_value={"script_path": "completed.py", "usage": {"input_tokens": 7}})),
@@ -832,8 +832,8 @@ def test_agent_url_reaches_engine(tmp_path, sdk, engine_path):
     engine = MagicMock()
     engine.analyze_and_generate = AsyncMock(return_value=None)
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
         patch(engine_path, return_value=engine) as engine_cls,
     ):
         CliRunner().invoke(
@@ -856,8 +856,8 @@ def test_agent_hands_codex_its_model_effort_and_home(tmp_path, saved_model):
     engine.analyze_and_generate = AsyncMock(return_value=None)
     history = SessionManager(tmp_path / "history.json")
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", history),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", history),
         patch("reverse_api.codex_engineer.CodexAutoEngineer", return_value=engine) as engine_cls,
     ):
         CliRunner().invoke(main, ["agent", "-p", "fetch job postings", "-o", str(tmp_path), "--json"])
@@ -876,8 +876,8 @@ def test_agent_model_flag_picks_a_codex_model_for_the_run(tmp_path):
     engine = MagicMock()
     engine.analyze_and_generate = AsyncMock(return_value=None)
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
         patch("reverse_api.codex_engineer.CodexAutoEngineer", return_value=engine) as engine_cls,
     ):
         done = CliRunner().invoke(main, ["agent", "-p", "fetch job postings", "-m", "gpt-6.1-sol", "-o", str(tmp_path), "--json"])
@@ -895,8 +895,8 @@ def test_agent_bare_host_url_gets_https_scheme(tmp_path):
     engine = MagicMock()
     engine.analyze_and_generate = AsyncMock(return_value=None)
     with (
-        patch("reverse_api.cli.config_manager", config),
-        patch("reverse_api.cli.session_manager", SessionManager(tmp_path / "history.json")),
+        patch("reverse_api.context.config_manager", config),
+        patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
         patch("reverse_api.auto_engineer.ClaudeAutoEngineer", return_value=engine) as engine_cls,
     ):
         result = CliRunner().invoke(

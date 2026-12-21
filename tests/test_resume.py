@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api import cli
+from reverse_api import cli, context
 
 
 @pytest.fixture
@@ -203,8 +203,8 @@ class TestCli:
         sm = MagicMock()
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
-        monkeypatch.setattr(cli, "session_manager", sm)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", sm)
+        monkeypatch.setattr(context, "config_manager", config)
         return sm
 
     def test_sessions_are_recorded_with_what_reopening_them_needs(self, history):
@@ -316,8 +316,8 @@ def test_opencode_resume_runs_in_the_session(monkeypatch):
     config.get.side_effect = lambda key, default=None: default
     history = MagicMock()
     history.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "sdk_session": {"id": "ses_1", "mode": "agent", "sdk": "opencode"}}
-    monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "session_manager", history)
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(cli, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
     session = Session()
     session.app = MagicMock()
@@ -347,8 +347,8 @@ class TestReviewedEdges:
     def test_opencode_sessions_keep_their_provider(self, monkeypatch):
         history, config = MagicMock(), MagicMock()
         config.get.side_effect = lambda key, default=None: {"opencode_provider": "opencode"}.get(key, default)
-        monkeypatch.setattr(cli, "session_manager", history)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
         cli._session_recorder("r1", "agent", "opencode", "big-pickle", None)("ses_1")
         assert history.update_run.call_args.kwargs["sdk_session"]["provider"] == "opencode"
         from reverse_api.sdks import SDKS
@@ -388,8 +388,8 @@ class TestReviewedResumeAgain:
     def test_a_headless_run_resumes_headless(self, monkeypatch):
         history, config = MagicMock(), MagicMock()
         config.get.side_effect = lambda key, default=None: default
-        monkeypatch.setattr(cli, "session_manager", history)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", history)
+        monkeypatch.setattr(context, "config_manager", config)
         cli._session_recorder("r1", "agent", "claude", "claude-sonnet-5-5", None, headless=True)("s-1")
         session = history.update_run.call_args.kwargs["sdk_session"]
         assert session["headless"] is True
@@ -449,8 +449,8 @@ class TestStoppedEngineerRuns:
     def history(self, monkeypatch, tmp_path):
         sm, config = MagicMock(), MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
-        monkeypatch.setattr(cli, "session_manager", sm)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "session_manager", sm)
+        monkeypatch.setattr(context, "config_manager", config)
         (tmp_path / "recording.har").write_text("{}")
         sm.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "paths": {"har_dir": str(tmp_path)}}
         return sm
@@ -474,11 +474,11 @@ class TestReengineeredRunCost:
 
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
-        monkeypatch.setattr(cli, "config_manager", config)
+        monkeypatch.setattr(context, "config_manager", config)
         (tmp_path / "recording.har").write_text("{}")
         sm = SessionManager(tmp_path / "history.json")
         sm.add_run("r1", "jobs", mode="auto", paths={"har_dir": str(tmp_path)}, usage={"estimated_cost_usd": 0.5, "input_tokens": 1000})
-        monkeypatch.setattr(cli, "session_manager", sm)
+        monkeypatch.setattr(context, "session_manager", sm)
         return sm
 
     def test_a_reengineer_adds_to_what_the_run_spent(self, history, tmp_path):
