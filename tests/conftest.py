@@ -16,6 +16,8 @@ def app_dir(tmp_path_factory, monkeypatch):
     for name, module in list(sys.modules.items()):
         if name.startswith("reverse_api") and getattr(module, "get_app_dir", None) is real:
             monkeypatch.setattr(module, "get_app_dir", lambda: app)
+    # Tests never install npm packages: a browser server without rae's own copy goes through npx.
+    monkeypatch.setattr("reverse_api.node_packages._install", lambda spec, root: False)
     if (cli := sys.modules.get("reverse_api.cli")) is not None:
         from reverse_api.config import ConfigManager
         from reverse_api.session import SessionManager

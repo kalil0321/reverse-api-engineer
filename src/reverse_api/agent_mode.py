@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from . import node_packages
 from .agent_browser import agent_browser_prompt_fields, ensure_agent_browser_runtime, print_agent_browser_setup_notices
 from .base_engineer import BaseEngineer
 from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
@@ -18,13 +19,21 @@ from .utils import get_har_dir
 
 @dataclass(frozen=True)
 class BrowserServer:
-    """The browser MCP server of a run, started as ``npx`` with ``args``."""
+    """The browser MCP server of a run: the npm package ``package``, started with ``args``."""
 
     name: str
+    package: str
     args: list[str]
 
+    def command(self, *, here: bool = True) -> list[str]:
+        """rae's own copy of the package, or npx for a server that starts it on another machine."""
+        if here:
+            return node_packages.node_command(self.package, self.args)
+        return node_packages.npx_command(self.package, self.args)
+
     def stdio(self) -> dict[str, Any]:
-        return {"type": "stdio", "command": "npx", "args": self.args}
+        command = self.command()
+        return {"type": "stdio", "command": command[0], "args": command[1:]}
 
 
 class AgentMode(BaseEngineer):
@@ -63,9 +72,9 @@ class AgentMode(BaseEngineer):
         if self.agent_provider == "agent-browser":
             return None
         if self.agent_provider == "chrome-mcp":
-            args = [CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *chrome_connect_args(self.headless)]
-            return BrowserServer("chrome-devtools", ["-y", *args])
-        return BrowserServer("playwright", ["-y", *playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)])
+            return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, ["--no-usage-statistics", *chrome_connect_args(self.headless)])
+        package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)
+        return BrowserServer("playwright", package, args)
 
     def _browser_ready(self) -> bool:
         """Sets agent-browser up when the run uses it; reports why it cannot run."""
