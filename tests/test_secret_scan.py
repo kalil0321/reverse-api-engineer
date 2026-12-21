@@ -242,7 +242,7 @@ def test_links_out_of_the_client_folder_are_never_followed(tmp_path: Path) -> No
     scripts_dir = tmp_path / "scripts" / "r1"
     scripts_dir.mkdir(parents=True)
     client = scripts_dir / "api_client.py"
-    client.write_text(f'TOKEN = "{FAKE_SESSION}"\n', encoding="utf-8")
+    client.write_text(f'ID = "{FAKE_SESSION}"\n', encoding="utf-8")
     _symlink_or_skip(scripts_dir / "linked.py", outside / "notes.py")
     _symlink_or_skip(scripts_dir / "linked_dir", outside)
     _symlink_or_skip(scripts_dir / ".env", outside / "dotenv")
@@ -342,3 +342,90 @@ def test_findings_never_show_a_value_in_a_file_name_or_a_dotenv_key(tmp_path: Pa
     assert len(findings) == 3
     for value in (FAKE_SESSION, FAKE_GH_TOKEN, cookie):
         assert value not in shown
+
+
+def _token() -> str:
+    return fake_secret("Zk9") + fake_secret("_")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'ACME_API_KEY = "{}"',
+        'ACME_API_KEY="{}"',
+        "const acmeApiKey = '{}';",
+        'headers = {{"x-acme-api-key": "{}"}}',
+        'api_key: str = "{}"',
+        'self.acme_session_id = "{}"',
+        'acmeToken := "{}"',
+    ],
+)
+def test_a_credential_name_after_any_prefix_is_caught(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(line.format(_token()) + "\n", encoding="utf-8")
+
+    assert [(f.line, f.reason) for f in scan_output_dir(client)] == [(1, "hardcoded credential literal")]
+
+
+def test_an_unquoted_value_in_env_example_is_caught_without_a_dotenv(tmp_path: Path) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    example = tmp_path / ".env.example"
+    example.write_text(f"ACME_BASE_URL=https://api.acme.test\nACME_API_KEY={_token()}\n", encoding="utf-8")
+
+    assert [(f.path, f.line) for f in scan_output_dir(client)] == [(example, 2)]
+
+
+def test_dotenv_quotes_and_trailing_comments_are_parsed(tmp_path: Path) -> None:
+    double, single, bare, hashed, spaced = (_token() for _ in range(5))
+    (tmp_path / ".env").write_text(
+        f'ACME_API_KEY="{double}" # captured at login\n'
+        f"ACME_SESSION='{single}' # cookie\n"
+        f"ACME_TOKEN={bare} # from the response\n"
+        f"ACME_SIGNATURE=ab#{hashed}\n"
+        f'export ACME_CSRF = "{spaced}"\n',
+        encoding="utf-8",
+    )
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    notes = tmp_path / "NOTES.md"
+    notes.write_text(f"{double}\n{single}\n{bare}\nab#{hashed}\n{spaced}\n", encoding="utf-8")
+
+    assert [f.line for f in scan_output_dir(client)] == [1, 2, 3, 4, 5]
+
+
+def test_a_token_in_a_url_fragment_is_caught(tmp_path: Path) -> None:
+    token = _token()
+    url = f"https://app.acme.test/callback#state=x&access_token={token}"
+    (tmp_path / ".env").write_text(f"ACME_CALLBACK={url}\n", encoding="utf-8")
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    (tmp_path / "NOTES.md").write_text(f"callback: {url}\n", encoding="utf-8")
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "flow.md").write_text(f"Open {url} to sign in.\n", encoding="utf-8")
+
+    assert [(f.path.name, f.reason) for f in scan_output_dir(client)] == [
+        ("NOTES.md", "value from .env (ACME_CALLBACK)"),
+        ("flow.md", "value from .env (ACME_CALLBACK)"),
+    ]
+    (tmp_path / ".env").unlink()
+    assert [(f.path.name, f.reason) for f in scan_output_dir(client)] == [
+        ("NOTES.md", "URL with credentials"),
+        ("flow.md", "URL with credentials"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'a = "Bearer YOUR_ACCESS_TOKEN_HERE"; b = "Bearer {}"',
+        'api_key = "your_acme_api_key_goes_here"; secret_key = "{}"',
+        'cookie = f"acme_session={{sid}}; acme_csrf={}"',
+    ],
+)
+def test_every_match_on_a_line_is_checked(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(line.format(_token()) + "\n", encoding="utf-8")
+
+    assert [f.line for f in scan_output_dir(client)] == [1]

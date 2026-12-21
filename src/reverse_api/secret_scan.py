@@ -38,6 +38,31 @@ _BINARY_EXTENSIONS = frozenset(
 )
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 _MIN_ENV_VALUE_LEN = 8
+_MIN_LITERAL_LEN = 20
+# A name reads as a credential when it ends in one of these, after any prefix: ACME_API_KEY, x-api-key, sessionId.
+_CREDENTIAL_SUFFIXES = (
+    "key",
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "passphrase",
+    "pass",
+    "pwd",
+    "cookie",
+    "session",
+    "sessionid",
+    "sid",
+    "auth",
+    "authorization",
+    "bearer",
+    "signature",
+    "sig",
+    "credential",
+    "csrf",
+    "xsrf",
+    "jwt",
+)
 _TRIVIAL_ENV_VALUES = frozenset({"true", "false", "null", "none"})
 _PLACEHOLDER_MARKERS = (
     "your_",
@@ -58,17 +83,20 @@ _PLACEHOLDER_MARKERS = (
 _MAX_TOKEN = 8192
 _ALL_CAPS_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,4096}$")
 _INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]{0,128}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
-_SECRET_QUERY_PARAMS = frozenset(
-    {"token", "key", "secret", "sig", "signature", "auth", "password", "access_token", "api_key"}
-)
-_DOTENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,255}")
+# A key that is not an identifier is not an assignment, and as a name it could show a value.
+_DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=\s{0,16}")
+_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"')
+_SINGLE_QUOTED_RE = re.compile(r"'([^']{0,65536})'")
+_INLINE_COMMENT_RE = re.compile(r"\s#")
+_COOKIE_PAIR_RE = re.compile(r"\s{0,16}[A-Za-z0-9_.-]{1,128}=(?!=)")
+_URL_RE = re.compile(r"\bhttps?://[^\s\"'`<>]{1,4096}", re.IGNORECASE)
 _BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]{0,4096}$")
 _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]{1,128}$")
 
 _JWT_RE = re.compile(
     rf"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}"
 )
-_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([A-Za-z0-9._~+/=-]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
+_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([^\s\"'`<>,;)\]]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
 _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,1024}\b")),
@@ -77,10 +105,10 @@ _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,1024}\b")),
     ("API key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,1024}\b")),
 )
-_SECRET_ASSIGN_RE = re.compile(
-    r"""(?i)\b(?:api_?key|access_?token|refresh_?token|auth_?token|session_?token|session_?id|"""
-    r"""session_?cookie|client_?secret|password|authorization|cookie|secret_?key|private_?key)"""
-    r"""["']?\s{0,16}[:=]\s{0,16}(['"])([^'"\n]{20,4096})\1"""
+# A quoted string assigned to a name: `NAME = "v"`, `"name": "v"`, `name: str = "v"`, `name := "v"`, `'name' => 'v'`.
+_ASSIGNMENT_RE = re.compile(
+    r"""(?<![A-Za-z0-9_$])(?P<name>[A-Za-z_$][A-Za-z0-9_$]{0,127})["']?\]?(?::\s{0,8}[A-Za-z_][\w.\[\]|,]{0,64})?"""
+    r"""\s{0,16}(?::=|=>|[:=])\s{0,16}[rRbBuUfF]{0,2}(?P<quote>["'`])(?P<value>[^"'`\n]{1,4096})(?P=quote)"""
 )
 
 
@@ -106,23 +134,27 @@ def _is_placeholder(value: str) -> bool:
     return False
 
 
-def _is_credential_free_url(value: str) -> bool:
-    low = value.lower()
-    if not low.startswith(("http://", "https://")):
-        return False
+def _reads_as_credential(name: str) -> bool:
+    letters = "".join(c for c in name.lower() if "a" <= c <= "z")
+    return letters.endswith(_CREDENTIAL_SUFFIXES) or (letters.endswith("s") and letters[:-1].endswith(_CREDENTIAL_SUFFIXES))
+
+
+def _url_holds_secret(url: str) -> bool:
+    """Userinfo, or a credential-named parameter in the query or the fragment, with a value that looks real."""
     try:
-        parts = urlsplit(value)
-        params = parse_qsl(parts.query, keep_blank_values=True)
+        parts = urlsplit(url)
+        userinfo = [parts.username or "", parts.password or ""]
+        params = parse_qsl(parts.query, keep_blank_values=True) + parse_qsl(parts.fragment, keep_blank_values=True)
     except ValueError:
-        # A URL that does not parse may still carry credentials, and the error quotes it.
-        return False
-    if parts.username or parts.password:
-        return False
-    for param, _ in params:
-        param_low = param.lower()
-        if param_low in _SECRET_QUERY_PARAMS or any(secret_key in param_low for secret_key in _SECRET_QUERY_PARAMS):
-            return False
-    return True
+        # The error would quote the URL. One that does not parse counts when it has userinfo.
+        return "@" in re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
+    if any(_looks_like_secret(part, _MIN_ENV_VALUE_LEN) for part in userinfo):
+        return True
+    return any(_reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN) for name, value in params)
+
+
+def _is_credential_free_url(value: str) -> bool:
+    return value.lower().startswith(("http://", "https://")) and not _url_holds_secret(value)
 
 
 def _is_interpolated(value: str) -> bool:
@@ -174,6 +206,46 @@ def _read_bounded(path: str) -> bytes:
         raise _Unscannable("unreadable") from None
 
 
+def _looks_like_secret(value: str, min_len: int) -> bool:
+    return (
+        len(value) >= min_len
+        and not any(c.isspace() for c in value)
+        and not _is_placeholder(value)
+        and not _is_interpolated(value)
+        and not _is_credential_free_url(value)
+        and not _ALL_CAPS_NAME_RE.match(value)
+    )
+
+
+def _literal_holds_secret(value: str, min_len: int) -> bool:
+    """Judged part by part, so a hardcoded part is found beside an interpolated one: a cookie's values, a header's words."""
+    for part in value.split(";"):
+        pair = _COOKIE_PAIR_RE.match(part)
+        if any(_looks_like_secret(word, min_len) for word in part[pair.end() if pair else 0 :].split()):
+            return True
+    return False
+
+
+def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
+    """A dotenv line's key and value, without its quotes or a trailing comment, or None when it assigns nothing."""
+    match = _DOTENV_ASSIGN_RE.match(line)
+    if match is None:
+        return None
+    raw = line[match.end() :]
+    if raw.startswith('"'):
+        quoted = _DOUBLE_QUOTED_RE.match(raw)
+    elif raw.startswith("'"):
+        quoted = _SINGLE_QUOTED_RE.match(raw)
+    else:
+        return match["key"], _INLINE_COMMENT_RE.split(raw, maxsplit=1)[0].strip()
+    # An unclosed quote runs to the end of the line.
+    return match["key"], quoted[1] if quoted else raw[1:].strip()
+
+
+def _is_dotenv_style(name: str) -> bool:
+    return name.startswith(".env") or name.endswith(".env")
+
+
 def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     """Return ``(var_name, value)`` pairs from ``scripts_dir/.env`` worth scanning for."""
     try:
@@ -182,24 +254,9 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
         return []
 
     secrets: list[tuple[str, str]] = []
-    for raw_line in content.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("export "):
-            line = line[len("export ") :].lstrip()
-        if "=" not in line:
-            continue
-        key, raw_value = line.split("=", 1)
-        key = key.strip()
-        value = raw_value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        elif " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
-        # Anything else is not an assignment, and as a name it could show a value.
-        if _DOTENV_KEY_RE.fullmatch(key) and _is_nontrivial_env_value(value):
-            secrets.append((key, value))
+    for line in content.splitlines():
+        if (pair := _parse_dotenv_line(line)) and _is_nontrivial_env_value(pair[1]):
+            secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
     return secrets
@@ -226,27 +283,24 @@ def _read_text_lines(path: Path) -> list[str]:
         raise _Unscannable("not UTF-8") from None
 
 
-def _match_line_pattern(line: str) -> str | None:
-    """Return a high-confidence secret category name if the line embeds a literal secret."""
+def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> str | None:
+    """Return a high-confidence secret category name if any match on the line embeds a literal secret."""
     if _JWT_RE.search(line):
         return "JWT token"
-    bearer = _BEARER_RE.search(line)
-    if bearer and not _is_placeholder(bearer.group(1)) and not _is_interpolated(bearer.group(1)):
+    if any(_looks_like_secret(m[1], 16) for m in _BEARER_RE.finditer(line)):
         return "Bearer token"
     for label, pattern in _PREFIX_PATTERNS:
         if pattern.search(line):
             return label
-    assign = _SECRET_ASSIGN_RE.search(line)
-    if assign:
-        value = assign.group(2).strip()
-        if (
-            not _is_placeholder(value)
-            and not _is_interpolated(value)
-            and not _is_credential_free_url(value)
-            and not _ALL_CAPS_NAME_RE.match(value)
-            and (" " not in value or "=" in value or ";" in value)
-        ):
+    if any(_url_holds_secret(m[0]) for m in _URL_RE.finditer(line)):
+        return "URL with credentials"
+    for m in _ASSIGNMENT_RE.finditer(line):
+        if _reads_as_credential(m["name"]) and _literal_holds_secret(m["value"], _MIN_LITERAL_LEN):
             return "hardcoded credential literal"
+    # A dotenv file holds its values unquoted.
+    pair = _parse_dotenv_line(line) if dotenv_style else None
+    if pair and _reads_as_credential(pair[0]) and _literal_holds_secret(pair[1], _MIN_ENV_VALUE_LEN):
+        return "hardcoded credential literal"
     return None
 
 
@@ -292,7 +346,7 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
                     reason = f"value from .env ({_mask(key, env_secrets)})"
                     break
             if reason is None:
-                reason = _match_line_pattern(line)
+                reason = _match_line_pattern(line, dotenv_style=_is_dotenv_style(path.name))
             if reason is not None:
                 findings.append(SecretFinding(path=Path(_mask(str(path), env_secrets)), line=lineno, reason=reason))
     return findings
