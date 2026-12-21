@@ -270,3 +270,61 @@ def test_an_opencode_1_package_gives_way_to_the_default(tmp_path, saved):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"opencode_npx_package": saved}))
     assert ConfigManager(path).get("opencode_npx_package") == DEFAULT_CONFIG["opencode_npx_package"]
+
+
+def test_every_setting_read_without_a_check_has_a_declared_type():
+    from reverse_api.config import _CONFIG_TYPES, DEFAULT_CONFIG
+
+    assert set(_CONFIG_TYPES) == set(DEFAULT_CONFIG) - {"claude_setting_sources"}
+
+
+class TestWrongTypes:
+    """A setting saved with another JSON type falls back to its default instead of crashing a command."""
+
+    @pytest.mark.parametrize(
+        "saved",
+        [
+            {"sdk": ["claude"]},
+            {"output_dir": 123},
+            {"output_language": 7},
+            {"real_time_sync": "yes"},
+            {"chrome_browser_url": 9222},
+            {"hermes_max_turns": "many"},
+            {"hermes_max_turns": True},
+        ],
+        ids=lambda saved: next(iter(saved)),
+    )
+    def test_a_wrong_type_gives_way_to_the_default(self, config_path, capsys, saved):
+        from reverse_api.config import DEFAULT_CONFIG, ConfigManager
+
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps(saved))
+        cm = ConfigManager(config_path)
+        (key,) = saved
+        assert cm.get(key) == DEFAULT_CONFIG[key]
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert f"ignored {key} in {config_path}" in captured.err
+        assert "using the default" in captured.err
+
+    def test_values_of_the_declared_type_stay(self, config_path):
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps(
+                {
+                    "sdk": "opencode",
+                    "output_dir": "~/out",
+                    "real_time_sync": False,
+                    "hermes_max_turns": 5,
+                    "claude_setting_sources": ["user"],
+                    "cursor_setting_sources": None,
+                }
+            )
+        )
+        cm = ConfigManager(config_path)
+        assert cm.get("sdk") == "opencode"
+        assert cm.get("output_dir") == "~/out"
+        assert cm.get("real_time_sync") is False
+        assert cm.get("hermes_max_turns") == 5
+        assert cm.get("claude_setting_sources") == ["user"]
+        assert cm.get("cursor_setting_sources") is None
