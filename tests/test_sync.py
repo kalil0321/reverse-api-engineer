@@ -671,3 +671,27 @@ def test_file_count_counts_each_copy_once(tmp_path):
     (source / "README.md").write_text("found by the full pass")
     watcher.flush()
     assert watcher.handler.file_count == 2
+
+
+def test_a_copy_that_fails_halfway_does_not_block_the_next(tmp_path):
+    import errno
+
+    source, dest = _folders(tmp_path)
+    handler = SyncHandler(source, dest, on_error=MagicMock(), debounce_ms=0)
+
+    def disk_full(src, dst, **kwargs):
+        Path(dst).write_text("print(")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    (source / "api_client.py").write_text("print('jobs')")
+    handler._queue_sync(str(source / "api_client.py"))
+    with patch("shutil.copy2", side_effect=disk_full):
+        handler.process_pending()
+    handler.on_error.assert_called_once()
+
+    (source / "api_client.py").write_text("print('jobs, again')")
+    handler._queue_sync(str(source / "api_client.py"))
+    handler.process_pending()
+    assert (dest / "api_client.py").read_text() == "print('jobs, again')"
+    assert [p.name for p in dest.iterdir()] == ["api_client.py"]
+

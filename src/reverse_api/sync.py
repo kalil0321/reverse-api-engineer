@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import stat
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -168,7 +169,14 @@ class SyncHandler(FileSystemEventHandler):
             if os.path.lexists(dest) and not self._is_own_copy(relative):
                 return False
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, dest)
+            # Written aside, then moved in: a copy that fails halfway leaves no partial file to block the next one.
+            handle, temp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+            os.close(handle)
+            try:
+                shutil.copy2(source, temp)
+                os.replace(temp, dest)
+            finally:
+                Path(temp).unlink(missing_ok=True)
             self.keep(relative)
         except FileNotFoundError:
             # Deleted while being copied
