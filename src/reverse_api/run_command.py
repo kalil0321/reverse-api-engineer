@@ -187,7 +187,7 @@ def _run_script_machine_payload(
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
             captured = subprocess.run(
-                cmd, capture_output=True,
+                cmd, capture_output=True, cwd=str(script.parent),
                 env=client_env(),
             )
             return subprocess.CompletedProcess(
@@ -389,7 +389,7 @@ def run(
     launch_env = client_env()
     result = subprocess.run(
         cmd, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        env=launch_env,
+        cwd=str(script.parent), env=launch_env,
     )
 
     # Print stderr so the user sees it, then check for missing imports
@@ -425,7 +425,7 @@ def run(
                             f"Install it yourself with: {venv.pip} install <package>"
                         ) from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
-                    retry_result = subprocess.run(cmd, env=launch_env)
+                    retry_result = subprocess.run(cmd, cwd=str(script.parent), env=launch_env)
                     raise SystemExit(retry_result.returncode)
 
     raise SystemExit(result.returncode)
