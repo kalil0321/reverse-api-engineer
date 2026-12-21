@@ -37,6 +37,15 @@ def _fingerprint(path: Path) -> tuple[int, int, str]:
         return info.st_size, info.st_mtime_ns, hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _resolves_within(path: Path, root: Path) -> bool:
+    """Whether ``path`` resolves inside ``root``; one that cannot be resolved, through a symlink loop for one, does
+    not."""
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop, before Python 3.13
+        return False
+
+
 class PendingSyncEvent(TypedDict):
     time: float
     is_delete: bool
@@ -152,7 +161,7 @@ class SyncHandler(FileSystemEventHandler):
         """Whether the destination file at ``relative`` is still the copy this handler made, in the destination."""
         dest = self.dest_dir / relative
         recorded = self.copied.get(relative)
-        if recorded is None or not dest.parent.resolve().is_relative_to(self.dest_dir.resolve()):
+        if recorded is None or not _resolves_within(dest.parent, self.dest_dir):
             return False
         return stat.S_ISREG(dest.lstat().st_mode) and _fingerprint(dest) == recorded
 
@@ -162,9 +171,9 @@ class SyncHandler(FileSystemEventHandler):
         the destination. True once copied."""
         source, dest = self.source_dir / relative, self.dest_dir / relative
         try:
-            if not stat.S_ISREG(source.lstat().st_mode) or not source.parent.resolve().is_relative_to(self.source_dir.resolve()):
+            if not stat.S_ISREG(source.lstat().st_mode) or not _resolves_within(source.parent, self.source_dir):
                 return False
-            if not dest.parent.resolve().is_relative_to(self.dest_dir.resolve()):
+            if not _resolves_within(dest.parent, self.dest_dir):
                 return False
             if os.path.lexists(dest) and not self._is_own_copy(relative):
                 return False

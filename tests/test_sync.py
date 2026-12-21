@@ -695,3 +695,18 @@ def test_a_copy_that_fails_halfway_does_not_block_the_next(tmp_path):
     assert (dest / "api_client.py").read_text() == "print('jobs, again')"
     assert [p.name for p in dest.iterdir()] == ["api_client.py"]
 
+
+def test_a_symlink_loop_in_the_destination_is_skipped(tmp_path):
+    source, dest = _folders(tmp_path)
+    (source / "pkg").mkdir()
+    (source / "pkg" / "old.py").write_text("old")
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    watcher.flush()
+    shutil.rmtree(dest / "pkg")
+    _symlink(dest / "pkg", Path("pkg"), target_is_directory=True)  # pkg -> pkg
+
+    (source / "pkg" / "old.py").unlink()
+    (source / "pkg" / "new.py").write_text("new")
+    watcher.flush()
+    watcher._drop_deleted()
+    assert (dest / "pkg").is_symlink()
