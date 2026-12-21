@@ -124,10 +124,14 @@ class TestPathHelpers:
         root = get_project_root()
         assert isinstance(root, Path)
 
-    def test_get_app_dir(self):
-        """get_app_dir returns ~/.reverse-api."""
-        app_dir = get_app_dir()
-        assert app_dir == Path.home() / ".reverse-api"
+    def test_get_app_dir(self, tmp_path, monkeypatch):
+        """get_app_dir returns ~/.reverse-api, or RAE_HOME when set."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("RAE_HOME")
+        assert get_app_dir() == tmp_path / ".reverse-api"
+        monkeypatch.setenv("RAE_HOME", str(tmp_path / "rae"))
+        assert get_app_dir() == (tmp_path / "rae").resolve() and (tmp_path / "rae").is_dir()
 
     def test_get_config_path(self, app_dir):
         """get_config_path returns config.json in app dir."""

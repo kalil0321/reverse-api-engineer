@@ -446,8 +446,9 @@ def get_project_root() -> Path:
 
 
 def get_app_dir() -> Path:
-    """Get the central application data directory."""
-    app_dir = Path.home() / ".reverse-api"
+    """rae's data directory: ``RAE_HOME`` when set, otherwise ~/.reverse-api."""
+    configured = os.environ.get("RAE_HOME", "").strip()
+    app_dir = Path(configured).expanduser().resolve() if configured else Path.home() / ".reverse-api"
     app_dir.mkdir(parents=True, exist_ok=True)
     return app_dir
 

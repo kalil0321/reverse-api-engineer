@@ -1,21 +1,26 @@
 """Shared test fixtures."""
 
+import atexit
 import json
-import sys
+import os
+import shutil
+import tempfile
 
 import pytest
+
+# Before any test module imports rae, whose CLI reads its settings and history on import; subprocesses inherit it.
+_SESSION_HOME = tempfile.mkdtemp(prefix="rae-tests-")
+os.environ["RAE_HOME"] = _SESSION_HOME
+atexit.register(shutil.rmtree, _SESSION_HOME, True)
 
 
 @pytest.fixture(autouse=True)
 def app_dir(tmp_path_factory, monkeypatch):
     """rae's data directory for the test, so runs, messages and settings never reach the user's ~/.reverse-api."""
-    from reverse_api import utils
+    import sys
 
     app = tmp_path_factory.mktemp("reverse-api")
-    real = utils.get_app_dir
-    for name, module in list(sys.modules.items()):
-        if name.startswith("reverse_api") and getattr(module, "get_app_dir", None) is real:
-            monkeypatch.setattr(module, "get_app_dir", lambda: app)
+    monkeypatch.setenv("RAE_HOME", str(app))
     # Tests never install npm packages: a browser server without rae's own copy goes through npx.
     monkeypatch.setattr("reverse_api.node_packages._install", lambda spec, root: False)
     if (cli := sys.modules.get("reverse_api.cli")) is not None:
@@ -24,7 +29,7 @@ def app_dir(tmp_path_factory, monkeypatch):
 
         monkeypatch.setattr(cli, "config_manager", ConfigManager(app / "config.json"))
         monkeypatch.setattr(cli, "session_manager", SessionManager(app / "history.json"))
-    return app
+    return app.resolve()
 
 
 @pytest.fixture
