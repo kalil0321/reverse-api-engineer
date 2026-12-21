@@ -388,6 +388,32 @@ def test_failed_requirements_install_is_a_clean_terminal_error(tmp_path, monkeyp
     assert "Traceback" not in result.output
 
 
+@pytest.mark.parametrize("error,kind", [(FileNotFoundError, "config_invalid"), (PermissionError, "permission_denied")])
+def test_an_installer_that_cannot_start_is_a_clean_json_error(tmp_path, monkeypatch, error, kind):
+    def run_client(cmd, **kwargs):
+        if "-r" in cmd:
+            raise error(2, "cannot start", cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx\n")
+
+    assert result.exit_code == 1
+    pip = SharedVenv(tmp_path / ".venv").pip
+    assert (events[-1]["error_kind"], events[-1]["error"]) == (kind, f"requirements: could not start pip install: [Errno 2] cannot start: '{pip}'")
+
+
+def test_an_installer_that_cannot_start_is_a_clean_terminal_error(tmp_path, monkeypatch):
+    def run_client(cmd, **kwargs):
+        if "-r" in cmd:
+            raise FileNotFoundError(2, "No such file or directory", cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, _ = run_json(tmp_path, monkeypatch, [], run_client=run_client, requirements="httpx\n")
+
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
+    assert "Error: requirements: could not start pip install: [Errno 2] No such file or directory" in result.output
+
+
 def test_a_missing_file_is_a_misuse(tmp_path, monkeypatch):
     result, events = run_json(tmp_path, monkeypatch, ["--json", "--file", "nope.py"], run_client=lambda cmd, **kw: None)
     assert (events[-1]["status"], events[-1]["error_kind"]) == ("error", "misuse"), result.output

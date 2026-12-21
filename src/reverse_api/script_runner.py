@@ -19,7 +19,8 @@ class ScriptChoiceError(ValueError):
 
 
 class InstallError(RuntimeError):
-    """An installer failed. Its kind for --json is set here: its output, which may say anything, never decides it."""
+    """An installer failed or could not start. Its kind for --json is set here: its output, which may say anything,
+    never decides it."""
 
     def __init__(self, message: str, *, error_kind: str = "engine_failure") -> None:
         super().__init__(message)
@@ -69,6 +70,9 @@ def run_installer(action: str, cmd: list[str], *, step: str, capture: bool = Tru
         if tail := _output_tail(e.stdout, e.stderr):
             message = f"{message}:\n{tail}"
         raise InstallError(message) from None
+    except OSError as e:
+        kind = "permission_denied" if isinstance(e, PermissionError) else "config_invalid"
+        raise InstallError(f"{step}: could not start {action}: {e}", error_kind=kind) from None
 
 
 # pip settings uv ignores. With one of them set, pip installs, so the user's index, links and certificates still apply.
