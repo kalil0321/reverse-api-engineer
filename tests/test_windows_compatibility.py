@@ -222,6 +222,8 @@ def test_interactive_dependency_retry_preserves_unicode(tmp_path, monkeypatch):
     executions = []
 
     def run_with_local_install(cmd, **kwargs):
+        if "ensurepip" in cmd:  # the venv has no pip
+            return subprocess.CompletedProcess(cmd, 0)
         if "install" in cmd:
             assert cmd[-1] == "rae_locale_dep"
             (scripts / "rae_locale_dep.py").write_text("", encoding="utf-8")

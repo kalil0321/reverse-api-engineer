@@ -179,6 +179,9 @@ class SharedVenv:
     def install(self, *packages: str, step: str, capture: bool = True) -> None:
         """Install packages into the venv: uv when it may, else the venv's pip."""
         action, cmd = _install_command(self, list(packages), quiet=capture)
+        if action == "pip install" and self.python.is_file() and not self.pip.is_file():
+            # A venv without pip, as uv makes one without --seed: pip comes from the wheel Python bundles.
+            run_installer("python -m ensurepip", [str(self.python), "-m", "ensurepip", "--default-pip"], step=step, capture=capture)
         run_installer(action, cmd, step=step, capture=capture)
 
 

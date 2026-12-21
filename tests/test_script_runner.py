@@ -219,6 +219,36 @@ def test_a_real_uv_venv_keeps_pip_for_a_run_without_uv(tmp_path, monkeypatch):
     venv.install("--no-index", "--find-links", str(wheels), "pip", step="dependency")
 
 
+def test_a_venv_without_pip_gets_it_before_pip_installs(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+    venv.python.parent.mkdir(parents=True)
+    venv.python.write_text("")
+    calls: list[tuple[list[str], int]] = []
+
+    with patch("subprocess.run", side_effect=lambda cmd, **kw: calls.append((cmd, kw["timeout"])) or subprocess.CompletedProcess(cmd, 0)):
+        venv.install("httpx", step="dependency")
+
+    assert calls == [([str(venv.python), "-m", "ensurepip", "--default-pip"], 300), ([str(venv.pip), "install", "-q", "httpx"], 300)]
+
+
+def test_a_real_venv_without_pip_installs_with_pip_after_ensurepip(tmp_path, monkeypatch):
+    import ensurepip
+
+    wheels = Path(ensurepip.__file__).parent / "_bundled"
+    if not any(wheels.glob("pip-*.whl")):
+        pytest.skip("this Python bundles no pip wheel")
+    venv = SharedVenv(tmp_path / ".venv")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv.dir)], check=True)  # as uv makes one without --seed
+    # A pip setting leaves the install to pip, even with uv on PATH; nothing reaches the index.
+    monkeypatch.setattr("reverse_api.script_runner._find_uv", lambda: "/opt/uv/bin/uv")
+    monkeypatch.setenv("PIP_INDEX_URL", "http://127.0.0.1:9/simple")
+    monkeypatch.setenv("PIP_DISABLE_PIP_VERSION_CHECK", "1")
+
+    venv.install("--no-index", "--find-links", str(wheels), "pip", step="dependency")
+
+    assert venv.pip.is_file()
+
+
 def test_a_venv_falls_back_to_pip_without_uv(tmp_path):
     venv = SharedVenv(tmp_path / ".venv")
     calls: list[list[str]] = []
