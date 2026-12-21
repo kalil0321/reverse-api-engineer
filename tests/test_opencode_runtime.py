@@ -696,3 +696,29 @@ def test_redacting_a_very_long_url_takes_linear_time():
     shown = opencode_runtime.redact_urls(f"see https://u:SECRET@host.example/{path}?token=SECRET and {'a.' * 32_000}")
     assert time.perf_counter() - started < 0.05
     assert "SECRET" not in shown
+
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://a.test/api,https://u:SECRET@b.test/api",
+        "_https://u:SECRET@host.test/api_",
+        "\x1b[31mhttps://u:SECRET@host.test/api\x1b[0m",
+        "see https://a.test/x?next=https://u:SECRET@b.test/y",
+    ],
+)
+def test_each_url_is_redacted_on_its_own_wherever_it_starts(text):
+    assert "SECRET" not in opencode_runtime.redact_urls(text)
+
+
+def test_the_secrets_rae_knows_are_redacted_wherever_they_appear(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCODE_PASSWORD", "env-pass-123")
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "old-pass-456")
+    monkeypatch.setenv("OPENCODE_BASE_URL", "https://opencode:url-secret-9@server.example")
+    opencode_runtime._MANAGED_PASSWORD = "printed-pass-7"
+    opencode_runtime.opencode_base_url()  # the address rae uses, credentials and all
+
+    shown = opencode_runtime.redact_urls("env-pass-123 old-pass-456 url-secret-9 printed-pass-7 opencode:url-secret-9")
+
+    assert not any(secret in shown for secret in ("env-pass-123", "old-pass-456", "url-secret-9", "printed-pass-7"))

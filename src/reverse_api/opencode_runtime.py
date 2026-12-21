@@ -18,10 +18,10 @@ import sys
 import threading
 import time
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 import httpx2 as httpx
 
@@ -382,10 +382,9 @@ def opencode_base_url() -> str:
     """Return the OpenCode server URL, with an environment override."""
 
     env = os.environ.get("OPENCODE_BASE_URL", "").strip()
-    if env:
-        return env.rstrip("/")
-    configured = str(_config_manager_snapshot().get("opencode_base_url") or DEFAULT_OPENCODE_BASE_URL)
-    return configured.rstrip("/")
+    url = env or str(_config_manager_snapshot().get("opencode_base_url") or DEFAULT_OPENCODE_BASE_URL)
+    _remember_credentials(url)
+    return url.rstrip("/")
 
 
 def opencode_npx_package() -> str:
@@ -426,9 +425,9 @@ def opencode_auto_start() -> bool:
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
-# A URL starts at a word boundary with a short scheme, and runs to whitespace or a quote after its credentials, which
+# A URL starts at any short scheme, and runs to whitespace, a quote or the next URL's start, after its credentials, which
 # may hold a quote themselves. The bounded scheme keeps the search linear on any text.
-_URL_START = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]{0,31}://")
+_URL_START = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://")
 _AUTHORITY_END = re.compile(r"[/?#\s]")
 _URL_END = re.compile(r"[\s'\"]")
 
@@ -445,19 +444,51 @@ def _without_secrets(url: str) -> str:
         return f"{scheme}://{authority.rpartition('@')[2]}"
 
 
-def redact_urls(text: str) -> str:
-    """Text, an error's say, with every URL in it stripped of what may hold a secret. It never fails, and is meant for
-    text before any markup is added around it."""
-    pieces, at = [], 0
+def url_spans(text: str) -> Iterator[tuple[int, int]]:
+    """Where each URL in a text starts and ends."""
+    at = 0
     while (start := _URL_START.search(text, at)) is not None:
         authority = _AUTHORITY_END.search(text, start.end())
         credentials = text.rfind("@", start.end(), authority.start() if authority else len(text))
-        stop = _URL_END.search(text, credentials + 1 if credentials >= 0 else start.end())
-        end = stop.start() if stop else len(text)
-        pieces += [text[at : start.start()], _without_secrets(text[start.start() : end])]
+        body = credentials + 1 if credentials >= 0 else start.end()
+        stop, following = _URL_END.search(text, body), _URL_START.search(text, body)
+        at = min(match.start() for match in (stop, following) if match) if stop or following else len(text)
+        yield start.start(), at
+
+
+def redact_urls(text: str) -> str:
+    """Text, an error's say, without the secrets rae knows and with every URL in it stripped of what may hold one. It
+    never fails, and is meant for text before any markup is added around it."""
+    pieces, at = [], 0
+    for start, end in url_spans(text):
+        pieces += [text[at:start], _without_secrets(text[start:end])]
         at = end
     pieces.append(text[at:])
-    return "".join(pieces)
+    shown = "".join(pieces)
+    for secret in _known_secrets():
+        shown = shown.replace(secret, "***")
+    return shown
+
+
+_SECRET_MIN = 4  # shorter values would be found in ordinary words
+_ADDRESS_SECRETS: set[str] = set()  # the credentials in the server address rae was configured with
+
+
+def _remember_credentials(url: str) -> None:
+    try:
+        netloc = urlsplit(url).netloc
+    except ValueError:
+        netloc = url.partition("://")[2].split("/", 1)[0]
+    userinfo = netloc.rpartition("@")[0]
+    if userinfo:
+        password = userinfo.partition(":")[2]
+        _ADDRESS_SECRETS.update(value for value in (userinfo, password, unquote(password)) if value)
+
+
+def _known_secrets() -> list[str]:
+    """The passwords rae holds: the one its own server printed, the user's, and those in the configured address."""
+    values = {_MANAGED_PASSWORD or "", *(os.environ.get(name, "") for name in _PASSWORD_ENV), *_ADDRESS_SECRETS}
+    return sorted((value for value in values if len(value) >= _SECRET_MIN), key=len, reverse=True)
 
 
 def display_url(url: str) -> str:
