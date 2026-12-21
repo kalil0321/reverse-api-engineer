@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -1026,23 +1027,14 @@ async def test_a_stop_while_the_prompt_is_being_sent_stops_what_it_started(tmp_p
 async def test_a_failure_that_comes_in_during_the_last_check_is_not_taken_for_success(tmp_path, monkeypatch):
     monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
     opened = asyncio.Event()
-    checks = {"n": 0}
-
-    async def active(request: httpx.Request) -> httpx.Response:
-        checks["n"] += 1
-        if checks["n"] == 2:
-            opened.set()
-            await asyncio.sleep(0.2)  # the failure reaches rae while it waits for this answer
-        return httpx.Response(200, json={"data": {}})
-
     turn = [started(), succeeded(), gate(opened), started(), failed("the subagent's result broke the agent")]
-    FakeOpenCode(turn=turn, routes={("GET", "/api/session/active"): active}).install(monkeypatch)
+    fake = FakeOpenCode(turn=turn).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
+    fake.routes[("GET", "/api/session/active")] = last_check(eng, opened)
 
-    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 10) is None
 
     assert errors(eng) == ["provider.error: the subagent's result broke the agent"]
-
 
 async def test_a_route_the_server_lacks_ends_the_turn_at_once_with_what_it_answered(tmp_path, monkeypatch):
     routes = {("GET", "/api/experimental/job"): httpx.Response(404, json={"_tag": "NotFound"})}
@@ -1094,6 +1086,49 @@ async def test_a_stop_before_the_prompt_reached_the_agent_takes_it_out_of_the_in
 
     assert f"DELETE /api/session/{SESSION}/inbox/msg_u1" in fake.paths()
     assert fake.inbox == []
+
+
+async def until(condition: Callable[[], bool]) -> None:
+    """Waits for a state of the run, however slow the machine: the tests below order events by it, never by time."""
+    for _ in range(10_000):
+        if condition():
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("the run never got there")
+
+
+def last_check(eng: Any, opened: asyncio.Event, *, queued: int = 0, late: asyncio.Event | None = None) -> Callable[..., Any]:
+    """``/api/session/active`` that answers idle; its second answer, the turn's last check, waits for the events the
+    test plays meanwhile: ``queued`` lines in rae's queue, or an end of the turn that ``late`` lets come in."""
+    checks = {"n": 0}
+
+    async def active(request: httpx.Request) -> httpx.Response:
+        checks["n"] += 1
+        if checks["n"] == 2:
+            opened.set()
+            if queued:
+                await until(lambda: eng._lines is not None and eng._lines.qsize() >= queued)
+            else:
+                await until(lambda: bool(eng._pending_ends))
+        return httpx.Response(200, json={"data": {}})
+
+    return active
+
+
+def slow_unknown(eng: Any, late: asyncio.Event) -> Callable[..., Any]:
+    """A session rae cannot look up: the first lookup, which the last check's drain makes, lets the turn's end in."""
+
+    async def lookup(request: httpx.Request) -> httpx.Response:
+        if not late.is_set():
+            late.set()
+            await until(lambda: bool(eng._pending_ends))
+        return httpx.Response(503)
+
+    return lookup
+
+
+def chatter(n: int) -> list[dict[str, Any]]:
+    return [event("session.text.delta", sessionID="ses_slow", assistantMessageID="m", ordinal=0, delta="x") for _ in range(n)]
 
 
 async def stopped_while_sending(fake: FakeOpenCode, eng: Any) -> None:
@@ -1164,22 +1199,12 @@ async def test_a_busy_stream_during_the_last_check_does_not_hold_the_turn(tmp_pa
 async def test_a_stream_that_breaks_during_the_last_check_fails_the_turn(tmp_path, monkeypatch):
     monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
     opened = asyncio.Event()
-    checks = {"n": 0}
-
-    async def active(request: httpx.Request) -> httpx.Response:
-        checks["n"] += 1
-        if checks["n"] == 2:
-            opened.set()
-            await asyncio.sleep(0.2)
-        return httpx.Response(200, json={"data": {}})
-
-    turn = [started(), succeeded(), gate(opened), broken(httpx.ReadError("stream cut"))]
-    FakeOpenCode(turn=turn, routes={("GET", "/api/session/active"): active}).install(monkeypatch)
+    fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), broken(httpx.ReadError("stream cut"))]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
+    fake.routes[("GET", "/api/session/active")] = last_check(eng, opened)
 
-    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 10) is None
     assert "stream cut" in errors(eng)[0]
-
 
 async def test_a_failure_before_the_prompts_answer_counts_even_after_a_later_success(tmp_path, monkeypatch):
     turn = [
@@ -1307,31 +1332,15 @@ async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model
 @pytest.mark.parametrize("end", ["failed", "broken"])
 async def test_an_end_that_comes_in_while_the_last_check_takes_its_events_is_not_lost(tmp_path, monkeypatch, end):
     monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    opened = asyncio.Event()
-    checks = {"n": 0}
-
-    async def active(request: httpx.Request) -> httpx.Response:
-        checks["n"] += 1
-        if checks["n"] == 2:
-            opened.set()
-            await asyncio.sleep(0.2)
-        return httpx.Response(200, json={"data": {}})
-
-    async def slow_unknown(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.05)
-        return httpx.Response(503)
-
-    chatter: list[dict[str, Any]] = []
-    for _ in range(30):
-        chatter += [event("session.text.delta", sessionID="ses_slow", assistantMessageID="m", ordinal=0, delta="x"), pause(0.01)]
-    last = [started(), failed("it broke late")] if end == "failed" else [broken(httpx.ReadError("cut late"))]
-    routes = {("GET", "/api/session/active"): active, ("GET", "/api/session/ses_slow"): slow_unknown}
-    FakeOpenCode(turn=[started(), succeeded(), gate(opened), *chatter, *last], routes=routes).install(monkeypatch)
+    opened, late = asyncio.Event(), asyncio.Event()
+    ending = [started(), failed("it broke late")] if end == "failed" else [broken(httpx.ReadError("cut late"))]
+    fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), *chatter(5), gate(late), *ending]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
+    fake.routes[("GET", "/api/session/active")] = last_check(eng, opened, queued=5)
+    fake.routes[("GET", "/api/session/ses_slow")] = slow_unknown(eng, late)
 
-    assert await asyncio.wait_for(eng.analyze_and_generate(), 8) is None
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 10) is None
     assert "late" in errors(eng)[0]
-
 
 async def test_a_second_stop_during_cleanup_does_not_cut_it_short(tmp_path, monkeypatch):
     interrupting = asyncio.Event()
@@ -1441,32 +1450,68 @@ async def test_a_running_subagent_keeps_the_turn_open_whatever_unreadable_sessio
 
 async def test_a_subagent_s_fatal_retry_that_comes_in_during_the_last_check_is_not_lost(tmp_path, monkeypatch):
     monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    opened = asyncio.Event()
-    checks = {"n": 0}
-
-    async def active(request: httpx.Request) -> httpx.Response:
-        checks["n"] += 1
-        if checks["n"] == 2:
-            opened.set()
-            await asyncio.sleep(0.2)
-        return httpx.Response(200, json={"data": {}})
-
-    async def slow_unknown(request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.05)
-        return httpx.Response(503)
-
-    chatter: list[dict[str, Any]] = []
-    for _ in range(30):
-        chatter += [event("session.text.delta", sessionID="ses_slow", assistantMessageID="m", ordinal=0, delta="x"), pause(0.01)]
+    opened, late = asyncio.Event(), asyncio.Event()
     child = "ses_child"
     fatal = event(
         "session.retry.scheduled", sessionID=child, assistantMessageID="m", attempt=1, at=0,
         error={"type": "provider.free-limit", "message": "Free usage exceeded"},
     )
-    turn = [started(), succeeded(), gate(opened), *chatter, event("session.created", sessionID=child, parentID=SESSION), fatal]
-    routes = {("GET", "/api/session/active"): active, ("GET", "/api/session/ses_slow"): slow_unknown}
-    FakeOpenCode(turn=turn, routes=routes).install(monkeypatch)
+    ending = [event("session.created", sessionID=child, parentID=SESSION), fatal]
+    fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), *chatter(5), gate(late), *ending]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+    fake.routes[("GET", "/api/session/active")] = last_check(eng, opened, queued=5)
+    fake.routes[("GET", "/api/session/ses_slow")] = slow_unknown(eng, late)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 10) is None
+    assert errors(eng) == ["The provider refused the request: Free usage exceeded"]
+
+@pytest.mark.parametrize("leaky", ["https://a.test/api,https://u:SECRET@b.test/api", "_https://u:SECRET@host.test/api_"])
+async def test_a_tool_error_with_urls_side_by_side_or_in_emphasis_saves_no_credential(tmp_path, monkeypatch, leaky):
+    FakeOpenCode(turn=[*tool("call_1", "webfetch", {"url": "https://a.test"}, error=leaky), succeeded()]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
-    assert await asyncio.wait_for(eng.analyze_and_generate(), 8) is None
-    assert errors(eng) == ["The provider refused the request: Free usage exceeded"]
+    assert await eng.analyze_and_generate() is not None
+
+    assert "SECRET" not in str(eng.opencode_ui.tool_result.call_args_list)
+    assert "SECRET" not in eng.message_store.messages_path.read_text()
+
+
+async def test_a_failure_whose_type_carries_a_url_is_shown_and_saved_without_its_token(tmp_path, monkeypatch):
+    broken_run = event("session.execution.failed", sessionID=SESSION, error={"type": "https://errors.test/problem?token=SECRET", "message": "no"})
+    FakeOpenCode(turn=[started(), broken_run]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is None
+
+    assert errors(eng) and "SECRET" not in errors(eng)[0]
+    assert "SECRET" not in eng.message_store.messages_path.read_text()
+
+
+async def test_a_word_in_a_url_s_query_is_no_quota_refusal(tmp_path, monkeypatch):
+    message = "HTTP 503 Service Unavailable for https://api.test/generate?project=billing"
+    error = {"type": "provider.error", "message": message}
+    retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error=error)
+    FakeOpenCode(turn=[started(), retry, pause(0.05), succeeded()]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is not None
+    assert errors(eng) == []
+
+
+async def test_other_sessions_retrying_all_the_time_do_not_hold_a_finished_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+
+    async def slow_unknown(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return httpx.Response(503)
+
+    error = {"type": "provider.error", "message": "HTTP 503"}
+    foreign: list[dict[str, Any]] = []
+    for attempt in range(300):
+        retry = event("session.retry.scheduled", sessionID="ses_foreign", assistantMessageID="m", attempt=attempt, at=0, error=error)
+        foreign += [retry, pause(0.01)]
+    routes = {("GET", "/api/session/ses_foreign"): slow_unknown}
+    FakeOpenCode(turn=[started(), succeeded(), *foreign], routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 4) is not None

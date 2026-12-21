@@ -9,11 +9,13 @@ import json
 import os
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx2 as httpx
 from rich.markup import escape
@@ -40,6 +42,7 @@ from .opencode_runtime import (
     opencode_location,
     opencode_model_reference,
     redact_urls,
+    url_spans,
     validate_opencode_model,
 )
 from .opencode_ui import OpenCodeUI
@@ -49,6 +52,8 @@ DEBUG = os.environ.get("OPENCODE_DEBUG", "0") == "1"
 
 # Retry messages that waiting cannot fix: OpenCode would retry them for as long as the turn runs.
 OUT_OF_CREDIT = re.compile(r"credit|billing|insufficient|usage exceeded|usage limit|exceeded your current quota|payment required", re.IGNORECASE)
+# Query parameters that name an error. Other query values are the request's own and say nothing of a refusal.
+_ERROR_CODE_PARAMS = frozenset({"code", "error", "error_code", "errorcode", "error_type", "reason", "type"})
 
 # A turn has no time limit, only a limit on silence: OpenCode sends events while the agent works.
 SILENCE_LIMIT = 600.0
@@ -207,8 +212,9 @@ class OpenCodeEngineer(BaseEngineer):
         self._cancelled: set[str] = set()  # messages of the session's inbox cancelled before delivery
         self._withdrawn = False  # the prompt was cancelled before the agent got it: it started nothing
         self._cleanup: asyncio.Task | None = None  # stopping the turn's work, once, whatever stops the run
-        self._ends_in = 0  # stream lines that can end the turn (the session's executions, a failure), as they arrive
-        self._ends_out = 0  # and as the turn takes them; more in than out: one still waits in the queue
+        # Lines that can end the turn, from their arrival until the turn takes them: the check that ends it waits for them.
+        self._pending_ends: deque[str | BaseException] = deque()
+        self._arriving: set[str] = set()  # subagents the stream announced, before the turn has taken the news
         self._unknown_now = False  # the state check under way could not say everything
         self._state_unknown_since: float | None = None  # when OpenCode first could not say what of the run works
         self._connected: asyncio.Event | None = None
@@ -555,19 +561,28 @@ class OpenCodeEngineer(BaseEngineer):
         if self._prompted:
             await self._stop_work()
 
-    def _can_end(self, line: str) -> bool:
-        """The session's executions, and retries, which a refusal ends the turn with, from any session of the tree."""
-        return ('"session.execution.' in line and f'"{self._session_id}"' in line) or '"session.retry.scheduled"' in line
-
     def _arrived(self, item: str | BaseException | None) -> None:
-        """Counts, as the stream delivers them, the lines that can end the turn: the check that ends it waits for them."""
-        if isinstance(item, BaseException) or (isinstance(item, str) and self._can_end(item)):
-            self._ends_in += 1
+        """Notes, as the stream delivers them, the lines that can end the turn: its failure, the session's executions,
+        and refusals retried in a session of the run's, a subagent announced on the way included."""
+        if isinstance(item, BaseException) or (isinstance(item, str) and '"session.execution.' in item and f'"{self._session_id}"' in item):
+            self._pending_ends.append(item)
+        elif isinstance(item, str) and ('"session.created"' in item or '"session.retry.scheduled"' in item):
+            try:
+                event = json.loads(item[5:].strip())
+            except json.JSONDecodeError:
+                return
+            data = _dict(event.get("data") if isinstance(event, dict) else None)
+            sid, parent = str(data.get("sessionID") or ""), data.get("parentID")
+            if event.get("type") == "session.created" and parent and (self._is_ours(parent) or parent in self._arriving):
+                self._arriving.add(sid)
+            elif event.get("type") == "session.retry.scheduled" and (self._is_ours(sid) or sid in self._arriving):
+                if _refused(_dict(data.get("error"))):
+                    self._pending_ends.append(item)
 
     async def _take(self, client: httpx.AsyncClient, line: str) -> bool:
         """One line of the event stream; True once the turn has to end now."""
-        if self._can_end(line):
-            self._ends_out += 1
+        if self._pending_ends and self._pending_ends[0] is line:
+            self._pending_ends.popleft()
         # Comments such as ": heartbeat" keep the connection open and say nothing about the run.
         if not line.startswith("data:"):
             return False
@@ -628,7 +643,7 @@ class OpenCodeEngineer(BaseEngineer):
                 if await self._drain(client):
                     return True
                 # An execution's end, or the stream's failure, still in the queue goes first.
-                if self._idle_since is not None and self._ends_in == self._ends_out:
+                if self._idle_since is not None and not self._pending_ends:
                     self.opencode_ui.session_status("idle")
                     return True
             else:
@@ -701,11 +716,11 @@ class OpenCodeEngineer(BaseEngineer):
             if outcome == "failed":
                 error = _dict(data.get("error"))
                 message = str(error.get("message") or "OpenCode could not finish the turn.")
-                if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
-                    self._last_error = f"The provider refused the request: {redact_urls(message)}"
+                if _refused(error):
+                    self._last_error = redact_urls(f"The provider refused the request: {message}")
                 else:
                     status = error.get("status")
-                    self._last_error = f"{error.get('type') or 'error'}{f' ({status})' if status else ''}: {redact_urls(message)}"
+                    self._last_error = redact_urls(f"{error.get('type') or 'error'}{f' ({status})' if status else ''}: {message}")
                 return True
             if outcome == "interrupted" and not self._stopping:
                 self._last_error = f"OpenCode stopped the turn ({redact_urls(str(data.get('reason') or 'no reason given'))})."
@@ -908,8 +923,8 @@ class OpenCodeEngineer(BaseEngineer):
             message = str(error.get("message") or "")  # what decides; only redacted copies are shown and kept
             self.opencode_ui.session_retry(int(data.get("attempt") or 1), redact_urls(message))
             # A subagent refused for lack of credit leaves the run waiting on it just the same.
-            if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
-                self._last_error = f"The provider refused the request: {redact_urls(message)}"
+            if _refused(error):
+                self._last_error = redact_urls(f"The provider refused the request: {message}")
                 return True
         elif kind == "permission.asked" and data.get("id"):
             # What the user's config would ask about is granted for this once only.
@@ -1119,6 +1134,25 @@ class OpenCodeEngineer(BaseEngineer):
     def _is_ours(self, session_id: object) -> bool:
         """The run's session or one of its subagents'."""
         return session_id == self._session_id or session_id in self._child_sessions
+
+
+def _refused(error: dict[str, Any]) -> bool:
+    """A refusal that waiting cannot fix, lack of credit or quota: by its type, its words, or an error code a URL in it
+    carries. The rest of a URL, its other query values included, is the request's own."""
+    if error.get("type") == "provider.free-limit":
+        return True
+    message = str(error.get("message") or "")
+    words, codes, at = [], [], 0
+    for start, end in url_spans(message):
+        words.append(message[at:start])
+        try:
+            query = urlsplit(message[start:end]).query
+        except ValueError:
+            query = ""
+        codes += [value for name, value in parse_qsl(query) if name.casefold() in _ERROR_CODE_PARAMS]
+        at = end
+    words.append(message[at:])
+    return bool(OUT_OF_CREDIT.search(" ".join(["".join(words), *codes])))
 
 
 def _may_pass(status: int) -> bool:
