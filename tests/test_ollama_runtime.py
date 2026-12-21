@@ -9,6 +9,9 @@ import httpx2 as httpx
 import pytest
 
 from reverse_api import ollama_runtime
+from tests.fake_secrets import fake_secret
+
+SECRET, OTHER = fake_secret(), fake_secret()
 
 
 def _tags_payload() -> dict:
@@ -294,13 +297,13 @@ async def test_a_passing_failure_to_list_the_running_models_is_retried(monkeypat
 @pytest.mark.asyncio
 async def test_an_ollama_address_with_credentials_is_never_shown_with_them(monkeypatch: pytest.MonkeyPatch):
     ollama_sequence(monkeypatch, LOADED, loaded(4096))
-    status = ollama_runtime.OllamaStatus(base_url="https://rae:example-secret@gpu.example/ollama", models=_models())
+    status = ollama_runtime.OllamaStatus(base_url=f"https://rae:{SECRET}@gpu.example/ollama", models=_models())
 
     with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
         with pytest.raises(ollama_runtime.OllamaSetupError) as refused:
             await ollama_runtime.prepare_ollama_model("qwen3:4b")
 
-    assert "example-secret" not in str(refused.value) and "https://gpu.example/ollama" in str(refused.value)
+    assert SECRET not in str(refused.value) and "https://gpu.example/ollama" in str(refused.value)
 
 
 @pytest.mark.asyncio
@@ -459,5 +462,5 @@ async def test_an_installed_model_s_full_name_wins_over_the_name_without_its_pre
 
 def test_an_address_that_cannot_be_started_is_shown_without_its_credentials():
     with pytest.raises(ollama_runtime.OllamaSetupError) as refused:
-        ollama_runtime._server_address("https://rae:example-secret@gpu.example/ollama?token=t")
-    assert "example-secret" not in str(refused.value) and "token" not in str(refused.value)
+        ollama_runtime._server_address(f"https://rae:{SECRET}@gpu.example/ollama?token={OTHER}")
+    assert SECRET not in str(refused.value) and OTHER not in str(refused.value) and "token" not in str(refused.value)

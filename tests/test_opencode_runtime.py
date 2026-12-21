@@ -11,6 +11,9 @@ import httpx2 as httpx
 import pytest
 
 from reverse_api import opencode_runtime
+from tests.fake_secrets import fake_secret
+
+SECRET, OTHER, MINE, PRINTED = fake_secret(), fake_secret(), fake_secret("m"), fake_secret("p")
 
 
 @pytest.fixture(autouse=True)
@@ -172,18 +175,18 @@ async def test_a_refused_password_names_the_opencode_1_username_rae_no_longer_se
 
 
 async def test_credentials_in_the_server_address_are_never_shown():
-    base_url = "https://opencode:example-secret@server.example"
+    base_url = f"https://opencode:{SECRET}@server.example"
     async with opencode({"/api/info": httpx.Response(401, json={"_tag": "UnauthorizedError"})}, base_url) as client:
         with pytest.raises(opencode_runtime.OpenCodeAuthError) as refused:
             await opencode_runtime.ensure_opencode_server(client, base_url=base_url)
 
-    assert "secret" not in str(refused.value) and "OpenCode at https://server.example wants a password" in str(refused.value)
+    assert SECRET not in str(refused.value) and "OpenCode at https://server.example wants a password" in str(refused.value)
 
 
 @pytest.mark.parametrize(
     "url,shown",
     [
-        ("https://opencode:s@server.example:8443/oc?token=t#x", "https://server.example:8443/oc"),
+        (f"https://opencode:{SECRET}@server.example:8443/oc?token={OTHER}#x", "https://server.example:8443/oc"),
         ("http://[::1]:4096", "http://[::1]:4096"),
         ("http://127.0.0.1:4096", "http://127.0.0.1:4096"),
     ],
@@ -377,7 +380,7 @@ def started_after_refusals(refusals: int = 1) -> Any:
     return answer
 
 
-def server_process(password: str = "pw-printed") -> MagicMock:
+def server_process(password: str = PRINTED) -> MagicMock:
     """The npx launcher of a server that prints its own password, as OpenCode 2 does without one."""
     process = MagicMock()
     process.poll.return_value = None
@@ -385,7 +388,7 @@ def server_process(password: str = "pw-printed") -> MagicMock:
     return process
 
 
-@pytest.mark.parametrize("env", [{}, {"OPENCODE_PASSWORD": "mine"}, {"OPENCODE_SERVER_PASSWORD": "old-name"}])
+@pytest.mark.parametrize("env", [{}, {"OPENCODE_PASSWORD": MINE}, {"OPENCODE_SERVER_PASSWORD": OTHER}])
 async def test_the_server_rae_starts_makes_its_own_password_which_no_tool_can_read(monkeypatch: pytest.MonkeyPatch, env):
     for name in ("OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
@@ -417,26 +420,27 @@ async def test_the_server_rae_starts_makes_its_own_password_which_no_tool_can_re
     child_env = popen.call_args.kwargs["env"]
     assert "OPENCODE_PASSWORD" not in child_env and "OPENCODE_SERVER_PASSWORD" not in child_env
     assert child_env["OPENCODE_CONFIG_CONTENT"] == "{}"
-    assert seen[-1] == httpx.BasicAuth("opencode", "pw-printed")._auth_header
-    assert opencode_runtime.opencode_password("http://127.0.0.1:4096") == "pw-printed"
+    assert seen[-1] == httpx.BasicAuth("opencode", PRINTED)._auth_header
+    assert opencode_runtime.opencode_password("http://127.0.0.1:4096") == PRINTED
     # A server elsewhere still gets the user's own password.
     assert opencode_runtime.opencode_password("https://opencode.example.com") == next(iter(env.values()), "")
 
 
 def test_the_printed_password_goes_with_its_server(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("OPENCODE_PASSWORD", "mine")
+    monkeypatch.setenv("OPENCODE_PASSWORD", MINE)
     process = server_process()
     opencode_runtime._PROCESS, opencode_runtime._PROCESS_URL = process, "http://127.0.0.1:4096"
-    opencode_runtime._MANAGED_PASSWORD = "pw-printed"
-    assert opencode_runtime.opencode_password("http://127.0.0.1:4096") == "pw-printed"
+    opencode_runtime._MANAGED_PASSWORD = PRINTED
+    assert opencode_runtime.opencode_password("http://127.0.0.1:4096") == PRINTED
 
     process.poll.return_value = 0  # it exited; another server may answer there now
-    assert opencode_runtime.opencode_password("http://127.0.0.1:4096") == "mine"
+    assert opencode_runtime.opencode_password("http://127.0.0.1:4096") == MINE
 
 
 def test_a_password_is_sent_as_it_was_given(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("OPENCODE_PASSWORD", " padded secret ")
-    assert opencode_runtime.opencode_password("https://opencode.example.com") == " padded secret "
+    padded = f" {SECRET} {OTHER} "  # spaces around and inside
+    monkeypatch.setenv("OPENCODE_PASSWORD", padded)
+    assert opencode_runtime.opencode_password("https://opencode.example.com") == padded
 
 
 def test_the_location_is_rae_s_directory_only_on_this_machine(monkeypatch: pytest.MonkeyPatch, tmp_path):
@@ -640,7 +644,7 @@ def test_a_saved_package_that_is_an_alias_of_opencode_1_is_refused(monkeypatch: 
 
 def test_a_client_that_sends_a_password_over_plain_http_says_so_before_its_first_request(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
-    monkeypatch.setenv("OPENCODE_PASSWORD", "pw-plain")
+    monkeypatch.setenv("OPENCODE_PASSWORD", SECRET)
     shown: list[str] = []
 
     opencode_runtime.opencode_client("http://gpu-box:4096", warn=shown.append)
@@ -654,16 +658,16 @@ def test_a_client_that_sends_a_password_over_plain_http_says_so_before_its_first
 
 
 def test_a_url_in_any_text_is_shown_without_its_credentials_or_query():
-    text = "Client error '403 Forbidden' for url 'https://person:secret@server.example/api/session?location%5Bdirectory%5D=%2Fw'"
+    text = f"Client error '403 Forbidden' for url 'https://person:{SECRET}@server.example/api/session?location%5Bdirectory%5D=%2Fw'"
     assert opencode_runtime.redact_urls(text) == "Client error '403 Forbidden' for url 'https://server.example/api/session'"
 
 
 @pytest.mark.parametrize(
     "text,shown",
     [
-        ("for url 'https://opencode:x'y@server.example/api/info'", "for url 'https://server.example/api/info'"),
+        (f"for url 'https://opencode:{SECRET}'{OTHER}@server.example/api/info'", "for url 'https://server.example/api/info'"),
         ("bad gateway from https://upstream.example", "bad gateway from https://upstream.example"),
-        ("see http://[::1]:4096/x?token=t and https://u:p@h/?a=1#f, then", "see http://[::1]:4096/x and https://h/ then"),
+        (f"see http://[::1]:4096/x?token={OTHER} and https://u:{SECRET}@h/?a=1#f, then", "see http://[::1]:4096/x and https://h/ then"),
     ],
 )
 def test_redacting_never_fails_and_never_leaves_a_credential(text, shown):
@@ -674,10 +678,10 @@ def test_redacting_never_fails_and_never_leaves_a_credential(text, shown):
 @pytest.mark.parametrize(
     "text,shown",
     [
-        ("GET https://host.example/api?filter[id]=3&token=SECRET failed", "GET https://host.example/api failed"),
-        ("for url 'https://u:p@host.example/a?x=1#frag'", "for url 'https://host.example/a'"),
+        (f"GET https://host.example/api?filter[id]=3&token={SECRET} failed", "GET https://host.example/api failed"),
+        (f"for url 'https://u:{SECRET}@host.example/a?x=1#frag'", "for url 'https://host.example/a'"),
         ("plain words, no address", "plain words, no address"),
-        ("https://u:p@[bad/path?token=SECRET", "https://[bad"),
+        (f"https://u:{SECRET}@[bad/path?token={OTHER}", "https://[bad"),
     ],
 )
 def test_every_url_in_a_text_loses_its_credentials_query_and_fragment(text, shown):
@@ -685,7 +689,8 @@ def test_every_url_in_a_text_loses_its_credentials_query_and_fragment(text, show
 
 
 def test_a_server_address_with_a_space_in_its_password_is_shown_without_it():
-    assert opencode_runtime.display_url("https://opencode:pass word@server.example:8443/oc") == "https://server.example:8443/oc"
+    address = f"https://opencode:{SECRET} {OTHER}@server.example:8443/oc"
+    assert opencode_runtime.display_url(address) == "https://server.example:8443/oc"
 
 
 def test_redacting_a_very_long_url_takes_linear_time():
@@ -693,32 +698,33 @@ def test_redacting_a_very_long_url_takes_linear_time():
 
     path = "a1" * 32_000
     started = time.perf_counter()
-    shown = opencode_runtime.redact_urls(f"see https://u:SECRET@host.example/{path}?token=SECRET and {'a.' * 32_000}")
+    shown = opencode_runtime.redact_urls(f"see https://u:{SECRET}@host.example/{path}?token={SECRET} and {'a.' * 32_000}")
     assert time.perf_counter() - started < 0.05
-    assert "SECRET" not in shown
+    assert SECRET not in shown
 
 
 
 @pytest.mark.parametrize(
     "text",
     [
-        "https://a.test/api,https://u:SECRET@b.test/api",
-        "_https://u:SECRET@host.test/api_",
-        "\x1b[31mhttps://u:SECRET@host.test/api\x1b[0m",
-        "see https://a.test/x?next=https://u:SECRET@b.test/y",
+        f"https://a.test/api,https://u:{SECRET}@b.test/api",
+        f"_https://u:{SECRET}@host.test/api_",
+        f"\x1b[31mhttps://u:{SECRET}@host.test/api\x1b[0m",
+        f"see https://a.test/x?next=https://u:{SECRET}@b.test/y",
     ],
 )
 def test_each_url_is_redacted_on_its_own_wherever_it_starts(text):
-    assert "SECRET" not in opencode_runtime.redact_urls(text)
+    assert SECRET not in opencode_runtime.redact_urls(text)
 
 
 def test_the_secrets_rae_knows_are_redacted_wherever_they_appear(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("OPENCODE_PASSWORD", "env-pass-123")
-    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "old-pass-456")
-    monkeypatch.setenv("OPENCODE_BASE_URL", "https://opencode:url-secret-9@server.example")
-    opencode_runtime._MANAGED_PASSWORD = "printed-pass-7"
+    known = {"env": fake_secret("e"), "old": fake_secret("o"), "address": fake_secret("a"), "printed": fake_secret("p")}
+    monkeypatch.setenv("OPENCODE_PASSWORD", known["env"])
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", known["old"])
+    monkeypatch.setenv("OPENCODE_BASE_URL", f"https://opencode:{known['address']}@server.example")
+    opencode_runtime._MANAGED_PASSWORD = known["printed"]
     opencode_runtime.opencode_base_url()  # the address rae uses, credentials and all
 
-    shown = opencode_runtime.redact_urls("env-pass-123 old-pass-456 url-secret-9 printed-pass-7 opencode:url-secret-9")
+    shown = opencode_runtime.redact_urls(" ".join([*known.values(), f"opencode:{known['address']}"]))
 
-    assert not any(secret in shown for secret in ("env-pass-123", "old-pass-456", "url-secret-9", "printed-pass-7"))
+    assert not any(value in shown for value in known.values())

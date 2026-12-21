@@ -11,6 +11,9 @@ from reverse_api.opencode_engineer import (
     format_error,
     run_opencode_engineering,
 )
+from tests.fake_secrets import fake_secret
+
+SECRET, OTHER = fake_secret(), fake_secret()
 
 
 class TestDebugLog:
@@ -234,14 +237,15 @@ async def test_a_remote_server_failure_says_why_without_the_auto_start_hint(tmp_
 def test_an_http_error_is_formatted_without_its_credentials_whatever_its_body():
     from reverse_api.opencode_engineer import format_error
 
-    request = httpx.Request("GET", "https://opencode:x'y@server.example/api/session?location=%2Fw")
+    password = f"{SECRET}'{OTHER}"  # an apostrophe, which httpx leaves as it is
+    request = httpx.Request("GET", f"https://opencode:{password}@server.example/api/session?location=%2Fw")
     response = httpx.Response(502, text="bad gateway from https://upstream.example", request=request)
-    message = "Server error '502 Bad Gateway' for url 'https://opencode:x'y@server.example/api/session?location=%2Fw'"
+    message = f"Server error '502 Bad Gateway' for url 'https://opencode:{password}@server.example/api/session?location=%2Fw'"
     error = httpx.HTTPStatusError(message, request=request, response=response)
 
     shown = format_error(error)
 
-    assert "x'y" not in shown and "location=" not in shown and "upstream.example" in shown
+    assert SECRET not in shown and OTHER not in shown and "location=" not in shown and "upstream.example" in shown
 
 
 
@@ -249,7 +253,7 @@ def test_a_reason_phrase_carrying_a_url_is_shown_without_its_credentials():
     from reverse_api.opencode_engineer import format_error
 
     request = httpx.Request("GET", "https://host.test/api/session/ses_1")
-    response = httpx.Response(502, request=request, extensions={"reason_phrase": b"Bad upstream https://me:SECRET@host.test/path"})
+    response = httpx.Response(502, request=request, extensions={"reason_phrase": f"Bad upstream https://me:{SECRET}@host.test/path".encode()})
     shown = format_error(httpx.HTTPStatusError("Server error '502'", request=request, response=response))
 
-    assert "SECRET" not in shown and "https://host.test/path" in shown
+    assert SECRET not in shown and "https://host.test/path" in shown

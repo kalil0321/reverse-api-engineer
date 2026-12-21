@@ -32,6 +32,9 @@ from tests.fake_opencode import (
     waiting,
     zero,
 )
+from tests.fake_secrets import fake_secret
+
+SECRET, TOKEN = fake_secret(), fake_secret("t")
 
 
 def make(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cls: type = OpenCodeEngineer, **kwargs: Any) -> Any:
@@ -81,11 +84,11 @@ async def test_a_turn_opens_a_session_sends_the_prompt_and_streams_what_the_agen
 async def test_every_request_carries_the_password_and_the_working_directory(tmp_path, monkeypatch):
     fake = FakeOpenCode().install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
-    monkeypatch.setenv("OPENCODE_PASSWORD", "hunter2")
+    monkeypatch.setenv("OPENCODE_PASSWORD", SECRET)
 
     await eng.analyze_and_generate()
 
-    assert fake.authorizations == {httpx.BasicAuth("opencode", "hunter2")._auth_header}
+    assert fake.authorizations == {httpx.BasicAuth("opencode", SECRET)._auth_header}
     assert fake.params("GET", "/api/model") == [{"location[directory]": str(Path.cwd())}]
     assert fake.params("GET", "/api/event") == [{"location[directory]": "/work"}]  # the session's own directory
 
@@ -469,12 +472,12 @@ async def test_a_refused_password_names_the_variable_it_came_from(tmp_path, monk
 async def test_credentials_in_the_server_address_are_neither_shown_nor_saved(tmp_path, monkeypatch):
     FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
-    eng.BASE_URL = "https://opencode:example-secret@server.example"
+    eng.BASE_URL = f"https://opencode:{SECRET}@server.example"
 
     assert await eng.analyze_and_generate() is None
 
-    assert errors(eng) and all("example-secret" not in e for e in errors(eng))
-    assert "example-secret" not in eng.message_store.messages_path.read_text()
+    assert errors(eng) and all(SECRET not in e for e in errors(eng))
+    assert SECRET not in eng.message_store.messages_path.read_text()
 
 
 async def test_the_engine_reaches_a_server_on_this_machine_without_the_environments_proxy(tmp_path, monkeypatch):
@@ -1290,13 +1293,13 @@ async def test_a_failed_request_s_error_shows_and_saves_no_credentials(tmp_path,
     monkeypatch.setattr(opencode_engineer, "DEBUG", True)
     FakeOpenCode(routes={("POST", "/api/session"): httpx.Response(403, json={"_tag": "Forbidden"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
-    eng.BASE_URL = "https://person:example-secret@server.example"
+    eng.BASE_URL = f"https://person:{SECRET}@server.example"
 
     assert await eng.analyze_and_generate() is None
 
-    assert errors(eng) and all("example-secret" not in e for e in errors(eng))
-    assert "example-secret" not in eng.message_store.messages_path.read_text()
-    assert "example-secret" not in capsys.readouterr().out
+    assert errors(eng) and all(SECRET not in e for e in errors(eng))
+    assert SECRET not in eng.message_store.messages_path.read_text()
+    assert SECRET not in capsys.readouterr().out
 
 
 async def test_a_password_refused_over_plain_http_was_warned_about_before_it_was_sent(tmp_path, monkeypatch):
@@ -1364,7 +1367,7 @@ async def test_a_second_stop_during_cleanup_does_not_cut_it_short(tmp_path, monk
 
 
 async def test_credentials_in_a_tool_failure_or_a_retry_are_neither_shown_nor_saved(tmp_path, monkeypatch):
-    leaky = "fetch failed for https://user:example-secret@host.example/api?token=abc"
+    leaky = f"fetch failed for https://user:{SECRET}@host.example/api?token={TOKEN}"
     retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error={"type": "x", "message": leaky})
     FakeOpenCode(turn=[*tool("call_1", "webfetch", {"url": "https://host.example"}, error=leaky), retry, succeeded()]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1372,8 +1375,8 @@ async def test_credentials_in_a_tool_failure_or_a_retry_are_neither_shown_nor_sa
     assert await eng.analyze_and_generate() is not None
 
     shown = [str(c.args) for c in eng.opencode_ui.tool_result.call_args_list + eng.opencode_ui.session_retry.call_args_list]
-    assert shown and not any("example-secret" in text or "abc" in text for text in shown)
-    assert "example-secret" not in eng.message_store.messages_path.read_text()
+    assert shown and not any(SECRET in text or TOKEN in text for text in shown)
+    assert SECRET not in eng.message_store.messages_path.read_text()
 
 
 async def test_an_active_session_that_stays_unreadable_ends_the_turn_within_the_retry_limit(tmp_path, monkeypatch):
@@ -1465,26 +1468,26 @@ async def test_a_subagent_s_fatal_retry_that_comes_in_during_the_last_check_is_n
     assert await asyncio.wait_for(eng.analyze_and_generate(), 10) is None
     assert errors(eng) == ["The provider refused the request: Free usage exceeded"]
 
-@pytest.mark.parametrize("leaky", ["https://a.test/api,https://u:SECRET@b.test/api", "_https://u:SECRET@host.test/api_"])
+@pytest.mark.parametrize("leaky", [f"https://a.test/api,https://u:{SECRET}@b.test/api", f"_https://u:{SECRET}@host.test/api_"])
 async def test_a_tool_error_with_urls_side_by_side_or_in_emphasis_saves_no_credential(tmp_path, monkeypatch, leaky):
     FakeOpenCode(turn=[*tool("call_1", "webfetch", {"url": "https://a.test"}, error=leaky), succeeded()]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
     assert await eng.analyze_and_generate() is not None
 
-    assert "SECRET" not in str(eng.opencode_ui.tool_result.call_args_list)
-    assert "SECRET" not in eng.message_store.messages_path.read_text()
+    assert SECRET not in str(eng.opencode_ui.tool_result.call_args_list)
+    assert SECRET not in eng.message_store.messages_path.read_text()
 
 
 async def test_a_failure_whose_type_carries_a_url_is_shown_and_saved_without_its_token(tmp_path, monkeypatch):
-    broken_run = event("session.execution.failed", sessionID=SESSION, error={"type": "https://errors.test/problem?token=SECRET", "message": "no"})
+    broken_run = event("session.execution.failed", sessionID=SESSION, error={"type": f"https://errors.test/problem?token={TOKEN}", "message": "no"})
     FakeOpenCode(turn=[started(), broken_run]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
     assert await eng.analyze_and_generate() is None
 
-    assert errors(eng) and "SECRET" not in errors(eng)[0]
-    assert "SECRET" not in eng.message_store.messages_path.read_text()
+    assert errors(eng) and TOKEN not in errors(eng)[0]
+    assert TOKEN not in eng.message_store.messages_path.read_text()
 
 
 async def test_a_word_in_a_url_s_query_is_no_quota_refusal(tmp_path, monkeypatch):
