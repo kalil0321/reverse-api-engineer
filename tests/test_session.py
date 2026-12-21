@@ -321,3 +321,19 @@ def test_a_history_that_cannot_be_read_is_left_as_it_is(tmp_path, monkeypatch, c
 
     sm.add_run("newer", "z")  # readable again: what could not be saved is saved now
     assert [r["run_id"] for r in json.loads(path.read_text())] == ["newer", "new", "old"]
+
+
+def test_a_run_added_again_is_the_latest_again(tmp_path):
+    path = tmp_path / "history.json"
+    sm = SessionManager(path)
+    for run_id in ("a", "b", "a"):
+        sm.add_run(run_id, run_id)
+    assert [r["run_id"] for r in json.loads(path.read_text())] == ["a", "b"]
+    assert [r["run_id"] for r in SessionManager(path).get_history()] == ["a", "b"]
+
+
+def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "r", "prompt": "new", "usage": {}}, {"run_id": "r", "prompt": "old", "usage": {}}]))
+    SessionManager(path).update_run("r", usage={"input_tokens": 5})
+    assert [(r["prompt"], r["usage"]) for r in json.loads(path.read_text())] == [("new", {"input_tokens": 5})]

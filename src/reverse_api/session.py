@@ -30,7 +30,9 @@ class SessionManager:
     def __init__(self, history_path: Path) -> None:
         self.history_path = history_path
         self.history: list[dict[str, Any]] = []
-        self._changed: set[str] = set()  # runs this process added or updated since its last save
+        # Runs this process added, and runs it updated, since its last save.
+        self._added: set[str] = set()
+        self._changed: set[str] = set()
         self.load()
 
     def load(self) -> None:
@@ -57,30 +59,38 @@ class SessionManager:
     def _merge_saved(self) -> bool:
         """Takes in what other rae processes saved since this one read the file, so saving does not undo it.
 
-        A run this process changed since its last save keeps its version, even when the file no longer has it; any
-        other run is as the file has it, or gone. False when the file does not parse; raises OSError when it cannot
-        be read. Two saves in the very same moment can still race.
+        A run this process added or updated since its last save keeps its version, even when the file no longer has
+        it, and one it added comes first; any other run is as the file has it, or gone. False when the file does not
+        parse; raises OSError when it cannot be read. Two saves in the very same moment can still race.
         """
         try:
             saved = self._read()
         except ValueError:
             return False
-        ours = {run["run_id"]: run for run in self.history if run["run_id"] in self._changed}
+        ours = {run["run_id"]: run for run in self.history if run["run_id"] in self._added | self._changed}
         on_disk = {run["run_id"] for run in saved}
-        self.history = [run for run in ours.values() if run["run_id"] not in on_disk] + [ours.get(run["run_id"], run) for run in saved]
+        first = [run for run_id, run in ours.items() if run_id in self._added or run_id not in on_disk]
+        self.history = first + [ours.get(run["run_id"], run) for run in saved if run["run_id"] not in self._added]
         return True
 
     def _valid_entries(self, data: list[Any]) -> list[dict[str, Any]]:
-        """The entries that have a usable run_id; the others are reported and left out."""
-        valid = []
+        """The entries that have a usable run_id, the first of each run_id; the others are reported and left out."""
+        valid, seen, repeated = [], set(), 0
         for entry in data:
             run_id = entry.get("run_id") if isinstance(entry, dict) else None
             if isinstance(run_id, int) and not isinstance(run_id, bool):
                 entry["run_id"] = run_id = str(run_id)
-            if isinstance(run_id, str) and run_id:
-                valid.append(entry)
-        if dropped := len(data) - len(valid):
+            if not (isinstance(run_id, str) and run_id):
+                continue
+            if run_id in seen:
+                repeated += 1  # get_run and update_run go by the first
+                continue
+            seen.add(run_id)
+            valid.append(entry)
+        if dropped := len(data) - len(valid) - repeated:
             print(f"warning: ignored {dropped} malformed history entries in {self.history_path}", file=sys.stderr)
+        if repeated:
+            print(f"warning: ignored {repeated} repeated history entries in {self.history_path}, keeping the first of each run", file=sys.stderr)
         return valid
 
     def save(self) -> None:
@@ -110,6 +120,7 @@ class SessionManager:
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
+        self._added.clear()
         self._changed.clear()
 
     def add_run(self, run_id: str, prompt: str, **kwargs: Any) -> None:
@@ -129,7 +140,7 @@ class SessionManager:
         # Avoid duplicates if updating existing run
         self.history = [r for r in self.history if r["run_id"] != run_id]
         self.history.insert(0, run_data)  # Most recent first
-        self._changed.add(run_id)
+        self._added.add(run_id)
         self.save()
 
     def update_run(self, run_id: str, **kwargs: Any) -> None:
