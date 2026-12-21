@@ -43,7 +43,7 @@ from prompt_toolkit.styles import Style
 from rich.console import Console, RenderableType
 from rich.text import Text
 
-from .. import context, model_choices
+from .. import context, engineering, model_choices, run_records
 from ..messages import MessageStore
 from ..session import run_output_dir, run_sdk
 from ..utils import recorded_cost, usage_tokens
@@ -386,7 +386,7 @@ class Session:
         """Unless a run was chosen, engineer mode works on the latest one with a HAR."""
         st = self.st
         if st.mode == "engineer" and not st.engineer_chosen:
-            run = self.cli.latest_capture()
+            run = engineering.latest_capture()
             st.engineer_target = (run["run_id"], str(run.get("prompt") or "")) if run else None
 
     def placeholder(self) -> str:
@@ -406,7 +406,7 @@ class Session:
         view.command("/engineer", run_id)
         if run is None:
             view.notice(f"no run {run_id}")
-        elif not self.cli.has_capture(run):
+        elif not engineering.has_capture(run):
             view.notice(f"run {run_id} has no HAR, so engineer cannot work on it · /engineer lists the runs that have one")
         else:
             st.engineer_target, st.engineer_chosen = (run_id, str(run.get("prompt") or "")), True
@@ -465,7 +465,9 @@ class Session:
                 self.choose_target(arg)
             else:
                 current = st.engineer_target[0] if st.engineer_target else None
-                self.pick_run(cmd, "engineer which run", self.choose_target, keep=self.cli.has_capture, empty=self.cli.NO_CAPTURE, current=current)
+                self.pick_run(
+                    cmd, "engineer which run", self.choose_target, keep=engineering.has_capture, empty=engineering.NO_CAPTURE, current=current
+                )
         elif cmd == "/output":
             self.show_output()
         elif cmd == "/open":
@@ -788,7 +790,7 @@ class Session:
             self.view.notice(f"no run {run_id}")
             return
         self.view.run_details(run)
-        actions = [("resume", "resume", "continue its conversation")] if self.cli.resumable(run) else []
+        actions = [("resume", "resume", "continue its conversation")] if run_records.resumable(run) else []
         actions += [("engineer", "re-engineer", "write its client again from the capture"), ("", "back", "")]
 
         def act(value: str | None) -> None:
@@ -809,7 +811,7 @@ class Session:
             self.view.notice("a run is in progress · esc stops it")
         elif run is None:
             self.view.notice(f"no run {run_id}")
-        elif not self.cli.resumable(run):
+        elif not run_records.resumable(run):
             # Its conversation can still be read; there is just no session to continue it in.
 
             def show() -> None:

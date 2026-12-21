@@ -15,7 +15,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
-from reverse_api import context, model_choices
+from reverse_api import context, engineering, model_choices
 from reverse_api.codex_engineer import CodexModel
 from reverse_api.repl import bridge as bridge_mod
 from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
@@ -1273,7 +1273,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     printed = io.StringIO()
     monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(context, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
+    monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
@@ -1302,7 +1302,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     printed = io.StringIO()
     monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(context, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
+    monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
@@ -1551,7 +1551,7 @@ class TestResume:
         engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run)
 
     def test_run_totals_add_up_across_a_resume(self):
-        from reverse_api.cli import _run_totals
+        from reverse_api.run_records import run_totals as _run_totals
 
         before = {"input_tokens": 100, "output_tokens": 10, "estimated_cost_usd": 1.0, "service_tier": "standard"}
         now = {"input_tokens": 50, "output_tokens": 5, "estimated_cost_usd": 0.25}
@@ -2071,7 +2071,7 @@ class TestSubcommands:
         later.assert_called_once_with("add pagination", None, "/out", "abc123")
 
     def test_an_engineer_prompt_is_a_run_id_or_an_instruction_for_its_target(self, monkeypatch, tmp_path):
-        from reverse_api import cli
+        from reverse_api import engineering
 
         def run(run_id: str, har: bool) -> dict[str, Any]:
             if har:
@@ -2085,16 +2085,16 @@ class TestSubcommands:
         history.get_history.side_effect = lambda limit=10: history.history[:limit]
         history.get_run.side_effect = lambda text: {"run_id": text} if text == "abc123" else None
         monkeypatch.setattr(context, "session_manager", history)
-        with patch.object(cli, "run_engineer") as engineer:
-            cli.engineer_from_prompt("abc123", "m", "/out")
-            cli.engineer_from_prompt("add pagination", "m", "/out")
-            cli.engineer_from_prompt("add pagination", "m", "/out", run_id="capture0")
+        with patch.object(engineering, "run_engineer") as engineer:
+            engineering.engineer_from_prompt("abc123", "m", "/out")
+            engineering.engineer_from_prompt("add pagination", "m", "/out")
+            engineering.engineer_from_prompt("add pagination", "m", "/out", run_id="capture0")
         assert engineer.call_args_list[0] == call("abc123", model="m", output_dir="/out")
         assert engineer.call_args_list[1] == call("capture1", model="m", output_dir="/out", additional_instructions="add pagination")
         assert engineer.call_args_list[2] == call("capture0", model="m", output_dir="/out", additional_instructions="add pagination")
         history.history = history.history[:1]
         with pytest.raises(RuntimeError, match="no run has a HAR"):
-            cli.engineer_from_prompt("add pagination")
+            engineering.engineer_from_prompt("add pagination")
 
     def test_without_a_terminal_a_prompt_is_required(self, monkeypatch):
         from click.testing import CliRunner
