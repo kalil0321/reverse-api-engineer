@@ -642,3 +642,17 @@ def test_an_ellipsis_in_another_parameter_does_not_hide_a_credential(tmp_path: P
     (tmp_path / "NOTES.md").write_text(f"{url}\n", encoding="utf-8")
 
     assert [f.reason for f in scan_output_dir(client)] == ["value from .env (ACME_SEARCH_URL)"]
+
+
+def test_a_directory_is_scanned_alone(tmp_path: Path) -> None:
+    assert scan_output_dir(EXAMPLES / "apple") == []
+
+    own, sibling = tmp_path / "own", tmp_path / "sibling"
+    own.mkdir()
+    sibling.mkdir()
+    (own / "api_client.py").write_text("import os\n", encoding="utf-8")
+    (sibling / "api_client.py").write_text(f'GH = "{FAKE_GH_TOKEN}"\n', encoding="utf-8")
+    assert scan_output_dir(own) == []
+
+    (own / "notes.md").write_text(f"{FAKE_GH_TOKEN}\n", encoding="utf-8")
+    assert [(f.path.name, f.line) for f in scan_output_dir(own)] == [("notes.md", 1)]

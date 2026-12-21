@@ -384,6 +384,8 @@ def _scan_lines(path: Path, lines: list[str], env_secrets: list[tuple[str, str]]
 def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     """Scan the client at ``script_path`` and the files beside it for leaked secrets, the client first.
 
+    Given a folder instead, scan that folder alone.
+
     ``.env`` and ``.gitignore`` are intentionally excluded because ``.env`` is
     where generated clients store live captured credentials. Any credential
     from ``.env`` appearing literally in another file (including
@@ -392,21 +394,26 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     A client that cannot be scanned is a finding of its own, on line 0. Other files that cannot be are skipped,
     and a missing client is left to the caller.
     """
-    client = Path(script_path)
-    if not os.path.lexists(client):
+    target = Path(script_path)
+    client: Path | None = None
+    if _is_real_dir(str(target)):
+        scripts_dir = target
+    elif not os.path.lexists(target):
         return []
-    scripts_dir = client.parent
-    # A folder that is a link leads outside the run.
-    if not _is_real_dir(str(scripts_dir)):
-        return [SecretFinding(path=Path(_Masker([])(str(client))), line=0, reason="its folder is a link")]
+    else:
+        client, scripts_dir = target, target.parent
+        # A folder that is a link leads outside the run.
+        if not _is_real_dir(str(scripts_dir)):
+            return [SecretFinding(path=Path(_Masker([])(str(client))), line=0, reason="its folder is a link")]
 
     env_secrets = _load_env_secrets(scripts_dir)
     masker = _Masker(env_secrets)
     found: list[_Found] = []
-    try:
-        found.extend(_scan_lines(client, _read_text_lines(client), env_secrets, masker))
-    except _Unscannable as e:
-        found.append((client, 0, None, str(e)))
+    if client is not None:
+        try:
+            found.extend(_scan_lines(client, _read_text_lines(client), env_secrets, masker))
+        except _Unscannable as e:
+            found.append((client, 0, None, str(e)))
     for path in _iter_scannable_files(scripts_dir):
         if path == client:
             continue
