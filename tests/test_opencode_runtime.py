@@ -159,7 +159,78 @@ async def test_a_server_with_another_password_says_where_to_find_it(base_url, ad
             await opencode_runtime.ensure_opencode_server(client, base_url=base_url)
 
     assert "set OPENCODE_PASSWORD to the one `opencode serve` printed" in str(refused.value)
-    assert str(refused.value).endswith(advice)
+    assert advice in str(refused.value)
+    # OpenCode 1 asks for a password the same way.
+    assert str(refused.value).endswith("If that server is OpenCode 1, update it: rae needs OpenCode 2 (npm i -g @opencode/cli).")
+
+
+async def test_a_refused_password_names_the_opencode_1_username_rae_no_longer_sends(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCODE_SERVER_USERNAME", "admin")
+    async with opencode({"/api/info": httpx.Response(401, json={"_tag": "UnauthorizedError"})}, "https://opencode.example.com") as client:
+        with pytest.raises(opencode_runtime.OpenCodeAuthError, match="OPENCODE_SERVER_USERNAME is not used: OpenCode 2 has the one user opencode"):
+            await opencode_runtime.ensure_opencode_server(client, base_url="https://opencode.example.com")
+
+
+async def test_credentials_in_the_server_address_are_never_shown():
+    base_url = "https://opencode:example-secret@server.example"
+    async with opencode({"/api/info": httpx.Response(401, json={"_tag": "UnauthorizedError"})}, base_url) as client:
+        with pytest.raises(opencode_runtime.OpenCodeAuthError) as refused:
+            await opencode_runtime.ensure_opencode_server(client, base_url=base_url)
+
+    assert "secret" not in str(refused.value) and "OpenCode at https://server.example wants a password" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "url,shown",
+    [
+        ("https://opencode:s@server.example:8443/oc?token=t#x", "https://server.example:8443/oc"),
+        ("http://[::1]:4096", "http://[::1]:4096"),
+        ("http://127.0.0.1:4096", "http://127.0.0.1:4096"),
+    ],
+)
+def test_an_address_is_shown_without_what_may_be_a_secret(url, shown):
+    assert opencode_runtime.display_url(url) == shown
+
+
+async def test_reading_the_catalog_reuses_the_server_a_run_set_up(monkeypatch: pytest.MonkeyPatch):
+    running = MagicMock()
+    running.poll.return_value = None
+    opencode_runtime._PROCESS = running
+    opencode_runtime._PROCESS_URL = "http://127.0.0.1:4096"
+    opencode_runtime._PROCESS_ENV_OVERRIDES = {"OPENCODE_CONFIG_CONTENT": '{"ollama":true}'}
+
+    async with opencode({"/api/info": info()}) as client:
+        status = await opencode_runtime.ensure_opencode_server(client, base_url="http://127.0.0.1:4096")
+
+    assert status.started is False
+    running.terminate.assert_not_called()
+    assert opencode_runtime._PROCESS is running
+
+
+async def test_a_server_needing_other_settings_is_not_restarted_once_auto_start_is_off(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("RAE_OPENCODE_AUTO_START", "0")
+    running = MagicMock()
+    running.poll.return_value = None
+    opencode_runtime._PROCESS = running
+    opencode_runtime._PROCESS_URL = "http://127.0.0.1:4096"
+    opencode_runtime._PROCESS_ENV_OVERRIDES = {"OPENCODE_CONFIG_CONTENT": '{"ollama":true}'}
+
+    async with opencode({"/api/info": info()}) as client:
+        with pytest.raises(opencode_runtime.OpenCodeSetupError, match="automatic startup is disabled"):
+            await opencode_runtime.ensure_opencode_server(client, base_url="http://127.0.0.1:4096", env_overrides={})
+
+    running.terminate.assert_not_called()
+
+
+@pytest.mark.parametrize("package", ["opencode-ai", "opencode-ai@1.18.31", " opencode-ai@latest "])
+def test_an_opencode_1_package_from_the_environment_is_refused_at_once(monkeypatch: pytest.MonkeyPatch, package):
+    monkeypatch.setenv("RAE_OPENCODE_PACKAGE", package)
+    with pytest.raises(opencode_runtime.OpenCodeSetupError) as refused:
+        opencode_runtime.opencode_npx_package()
+    assert str(refused.value) == (
+        f"RAE_OPENCODE_PACKAGE names {package.strip()}, OpenCode 1, but rae needs OpenCode 2: "
+        "unset it to use @opencode/cli@2.6.6, or set it to an @opencode/cli release."
+    )
 
 
 async def test_the_catalog_groups_the_usable_models_by_provider():
@@ -427,11 +498,11 @@ async def test_start_timeout_stops_managed_child():
 
 def test_runtime_settings_environment_overrides(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("OPENCODE_BASE_URL", "http://localhost:7777/")
-    monkeypatch.setenv("RAE_OPENCODE_PACKAGE", "opencode-ai@test")
+    monkeypatch.setenv("RAE_OPENCODE_PACKAGE", "@opencode/cli@test")
     monkeypatch.setenv("RAE_OPENCODE_AUTO_START", "false")
 
     assert opencode_runtime.opencode_base_url() == "http://localhost:7777"
-    assert opencode_runtime.opencode_npx_package() == "opencode-ai@test"
+    assert opencode_runtime.opencode_npx_package() == "@opencode/cli@test"
     assert opencode_runtime.opencode_auto_start() is False
 
 
@@ -507,3 +578,16 @@ def test_only_a_real_process_id_is_signalled():
         opencode_runtime._stop_group(MagicMock())
         opencode_runtime._stop_group(1)
     killpg.assert_not_called()
+
+
+def test_a_server_on_this_machine_is_reached_without_the_environments_proxy(monkeypatch: pytest.MonkeyPatch):
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:9")
+
+    local = opencode_runtime.opencode_client("http://127.0.0.1:4096")
+    remote = opencode_runtime.opencode_client("https://opencode.example.com")
+
+    assert local._transport_for_url(httpx.URL("http://127.0.0.1:4096/api/info")) is local._transport
+    assert remote._transport_for_url(httpx.URL("https://opencode.example.com/api/info")) is not remote._transport

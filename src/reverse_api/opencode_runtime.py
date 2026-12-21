@@ -20,7 +20,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx2 as httpx
 
@@ -43,6 +43,8 @@ _PROCESS_LOCK = threading.Lock()
 _ATEXIT_REGISTERED = False
 _MANAGED_PASSWORD: str | None = None  # printed by the server rae started; never put in its environment
 _PASSWORD_LINE = re.compile(r"server password (\S+)")
+_OPENCODE_1_PACKAGE = re.compile(r"^opencode-ai(@|$)")
+_WARNED_PLAIN: set[str] = set()  # servers already warned about, once per process
 
 
 class OpenCodeSetupError(RuntimeError):
@@ -79,6 +81,23 @@ def opencode_auth(base_url: str | None = None) -> httpx.BasicAuth:
     return httpx.BasicAuth(OPENCODE_USERNAME, opencode_password(base_url))
 
 
+def opencode_client(base_url: str, timeout: float = 30.0) -> httpx.AsyncClient:
+    """A client of the OpenCode server at ``base_url``. One on this machine is reached directly: a proxy set in the
+    environment would see the password, the one rae's own server printed included."""
+    return httpx.AsyncClient(base_url=base_url, timeout=timeout, auth=opencode_auth(base_url), trust_env=not is_local_url(base_url))
+
+
+def opencode_plaintext_warning(base_url: str) -> str | None:
+    """A warning, the first time only, when the password would cross the network unencrypted."""
+    if urlparse(base_url).scheme != "http" or is_local_url(base_url) or not opencode_password(base_url) or base_url in _WARNED_PLAIN:
+        return None
+    _WARNED_PLAIN.add(base_url)
+    return (
+        f"the OpenCode password goes to {display_url(base_url)} over plain http, readable on the way: "
+        "use https to reach a server on another machine."
+    )
+
+
 def opencode_location(base_url: str) -> dict[str, str]:
     """Query parameters that run a request in rae's working directory; a server on another machine keeps its own."""
     return {"location[directory]": os.getcwd()} if is_local_url(base_url) else {}
@@ -107,21 +126,28 @@ def _format_version(version: tuple[int, int, int]) -> str:
 def _too_old(version: object, base_url: str) -> str:
     tested = _format_version(TESTED_OPENCODE_VERSION)
     return (
-        f"OpenCode v{version} answers at {base_url}, but rae needs OpenCode 2 (tested with v{tested}). "
+        f"OpenCode v{version} answers at {display_url(base_url)}, but rae needs OpenCode 2 (tested with v{tested}). "
         f"Stop that server so rae can start its own, or update it: {OPENCODE_INSTALL}."
     )
 
 
 def _auth_message(base_url: str) -> str:
     where = "" if not is_local_url(base_url) else ", or stop that server so rae can start its own"
+    shown = display_url(base_url)
     sent = opencode_password(base_url)
     source = next((name for name in _PASSWORD_ENV if sent and os.environ.get(name) == sent), None)
     if source:
-        return f"OpenCode at {base_url} refused the password in {source} (user {OPENCODE_USERNAME}): set it to the server's{where}."
-    return (
-        f"OpenCode at {base_url} wants a password: set OPENCODE_PASSWORD to the one `opencode serve` printed "
-        f"(user {OPENCODE_USERNAME}){where}."
-    )
+        message = f"OpenCode at {shown} refused the password in {source} (user {OPENCODE_USERNAME}): set it to the server's{where}."
+    else:
+        message = (
+            f"OpenCode at {shown} wants a password: set OPENCODE_PASSWORD to the one `opencode serve` printed "
+            f"(user {OPENCODE_USERNAME}){where}."
+        )
+    username = os.environ.get("OPENCODE_SERVER_USERNAME", "").strip()
+    if username and username != OPENCODE_USERNAME:
+        message += f" OPENCODE_SERVER_USERNAME is not used: OpenCode 2 has the one user {OPENCODE_USERNAME}."
+    # OpenCode 1 asks for a password the same way, and rae cannot tell the two apart without it.
+    return f"{message} If that server is OpenCode 1, update it: rae needs OpenCode 2 ({OPENCODE_INSTALL})."
 
 
 def opencode_version_warning(health: dict[str, Any], base_url: str = DEFAULT_OPENCODE_BASE_URL) -> str | None:
@@ -349,6 +375,11 @@ def opencode_npx_package() -> str:
     """Return the npm package used for managed OpenCode startup."""
 
     env = os.environ.get("RAE_OPENCODE_PACKAGE", "").strip()
+    if env and _OPENCODE_1_PACKAGE.match(env):
+        raise OpenCodeSetupError(
+            f"RAE_OPENCODE_PACKAGE names {env}, OpenCode 1, but rae needs OpenCode 2: "
+            f"unset it to use {DEFAULT_OPENCODE_PACKAGE}, or set it to an @opencode/cli release."
+        )
     if env:
         return env
     return str(_config_manager_snapshot().get("opencode_npx_package") or DEFAULT_OPENCODE_PACKAGE)
@@ -366,6 +397,12 @@ def opencode_auto_start() -> bool:
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
+def display_url(url: str) -> str:
+    """A server's address as rae shows and saves it: credentials and a query, which may hold secrets, are left out."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
 def is_local_url(base_url: str) -> bool:
     """A server on this machine, which rae may start itself."""
     return urlparse(base_url).hostname in LOOPBACK_HOSTS
@@ -380,7 +417,9 @@ def _server_address(base_url: str) -> tuple[str, int]:
     parsed = urlparse(base_url)
     host = parsed.hostname
     if parsed.scheme != "http" or not host or parsed.path not in {"", "/"}:
-        raise OpenCodeSetupError(f"Cannot auto-start OpenCode for {base_url!r}. Use a plain local http URL or start the custom server yourself.")
+        raise OpenCodeSetupError(
+            f"Cannot auto-start OpenCode for {display_url(base_url)!r}. Use a plain local http URL or start the custom server yourself."
+        )
     if host not in LOOPBACK_HOSTS:
         raise OpenCodeSetupError(f"Refusing to auto-start OpenCode on non-loopback host {host!r}. Start that server yourself or disable auto-start.")
     try:
@@ -394,7 +433,7 @@ def _start_managed_server(
     base_url: str,
     env_overrides: Mapping[str, str] | None = None,
 ) -> tuple[subprocess.Popen[bytes], str, bool]:
-    """Start the configured OpenCode npm package once for this process."""
+    """Start the configured OpenCode npm package once for this process. ``env_overrides`` None takes the one running."""
 
     global _ATEXIT_REGISTERED, _MANAGED_PASSWORD, _PROCESS, _PROCESS_ENV_OVERRIDES, _PROCESS_URL
 
@@ -403,8 +442,10 @@ def _start_managed_server(
     with _PROCESS_LOCK:
         if _PROCESS is not None and _PROCESS.poll() is None:
             if _PROCESS_URL != base_url:
-                raise OpenCodeSetupError(f"RAE already manages OpenCode at {_PROCESS_URL}; it cannot also start {base_url} in the same process.")
-            if _PROCESS_ENV_OVERRIDES != desired_env:
+                raise OpenCodeSetupError(
+                    f"RAE already manages OpenCode at {display_url(_PROCESS_URL or '')}; it cannot also start {display_url(base_url)} in the same process."
+                )
+            if env_overrides is not None and _PROCESS_ENV_OVERRIDES != desired_env:
                 raise OpenCodeSetupError("The managed OpenCode server needs different provider configuration; restart it and retry.")
             return _PROCESS, opencode_npx_package(), False
 
@@ -470,7 +511,7 @@ async def _server_info(client: httpx.AsyncClient, base_url: str, timeout: float)
     if response.status_code == 401:
         raise OpenCodeAuthError(_auth_message(base_url))
     if response.status_code == 503:
-        raise _Starting(f"{base_url} answered 503")
+        raise _Starting(f"{display_url(base_url)} answered 503")
     try:
         info = response.json() if response.status_code == 200 else None
     except ValueError:
@@ -485,7 +526,7 @@ async def _server_info(client: httpx.AsyncClient, base_url: str, timeout: float)
     if isinstance(legacy, dict) and legacy.get("version"):
         raise OpenCodeSetupError(_too_old(legacy["version"], base_url))
     raise OpenCodeSetupError(
-        f"{base_url}/api/info did not answer as an OpenCode 2 server (HTTP {response.status_code}). "
+        f"{display_url(base_url).rstrip('/')}/api/info did not answer as an OpenCode 2 server (HTTP {response.status_code}). "
         "Check opencode_base_url, and any proxy in front of the server."
     )
 
@@ -500,7 +541,7 @@ async def _ready_server_info(client: httpx.AsyncClient, base_url: str, wait: flo
             now = time.monotonic()
             deadline = deadline if deadline is not None else now + wait
             if now >= deadline:
-                raise OpenCodeSetupError(f"OpenCode at {base_url} is still starting after {wait:.0f}s (HTTP 503).") from e
+                raise OpenCodeSetupError(f"OpenCode at {display_url(base_url)} is still starting after {wait:.0f}s (HTTP 503).") from e
             await asyncio.sleep(0.25)
 
 
@@ -511,26 +552,41 @@ async def ensure_opencode_server(
     env_overrides: Mapping[str, str] | None = None,
     timeout: float = _START_TIMEOUT_SECONDS,
 ) -> OpenCodeServerStatus:
-    """Reuse a healthy server or start the configured OpenCode release locally."""
+    """Reuse a healthy server or start the configured OpenCode release locally.
+
+    ``env_overrides`` is the provider configuration the run needs: a server rae started with other settings is started
+    again with these. None, for a caller that only reads, takes the server as it runs.
+    """
 
     try:
         health = await _ready_server_info(client, base_url)
         version_warning = opencode_version_warning(health, base_url)
         desired_env = dict(env_overrides or {})
         with _PROCESS_LOCK:
-            restart_managed = _PROCESS is not None and _PROCESS.poll() is None and _PROCESS_URL == base_url and _PROCESS_ENV_OVERRIDES != desired_env
+            restart_managed = (
+                env_overrides is not None
+                and _PROCESS is not None
+                and _PROCESS.poll() is None
+                and _PROCESS_URL == base_url
+                and _PROCESS_ENV_OVERRIDES != desired_env
+            )
         if not restart_managed:
             return OpenCodeServerStatus(health=health, version_warning=version_warning)
+        if not opencode_auto_start():
+            raise OpenCodeSetupError(
+                "The OpenCode server rae started needs other provider settings for this run, and automatic startup is "
+                "disabled: restart rae, or turn OpenCode auto-start back on."
+            )
         stop_managed_opencode_server()
     except httpx.RequestError as initial_error:
         if not is_local_url(base_url):
             raise OpenCodeSetupError(
-                f"OpenCode is not responding at {base_url} ({type(initial_error).__name__}: {initial_error or 'no details'}). "
+                f"OpenCode is not responding at {display_url(base_url)} ({type(initial_error).__name__}: {initial_error or 'no details'}). "
                 "rae only starts OpenCode on this machine: start `opencode serve` on that host and check the URL."
             ) from initial_error
         if not opencode_auto_start():
             raise OpenCodeSetupError(
-                f"OpenCode is not responding at {base_url} and automatic startup is disabled. Run `opencode serve` first."
+                f"OpenCode is not responding at {display_url(base_url)} and automatic startup is disabled. Run `opencode serve` first."
             ) from initial_error
 
     process, package, started = _start_managed_server(base_url, env_overrides)
@@ -566,7 +622,7 @@ async def ensure_opencode_server(
 
     if started:
         stop_managed_opencode_server()
-    raise OpenCodeSetupError(f"Timed out after {timeout:.0f}s waiting for `npx -y {package} serve` at {base_url}.") from last_error
+    raise OpenCodeSetupError(f"Timed out after {timeout:.0f}s waiting for `npx -y {package} serve` at {display_url(base_url)}.") from last_error
 
 
 def stop_managed_opencode_server() -> None:

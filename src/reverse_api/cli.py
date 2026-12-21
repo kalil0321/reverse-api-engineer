@@ -91,19 +91,18 @@ async def _load_opencode_catalog_for_settings() -> dict:
     """Start or reuse OpenCode and load its live provider/model catalog."""
     import asyncio
 
-    import httpx2 as httpx
-
     from .opencode_runtime import (
         ensure_opencode_server,
         get_opencode_model_catalog,
-        opencode_auth,
         opencode_base_url,
+        opencode_client,
         opencode_location,
     )
 
     base_url = opencode_base_url()
     location = opencode_location(base_url)
-    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, auth=opencode_auth(base_url)) as client:
+    async with opencode_client(base_url, 120.0) as client:
+        # Reading the catalog takes the server as it runs: a run may be using it with its own provider settings.
         status = await ensure_opencode_server(client, base_url=base_url)
         catalog = await get_opencode_model_catalog(client, location)
         # A server that just started adds its slower providers' models over its first seconds: the list is taken

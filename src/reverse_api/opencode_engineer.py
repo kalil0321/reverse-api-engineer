@@ -28,13 +28,15 @@ from .ollama_runtime import (
 from .opencode_runtime import (
     TESTED_OPENCODE_VERSION,
     OpenCodeSetupError,
+    display_url,
     ensure_opencode_server,
     is_local_url,
-    opencode_auth,
     opencode_base_url,
+    opencode_client,
     opencode_data,
     opencode_location,
     opencode_model_reference,
+    opencode_plaintext_warning,
     validate_opencode_model,
 )
 from .opencode_ui import OpenCodeUI
@@ -201,7 +203,7 @@ class OpenCodeEngineer(BaseEngineer):
         self._asking = asyncio.Lock()  # the session shows one question at a time
 
     def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url=self.BASE_URL, timeout=timeout, auth=opencode_auth(self.BASE_URL))
+        return opencode_client(self.BASE_URL, timeout)
 
     @property
     def _location(self) -> dict[str, str]:
@@ -230,6 +232,8 @@ class OpenCodeEngineer(BaseEngineer):
 
             server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides)
             self._server_version = str(server.health.get("version") or "")
+            if plain := opencode_plaintext_warning(self.BASE_URL):
+                self.opencode_ui.compatibility_warning(plain)
             if self.resume_session:
                 # A reopened session works in its own directory, whose OpenCode config decides its models.
                 saved = _dict(opencode_data(await client.get(f"/api/session/{self.resume_session}")))
@@ -240,7 +244,7 @@ class OpenCodeEngineer(BaseEngineer):
                 )
                 self.opencode_ui.ollama_ready(self.opencode_model, ollama_setup.status.started)
             if server.started and server.package:
-                self.opencode_ui.server_started(server.package, self.BASE_URL)
+                self.opencode_ui.server_started(server.package, display_url(self.BASE_URL))
             self.opencode_ui.health_check(server.health)
             if server.version_warning:
                 self.opencode_ui.compatibility_warning(server.version_warning)
@@ -256,7 +260,7 @@ class OpenCodeEngineer(BaseEngineer):
             return False
         except Exception as e:
             debug_log(f"Health check failed: {e}")
-            self.opencode_ui.error(f"OpenCode at {self.BASE_URL} could not be used: {format_error(e)}")
+            self.opencode_ui.error(f"OpenCode at {display_url(self.BASE_URL)} could not be used: {format_error(e)}")
             if is_local_url(self.BASE_URL):
                 self.opencode_ui.console.print("\n[dim]RAE can auto-start OpenCode when Node.js and npx are available.[/dim]")
             return False

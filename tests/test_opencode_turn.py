@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx2 as httpx
 import pytest
 
-from reverse_api import opencode_engineer
+from reverse_api import opencode_engineer, opencode_runtime
 from reverse_api.opencode_engineer import OpenCodeEngineer
 from tests.fake_opencode import MODELS as FAKE_MODELS
 from tests.fake_opencode import SESSION, FakeOpenCode, event, failed, jobs, pause, running, said, started, succeeded, tool, usage, waiting, zero
@@ -382,7 +382,8 @@ async def test_a_server_that_wants_another_password_says_where_to_find_it(tmp_pa
 
     assert errors(eng) == [
         "OpenCode at http://127.0.0.1:4096 wants a password: set OPENCODE_PASSWORD to the one `opencode serve` printed "
-        "(user opencode), or stop that server so rae can start its own."
+        "(user opencode), or stop that server so rae can start its own. "
+        "If that server is OpenCode 1, update it: rae needs OpenCode 2 (npm i -g @opencode/cli)."
     ]
 
 
@@ -443,8 +444,46 @@ async def test_a_refused_password_names_the_variable_it_came_from(tmp_path, monk
 
     assert errors(eng) == [
         "OpenCode at https://opencode.example.com refused the password in OPENCODE_SERVER_PASSWORD (user opencode): "
-        "set it to the server's."
+        "set it to the server's. If that server is OpenCode 1, update it: rae needs OpenCode 2 (npm i -g @opencode/cli)."
     ]
+
+
+async def test_credentials_in_the_server_address_are_neither_shown_nor_saved(tmp_path, monkeypatch):
+    FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+    eng.BASE_URL = "https://opencode:example-secret@server.example"
+
+    assert await eng.analyze_and_generate() is None
+
+    assert errors(eng) and all("example-secret" not in e for e in errors(eng))
+    assert "example-secret" not in eng.message_store.messages_path.read_text()
+
+
+async def test_the_engine_reaches_a_server_on_this_machine_without_the_environments_proxy(tmp_path, monkeypatch):
+    eng = make(tmp_path, monkeypatch)
+    async with eng._client() as client:
+        assert client._trust_env is False
+
+
+@pytest.mark.parametrize(
+    "base_url,warned",
+    [("http://gpu-box:4096", True), ("https://gpu-box", False), ("http://127.0.0.1:4096", False)],
+)
+async def test_a_password_sent_over_plain_http_to_another_machine_is_warned_about_once(tmp_path, monkeypatch, base_url, warned):
+    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    FakeOpenCode().install(monkeypatch)
+    monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
+    for _ in range(2):
+        eng = make(tmp_path, monkeypatch)
+        monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
+        eng.BASE_URL = base_url
+        assert await eng.analyze_and_generate() is not None
+        shown = [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list if "plain http" in c.args[0]]
+        assert shown == (
+            [f"the OpenCode password goes to {base_url} over plain http, readable on the way: use https to reach a server on another machine."]
+            if warned and _ == 0
+            else []
+        )
 
 
 async def test_a_model_without_tools_is_refused(tmp_path, monkeypatch):
