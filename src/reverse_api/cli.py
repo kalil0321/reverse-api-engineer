@@ -32,7 +32,7 @@ from .json_output import (
     _write_json_line,
     _write_json_stdout,
 )
-from .script_runner import ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
+from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
 from .session import SessionManager, run_sdk
 from .tui import (
@@ -1749,7 +1749,7 @@ def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
             console.print("Shared venv ready.", style="dim")
         if requirements.exists():
             venv.install("-r", str(requirements), step="requirements", capture=False)
-    except (TimeoutError, RuntimeError) as e:
+    except (TimeoutError, InstallError) as e:
         raise click.ClickException(str(e)) from None
 
 
@@ -1979,6 +1979,16 @@ def _run_script_machine_payload(
             error=e.message,
             error_kind_hint="misuse",
         )
+    except InstallError as e:
+        return _build_run_payload(
+            identifier=identifier,
+            run_id=run_id,
+            script_path=str(script) if script else None,
+            script_args=script_args,
+            scripts=scripts,
+            error=e,
+            error_kind=e.error_kind,
+        )
     except Exception as e:
         return _build_run_payload(
             identifier=identifier,
@@ -2184,7 +2194,7 @@ def run_script(
                 if install:
                     try:
                         venv.install(missing, step="dependency", capture=False)
-                    except (TimeoutError, RuntimeError) as e:
+                    except (TimeoutError, InstallError) as e:
                         raise click.ClickException(str(e)) from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
                     retry_result = subprocess.run(cmd, env=launch_env)

@@ -18,6 +18,14 @@ class ScriptChoiceError(ValueError):
     """No single script to run without asking: the one named is missing, or several remain."""
 
 
+class InstallError(RuntimeError):
+    """An installer failed. Its kind for --json is set here: its output, which may say anything, never decides it."""
+
+    def __init__(self, message: str, *, error_kind: str = "engine_failure") -> None:
+        super().__init__(message)
+        self.error_kind = error_kind
+
+
 def choose_script(scripts: list[Path], file_name: str | None, run_id: str, *, can_ask: bool = False) -> Path | None:
     """The script to run: the one named, else the only one. None when several remain and the caller can ask."""
     available = ", ".join(s.name for s in scripts)
@@ -60,7 +68,7 @@ def run_installer(action: str, cmd: list[str], *, step: str, capture: bool = Tru
         message = f"{step}: {action} failed (exit {e.returncode})"
         if tail := _output_tail(e.stdout, e.stderr):
             message = f"{message}:\n{tail}"
-        raise RuntimeError(message) from None
+        raise InstallError(message) from None
 
 
 # pip settings uv ignores. With one of them set, pip installs, so the user's index, links and certificates still apply.

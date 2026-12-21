@@ -361,6 +361,19 @@ def test_failed_requirements_install_reports_installer_output(tmp_path, monkeypa
     assert "Could not find a version that satisfies the requirement httpx" in events[-1]["error"]
 
 
+def test_a_failed_install_is_an_engine_failure_whatever_its_output_says(tmp_path, monkeypatch):
+    def run_client(cmd, **kwargs):
+        if "-r" in cmd:
+            raise subprocess.CalledProcessError(1, cmd, output=b"", stderr=b"ERROR: No matching distribution found for dnspython")
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="dnspython\n")
+
+    assert result.exit_code == 1
+    assert (events[-1]["status"], events[-1]["error_kind"]) == ("error", "engine_failure")  # "dns" in the output says nothing
+    assert events[-1]["error"] == "requirements: pip install failed (exit 1):\nERROR: No matching distribution found for dnspython"
+
+
 def test_failed_requirements_install_is_a_clean_terminal_error(tmp_path, monkeypatch):
     def run_client(cmd, **kwargs):
         if "-r" in cmd:
