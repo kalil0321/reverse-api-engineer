@@ -5,9 +5,12 @@ import json
 import os
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 
+from reverse_api.cli import agent, engineer
 from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 from reverse_api.secret_scan import format_findings, scan_output_dir
 
@@ -552,3 +555,26 @@ def test_a_client_that_is_not_utf8_is_still_scanned(tmp_path: Path) -> None:
 def test_a_missing_client_is_an_engine_failure_before_any_scan(tmp_path: Path) -> None:
     for payload in _payloads(tmp_path / "scripts" / "r1" / "api_client.py"):
         assert payload["error_kind"] == "engine_failure"
+
+
+@pytest.mark.parametrize("flag", ["--json", "--json-stream"])
+@pytest.mark.parametrize(
+    ("command", "args", "target", "result"),
+    [
+        (agent, ["-p", "capture acme"], "reverse_api.cli.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
+        (engineer, ["r1"], "reverse_api.cli.run_engineer", {}),
+    ],
+)
+def test_the_cli_fails_a_run_whose_client_leaks_a_secret(tmp_path: Path, flag: str, command, args, target, result) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    client.write_text(f'import os\nAPI_KEY = "{FAKE_SESSION}"\n', encoding="utf-8")
+
+    with patch(target, return_value={**result, "script_path": str(client), "usage": {}}):
+        run = CliRunner().invoke(command, [*args, flag])
+
+    assert run.exit_code == 1, run.output
+    payload = json.loads(run.stdout.strip().splitlines()[-1])
+    assert payload["status"] == "error"
+    assert payload["error_kind"] == "secret_in_output"
+    assert payload["error"] == f"possible hardcoded secret in {client}:2 (value from .env (ACME_API_KEY))"
+    assert FAKE_SESSION not in run.output
