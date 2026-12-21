@@ -262,6 +262,19 @@ def test_a_failed_install_reports_its_output_decoded_and_without_url_credentials
     assert message == "dependency: pip install failed (exit 1):\nCollecting café\nERROR: HTTP error 404 while getting https://pypi.example/simple/cafe/"
 
 
+def test_a_failed_install_reports_request_paths_without_their_query(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+    stderr = (
+        b"WARNING: Retrying after connection broken by 'NewConnectionError()': /simple/httpx/?token=SECRET1\n"
+        b"ERROR: Max retries exceeded with url: /private/demo.whl?token=SECRET2#part (Caused by NewConnectionError())\n"
+    )
+
+    message = _failing_install(venv, subprocess.CalledProcessError(1, ["pip"], output=b"", stderr=stderr))
+
+    assert "SECRET" not in message and "#part" not in message
+    assert "': /simple/httpx/\n" in message and "url: /private/demo.whl (Caused by" in message
+
+
 def test_only_the_end_of_a_long_installer_output_is_reported(tmp_path):
     venv = SharedVenv(tmp_path / ".venv")
     stderr = ("x" * 5000 + "\nERROR: the reason").encode()

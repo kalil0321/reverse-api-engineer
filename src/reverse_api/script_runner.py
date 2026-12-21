@@ -42,12 +42,18 @@ def choose_script(scripts: list[Path], file_name: str | None, run_id: str, *, ca
     raise ScriptChoiceError(f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}")
 
 
+# A request path as pip prints it without its host, "url: /private/demo.whl?token=...": its query and fragment may
+# hold a signed token. It ends where redact_urls ends a URL.
+_REQUEST_QUERY = re.compile(r"([^\s?#'\"]*/[^\s?#'\"]*)[?#][^\s'\"]*")
+
+
 def _output_tail(*outputs: bytes | str | None) -> str:
-    """The end of a failed installer's output, where it says why, with no credentials in its URLs."""
+    """The end of a failed installer's output, where it says why, with no credentials in its URLs and request paths."""
     from .opencode_runtime import redact_urls
     from .runtime_commands import decode_process_output
 
     text = redact_urls("\n".join(part for output in outputs if (part := decode_process_output(output).strip())))
+    text = _REQUEST_QUERY.sub(r"\1", text)
     if len(text) <= PIP_ERROR_TAIL_CHARS:
         return text
     return "..." + text[-PIP_ERROR_TAIL_CHARS:]
