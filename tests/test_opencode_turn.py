@@ -1406,7 +1406,8 @@ async def test_a_stop_always_looks_again_for_jobs_and_says_when_it_could_not(tmp
 
 async def test_a_quota_error_whose_only_sign_is_in_a_url_query_still_stops_the_turn(tmp_path, monkeypatch):
     message = "HTTP 402: https://provider.example/errors?code=insufficient_quota"
-    retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error={"type": "provider.error", "message": message})
+    error = {"type": "provider.error", "message": message}
+    retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error=error)
     FakeOpenCode(turn=[started(), retry], hold=True).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
