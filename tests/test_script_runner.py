@@ -302,7 +302,7 @@ def run_json(tmp_path, monkeypatch, args, *, run_client, requirements: str | Non
     monkeypatch.setattr(cli.config_manager, "get", lambda key, default=None: str(tmp_path) if key == "output_dir" else default)
     monkeypatch.setattr("reverse_api.utils.get_base_output_dir", lambda output_dir: tmp_path)
     (tmp_path / ".venv").mkdir(exist_ok=True)
-    with patch("reverse_api.script_runner._find_uv", return_value=None), patch("subprocess.run", side_effect=run_client):
+    with patch("subprocess.run", side_effect=run_client):
         result = CliRunner().invoke(cli.main, ["run", "run1", *args])
     return result, [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
 
@@ -327,6 +327,21 @@ def test_auto_install_installs_the_missing_module_once_and_retries(tmp_path, mon
     installs = [c for c in calls if "pip" in Path(c[0]).name]
     assert installs == [[str(SharedVenv(tmp_path / ".venv").pip), "install", "-q", "httpx"]]
     assert len(calls) - len(installs) == 2  # the client ran twice: before and after the install
+
+
+def test_a_run_installs_its_requirements_with_uv(tmp_path, monkeypatch, uv):
+    calls: list[list[str]] = []
+
+    def run_client(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
+
+    result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx\n")
+
+    assert events[-1]["status"] == "ok", result.output
+    requirements = tmp_path / "scripts" / "run1" / "requirements.txt"
+    python = SharedVenv(tmp_path / ".venv").python
+    assert calls[0] == [uv, "--no-config", "pip", "install", "--python", str(python), "-q", "-r", str(requirements)]
 
 
 def test_requirements_are_installed_on_every_run(tmp_path, monkeypatch):
