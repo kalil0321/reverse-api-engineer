@@ -346,3 +346,36 @@ def test_an_engineer_run_refused_by_its_provider_says_why_and_fails(tmp_path, mo
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         assert (payload["error"], payload["error_kind"]) == (QUOTA, "engine_failure")
     assert engine.ui.shown[-1] == QUOTA
+
+
+def test_a_failure_shown_with_rich_markup_is_reported_as_text():
+    class MarkedUp(RefusedEngine):
+        async def analyze_and_generate(self) -> None:
+            self.ui.error("[red]OpenCode refused[/red] the session: [bold]quota[/bold]")
+            return None
+
+    assert run_engine(MarkedUp()).failure == "OpenCode refused the session: quota"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("command", ["engineer", "agent"])
+def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, monkeypatch, command):
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    engineer_setup(tmp_path, monkeypatch, "done")
+    cli.config_manager.config["agent_provider"] = "auto"
+    missing = tmp_path / "scripts" / "run1" / "nothing_here.py"
+
+    async def finished_without_a_client() -> dict[str, Any]:
+        return {"script_path": str(missing), "usage": {}}
+
+    engine = Engine(finished_without_a_client)
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
+    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: engine)
+    args = ["engineer", "run1"] if command == "engineer" else ["agent", "-p", "the jobs api", "--headless"]
+
+    result = CliRunner().invoke(cli.main, [*args, "--no-interactive"])
+
+    assert result.exit_code == 1, result.output
+    assert f"without writing a client at {missing}" in result.stderr

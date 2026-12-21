@@ -41,7 +41,7 @@ def _reported_errors(engineer: BaseEngineer) -> Iterator[list[str]]:
         show = ui.error
 
         def error(message: Any, *args: Any, _show: Any = show, **kwargs: Any) -> Any:
-            messages.append(str(message))
+            messages.append(_plain(str(message)))
             return _show(message, *args, **kwargs)
 
         ui.error = error
@@ -54,6 +54,19 @@ def _reported_errors(engineer: BaseEngineer) -> Iterator[list[str]]:
                 vars(ui).pop("error", None)
             else:
                 ui.error = own
+
+
+def _plain(message: str) -> str:
+    """An error as text: some engines format theirs with Rich markup for the terminal."""
+    if "[/" not in message:
+        return message
+    from rich.errors import MarkupError
+    from rich.text import Text
+
+    try:
+        return Text.from_markup(message).plain
+    except MarkupError:
+        return message
 
 
 def run_engine(engineer: BaseEngineer) -> RunOutcome:

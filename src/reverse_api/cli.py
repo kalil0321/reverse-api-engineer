@@ -25,6 +25,7 @@ from .json_output import (
     _build_engineer_payload,
     _build_run_payload,
     _classify_error,
+    _missing_client_error,
     _normalize_usage,
     _quiet_consoles_for_json,
     _write_json_event,
@@ -616,6 +617,9 @@ def agent(
             if not result.get("error_reported"):
                 click.echo(f"error: {result['error'] or 'Agent analysis failed.'}", err=True)
             sys.exit(1)
+        if isinstance(result, dict) and (missing := _missing_client_error(result)):
+            click.echo(f"error: {missing}", err=True)
+            sys.exit(1)
         return
 
     from .json_stream import make_json_stream_sink
@@ -1133,6 +1137,9 @@ def engineer(
             sys.exit(2)
         error = result.get("error") if isinstance(result, dict) else "failed" if result is None else None
         if error and not (interactive and error == "interrupted"):
+            sys.exit(1)
+        if isinstance(result, dict) and (missing := _missing_client_error(result)):
+            click.echo(f"error: {missing}", err=True)
             sys.exit(1)
         return
 

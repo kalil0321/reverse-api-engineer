@@ -207,10 +207,10 @@ class TestEngineerCommandJson:
         assert kwargs["additional_instructions"] is None
         assert kwargs["is_fresh"] is True
 
-    def test_no_interactive_flag_accepted(self):
+    def test_no_interactive_flag_accepted(self, tmp_path):
         """--no-interactive is reserved for symmetry; should not crash."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": "/x.py"}):
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(tmp_path)}):
             result = runner.invoke(engineer, ["abc123", "--no-interactive"])
         assert result.exit_code == 0, result.output
 
@@ -750,19 +750,19 @@ class TestFollowUpPromptSuppressed:
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is False
 
-    def test_engineer_command_no_interactive_threads_through(self):
+    def test_engineer_command_no_interactive_threads_through(self, tmp_path):
         """`engineer --no-interactive` (without --json) also disables follow-up."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": "/x.py"}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(tmp_path)}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--no-interactive"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is False
 
-    def test_engineer_default_threads_interactive_true(self):
+    def test_engineer_default_threads_interactive_true(self, tmp_path):
         """Without flags, run_engineer is called with interactive=True
         (preserves the current REPL UX)."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": "/x.py"}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(tmp_path)}) as mock_run:
             result = runner.invoke(engineer, ["abc123"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is True
