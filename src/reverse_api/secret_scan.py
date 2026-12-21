@@ -64,24 +64,14 @@ _CREDENTIAL_SUFFIXES = (
     "jwt",
 )
 _TRIVIAL_ENV_VALUES = frozenset({"true", "false", "null", "none"})
-_PLACEHOLDER_MARKERS = (
-    "your_",
-    "your-",
-    "placeholder",
-    "example",
-    "changeme",
-    "replace_me",
-    "replace-me",
-    "todo",
-    "<your",
-    "dummy",
-    "fake_",
-    "sample",
-    "redacted",
-)
+# Whole words only, so a real value that happens to contain one, such as api.todoist.com, is still checked.
+_PLACEHOLDER_WORDS = frozenset({"your", "placeholder", "changeme", "replaceme", "redacted", "dummy", "fake", "sample", "example"})
 # Every quantifier is bounded and every token pattern starts at a token boundary, so a line scans in linear time.
 _MAX_TOKEN = 8192
 _ALL_CAPS_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,4096}$")
+# <token>, ${ACME_TOKEN}, xxxx, ****, and a value cut short with an ellipsis.
+_PLACEHOLDER_RE = re.compile(r"^<[^<>]{1,256}>$|^\$\{[^{}]{1,256}\}$|[xX]{4}|\*{3}|\.\.\.|\u2026")
+_NON_WORD_RE = re.compile(r"[^a-z0-9]")
 _INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]{0,128}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
 # A key that is not an identifier is not an assignment, and as a name it could show a value.
 _DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=\s{0,16}")
@@ -123,15 +113,13 @@ class SecretFinding:
 
 def _is_placeholder(value: str) -> bool:
     low = value.lower().strip()
-    if any(marker in low for marker in _PLACEHOLDER_MARKERS):
+    # AWS documents its keys with values such as AKIAIOSFODNN7EXAMPLE.
+    if _PLACEHOLDER_RE.search(value.strip()) or low.endswith("example"):
         return True
-    if "xxx" in low and len(set(low)) <= 4:
-        return True
-    if value.startswith("<") and value.endswith(">"):
-        return True
-    if value.startswith("${") and value.endswith("}"):
-        return True
-    return False
+    words = _NON_WORD_RE.split(low)
+    squashed = low.replace("_", "").replace("-", "")
+    # your-key-here, valid-token-here
+    return words[-1] == "here" or bool(_PLACEHOLDER_WORDS & set(words)) or "changeme" in squashed or "replaceme" in squashed
 
 
 def _reads_as_credential(name: str) -> bool:
@@ -141,6 +129,8 @@ def _reads_as_credential(name: str) -> bool:
 
 def _url_holds_secret(url: str) -> bool:
     """Userinfo, or a credential-named parameter in the query or the fragment, with a value that looks real."""
+    if _is_placeholder(url):
+        return False
     try:
         parts = urlsplit(url)
         userinfo = [parts.username or "", parts.password or ""]
@@ -255,7 +245,9 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
 
     secrets: list[tuple[str, str]] = []
     for line in content.splitlines():
-        if (pair := _parse_dotenv_line(line)) and _is_nontrivial_env_value(pair[1]):
+        pair = _parse_dotenv_line(line)
+        # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
+        if pair and (_reads_as_credential(pair[0]) or _url_holds_secret(pair[1])) and _is_nontrivial_env_value(pair[1]):
             secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
@@ -285,12 +277,12 @@ def _read_text_lines(path: Path) -> list[str]:
 
 def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> str | None:
     """Return a high-confidence secret category name if any match on the line embeds a literal secret."""
-    if _JWT_RE.search(line):
+    if any(not _is_placeholder(m[0]) for m in _JWT_RE.finditer(line)):
         return "JWT token"
     if any(_looks_like_secret(m[1], 16) for m in _BEARER_RE.finditer(line)):
         return "Bearer token"
     for label, pattern in _PREFIX_PATTERNS:
-        if pattern.search(line):
+        if any(not _is_placeholder(m[0]) for m in pattern.finditer(line)):
             return label
     if any(_url_holds_secret(m[0]) for m in _URL_RE.finditer(line)):
         return "URL with credentials"

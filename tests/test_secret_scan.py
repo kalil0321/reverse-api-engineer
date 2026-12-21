@@ -13,6 +13,8 @@ from reverse_api.secret_scan import format_findings, scan_output_dir
 
 from .fake_secrets import fake_secret
 
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
 
 def _b64url(text: str) -> str:
     return base64.urlsafe_b64encode(text.encode("ascii")).rstrip(b"=").decode("ascii")
@@ -429,3 +431,65 @@ def test_every_match_on_a_line_is_checked(tmp_path: Path, line: str) -> None:
     client.write_text(line.format(_token()) + "\n", encoding="utf-8")
 
     assert [f.line for f in scan_output_dir(client)] == [1]
+
+
+def test_only_credential_values_from_dotenv_are_tracked(tmp_path: Path) -> None:
+    session, signature = _token(), _token()
+    signed = f"https://cdn.acme.test/export.csv?X-Amz-Signature={signature}"
+    (tmp_path / ".env").write_text(
+        "ACME_ENV=production\n"
+        "ACME_LOCALE=fr-FR-paris\n"
+        "ACME_USER_AGENT=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)\n"
+        f"ACME_SESSION_ID={session}\n"
+        f"ACME_EXPORT_URL={signed}\n",
+        encoding="utf-8",
+    )
+    client = tmp_path / "api_client.py"
+    client.write_text(
+        'ENV = "production"\nLOCALE = "fr-FR-paris"\nUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"\n',
+        encoding="utf-8",
+    )
+    assert scan_output_dir(client) == []
+
+    notes = tmp_path / "NOTES.md"
+    notes.write_text(f"export: {signed}\nsession {session}\n", encoding="utf-8")
+    assert [(f.line, f.reason) for f in scan_output_dir(client)] == [
+        (1, "value from .env (ACME_EXPORT_URL)"),
+        (2, "value from .env (ACME_SESSION_ID)"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'OPENAI_KEY = "sk-proj-your-api-key-goes-here"',
+        'GH = "ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
+        'AWS = "AKIAIOSFODNN7EXAMPLE"',
+        '"access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImVxSFFLR3duR3..."',
+        'acme_password = "changeme-changeme-changeme"',
+        'recaptcha_token = "valid-recaptcha-token-here"',
+        'acme_api_key = "<paste the key from the dashboard>"',
+        "curl 'https://api.example.com/v1/items?api_key=k9f8e7d6c5b4a3210abc'",
+    ],
+)
+def test_placeholder_formats_are_not_findings(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(line + "\n", encoding="utf-8")
+
+    assert scan_output_dir(client) == []
+
+
+def test_a_placeholder_word_inside_a_real_value_does_not_hide_it(tmp_path: Path) -> None:
+    key = "Example" + _token()
+    sync = f"https://api.todoist.com/sync/v9?sig={_token()}"
+    (tmp_path / ".env").write_text(f"ACME_API_KEY={key}\nACME_SYNC_URL={sync}\n", encoding="utf-8")
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    (tmp_path / "NOTES.md").write_text(f"{key}\n{sync}\n", encoding="utf-8")
+
+    assert [f.reason for f in scan_output_dir(client)] == ["value from .env (ACME_API_KEY)", "value from .env (ACME_SYNC_URL)"]
+
+
+@pytest.mark.parametrize("example", sorted(p.name for p in EXAMPLES.iterdir() if p.is_dir()))
+def test_the_repository_examples_scan_clean(example: str) -> None:
+    assert scan_output_dir(EXAMPLES / example / "api_client.py") == []
