@@ -15,7 +15,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
-from reverse_api import context
+from reverse_api import context, model_choices
 from reverse_api.codex_engineer import CodexModel
 from reverse_api.repl import bridge as bridge_mod
 from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
@@ -39,7 +39,6 @@ def session():
 @pytest.fixture
 def app_session(monkeypatch):
     """A Session on a fake config and history, so commands run without touching ~/.reverse-api."""
-    from reverse_api import cli
     from reverse_api.repl.app import Session
 
     config = MagicMock()
@@ -47,7 +46,7 @@ def app_session(monkeypatch):
     history = MagicMock()
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(context, "session_manager", history)
-    monkeypatch.setattr(cli, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
+    monkeypatch.setattr(model_choices, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
     return Session(), history
 
 
@@ -940,7 +939,6 @@ class TestSettings:
         assert p.items[p.index][0] == "z-current", "enter keeps the model that is set"
 
     def test_opencode_models_come_from_its_server_and_can_be_searched(self, settings_session, monkeypatch):
-        from reverse_api import cli
         from reverse_api.repl import app
 
         session, config = settings_session
@@ -967,7 +965,7 @@ class TestSettings:
             ],
         }
         monkeypatch.setattr(app.threading, "Thread", Inline)
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value=catalog))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value=catalog))
         session.run_command("/settings")
         pick(session.st, "opencode")
         p = session.st.picker
@@ -984,7 +982,6 @@ class TestSettings:
     def test_a_remote_servers_ollama_models_come_from_its_catalog(self, settings_session, monkeypatch):
         from unittest.mock import AsyncMock
 
-        from reverse_api import cli
         from reverse_api.repl import app
 
         session, config = settings_session
@@ -1002,7 +999,7 @@ class TestSettings:
         }
         monkeypatch.setenv("OPENCODE_BASE_URL", "https://gpu.example")
         monkeypatch.setattr(app.threading, "Thread", Inline)
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value=catalog))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value=catalog))
         monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
         session.run_command("/settings")
         pick(session.st, "opencode")
@@ -1013,7 +1010,6 @@ class TestSettings:
         assert (config.get("opencode_provider"), config.get("opencode_model")) == ("ollama", "qwen3:32b")
 
     def test_typing_while_opencode_loads_is_no_prompt_and_esc_gives_up_on_it(self, settings_session, monkeypatch):
-        from reverse_api import cli
         from reverse_api.repl import app
 
         session, _config = settings_session
@@ -1027,7 +1023,7 @@ class TestSettings:
                 pass
 
         monkeypatch.setattr(app.threading, "Thread", Later)
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value={"providers": []}))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value={"providers": []}))
         session.run_command("/settings")
         pick(session.st, "opencode")
         loading = session.st.picker
@@ -1053,12 +1049,11 @@ class TestSettings:
         monkeypatch.setattr(app.threading, "Thread", Inline)
 
     def test_a_password_protected_opencode_says_which_variable_to_set(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api import cli
         from reverse_api.opencode_runtime import OpenCodeAuthError, _auth_message
 
         session, _config = settings_session
         denied = OpenCodeAuthError(_auth_message("http://127.0.0.1:4096"))
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(side_effect=denied))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(side_effect=denied))
         session.run_command("/settings")
         pick(session.st, "opencode")
         assert "OPENCODE_PASSWORD" in plain(session.transcript)
@@ -1184,12 +1179,11 @@ class TestSettings:
         assert session.st.run_effort == "xhigh"
 
     def test_ollama_lists_the_installed_models_that_fit(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api import cli
         from reverse_api.ollama_runtime import OllamaModel, OllamaStatus
 
         session, config = settings_session
         model = OllamaModel(name="qwen3:8b", size=5_000_000_000, capabilities=("completion", "tools"), context_length=131_072, parameter_size="8B")
-        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value={"providers": []}))
+        monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value={"providers": []}))
         monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(return_value=OllamaStatus(base_url="", models=(model,))))
         session.run_command("/settings")
         pick(session.st, "opencode")

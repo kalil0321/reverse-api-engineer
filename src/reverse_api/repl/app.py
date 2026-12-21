@@ -43,7 +43,7 @@ from prompt_toolkit.styles import Style
 from rich.console import Console, RenderableType
 from rich.text import Text
 
-from .. import context
+from .. import context, model_choices
 from ..messages import MessageStore
 from ..session import run_output_dir, run_sdk
 from ..utils import recorded_cost, usage_tokens
@@ -212,7 +212,7 @@ class Session:
         sdk = context.config_manager.get("sdk", "claude")
         self.st = SessionState(
             sdk=sdk,
-            model=cli.default_model_for_configured_sdk(sdk),
+            model=model_choices.default_model_for_configured_sdk(sdk),
             effort=context.config_manager.get("claude_effort"),
             codex_effort=context.config_manager.get("codex_effort"),
         )
@@ -604,7 +604,7 @@ class Session:
 
         def load() -> None:
             try:
-                catalog = asyncio.run(self.cli._load_opencode_catalog_for_settings())
+                catalog = asyncio.run(model_choices.load_opencode_catalog())
             except Exception as exc:  # noqa: BLE001  # shown in the conversation, the settings stay open
                 message = f"could not load opencode models: {exc}"
                 self.when_loaded(p, lambda: self.settings_failed(message))
@@ -619,7 +619,7 @@ class Session:
         cfg = context.config_manager
         # A server on another machine runs its own Ollama: its catalog says which models, not this machine.
         local = is_local_url(opencode_base_url())
-        items = [(provider_id, title, "") for provider_id, title in self.cli.opencode_provider_choices(catalog, local)]
+        items = [(provider_id, title, "") for provider_id, title in model_choices.opencode_provider_choices(catalog, local)]
 
         def picked(provider_id: str | None) -> None:
             if provider_id is None:
@@ -637,7 +637,7 @@ class Session:
     def pick_opencode_model(self, catalog: dict[str, Any], provider_id: str) -> None:
         cfg = context.config_manager
         current = cfg.get("opencode_model") if cfg.get("opencode_provider") == provider_id else ""
-        items = [(model_id, title, "") for model_id, title in self.cli.opencode_model_choices(catalog, provider_id, current or "")]
+        items = [(model_id, title, "") for model_id, title in model_choices.opencode_model_choices(catalog, provider_id, current or "")]
         default = str((catalog.get("default") or {}).get(provider_id) or "") if isinstance(catalog.get("default"), dict) else ""
         ids = [model_id for model_id, _, _ in items]
         index = ids.index(current) if current in ids else ids.index(default) if default in ids else 0  # enter keeps what is set
@@ -753,7 +753,7 @@ class Session:
         cfg = context.config_manager
         cfg.load()
         self.st.sdk = cfg.get("sdk", "claude")
-        self.st.model = self.cli.default_model_for_configured_sdk(self.st.sdk)
+        self.st.model = model_choices.default_model_for_configured_sdk(self.st.sdk)
         self.st.effort = cfg.get("claude_effort")
         self.st.codex_effort = cfg.get("codex_effort")
 

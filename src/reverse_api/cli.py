@@ -32,13 +32,12 @@ from .json_output import (
     _write_json_line,
     _write_json_stdout,
 )
+from .model_choices import ModelChoice, default_model_for_configured_sdk
 from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
 from .session import run_output_dir, run_sdk
 from .tui import (
     ERROR_CTA,
-    RETIRED_MODEL_IDS,
-    get_model_choices,
 )
 from .utils import (
     build_sdk_effort,
@@ -60,110 +59,6 @@ setproctitle.setproctitle("reverse-api-engineer")
 setproctitle.setthreadtitle("reverse-api-engineer")
 
 console = Console()
-
-
-class ModelChoice(click.Choice):
-    """The models in the pickers, plus retired ids that configs and scripts still pass; help lists only the current ones.
-
-    These are Claude's: with another sdk configured, the value is that sdk's own model id, such as a Codex model.
-    """
-
-    def __init__(self) -> None:
-        self.current = [c["value"] for c in get_model_choices()]
-        super().__init__(self.current + RETIRED_MODEL_IDS)
-
-    def get_metavar(self, *args: Any, **kwargs: Any) -> str:
-        return "[" + "|".join(self.current) + "]"
-
-    def convert(self, value: Any, param: Any, ctx: Any) -> Any:
-        if str(context.config_manager.get("sdk", "claude") or "claude").lower() != "claude":
-            return value
-        return super().convert(value, param, ctx)
-
-
-def default_model_for_configured_sdk(sdk: str | None = None) -> str:
-    """The configured model of ``sdk``, else of the configured SDK. Empty for Codex: it picks the account's default."""
-    return sdk_for(str(sdk or context.config_manager.get("sdk", "claude") or "claude").lower()).configured_model(context.config_manager)
-
-
-# A server that just started lists its slower providers' models over its first seconds.
-_CATALOG_WAIT = 15.0  # at most this long after the start
-_CATALOG_SETTLE = 3.0  # until no model was added for this long
-_CATALOG_POLL = 1.0
-
-
-async def _load_opencode_catalog_for_settings() -> dict:
-    """Start or reuse OpenCode and load its live provider/model catalog."""
-    import asyncio
-
-    from .opencode_runtime import (
-        ensure_opencode_server,
-        get_opencode_model_catalog,
-        opencode_base_url,
-        opencode_client,
-        opencode_location,
-    )
-
-    base_url = opencode_base_url()
-    location = opencode_location(base_url)
-    async with opencode_client(base_url, 120.0) as client:
-        # Reading the catalog takes the server as it runs: a run may be using it with its own provider settings.
-        status = await ensure_opencode_server(client, base_url=base_url)
-        catalog = await get_opencode_model_catalog(client, location)
-        # The latest list is the one kept: a model can also change, its tools found after it was listed.
-        loop = asyncio.get_running_loop()
-        deadline, last_growth = loop.time() + _CATALOG_WAIT, loop.time()
-        while status.started and loop.time() < deadline and loop.time() - last_growth < _CATALOG_SETTLE:
-            await asyncio.sleep(_CATALOG_POLL)
-            later = await get_opencode_model_catalog(client, location, wait=0)
-            if _model_count(later) > _model_count(catalog):
-                last_growth = loop.time()
-            catalog = later
-        return catalog
-
-
-def _model_count(catalog: dict) -> int:
-    return sum(len(p.get("models") or {}) for p in catalog.get("providers", []) if isinstance(p, dict))
-
-
-def opencode_provider_choices(catalog: dict, local: bool = True) -> list[tuple[str, str]]:
-    """(provider id, title) for each provider with a tool-capable model, plus ollama for this machine's models when the
-    server runs on it too: a server on another machine offers only the Ollama models it reaches."""
-    from .opencode_runtime import opencode_model_is_selectable
-
-    choices = []
-    for provider in catalog.get("providers", []):
-        if not isinstance(provider, dict):
-            continue
-        models = provider.get("models")
-        if not (provider.get("id") and isinstance(models, dict) and any(opencode_model_is_selectable(m) for m in models.values())):
-            continue
-        provider_id, name = str(provider["id"]), str(provider.get("name") or "")
-        choices.append((provider_id, f"{provider_id} — {name}" if name and name != provider_id else provider_id))
-    if local and "ollama" not in {provider_id for provider_id, _ in choices}:
-        choices.append(("ollama", "ollama — installed local models"))
-    return choices
-
-
-def opencode_model_choices(catalog: dict, provider_id: str, current_model: str = "") -> list[tuple[str, str]]:
-    """(model id, title) for a provider's tool-capable models, the current and default ones first."""
-    from .opencode_runtime import opencode_model_is_free, opencode_model_is_selectable
-
-    provider = next((p for p in catalog.get("providers", []) if isinstance(p, dict) and p.get("id") == provider_id), {})
-    raw_models, raw_defaults = provider.get("models"), catalog.get("default")
-    models: dict[str, Any] = raw_models if isinstance(raw_models, dict) else {}
-    defaults: dict[str, Any] = raw_defaults if isinstance(raw_defaults, dict) else {}
-    default_model = str(defaults.get(provider_id) or "")
-    selectable = [str(m) for m, model in models.items() if opencode_model_is_selectable(model)]
-    model_ids = sorted(selectable, key=lambda m: (m not in {current_model, default_model}, m))
-    choices = []
-    for model_id in model_ids:
-        model = models[model_id]
-        name = str(model.get("name") or "")
-        title = f"{model_id} — {name}" if name and name != model_id else model_id
-        markers = (["free"] if opencode_model_is_free(provider_id, model_id, model) else []) + (["default"] if model_id == default_model else [])
-        choices.append((model_id, title + (f"  ({', '.join(markers)})" if markers else "")))
-    return choices
 
 
 def _build_dry_run_payload(

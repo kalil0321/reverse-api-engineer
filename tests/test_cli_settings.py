@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api import cli, context
+from reverse_api import cli, context, model_choices
 from reverse_api.config import DEFAULT_OPENCODE_MODEL
 
 
@@ -20,7 +20,7 @@ from reverse_api.config import DEFAULT_OPENCODE_MODEL
 @pytest.mark.parametrize("infer_sdk", [False, True])
 def test_default_model_handles_empty_settings(sdk, key, default, saved, infer_sdk):
     with patch.object(context.config_manager, "get", side_effect=lambda name, fallback=None: {"sdk": sdk, key: saved}.get(name, fallback)):
-        assert cli.default_model_for_configured_sdk(None if infer_sdk else sdk) == (saved or default)
+        assert model_choices.default_model_for_configured_sdk(None if infer_sdk else sdk) == (saved or default)
 
 
 def _catalog():
@@ -48,18 +48,19 @@ def _catalog():
 
 
 def test_opencode_models_are_the_tool_capable_ones_with_free_and_default_marked():
-    assert cli.opencode_model_choices(_catalog(), "opencode") == [("big-pickle", "big-pickle — Big Pickle  (free, default)")]
+    assert model_choices.opencode_model_choices(_catalog(), "opencode") == [("big-pickle", "big-pickle — Big Pickle  (free, default)")]
 
 
 def test_a_malformed_provider_entry_is_skipped():
     catalog = {**_catalog(), "providers": [None, "opencode", *_catalog()["providers"]]}
-    assert [provider_id for provider_id, _ in cli.opencode_provider_choices(catalog)] == ["opencode", "ollama"]
+    assert [provider_id for provider_id, _ in model_choices.opencode_provider_choices(catalog)] == ["opencode", "ollama"]
 
 
 def test_opencode_providers_always_offer_ollama():
     """Ollama can start itself even when OpenCode's catalog does not list it yet."""
-    assert cli.opencode_provider_choices(_catalog()) == [("opencode", "opencode — OpenCode Zen"), ("ollama", "ollama — installed local models")]
-    assert cli.opencode_provider_choices({"providers": []}) == [("ollama", "ollama — installed local models")]
+    zen, ollama = ("opencode", "opencode — OpenCode Zen"), ("ollama", "ollama — installed local models")
+    assert model_choices.opencode_provider_choices(_catalog()) == [zen, ollama]
+    assert model_choices.opencode_provider_choices({"providers": []}) == [("ollama", "ollama — installed local models")]
 
 
 def test_model_flag_takes_another_sdks_own_model_ids(monkeypatch):
@@ -68,16 +69,16 @@ def test_model_flag_takes_another_sdks_own_model_ids(monkeypatch):
     config = MagicMock()
     monkeypatch.setattr(context, "config_manager", config)
     config.get.side_effect = lambda key, default=None: {"sdk": "codex"}.get(key, default)
-    assert cli.ModelChoice().convert("gpt-6.1-sol", None, None) == "gpt-6.1-sol"
+    assert model_choices.ModelChoice().convert("gpt-6.1-sol", None, None) == "gpt-6.1-sol"
     config.get.side_effect = lambda key, default=None: {"sdk": "claude"}.get(key, default)
     with pytest.raises(click.BadParameter):
-        cli.ModelChoice().convert("gpt-6.1-sol", None, None)
+        model_choices.ModelChoice().convert("gpt-6.1-sol", None, None)
 
 
 def test_model_flag_accepts_retired_ids_but_lists_current_ones():
     from click.testing import CliRunner
 
-    choice = cli.ModelChoice()
+    choice = model_choices.ModelChoice()
     assert choice.convert("claude-sonnet-4-6", None, None) == "claude-sonnet-4-6"
     assert choice.convert("claude-haiku-4-5", None, None) == "claude-haiku-4-5"
     assert choice.convert("claude-haiku-5-5", None, None) == "claude-haiku-5-5"
@@ -100,12 +101,12 @@ async def test_the_settings_keep_the_catalog_the_server_lists_last(monkeypatch):
 
     monkeypatch.setattr(opencode_runtime, "ensure_opencode_server", MagicMock(side_effect=_started))
     monkeypatch.setattr(opencode_runtime, "get_opencode_model_catalog", catalog)
-    monkeypatch.setattr(cli, "_CATALOG_POLL", 0.01)
-    monkeypatch.setattr(cli, "_CATALOG_SETTLE", 0.1)
+    monkeypatch.setattr(model_choices, "_CATALOG_POLL", 0.01)
+    monkeypatch.setattr(model_choices, "_CATALOG_SETTLE", 0.1)
 
-    listed = await cli._load_opencode_catalog_for_settings()
+    listed = await model_choices.load_opencode_catalog()
 
-    assert [c for c, _ in cli.opencode_model_choices(listed, "opencode")] == ["big-pickle"]
+    assert [c for c, _ in model_choices.opencode_model_choices(listed, "opencode")] == ["big-pickle"]
 
 
 async def _started(*args, **kwargs):
