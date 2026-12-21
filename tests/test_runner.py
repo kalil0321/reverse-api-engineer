@@ -361,7 +361,7 @@ def test_a_failure_shown_with_rich_markup_is_reported_as_text():
 def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, monkeypatch, command):
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api import auto_engineer, cli  # auto_engineer first: its classes derive from the engine replaced below
 
     engineer_setup(tmp_path, monkeypatch, "done")
     cli.config_manager.config["agent_provider"] = "auto"
@@ -372,10 +372,34 @@ def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, 
 
     engine = Engine(finished_without_a_client)
     monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
-    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: engine)
+    monkeypatch.setattr(auto_engineer, "ClaudeAutoEngineer", lambda **_: engine)
     args = ["engineer", "run1"] if command == "engineer" else ["agent", "-p", "the jobs api", "--headless"]
 
     result = CliRunner().invoke(cli.main, [*args, "--no-interactive"])
 
     assert result.exit_code == 1, result.output
-    assert f"without writing a client at {missing}" in result.stderr
+    assert f"without writing a client at {missing}" in result.output.replace("\n", "")  # the terminal wraps it
+    # Nothing announced, copied or recorded as the run's client.
+    assert "decoding complete" not in result.output
+    assert sorted(p.name for p in (tmp_path / "scripts").iterdir()) == ["run1"]
+    assert "script_path" not in cli.session_manager.get_run("run1")["paths"]
+
+
+def test_a_json_stream_error_event_carries_text_not_markup():
+    from reverse_api.json_stream import StreamingUIWrapper
+
+    events: list[dict[str, Any]] = []
+    StreamingUIWrapper(MagicMock(), events.append).error("[bold red]OpenCode refused[/bold red] the session")
+    assert events == [{"event": "error", "message": "OpenCode refused the session"}]
+
+
+def test_dry_run_checks_the_data_directory_rae_home_names(app_dir):
+    import json
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--dry-run", "--headless"])
+    output_dir = next(c for c in json.loads(result.stdout)["checks"] if c["name"] == "output_dir")
+    assert output_dir["message"] == str(app_dir / "runs")

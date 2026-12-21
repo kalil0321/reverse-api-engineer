@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +22,10 @@ SPEC = "chrome-devtools-mcp@1.12.0"
 @pytest.fixture
 def node(monkeypatch):
     monkeypatch.setattr(node_packages, "trusted_which", lambda name: {"node": NODE, "npm": "/opt/node/bin/npm"}.get(name))
+
+
+def npx(spec: str, *args: str) -> list[str]:
+    return ["npx", "-y", "--ignore-scripts", spec, *args]
 
 
 def write_package(root: Path, name: str, bins: Any, version: str = "1.12.0", script: str = "bin/cli.js") -> Path:
@@ -51,35 +54,46 @@ def test_an_installed_exact_version_starts_with_node(app_dir, node, spec, name, 
 
 @pytest.mark.parametrize("spec", ["chrome-devtools-mcp", "chrome-devtools-mcp@latest", "chrome-devtools-mcp@^1.12.0"])
 def test_a_version_that_can_move_goes_through_npx(app_dir, node, spec):
-    assert node_packages.node_command(spec, ["--x"]) == ["npx", "-y", spec, "--x"]
+    assert node_packages.node_command(spec, ["--x"]) == npx(spec, "--x")
 
 
 def test_without_node_it_goes_through_npx(app_dir, monkeypatch):
     monkeypatch.setattr(node_packages, "trusted_which", lambda name: None)
-    assert node_packages.node_command(SPEC, []) == ["npx", "-y", SPEC]
+    assert node_packages.node_command(SPEC, []) == npx(SPEC)
 
 
 def test_a_run_without_the_copy_goes_through_npx_and_starts_installing_it_for_the_next(app_dir, node, monkeypatch):
     later: list[tuple[str, Path]] = []
     monkeypatch.setattr(node_packages, "_install_later", lambda spec, root: later.append((spec, root)))
-    assert node_packages.node_command(SPEC, ["--headless"]) == ["npx", "-y", SPEC, "--headless"]
+    assert node_packages.node_command(SPEC, ["--headless"]) == npx(SPEC, "--headless")
     assert later == [(SPEC, copy_root(app_dir))]
 
 
-def test_the_install_runs_in_a_process_of_its_own_once_at_a_time(app_dir, monkeypatch):
+def test_the_install_runs_in_a_process_of_its_own_that_cannot_import_from_the_working_directory(app_dir, monkeypatch):
     started: list[tuple[list[str], dict]] = []
-    monkeypatch.setattr(node_packages.subprocess, "Popen", lambda command, **kw: started.append((command, kw)))
+
+    class Started:
+        def __init__(self, command, **kwargs):
+            started.append((command, kwargs))
+
+        def wait(self):
+            started.append((["reaped"], {}))
+
+    monkeypatch.setattr(node_packages.subprocess, "Popen", Started)
     root = copy_root(app_dir)
-
-    INSTALL_LATER(SPEC, root)
-    root.parent.mkdir(parents=True)
-    (root.parent / f"{root.name}.lock").touch()  # another process is installing it
     INSTALL_LATER(SPEC, root)
 
-    assert [command for command, _ in started] == [[sys.executable, "-m", "reverse_api.node_packages", SPEC, str(root)]]
-    detached = started[0][1]
-    assert detached.get("start_new_session") or detached.get("creationflags")
-    assert detached["stdin"] == detached["stdout"] == detached["stderr"] == subprocess.DEVNULL
+    command, options = started[0]
+    assert command == [sys.executable, "-P", "-m", "reverse_api.node_packages", SPEC, str(root)]
+    assert options["cwd"] == root.parent and (options.get("start_new_session") or options.get("creationflags"))
+    assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
+    for _ in range(100):
+        if len(started) == 2:
+            break
+        import time
+
+        time.sleep(0.01)
+    assert started[1][0] == ["reaped"]
 
 
 def fake_npm(installs: list[list[str]], version: str = "1.12.0"):
@@ -101,7 +115,7 @@ def test_an_install_publishes_a_whole_checked_copy_without_running_install_scrip
 
     assert len(installs) == 1 and installs[0][-1] == SPEC and "--ignore-scripts" in installs[0]
     assert node_packages.node_command(SPEC, [])[0] == NODE
-    assert sorted(p.name for p in root.parent.iterdir()) == [root.name]  # no staging folder, no lock
+    assert sorted(p.name for p in root.parent.iterdir()) == [root.name, f"{root.name}.lock"]  # no staging folder
 
 
 def test_an_install_replaces_a_damaged_copy(app_dir, node, monkeypatch):
@@ -112,7 +126,7 @@ def test_an_install_replaces_a_damaged_copy(app_dir, node, monkeypatch):
 
     assert node_packages.install(SPEC, root)
     assert node_packages.node_command(SPEC, [])[0] == NODE
-    assert sorted(p.name for p in root.parent.iterdir()) == [root.name]
+    assert sorted(p.name for p in root.parent.iterdir()) == [root.name, f"{root.name}.lock"]
 
 
 @pytest.mark.parametrize("outcome", ["fails", "times out", "installs another version"])
@@ -127,20 +141,16 @@ def test_a_failed_install_publishes_nothing(app_dir, node, monkeypatch, outcome)
     monkeypatch.setattr(node_packages.subprocess, "run", npm)
     root = copy_root(app_dir)
     assert not node_packages.install(SPEC, root)
-    assert list(root.parent.iterdir()) == []
+    assert [p.name for p in root.parent.iterdir()] == [f"{root.name}.lock"]
 
 
 def test_an_install_another_process_holds_is_left_to_it(app_dir, node, monkeypatch):
     root = copy_root(app_dir)
     root.parent.mkdir(parents=True)
-    lock = root.parent / f"{root.name}.lock"
-    lock.touch()
     monkeypatch.setattr(node_packages.subprocess, "run", fake_npm(installs := []))
-    assert not node_packages.install(SPEC, root) and installs == []
-
-    old = time.time() - node_packages._LOCK_STALE - 1
-    os.utime(lock, (old, old))  # a process that died while installing
-    assert node_packages.install(SPEC, root) and len(installs) == 1
+    with node_packages._exclusive(root.with_name(f"{root.name}.lock")) as held:
+        assert held and not node_packages.install(SPEC, root) and installs == []
+    assert node_packages.install(SPEC, root) and len(installs) == 1  # released with its holder
 
 
 def test_a_data_directory_rae_cannot_write_goes_through_npx(app_dir, node, monkeypatch):
@@ -164,6 +174,20 @@ def test_a_copy_that_is_not_the_pinned_package_is_not_started(app_dir, node, man
     assert node_packages.node_command(SPEC, [])[0] == "npx"
 
 
+@pytest.mark.parametrize("bins", ["bin/cli\u0000.js", "\u0000"])
+def test_a_copy_too_damaged_to_read_is_no_copy(app_dir, node, bins):
+    write_package(copy_root(app_dir), "chrome-devtools-mcp", bins)
+    assert node_packages.node_command(SPEC, [])[0] == "npx"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
+def test_a_manifest_that_is_not_a_file_is_never_read(app_dir, node):
+    package_dir = copy_root(app_dir) / "node_modules" / "chrome-devtools-mcp"
+    package_dir.mkdir(parents=True)
+    os.mkfifo(package_dir / "package.json")  # reading it would wait forever
+    assert node_packages.node_command(SPEC, [])[0] == "npx"
+
+
 def test_a_bin_or_package_outside_the_copy_is_not_started(app_dir, node, tmp_path):
     root = copy_root(app_dir, "evil@1.0.0")
     write_package(root, "evil", "../../outside.js", version="1.0.0")
@@ -173,7 +197,12 @@ def test_a_bin_or_package_outside_the_copy_is_not_started(app_dir, node, tmp_pat
     elsewhere = tmp_path / "elsewhere"
     write_package(elsewhere, "chrome-devtools-mcp", "bin/cli.js")
     (copy_root(app_dir) / "node_modules").mkdir(parents=True)
-    (copy_root(app_dir) / "node_modules" / "chrome-devtools-mcp").symlink_to(elsewhere / "node_modules" / "chrome-devtools-mcp")
+    try:
+        (copy_root(app_dir) / "node_modules" / "chrome-devtools-mcp").symlink_to(
+            elsewhere / "node_modules" / "chrome-devtools-mcp", target_is_directory=True
+        )
+    except OSError:
+        pytest.skip("this system does not allow symlinks here")
     assert node_packages.node_command(SPEC, [])[0] == "npx"
 
 
@@ -185,7 +214,7 @@ def test_node_and_npm_are_never_taken_from_the_working_directory(tmp_path, monke
         executable.write_text("")
         executable.chmod(0o755)
     monkeypatch.chdir(here)
-    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "checkout", str(trusted)]))
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "checkout", str(here), str(trusted)]))
     assert Path(node_packages.trusted_which("node") or "").parent == trusted
 
 
@@ -193,7 +222,7 @@ def test_a_server_on_another_machine_goes_through_npx(app_dir, node):
     write_package(copy_root(app_dir), "chrome-devtools-mcp", "bin/cli.js")
     server = BrowserServer("chrome-devtools", SPEC, ["--headless"])
     assert server.command()[0] == NODE
-    assert server.command(here=False) == ["npx", "-y", SPEC, "--headless"]
+    assert server.command(here=False) == npx(SPEC, "--headless")
 
 
 @pytest.mark.parametrize("base_url,starts", [("http://127.0.0.1:4096", NODE), ("http://gpu-box:4096", "npx")])
@@ -209,3 +238,15 @@ def test_opencode_starts_rae_s_copy_only_on_its_own_machine(app_dir, node, tmp_p
     )
     eng.BASE_URL = base_url
     assert eng._get_opencode_mcp_config()["command"][0] == starts
+
+
+def test_a_resumed_opencode_stretch_registers_its_browser_server_under_its_own_name(app_dir, tmp_path):
+    from reverse_api.auto_engineer import OpenCodeAutoEngineer
+
+    eng = OpenCodeAutoEngineer(
+        run_id="run1", prompt="the jobs api", output_dir=str(tmp_path), agent_provider="chrome-mcp", headless=True,
+        interactive=False, sdk="opencode", opencode_provider="anthropic", opencode_model="claude-opus-4-6",
+    )
+    eng.mcp_run_id = "run1-1766300000-a1b2c3"  # what cli.py gives a resumed stretch
+    eng._get_opencode_mcp_config()
+    assert eng.mcp_name == "chrome-devtools-run1-1766300000-a1b2c3"

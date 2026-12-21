@@ -751,7 +751,6 @@ class TestBaseEngineerSync:
                     mock_watcher_cls.return_value = mock_watcher
 
                     eng.start_sync()
-                    eng._naming.join()
 
                     assert eng.sync_watcher is mock_watcher
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
@@ -782,7 +781,6 @@ class TestBaseEngineerSync:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
                     eng.start_sync()
-                    eng._naming.join()
                     assert eng.sync_watcher is not None
 
 
@@ -798,6 +796,7 @@ class TestSyncFolderNaming:
                 eng = ConcreteEngineer(run_id="r1", har_path=har_path, prompt="the jobs api", output_dir=str(tmp_path), enable_sync=True, **kwargs)
         eng.scripts_dir.mkdir(parents=True)
         eng.ui = MagicMock()
+        eng.names_folder_with_claude = True  # the engines Haiku names a folder for
         return eng
 
     def test_the_run_starts_before_its_folder_is_named_and_loses_no_file(self, tmp_path, monkeypatch):
@@ -856,6 +855,55 @@ class TestSyncFolderNaming:
         eng.stop_sync()
         assert eng.local_scripts_dir == tmp_path / "scripts" / "jobs_api"
 
+    def test_a_copy_that_cannot_be_made_is_reported_and_the_run_goes_on(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.names_folder_with_claude = False
+        (tmp_path / "scripts").write_text("a file where the folder would go")
+
+        eng.start_sync()
+
+        assert eng.sync_watcher is None and eng.local_scripts_dir is None
+        assert "could not be copied to ./scripts" in eng.ui.sync_error.call_args.args[0]
+        eng.stop_sync()
+
+    def test_stopping_does_not_wait_for_a_folder_that_is_slow_to_open(self, tmp_path, monkeypatch):
+        import threading
+        import time
+
+        opening, opened = threading.Event(), threading.Event()
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", lambda prompt, **kw: "jobs_api")
+        monkeypatch.setattr("reverse_api.base_engineer.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        watcher = MagicMock()
+
+        def slow_open(name):
+            opening.set()
+            opened.wait(5)
+            return watcher, tmp_path / "scripts" / name
+
+        monkeypatch.setattr(eng, "_open_watcher", slow_open)
+        eng.start_sync()
+        naming = eng._naming
+        opening.wait(5)
+        started = time.monotonic()
+        eng.stop_sync()
+        assert time.monotonic() - started < 1
+        opened.set()
+        naming.join(5)
+        watcher.stop.assert_called_once()  # opened once the run had stopped: closed at once
+        assert eng.sync_watcher is None
+
+    @pytest.mark.parametrize("prompt", ["获取职位", "✨ ✨", "con", "NUL"])
+    def test_a_prompt_that_makes_no_usable_name_gets_the_run_s(self, tmp_path, monkeypatch, prompt):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.names_folder_with_claude = False
+        eng.prompt = prompt
+        eng.start_sync()
+        try:
+            assert eng.local_scripts_dir == tmp_path / "scripts" / "run_r1"
+        finally:
+            eng.stop_sync()
+
     def test_opencode_names_its_folder_from_the_prompt_at_once(self, tmp_path, monkeypatch):
         from reverse_api.opencode_engineer import OpenCodeEngineer
 
@@ -863,9 +911,9 @@ class TestSyncFolderNaming:
         har_path.touch()
         monkeypatch.chdir(tmp_path)
         with patch("reverse_api.base_engineer.MessageStore"):
-            eng = OpenCodeEngineer(
+            eng = OpenCodeEngineer(  # no sdk given: the engine itself decides how its folder is named
                 run_id="r1", har_path=har_path, prompt="the jobs api", output_dir=str(tmp_path), enable_sync=True,
-                sdk="opencode", opencode_provider="opencode", opencode_model="ollama/qwen3:4b",
+                opencode_provider="opencode", opencode_model="ollama/qwen3:4b",
             )
         eng.ui = MagicMock()
 

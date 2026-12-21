@@ -328,6 +328,30 @@ async def _generate_folder_name_async(prompt: str) -> str:
 FOLDER_NAME_WAIT = 15.0  # seconds a model gets to name a folder
 
 
+def markup_to_text(message: str) -> str:
+    """An error as text: some engines format theirs with Rich markup for the terminal, which closes its tags."""
+    if "[/" not in message:
+        return message
+    from rich.errors import MarkupError
+    from rich.text import Text
+
+    try:
+        return Text.from_markup(message).plain
+    except MarkupError:
+        return message
+
+
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{device}{n}" for device in ("COM", "LPT") for n in range(1, 10))}
+
+
+def safe_folder_name(name: str, run_id: str) -> str:
+    """``name``, or ``run_<id>`` when the prompt left nothing usable: no ASCII letter or digit, or a name Windows
+    keeps for a device."""
+    if not name.strip("_") or name.upper() in _WINDOWS_RESERVED:
+        return f"run_{run_id}"
+    return name
+
+
 def _slugify(text: str) -> str:
     """Simple slugify fallback - converts text to a filesystem-safe name."""
     text = text.lower()

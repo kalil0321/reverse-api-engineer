@@ -1,6 +1,7 @@
 """Tests for sync.py - File synchronization."""
 
 import os
+import shutil
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -24,12 +25,12 @@ class TestGetAvailableDirectory:
         result = get_available_directory(tmp_path, "test_dir")
         assert result == tmp_path / "test_dir"
 
-    def test_empty_directory(self, tmp_path):
-        """Returns target dir when it's empty."""
+    def test_an_existing_folder_is_never_shared_even_empty(self, tmp_path):
+        """Another run may have just made it: each run gets a folder it created."""
         target = tmp_path / "test_dir"
         target.mkdir()
-        result = get_available_directory(tmp_path, "test_dir")
-        assert result == target
+        first, second = get_available_directory(tmp_path, "test_dir"), get_available_directory(tmp_path, "test_dir")
+        assert len({target, first, second}) == 3 and first.is_dir() and second.is_dir()
 
     def test_non_empty_directory(self, tmp_path):
         """Returns timestamped dir when target is non-empty."""
@@ -228,22 +229,48 @@ class TestSyncHandler:
             second.join(5)
         assert (tmp_path / "dest" / "a.py").read_text() == "a"
 
-    def test_process_pending_deletes_files(self, tmp_path):
-        """process_pending deletes files when marked."""
+    def test_process_pending_deletes_the_copies_it_made(self, tmp_path):
+        """A deletion removes the handler's own copy, and nothing it did not copy or that changed since."""
         source = tmp_path / "source"
         dest = tmp_path / "dest"
         source.mkdir()
         dest.mkdir()
-
-        # Create a dest file to delete
-        dest_file = dest / "test.py"
-        dest_file.write_text("content")
-
         handler = SyncHandler(source, dest, debounce_ms=0)
-        handler._queue_sync(str(source / "test.py"), is_delete=True)
+        for name in ("test.py", "edited.py"):
+            (source / name).write_text("content")
+            handler._queue_sync(str(source / name))
+        handler.process_pending()
+        (dest / "edited.py").write_text("the user changed it")
+        (dest / "notes.txt").write_text("the user's own")
+
+        for name in ("test.py", "edited.py", "notes.txt"):
+            (source / name).unlink(missing_ok=True)
+            handler._queue_sync(str(source / name), is_delete=True)
         handler.process_pending()
 
-        assert not dest_file.exists()
+        assert sorted(p.name for p in dest.iterdir()) == ["edited.py", "notes.txt"]
+
+    def test_a_deletion_never_follows_a_link_out_of_the_destination(self, tmp_path):
+        source, dest, elsewhere = tmp_path / "source", tmp_path / "dest", tmp_path / "elsewhere"
+        for folder in (source / "pkg", dest, elsewhere):
+            folder.mkdir(parents=True)
+        handler = SyncHandler(source, dest, debounce_ms=0)
+        (source / "pkg" / "settings.json").write_text("{}")
+        handler._queue_sync(str(source / "pkg" / "settings.json"))
+        handler.process_pending()
+        (elsewhere / "settings.json").write_bytes((dest / "pkg" / "settings.json").read_bytes())
+        shutil.copystat(dest / "pkg" / "settings.json", elsewhere / "settings.json")
+        shutil.rmtree(dest / "pkg")
+        try:
+            (dest / "pkg").symlink_to(elsewhere, target_is_directory=True)
+        except OSError:
+            pytest.skip("this system does not allow symlinks here")
+
+        (source / "pkg" / "settings.json").unlink()
+        handler._queue_sync(str(source / "pkg" / "settings.json"), is_delete=True)
+        handler.process_pending()
+
+        assert (elsewhere / "settings.json").exists()
 
     def test_process_pending_handles_missing_source(self, tmp_path):
         """process_pending handles missing source file gracefully."""
@@ -413,9 +440,9 @@ class TestFileSyncWatcher:
         source.mkdir()
         (source / "old.py").write_text("old")
         (dest).mkdir()
-        (dest / "old.py").write_text("old")
         watcher = FileSyncWatcher(source, dest, debounce_ms=60_000)  # nothing would leave before its debounce
         watcher.start()
+        watcher.flush()
         (source / "api_client.py").write_text("print('jobs')\n")
         (source / "old.py").unlink()
         watcher.handler._queue_sync(str(source / "old.py"), is_delete=True)

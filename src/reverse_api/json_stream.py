@@ -104,7 +104,9 @@ class StreamingUIWrapper:
         self._inner.success(script_path, local_path)
 
     def error(self, message: str, **kwargs: Any) -> None:
-        self._sink({"event": "error", "message": message})
+        from .utils import markup_to_text
+
+        self._sink({"event": "error", "message": markup_to_text(message)})
         self._inner.error(message, **kwargs)
 
 

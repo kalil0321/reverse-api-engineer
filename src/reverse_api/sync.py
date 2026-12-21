@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import stat
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -14,22 +15,18 @@ from watchdog.observers import Observer
 
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
-    """
-    Find an available directory name, appending timestamp if needed.
-
-    If the base directory exists and is not empty, returns a new directory
-    with timestamp suffix. Otherwise returns the base directory.
-    """
-    target_dir = base_path / base_name
-
-    # If directory doesn't exist or is empty, use it
-    if not target_dir.exists() or (target_dir.is_dir() and not any(target_dir.iterdir())):
-        return target_dir
-
-    # Otherwise, create a new directory with timestamp
+    """A new folder under ``base_path``, created here so no two runs ever share one: ``base_name``, or that name with
+    a timestamp, and a number after it, when it is taken."""
+    base_path.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    folder_name = f"{base_name}_{timestamp}"
-    return base_path / folder_name
+    for name in (base_name, f"{base_name}_{timestamp}", *(f"{base_name}_{timestamp}_{n}" for n in range(2, 100))):
+        target = base_path / name
+        try:
+            target.mkdir()
+        except FileExistsError:
+            continue
+        return target
+    raise FileExistsError(f"no free folder for {base_name} in {base_path}")
 
 
 class PendingSyncEvent(TypedDict):
@@ -56,8 +53,9 @@ class SyncHandler(FileSystemEventHandler):
         self.pending_events: dict[str, PendingSyncEvent] = {}
         self.last_sync_time = 0.0
         self.file_count = 0
-        # What this handler copied, relative to both folders: the only files it may remove from the destination.
-        self.copied: set[Path] = set()
+        # The files this handler copied, relative to both folders, with the size and time of each copy: the only
+        # files it may remove from the destination, and only while they are still that copy.
+        self.copied: dict[Path, tuple[int, int]] = {}
         # The observer thread queues, the watcher thread and the engine's flush process.
         self._lock = Lock()
 
@@ -125,6 +123,28 @@ class SyncHandler(FileSystemEventHandler):
                     if self.on_error:
                         self.on_error(f"Error syncing {Path(file_path).name}: {str(e)}")
 
+    def keep(self, relative: Path) -> None:
+        """Records the copy just made at ``relative``."""
+        copy = (self.dest_dir / relative).stat()
+        self.copied[relative] = (copy.st_size, copy.st_mtime_ns)
+
+    def remove_copy(self, relative: Path) -> bool:
+        """Removes this handler's copy at ``relative``, unless the file there is no longer it: another file, a changed
+        one, or one reached through a link out of the destination is left alone."""
+        recorded = self.copied.pop(relative, None)
+        dest = self.dest_dir / relative
+        try:
+            if recorded is None or not dest.parent.resolve().is_relative_to(self.dest_dir.resolve()):
+                return False
+            current = dest.lstat()
+            if not stat.S_ISREG(current.st_mode) or (current.st_size, current.st_mtime_ns) != recorded:
+                return False
+            dest.unlink()
+        except OSError:
+            return False
+        self.file_count -= 1
+        return True
+
     def _sync_file(self, source_path: str, is_delete: bool = False) -> None:
         """Sync a single file from source to destination."""
         source = Path(source_path)
@@ -132,11 +152,8 @@ class SyncHandler(FileSystemEventHandler):
         dest = self.dest_dir / relative
 
         if is_delete:
-            # Delete from destination
-            self.copied.discard(relative)
-            if dest.exists():
-                dest.unlink()
-                self.file_count -= 1
+            if not self.remove_copy(relative):
+                return
         else:
             # Check if source file exists before attempting to copy
             if not source.exists():
@@ -146,7 +163,7 @@ class SyncHandler(FileSystemEventHandler):
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.copy2(source, dest)
-                self.copied.add(relative)
+                self.keep(relative)
                 if dest.exists():
                     self.file_count += 1
             except FileNotFoundError:
@@ -252,7 +269,7 @@ class FileSyncWatcher:
                     if not dest.exists() or item.stat().st_mtime > dest.stat().st_mtime:
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(item, dest)
-                        self.handler.copied.add(relative)
+                        self.handler.keep(relative)
                         if self.handler.on_sync:
                             self.handler.on_sync(f"Synced {item.name}")
                 except (FileNotFoundError, OSError):
@@ -261,16 +278,11 @@ class FileSyncWatcher:
 
     def _drop_deleted(self) -> None:
         """Removes the copies of files the agent deleted, whose events the observer may not have delivered before it
-        stopped. Only files this watcher copied: anything else in the destination is left alone."""
+        stopped. Only this watcher's own copies: anything else in the destination is left alone."""
         with self.handler._lock:
             for relative in sorted(self.handler.copied):
-                if (self.source_dir / relative).exists():
-                    continue
-                self.handler.copied.discard(relative)
-                try:
-                    (self.dest_dir / relative).unlink(missing_ok=True)
-                except OSError:
-                    pass
+                if not (self.source_dir / relative).exists():
+                    self.handler.remove_copy(relative)
 
     def get_status(self) -> dict:
         """Get current sync status."""

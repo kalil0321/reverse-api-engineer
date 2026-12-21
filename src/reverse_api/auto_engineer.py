@@ -60,7 +60,7 @@ class OpenCodeAutoEngineer(AgentMode, OpenCodeEngineer):
     def _get_opencode_mcp_config(self) -> dict | None:
         """The registration of this session's browser server, or None with agent-browser."""
         server = self._browser_server()
-        self.mcp_name = f"{server.name}-{self.run_id}" if server else None
+        self.mcp_name = f"{server.name}-{self.mcp_run_id}" if server else None
         if server is None:
             return None
         # Direct tools, as the prompts name them: OpenCode would otherwise have the agent call them from code.

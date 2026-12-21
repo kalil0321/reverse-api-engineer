@@ -992,7 +992,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         order = [p for p in fake.paths() if "mcp" in p or p.endswith("/prompt")]
         assert order == [f"PUT {route}", "GET /api/mcp", "POST /api/session/ses_test1/prompt", f"DELETE {route}"]
         config = fake.sent("PUT", route)[0]["config"]
-        assert config["command"][:3] == ["npx", "-y", "rae-playwright-mcp@0.0.9"] and config["codemode"] is False
+        assert config["command"][:4] == ["npx", "-y", "--ignore-scripts", "rae-playwright-mcp@0.0.9"] and config["codemode"] is False
         assert fake.mcp == {}
 
     @pytest.mark.parametrize("answers,warned", [([500, 500], True), ([500, 204], False), ([404], False)])

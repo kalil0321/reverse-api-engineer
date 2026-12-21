@@ -321,6 +321,7 @@ class ClaudeEngineer(BaseEngineer):
 
     # Engineer runs accept the agent's edits; agent runs also drive a browser, so nothing waits for approval.
     permission_mode: Literal["acceptEdits", "bypassPermissions"] = "acceptEdits"
+    names_folder_with_claude = True
 
     def _allowed_tools(self) -> list[str]:
         """Tools approved up front; [] is the SDK's default."""
