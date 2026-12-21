@@ -751,6 +751,7 @@ class TestBaseEngineerSync:
                     mock_watcher_cls.return_value = mock_watcher
 
                     eng.start_sync()
+                    eng._sync_named()
 
                     assert eng.sync_watcher is mock_watcher
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
@@ -781,4 +782,66 @@ class TestBaseEngineerSync:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
                     eng.start_sync()
+                    eng._sync_named()
                     assert eng.sync_watcher is not None
+
+
+class TestSyncFolderNaming:
+    """The model that names the run's ./scripts copy answers while the run goes on."""
+
+    def _engineer(self, tmp_path, monkeypatch, **kwargs):
+        har_path = tmp_path / "test.har"
+        har_path.touch()
+        monkeypatch.chdir(tmp_path)
+        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "runs" / "scripts" / "r1"):
+            with patch("reverse_api.base_engineer.MessageStore"):
+                eng = ConcreteEngineer(run_id="r1", har_path=har_path, prompt="the jobs api", output_dir=str(tmp_path), enable_sync=True, **kwargs)
+        eng.scripts_dir.mkdir(parents=True)
+        eng.ui = MagicMock()
+        return eng
+
+    def test_the_run_starts_before_its_folder_is_named_and_loses_no_file(self, tmp_path, monkeypatch):
+        import threading
+
+        named = threading.Event()
+        asked: list[dict] = []
+
+        def slow_name(prompt, **kwargs):
+            asked.append(kwargs)
+            named.wait(5)
+            return "jobs_api"
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", slow_name)
+
+        eng.start_sync()
+        assert eng.sync_watcher is None  # the run goes on while the model answers
+        (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
+        named.set()
+        eng.stop_sync()
+
+        assert (tmp_path / "scripts" / "jobs_api" / "api_client.py").read_text() == "print('jobs')\n"
+        assert eng.sync_watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
+        eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
+
+    def test_opencode_names_the_folder_first_with_the_model_the_run_uses(self, tmp_path, monkeypatch):
+        from reverse_api.opencode_engineer import OpenCodeEngineer
+
+        har_path = tmp_path / "test.har"
+        har_path.touch()
+        monkeypatch.chdir(tmp_path)
+        with patch("reverse_api.base_engineer.MessageStore"):
+            eng = OpenCodeEngineer(
+                run_id="r1", har_path=har_path, prompt="the jobs api", output_dir=str(tmp_path), enable_sync=True,
+                sdk="opencode", opencode_provider="opencode", opencode_model="ollama/qwen3:4b",
+            )
+        eng.ui = MagicMock()
+        asked: list[dict] = []
+        monkeypatch.setattr("reverse_api.utils.generate_folder_name", lambda prompt, **kw: asked.append(kw) or "jobs_api")
+
+        eng.start_sync()
+        try:
+            assert eng.sync_watcher is not None
+            assert asked == [{"sdk": "opencode", "opencode_model": ("ollama", "qwen3:4b"), "show_progress": True}]
+        finally:
+            eng.stop_sync()

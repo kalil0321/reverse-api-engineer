@@ -1255,6 +1255,7 @@ def run_engineer(
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(config_manager, model, resume)
     on_session = _session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)
+    options = spec.options(config_manager, session_model, resume)
     result = run_reverse_engineering(
         run_id=run_id,
         har_path=har_path,
@@ -1271,7 +1272,7 @@ def run_engineer(
         resume_session=resume_session,
         cost_before=cost_before,
         on_session=on_session,
-        **spec.options(config_manager, session_model, resume),
+        **options,
     )
 
 
@@ -1293,7 +1294,8 @@ def run_engineer(
         if not enable_sync:
             # Automatically copy to current directory with a readable name
             output_dir_path = Path(result["script_path"]).parent
-            base_name = generate_folder_name(prompt, sdk=sdk)
+            run_model = (options["opencode_provider"], options["opencode_model"]) if sdk == "opencode" else None
+            base_name = generate_folder_name(prompt, sdk=sdk, opencode_model=run_model)
 
             # Choose base path based on output mode
             if output_mode == "docs":

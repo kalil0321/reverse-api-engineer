@@ -197,7 +197,7 @@ def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypat
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "done")
     monkeypatch.setattr("shutil.copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    monkeypatch.setattr("reverse_api.cli.generate_folder_name", lambda prompt, sdk=None: "jobs_api")
+    monkeypatch.setattr("reverse_api.cli.generate_folder_name", lambda prompt, **_: "jobs_api")
 
     with pytest.raises(OSError, match="disk full"):
         cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)

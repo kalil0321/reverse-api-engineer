@@ -1278,7 +1278,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     printed = io.StringIO()
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
+    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
@@ -1307,7 +1307,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     printed = io.StringIO()
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
+    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):

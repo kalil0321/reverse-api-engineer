@@ -222,16 +222,24 @@ def version_key(version: str) -> tuple[int, ...]:
     return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), int(post or 0))
 
 
-def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | None = None) -> str:
+def generate_folder_name(
+    prompt: str,
+    sdk: str | None = None,
+    session_id: str | None = None,
+    opencode_model: tuple[str, str] | None = None,
+    show_progress: bool = True,
+) -> str:
     """Generate a clean folder name from a prompt.
 
-    Uses Claude Agent SDK (for Claude SDK) or OpenCode API (for OpenCode SDK)
-    to generate a short, descriptive name. Falls back to simple slugification if API call fails.
+    A Claude run asks Haiku and an OpenCode run asks the model it runs on, so the prompt only goes where the run
+    sends it anyway. The other SDKs, and any failure, slugify the prompt.
 
     Args:
         prompt: The task prompt to generate a folder name for
         sdk: The SDK to use ("opencode", "claude", "copilot", "cursor", "codex", or "hermes"). If None, checks config.
         session_id: Optional OpenCode session ID to reuse. Only used when sdk="opencode".
+        opencode_model: The run's (provider, model) on OpenCode; the configured pair when None.
+        show_progress: A spinner while the model answers, for a caller that waits for it.
     """
     from rich.console import Console
     from rich.status import Status
@@ -259,7 +267,7 @@ def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | 
             # Already in async context, use fallback to avoid nested asyncio.run
             return _slugify(prompt)
 
-        if sdk in ("cursor", "codex", "hermes"):
+        if sdk not in ("claude", "opencode"):
             return _slugify(prompt)
 
         from contextlib import nullcontext
@@ -268,11 +276,12 @@ def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | 
 
         # The full-screen session has its own activity line; a rich spinner would only add noise to it.
         console = Console()
-        spinner = nullcontext() if active() else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
+        quiet = active() or not show_progress
+        spinner = nullcontext() if quiet else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
         with spinner:
             if sdk == "opencode":
-                return asyncio.run(_generate_folder_name_opencode_async(prompt, session_id))
-            return asyncio.run(_generate_folder_name_async(prompt))
+                return asyncio.run(_generate_folder_name_opencode_async(prompt, session_id, opencode_model))
+            return asyncio.run(asyncio.wait_for(_generate_folder_name_async(prompt), FOLDER_NAME_WAIT))
     except Exception:
         pass
 
@@ -326,10 +335,12 @@ async def _generate_folder_name_async(prompt: str) -> str:
     return name if name else _slugify(prompt)
 
 
-FOLDER_NAME_WAIT = 15.0  # seconds OpenCode gets to name a folder
+FOLDER_NAME_WAIT = 15.0  # seconds a model gets to name a folder
 
 
-async def _generate_folder_name_opencode_async(prompt: str, session_id: str | None = None) -> str:
+async def _generate_folder_name_opencode_async(
+    prompt: str, session_id: str | None = None, run_model: tuple[str, str] | None = None
+) -> str:
     """Asks OpenCode for a folder name, in the given session or in a short-lived one of its own."""
     import asyncio
     import time
@@ -352,8 +363,10 @@ async def _generate_folder_name_opencode_async(prompt: str, session_id: str | No
     base_url = opencode_base_url()
     location = opencode_location(base_url)
     config_manager = ConfigManager(get_config_path())
-    provider = config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
-    model = config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL)
+    provider, model = run_model or (
+        config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER),
+        config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL),
+    )
     provider, model = opencode_model_reference(provider, model)
 
     async with httpx.AsyncClient(base_url=base_url, timeout=15.0, auth=opencode_auth(base_url)) as client:

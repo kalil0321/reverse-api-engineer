@@ -196,6 +196,7 @@ class BaseEngineer(ABC):
         self.existing_client_path = self._get_existing_client_path()
         self.sync_watcher: FileSyncWatcher | None = None
         self.local_scripts_dir: Path | None = None
+        self._naming: threading.Thread | None = None
         self._stderr_error_shown = False
         # When False, _prompt_follow_up() returns None immediately so the
         # conversation loop in subclasses ends after the first generation.
@@ -232,20 +233,32 @@ class BaseEngineer(ABC):
         if line.startswith("      at ") or "| " in line[:20]:
             return
 
+    # The run waits for its folder's name when naming starts what the run then uses.
+    names_folder_first = False
+
+    def _folder_name(self, show_progress: bool) -> str:
+        """The name of the run's copy under ./scripts or ./docs."""
+        return generate_folder_name(self.prompt, sdk=self.sdk, show_progress=show_progress)
+
     def start_sync(self) -> None:
-        """Start real-time file sync if enabled."""
+        """Start real-time file sync if enabled. A model names the folder, which takes seconds: the run starts meanwhile."""
         if not self.enable_sync:
             return
+        if self.names_folder_first:
+            self._open_sync(self._folder_name(show_progress=True))
+            return
 
-        # Generate local directory name
-        base_name = generate_folder_name(self.prompt, sdk=self.sdk)
+        def name_then_open() -> None:
+            try:
+                self._open_sync(self._folder_name(show_progress=False))
+            except Exception as e:
+                self.ui.sync_error(f"Failed to start sync: {e}")
 
-        # Choose base path based on output mode
-        if self.output_mode == "docs":
-            base_path = Path.cwd() / "docs"
-        else:
-            base_path = Path.cwd() / "scripts"
+        self._naming = threading.Thread(target=name_then_open, daemon=True)
+        self._naming.start()
 
+    def _open_sync(self, base_name: str) -> None:
+        base_path = Path.cwd() / ("docs" if self.output_mode == "docs" else "scripts")
         # Get available directory (won't overwrite existing non-empty dirs)
         local_dir = get_available_directory(base_path, base_name)
 
@@ -258,18 +271,28 @@ class BaseEngineer(ABC):
         def on_error(message: str) -> None:
             self.ui.sync_error(message)
 
-        self.sync_watcher = FileSyncWatcher(
+        watcher = FileSyncWatcher(
             source_dir=self.scripts_dir,
             dest_dir=local_dir,
             on_sync=on_sync,
             on_error=on_error,
             debounce_ms=500,
         )
-        self.sync_watcher.start()
+        watcher.start()
+        # The agent may already have written files while the folder was being named.
+        watcher.flush()
+        self.sync_watcher = watcher
         self.ui.sync_started(str(local_dir))
+
+    def _sync_named(self) -> None:
+        """Waits for the folder's name, so the sync it opens is the one stopped or flushed."""
+        if self._naming is not None:
+            self._naming.join()
+            self._naming = None
 
     def stop_sync(self) -> None:
         """Stop real-time file sync."""
+        self._sync_named()
         if self.sync_watcher:
             try:
                 self.sync_watcher.stop()
@@ -280,6 +303,7 @@ class BaseEngineer(ABC):
 
     def flush_sync(self) -> None:
         """Flush pending sync events and ensure all files are synced locally."""
+        self._sync_named()
         if self.sync_watcher:
             self.sync_watcher.flush()
 

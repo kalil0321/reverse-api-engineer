@@ -406,9 +406,30 @@ class TestGenerateFolderName:
                 result = generate_folder_name("test prompt", sdk="claude")
                 assert result == "claude_result"
 
-    @pytest.mark.parametrize("sdk", ["cursor", "codex"])
+    def test_a_claude_name_that_never_comes_falls_back_in_time(self, monkeypatch):
+        import asyncio
+
+        async def hangs(prompt):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", hangs)
+        monkeypatch.setattr("reverse_api.utils.FOLDER_NAME_WAIT", 0.05)
+        assert generate_folder_name("apple jobs api", sdk="claude", show_progress=False) == "apple_jobs_api"
+
+    def test_opencode_names_with_the_run_model(self, monkeypatch):
+        asked: list[tuple] = []
+
+        async def name(prompt, session_id=None, run_model=None):
+            asked.append(run_model)
+            return "jobs_api"
+
+        monkeypatch.setattr("reverse_api.utils._generate_folder_name_opencode_async", name)
+        assert generate_folder_name("p", sdk="opencode", opencode_model=("ollama", "qwen3:4b"), show_progress=False) == "jobs_api"
+        assert asked == [("ollama", "qwen3:4b")]
+
+    @pytest.mark.parametrize("sdk", ["cursor", "codex", "copilot"])
     def test_sdks_without_claude_use_the_slugify_path(self, sdk):
-        """Cursor and Codex runs slugify instead of starting a Claude session to name the folder."""
+        """Their runs slugify: naming the folder would send the prompt to Claude, which they do not use."""
         with patch("reverse_api.utils._slugify", return_value="slug") as mock_slug, patch("asyncio.run") as run:
             result = generate_folder_name("My API!", sdk=sdk)
         assert result == "slug"
