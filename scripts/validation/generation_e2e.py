@@ -26,7 +26,9 @@ import httpx2
 from reverse_api.opencode_runtime import (
     ensure_opencode_server,
     get_opencode_model_catalog,
+    opencode_model_is_free,
     opencode_model_is_selectable,
+    opencode_password,
     stop_managed_opencode_server,
 )
 
@@ -80,10 +82,11 @@ async def require_free_model(base_url, model_id):
         catalog = await get_opencode_model_catalog(client)
     provider = next((p for p in catalog["providers"] if p.get("id") == "opencode"), {})
     model = provider.get("models", {}).get(model_id, {})
-    cost = model.get("cost", {})
-    if not opencode_model_is_selectable(model) or cost.get("input") != 0 or cost.get("output") != 0:
+    if not opencode_model_is_selectable(model) or not opencode_model_is_free("opencode", model_id, model):
         raise RuntimeError(f"opencode/{model_id} is unavailable or not explicitly free; no fallback allowed")
-    return {"provider": "opencode", "model": model_id, "cost": cost}
+    # The CLI runs in another process: the password of the server started here goes to it.
+    os.environ["OPENCODE_PASSWORD"] = opencode_password(base_url)
+    return {"provider": "opencode", "model": model_id, "cost": model.get("cost")}
 
 
 def invoke_cli(args, cwd, timeout):
@@ -136,22 +139,26 @@ def main():
         "XDG_STATE_HOME": str(directory / "xdg-state"),
         "OPENCODE_CONFIG_DIR": str(directory / "opencode-config"),
         "OPENCODE_CONFIG_CONTENT": json.dumps({
-            "enabled_providers": ["opencode"], "model": "opencode/big-pickle",
-            "small_model": "opencode/big-pickle", "share": "disabled",
-            "provider": {"opencode": {"whitelist": ["big-pickle"]}},
+            "model": {"providerID": "opencode", "model": "big-pickle"},
+            "agents": {"title": {"model": {"providerID": "opencode", "model": "big-pickle"}}},
+            "share": "disabled",
+            "policies": [
+                {"action": "provider.use", "resource": "*", "effect": "deny"},
+                {"action": "provider.use", "resource": "opencode", "effect": "allow"},
+            ],
         }),
         "PLAYWRIGHT_MCP_ISOLATED": "true",
         "PLAYWRIGHT_MCP_SAVE_HAR_PATH": str(config_dir / "runs" / "har"),
     })
     # Do not inherit optional provider credentials or external config overrides.
     for key in list(os.environ):
-        if key.endswith(("_API_KEY", "_AUTH_TOKEN")) or key in {"OPENCODE_CONFIG", "OPENCODE_SERVER_PASSWORD"}:
+        if key.endswith(("_API_KEY", "_AUTH_TOKEN")) or key in {"OPENCODE_CONFIG", "OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD"}:
             os.environ.pop(key)
     config_path.write_text(json.dumps({
         "sdk": "opencode", "opencode_provider": "opencode", "opencode_model": model,
         "output_language": args.language, "real_time_sync": False, "agent_provider": "auto",
     }), encoding="utf-8")
-    os.environ["RAE_OPENCODE_PACKAGE"] = "opencode-ai@1.18.31"
+    os.environ.pop("RAE_OPENCODE_PACKAGE", None)  # the pinned OpenCode 2 release
     os.environ["PYTHONIOENCODING"] = "utf-8"
     server = FixtureServer()
     worker = threading.Thread(target=server.serve_forever, daemon=True)
