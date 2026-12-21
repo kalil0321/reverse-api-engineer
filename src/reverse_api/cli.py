@@ -88,6 +88,11 @@ def _isolation_policy(flag: bool) -> isolation.Policy | isolation.IsolationError
     return policy if policy.enabled else None
 
 
+def _swallowed(*values: str | None) -> bool:
+    """Whether an option took ``--isolated`` as its value, as `-u --isolated` does: the run is treated as isolated."""
+    return any(value == "--isolated" for value in values)
+
+
 def _emit_dry_run(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
@@ -247,19 +252,20 @@ def agent(
     as_json: bool,
     json_stream: bool,
     headless: bool,
-    dry_run: bool,
-    isolated: bool,
+    dry_run: bool = False,
+    isolated: bool = False,
 ) -> None:
     """Run autonomous agent browser session.
 
     Agent mode runs an integrated capture + reverse-engineering pipeline.
     """
+    isolated = isolated or _swallowed(prompt, url, model, output_dir)
     if url:
         url = normalize_url(url)
 
     policy = _isolation_policy(isolated)
     if dry_run and policy is not None:
-        _emit_dry_run(build_isolated_dry_run_payload("agent", policy, url=url, output_dir=output_dir))
+        _emit_dry_run(build_isolated_dry_run_payload("agent", policy, url=url, model=model, output_dir=output_dir))
     if policy is not None:
         _refuse_isolated(
             "agent",
@@ -471,15 +477,16 @@ def engineer(
     no_interactive: bool,
     as_json: bool,
     json_stream: bool,
-    dry_run: bool,
-    isolated: bool,
+    dry_run: bool = False,
+    isolated: bool = False,
 ) -> None:
     """Run reverse engineering on a previous run."""
+    isolated = isolated or _swallowed(run_id, prompt, model, output_dir)
     policy = _isolation_policy(isolated)
     if dry_run:
         if policy is not None:
-            _emit_dry_run(build_isolated_dry_run_payload("engineer", policy, run_id=run_id, output_dir=output_dir))
-        _emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir))
+            _emit_dry_run(build_isolated_dry_run_payload("engineer", policy, run_id=run_id, model=model, output_dir=output_dir))
+        _emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir, fresh=fresh))
     if policy is not None:
         _refuse_isolated(
             "engineer",
@@ -732,6 +739,15 @@ def run_script(
 
         reverse-api-engineer run ashby -- --org acme --limit 10
     """
+    if not list_scripts:
+        # A client is run by the user, after reviewing it: under isolation rae starts nothing it generated.
+        _refuse_isolated(
+            "run",
+            _isolation_policy(False) or isolation.Policy(False),
+            as_json=as_json,
+            json_stream=json_stream,
+            build=lambda e: {"status": "error", "error": str(e), "error_kind": "config_invalid"},
+        )
     from . import run_command
 
     run_command.run(ctx, identifier, script_args, file_name, list_scripts, no_interactive, auto_install, as_json, json_stream)

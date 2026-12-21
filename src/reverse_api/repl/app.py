@@ -1436,6 +1436,9 @@ def run_session(
     ``runner(prompt, model)`` starts the prompts typed later in ``mode`` with the options that still apply.
     ``target`` is the run engineer mode works on.
     """
+    from .. import isolation
+
+    isolation.require("session")
     session = Session()
     session.st.mode = mode
     if model:

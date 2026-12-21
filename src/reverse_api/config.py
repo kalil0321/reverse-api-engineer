@@ -76,37 +76,42 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model"})
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object; one that sets an isolation setting twice is refused, since JSON would keep the last silently."""
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in _POLICY_KEYS and key in seen:
+            raise ValueError(f"{key} is set twice")
+        seen.add(key)
+    return dict(pairs)
+
+
 class ConfigManager:
     """Handles user settings and persistence."""
 
-    def __init__(self, config_path: Path) -> None:
+    def __init__(self, config_path: Path, *, warn: bool = True) -> None:
         self.config_path = config_path
         self.config = copy.deepcopy(DEFAULT_CONFIG)  # list defaults must not be shared between instances
+        self.warn = warn
         self.isolation_unknown: str | None = None
-        """Set when the file cannot say whether runs must be isolated: every run is refused, none runs unisolated."""
+        """Set when the file exists but cannot be read: rae cannot know whether runs must be isolated, so none starts."""
         self.load()
 
     def load(self) -> None:
         """Load configuration from disk."""
         self.isolation_unknown = None
-        if self.config_path.exists():
+        path = self.config_path
+        if path.exists() or path.is_symlink():
             try:
-                raw = self.config_path.read_bytes()
-            except OSError as e:
-                self._warn(f"could not read {self.config_path} ({e}); using default settings")
-                self.isolation_unknown = f"isolated: {self.config_path} cannot be read ({e}), so rae cannot tell whether runs must be isolated"
-                return
-            try:
-                user_config = json.loads(raw.decode("utf-8-sig"))
-            except (json.JSONDecodeError, UnicodeError) as e:
-                # Fall back to defaults, but say so: otherwise the user's settings
-                # vanish without a trace.
-                self._warn(f"could not read {self.config_path} ({e}); using default settings")
-                self._isolation_unreadable(raw, str(e))
+                user_config = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
+            except (OSError, ValueError, UnicodeError, RecursionError) as e:
+                self._unreadable(f"could not read {path} ({e})")
                 return
             if not isinstance(user_config, dict):
-                self._warn(f"{self.config_path} must contain a JSON object, not {type(user_config).__name__}; using default settings")
-                self._isolation_unreadable(raw, f"it holds a {type(user_config).__name__}, not an object")
+                self._unreadable(f"{path} must contain a JSON object, not {type(user_config).__name__}")
                 return
 
             # Backward compatibility: migrate old config keys
@@ -126,17 +131,17 @@ class ConfigManager:
             valid_config = {k: v for k, v in user_config.items() if k in self.config}
             self.config.update(valid_config)
 
-    def _isolation_unreadable(self, raw: bytes, why: str) -> None:
-        if b"isolated" in raw:
-            self.isolation_unknown = (
-                f"isolated: {self.config_path} mentions isolated but cannot be read ({why}), "
-                "so rae cannot tell whether runs must be isolated: fix the file first"
-            )
+    def _unreadable(self, why: str) -> None:
+        # Fall back to defaults, but say so: otherwise the user's settings vanish without a trace.
+        self._warn(f"{why}; using default settings")
+        self.isolation_unknown = (
+            f"isolated: {why}, so rae cannot tell whether runs must be isolated: fix the file, or move it away to start from the defaults"
+        )
 
-    @staticmethod
-    def _warn(message: str) -> None:
+    def _warn(self, message: str) -> None:
         # stderr keeps --json output on stdout parseable.
-        print(f"warning: {message}", file=sys.stderr)
+        if self.warn:
+            print(f"warning: {message}", file=sys.stderr)
 
     def save(self) -> None:
         """Save configuration to disk."""
