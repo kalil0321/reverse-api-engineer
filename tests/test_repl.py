@@ -980,6 +980,37 @@ class TestSettings:
         assert "opencode provider / model  opencode / big-pickle → google / gemini-3-pro" in plain(session.transcript)
         assert session.st.picker.title.startswith("settings")
 
+    def test_a_remote_servers_ollama_models_come_from_its_catalog(self, settings_session, monkeypatch):
+        from unittest.mock import AsyncMock
+
+        from reverse_api import cli
+        from reverse_api.repl import app
+
+        session, config = settings_session
+
+        class Inline:
+            def __init__(self, target, **kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        catalog = {
+            "default": {},
+            "providers": [{"id": "ollama", "name": "Ollama", "models": {"qwen3:32b": {"status": "active", "capabilities": {"tools": True}}}}],
+        }
+        monkeypatch.setenv("OPENCODE_BASE_URL", "https://gpu.example")
+        monkeypatch.setattr(app.threading, "Thread", Inline)
+        monkeypatch.setattr(cli, "_load_opencode_catalog_for_settings", AsyncMock(return_value=catalog))
+        monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
+        session.run_command("/settings")
+        pick(session.st, "opencode")
+        assert [v for v, _, _ in session.st.picker.items] == ["ollama"]  # this machine's models are not the server's
+        pick(session.st, "ollama")
+        assert [v for v, _, _ in session.st.picker.items] == ["qwen3:32b"]
+        pick(session.st, "qwen3:32b")
+        assert (config.get("opencode_provider"), config.get("opencode_model")) == ("ollama", "qwen3:32b")
+
     def test_typing_while_opencode_loads_is_no_prompt_and_esc_gives_up_on_it(self, settings_session, monkeypatch):
         from reverse_api import cli
         from reverse_api.repl import app

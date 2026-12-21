@@ -623,13 +623,17 @@ class Session:
         threading.Thread(target=load, name="rae-opencode-catalog", daemon=True).start()
 
     def pick_opencode_provider(self, catalog: dict[str, Any]) -> None:
+        from ..opencode_runtime import is_local_url, opencode_base_url
+
         cfg = self.cli.config_manager
-        items = [(provider_id, title, "") for provider_id, title in self.cli.opencode_provider_choices(catalog)]
+        # A server on another machine runs its own Ollama: its catalog says which models, not this machine.
+        local = is_local_url(opencode_base_url())
+        items = [(provider_id, title, "") for provider_id, title in self.cli.opencode_provider_choices(catalog, local)]
 
         def picked(provider_id: str | None) -> None:
             if provider_id is None:
                 self.open_settings("opencode")
-            elif provider_id == "ollama":
+            elif provider_id == "ollama" and local:
                 self.pick_ollama_model()
             else:
                 self.pick_opencode_model(catalog, provider_id)

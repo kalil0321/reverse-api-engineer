@@ -127,8 +127,9 @@ def _model_count(catalog: dict) -> int:
     return sum(len(p.get("models") or {}) for p in catalog.get("providers", []) if isinstance(p, dict))
 
 
-def opencode_provider_choices(catalog: dict) -> list[tuple[str, str]]:
-    """(provider id, title) for each provider with a tool-capable model, plus ollama for local models."""
+def opencode_provider_choices(catalog: dict, local: bool = True) -> list[tuple[str, str]]:
+    """(provider id, title) for each provider with a tool-capable model, plus ollama for this machine's models when the
+    server runs on it too: a server on another machine offers only the Ollama models it reaches."""
     from .opencode_runtime import opencode_model_is_selectable
 
     choices = []
@@ -140,7 +141,7 @@ def opencode_provider_choices(catalog: dict) -> list[tuple[str, str]]:
             continue
         provider_id, name = str(provider["id"]), str(provider.get("name") or "")
         choices.append((provider_id, f"{provider_id} — {name}" if name and name != provider_id else provider_id))
-    if "ollama" not in {provider_id for provider_id, _ in choices}:
+    if local and "ollama" not in {provider_id for provider_id, _ in choices}:
         choices.append(("ollama", "ollama — installed local models"))
     return choices
 
