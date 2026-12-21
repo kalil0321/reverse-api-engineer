@@ -112,7 +112,7 @@ def _find_uv() -> str | None:
 def _uv_command(*args: str) -> list[str] | None:
     """A uv command, or None when pip should install: uv is missing, or pip has settings uv would ignore.
 
-    ``--no-config`` keeps the uv settings of the working directory's project out of rae's venv.
+    With ``--no-config``, no uv settings file applies, such as a ``uv.toml`` of the project in the working directory.
     """
     if _pip_configured() or (uv := _find_uv()) is None:
         return None

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `run` sets up Python dependencies faster and more reliably: the shared venv and requirements install through `uv` when it is on PATH (falling back to pip), and a failed install now reports its exit code and the last lines of pip's output instead of a bare command error.
+- `rae run` sets up Python dependencies with `uv` when it is on PATH and pip has no settings uv would ignore (`PIP_INDEX_URL` and the like, or a `pip.conf`), else with pip; creating the shared venv also stops after 300 seconds. A failed install names its installer, its exit code and the end of its output, with no credentials in its URLs, and `--json` reports it as `engine_failure` (#195, #193).
 
 ## [0.18.0] - 2026-12-21
 
