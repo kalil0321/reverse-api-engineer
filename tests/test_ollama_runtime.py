@@ -439,3 +439,25 @@ def test_stop_managed_ollama_server():
     process.terminate.assert_called_once_with()
     process.wait.assert_called_once_with(timeout=3)
     assert ollama_runtime._PROCESS_CONTEXT_LENGTH is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("installed,chosen", [(("ollama/abc:latest", "qwen3:4b"), "ollama/abc:latest"), (("qwen3:4b",), "qwen3:4b")])
+async def test_an_installed_model_s_full_name_wins_over_the_name_without_its_prefix(monkeypatch: pytest.MonkeyPatch, installed, chosen):
+    ollama_sequence(monkeypatch, LOADED, httpx.Response(200, json={"models": [{"name": chosen, "context_length": 65_536}]}))
+    models = tuple(
+        ollama_runtime.OllamaModel(name=name, size=1, capabilities=("tools",), context_length=262_144) for name in installed
+    )
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=models)
+    wanted = "ollama/abc:latest" if chosen == "ollama/abc:latest" else "ollama/qwen3:4b"
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        setup = await ollama_runtime.prepare_ollama_model(wanted)
+
+    assert setup.model.name == chosen
+
+
+def test_an_address_that_cannot_be_started_is_shown_without_its_credentials():
+    with pytest.raises(ollama_runtime.OllamaSetupError) as refused:
+        ollama_runtime._server_address("https://rae:example-secret@gpu.example/ollama?token=t")
+    assert "example-secret" not in str(refused.value) and "token" not in str(refused.value)

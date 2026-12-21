@@ -446,7 +446,7 @@ async def test_an_ollama_model_written_with_its_provider_gets_rae_s_ollama_check
 
     assert await eng.analyze_and_generate() is None
 
-    prepare.assert_awaited_once_with("qwen3:4b")
+    prepare.assert_awaited_once_with("ollama/qwen3:4b")
     assert errors(eng) == ["Ollama checked"]
     assert fake.sent("POST", "/api/session") == []
 
@@ -1291,3 +1291,46 @@ async def test_a_stop_that_cannot_list_the_jobs_cancels_the_ones_it_heard_of_and
     shown = [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list]
     assert any(m.startswith("rae could not list the run's background jobs in OpenCode (HTTP 503)") for m in shown)
     assert any(m.startswith(f"rae could not interrupt OpenCode session {SESSION} (HTTP 503)") for m in shown)
+
+
+async def test_a_failed_request_s_error_shows_and_saves_no_credentials(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(opencode_engineer, "DEBUG", True)
+    FakeOpenCode(routes={("POST", "/api/session"): httpx.Response(403, json={"_tag": "Forbidden"})}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+    eng.BASE_URL = "https://person:example-secret@server.example"
+
+    assert await eng.analyze_and_generate() is None
+
+    assert errors(eng) and all("example-secret" not in e for e in errors(eng))
+    assert "example-secret" not in eng.message_store.messages_path.read_text()
+    assert "example-secret" not in capsys.readouterr().out
+
+
+async def test_a_password_refused_over_plain_http_was_warned_about_before_it_was_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+    monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
+    eng.BASE_URL = "http://gpu-box:4096"
+
+    assert await eng.analyze_and_generate() is None
+
+    assert any("over plain http" in c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list)
+
+
+async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model_its_name_matches(tmp_path, monkeypatch):
+    from reverse_api.ollama_runtime import OllamaModel, OllamaProviderSetup, OllamaStatus
+
+    installed = OllamaModel(name="qwen3:4b", size=1, capabilities=("tools",), context_length=262_144)
+    setup = OllamaProviderSetup(status=OllamaStatus(base_url="http://127.0.0.1:11434", models=(installed,)), model=installed)
+    prepare = AsyncMock(return_value=setup)
+    monkeypatch.setattr(opencode_engineer, "prepare_ollama_model", prepare)
+    monkeypatch.setattr(opencode_engineer, "validate_opencode_ollama_provider", AsyncMock())
+    local = {"id": "qwen3:4b", "providerID": "ollama", "capabilities": {"tools": True}, "cost": [], "status": "active"}
+    fake = FakeOpenCode(models=[*FAKE_MODELS, local]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_model="ollama/qwen3:4b")
+
+    assert await eng.analyze_and_generate() is not None
+
+    prepare.assert_awaited_once_with("ollama/qwen3:4b")
+    assert fake.sent("POST", "/api/session")[0]["model"] == {"providerID": "ollama", "id": "qwen3:4b"}

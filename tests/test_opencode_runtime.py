@@ -310,7 +310,7 @@ async def test_a_mistyped_reference_suggests_the_models_of_the_provider_it_names
 @pytest.mark.parametrize(
     "configured,used",
     [
-        (("opencode", "ollama/qwen3:4b"), ("ollama", "qwen3:4b")),
+        (("opencode", "ollama/qwen3:4b"), ("ollama", "ollama/qwen3:4b")),
         (("ollama", "qwen3:4b"), ("ollama", "qwen3:4b")),
         (("openrouter", "ollama/qwen3:4b"), ("openrouter", "ollama/qwen3:4b")),
     ],
@@ -322,8 +322,8 @@ def test_an_ollama_reference_under_the_default_provider_is_an_ollama_model(confi
 @pytest.mark.parametrize(
     "provider,model,expected",
     [
-        ("ollama", "ollama/qwen3:4b", ("ollama", "qwen3:4b")),
-        ("opencode", "ollama/qwen3:4b", ("ollama", "qwen3:4b")),
+        ("ollama", "ollama/qwen3:4b", ("ollama", "ollama/qwen3:4b")),
+        ("opencode", "ollama/qwen3:4b", ("ollama", "ollama/qwen3:4b")),
         ("ollama", "qwen3:4b", ("ollama", "qwen3:4b")),
         ("openrouter", "ollama/qwen3:4b", ("openrouter", "ollama/qwen3:4b")),
     ],
@@ -604,3 +604,55 @@ def test_a_server_on_this_machine_is_reached_without_the_environments_proxy(monk
 
     assert local._transport_for_url(httpx.URL("http://127.0.0.1:4096/api/info")) is local._transport
     assert remote._transport_for_url(httpx.URL("https://opencode.example.com/api/info")) is not remote._transport
+
+
+def ollama_catalog(*names: str) -> dict:
+    model = {"status": "active", "capabilities": {"tools": True}}
+    return {"providers": [{"id": "ollama", "models": {name: dict(model) for name in names}}], "default": {}}
+
+
+@pytest.mark.parametrize(
+    "offered,chosen",
+    [(("ollama/abc:latest", "abc:latest"), "ollama/abc:latest"), (("abc:latest",), "abc:latest")],
+)
+def test_an_ollama_model_s_full_name_is_tried_before_the_name_without_its_prefix(offered, chosen):
+    assert opencode_runtime._resolve(ollama_catalog(*offered), "ollama", "ollama/abc:latest") == ("ollama", chosen)
+
+
+def test_a_shorthand_after_a_provider_names_the_model_it_stands_for():
+    payload = {"providers": [{"id": "anthropic", "models": {"claude-opus-4-6": {}}}], "default": {}}
+    assert opencode_runtime._resolve(payload, "opencode", "anthropic/opus", {"opus": "claude-opus-4-6"}) == ("anthropic", "claude-opus-4-6")
+
+
+@pytest.mark.parametrize("package", ["legacy@npm:opencode-ai@1.18.31", "npm:opencode-ai@1.18.31"])
+def test_an_npm_alias_of_opencode_1_is_refused_too(monkeypatch: pytest.MonkeyPatch, package):
+    monkeypatch.setenv("RAE_OPENCODE_PACKAGE", package)
+    with pytest.raises(opencode_runtime.OpenCodeSetupError, match="names .*, OpenCode 1, but rae needs OpenCode 2"):
+        opencode_runtime.opencode_npx_package()
+
+
+def test_a_saved_package_that_is_an_alias_of_opencode_1_is_refused(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("RAE_OPENCODE_PACKAGE", raising=False)
+    with patch.object(opencode_runtime, "_config_manager_snapshot", return_value={"opencode_npx_package": "old@npm:opencode-ai@1.19.6"}):
+        with pytest.raises(opencode_runtime.OpenCodeSetupError, match="^opencode_npx_package names old@npm:opencode-ai@1.19.6, OpenCode 1"):
+            opencode_runtime.opencode_npx_package()
+
+
+def test_a_client_that_sends_a_password_over_plain_http_says_so_before_its_first_request(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    monkeypatch.setenv("OPENCODE_PASSWORD", "pw-plain")
+    shown: list[str] = []
+
+    opencode_runtime.opencode_client("http://gpu-box:4096", warn=shown.append)
+    opencode_runtime.opencode_client("http://gpu-box:4096", warn=shown.append)
+    with pytest.warns(UserWarning, match="over plain http"):
+        opencode_runtime.opencode_client("http://other-box:4096")
+
+    assert shown == [
+        "the OpenCode password goes to http://gpu-box:4096 over plain http, readable on the way: use https to reach a server on another machine."
+    ]
+
+
+def test_a_url_in_any_text_is_shown_without_its_credentials_or_query():
+    text = "Client error '403 Forbidden' for url 'https://person:secret@server.example/api/session?location%5Bdirectory%5D=%2Fw'"
+    assert opencode_runtime.redact_urls(text) == "Client error '403 Forbidden' for url 'https://server.example/api/session'"

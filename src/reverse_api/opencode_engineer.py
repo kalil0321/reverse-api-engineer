@@ -39,7 +39,7 @@ from .opencode_runtime import (
     opencode_data,
     opencode_location,
     opencode_model_reference,
-    opencode_plaintext_warning,
+    redact_urls,
     validate_opencode_model,
 )
 from .opencode_ui import OpenCodeUI
@@ -82,7 +82,7 @@ def debug_log(msg: str) -> None:
     """Print debug message if DEBUG mode is enabled."""
     if DEBUG:
         ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        print(f"[{ts}] [DEBUG] {msg}")
+        print(f"[{ts}] [DEBUG] {redact_urls(msg)}")
 
 
 def format_error(e: Exception) -> str:
@@ -151,7 +151,8 @@ def format_error(e: Exception) -> str:
         for line in tb_str.split("\n"):
             lines.append(f"  [dim]{escape(line)}[/dim]")
 
-    return "\n".join(lines)
+    # An error names the request's URL, which can carry a password or a token.
+    return redact_urls("\n".join(lines))
 
 
 class OpenCodeEngineer(BaseEngineer):
@@ -216,7 +217,13 @@ class OpenCodeEngineer(BaseEngineer):
         self._asking = asyncio.Lock()  # the session shows one question at a time
 
     def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
-        return opencode_client(self.BASE_URL, timeout)
+        return opencode_client(self.BASE_URL, timeout, warn=self.opencode_ui.compatibility_warning)
+
+    def _report(self, message: str, **kwargs: Any) -> None:
+        """Shows and saves why the run failed, without the secrets a URL in it may hold."""
+        message = redact_urls(message)
+        self.opencode_ui.error(message, **kwargs)
+        self.message_store.save_error(message)
 
     @property
     def _location(self) -> dict[str, str]:
@@ -242,12 +249,11 @@ class OpenCodeEngineer(BaseEngineer):
             # A server on another machine reaches an Ollama rae cannot see: its catalog alone says what it offers.
             if self.opencode_provider == "ollama" and is_local_url(self.BASE_URL):
                 ollama_setup = await prepare_ollama_model(self.opencode_model)
+                self.opencode_model = ollama_setup.model.name  # the installed model the name was found as
                 env_overrides = opencode_ollama_env(ollama_setup)
 
             server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides)
             self._server_version = str(server.health.get("version") or "")
-            if plain := opencode_plaintext_warning(self.BASE_URL):
-                self.opencode_ui.compatibility_warning(plain)
             if self.resume_session:
                 # A reopened session works in its own directory, whose OpenCode config decides its models.
                 saved = _dict(opencode_data(await client.get(f"/api/session/{self.resume_session}")))
@@ -279,8 +285,7 @@ class OpenCodeEngineer(BaseEngineer):
             return True
         except (OllamaSetupError, OpenCodeSetupError) as e:
             debug_log(f"OpenCode setup failed: {e}")
-            self.opencode_ui.error(str(e), unexpected=False)
-            self.message_store.save_error(str(e))
+            self._report(str(e), unexpected=False)
             return False
         except Exception as e:
             debug_log(f"Health check failed: {e}")
@@ -386,9 +391,7 @@ class OpenCodeEngineer(BaseEngineer):
                 try:
                     await self._register_browser(client)
                 except Exception as e:
-                    message = f"Failed to register MCP server: {e}"
-                    self.opencode_ui.error(message)
-                    self.message_store.save_error(message)
+                    self._report(f"Failed to register MCP server: {e}")
                     return None
 
                 # The stream is open before the prompt goes, so no event of the turn is missed.
@@ -430,8 +433,7 @@ class OpenCodeEngineer(BaseEngineer):
                 if self._last_error:
                     # The prompt may have been accepted after the stream had already failed.
                     await self._abandon()
-                    self.opencode_ui.error(self._last_error)
-                    self.message_store.save_error(self._last_error)
+                    self._report(self._last_error)
                     self._failure_hint(self._last_error)
                     return None
 
@@ -468,8 +470,7 @@ class OpenCodeEngineer(BaseEngineer):
             if e.response.status_code == 404:
                 error_msg = f"{self._untested(f'OpenCode answered 404 to {e.request.method} {path}')}\n{error_msg}"
             debug_log(f"HTTPStatusError in analyze_and_generate: {error_msg}")
-            self.opencode_ui.error(error_msg)
-            self.message_store.save_error(error_msg)
+            self._report(error_msg)
             return None
 
         except httpx.ConnectError as e:
@@ -478,15 +479,14 @@ class OpenCodeEngineer(BaseEngineer):
             debug_log(f"ConnectError in analyze_and_generate: {error_msg}")
             self.opencode_ui.error("Connection error")
             self.opencode_ui.console.print(f"\n[dim]Details:[/dim] {error_msg}")
-            self.message_store.save_error(f"Connection error: {error_msg}")
+            self.message_store.save_error(redact_urls(f"Connection error: {error_msg}"))
             return None
 
         except Exception as e:
             await self._abandon()
             error_msg = format_error(e)
             debug_log(f"Exception in analyze_and_generate: {error_msg}")
-            self.opencode_ui.error(error_msg)
-            self.message_store.save_error(error_msg)
+            self._report(error_msg)
             self._failure_hint(error_msg)
             return None
 

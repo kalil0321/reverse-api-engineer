@@ -17,7 +17,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Mapping
+import warnings
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard
 from urllib.parse import urlparse, urlsplit, urlunsplit
@@ -43,7 +44,6 @@ _PROCESS_LOCK = threading.Lock()
 _ATEXIT_REGISTERED = False
 _MANAGED_PASSWORD: str | None = None  # printed by the server rae started; never put in its environment
 _PASSWORD_LINE = re.compile(r"server password (\S+)")
-_OPENCODE_1_PACKAGE = re.compile(r"^opencode-ai(@|$)")
 _WARNED_PLAIN: set[str] = set()  # servers already warned about, once per process
 
 
@@ -81,14 +81,22 @@ def opencode_auth(base_url: str | None = None) -> httpx.BasicAuth:
     return httpx.BasicAuth(OPENCODE_USERNAME, opencode_password(base_url))
 
 
-def opencode_client(base_url: str, timeout: float = 30.0) -> httpx.AsyncClient:
+def opencode_client(base_url: str, timeout: float = 30.0, *, warn: Callable[[str], None] | None = None) -> httpx.AsyncClient:
     """A client of the OpenCode server at ``base_url``. One on this machine is reached directly: a proxy set in the
-    environment would see the password, the one rae's own server printed included."""
+    environment would see the password, the one rae's own server printed included.
+
+    Before its first request, the first client of a server reached over plain http says once, through ``warn`` or
+    else as a Python warning, that the password crosses the network unencrypted.
+    """
+    if (plain := _plaintext_warning(base_url)) is not None:
+        if warn is not None:
+            warn(plain)
+        else:
+            warnings.warn(plain, stacklevel=2)
     return httpx.AsyncClient(base_url=base_url, timeout=timeout, auth=opencode_auth(base_url), trust_env=not is_local_url(base_url))
 
 
-def opencode_plaintext_warning(base_url: str) -> str | None:
-    """A warning, the first time only, when the password would cross the network unencrypted."""
+def _plaintext_warning(base_url: str) -> str | None:
     if urlparse(base_url).scheme != "http" or is_local_url(base_url) or not opencode_password(base_url) or base_url in _WARNED_PLAIN:
         return None
     _WARNED_PLAIN.add(base_url)
@@ -283,15 +291,18 @@ def _resolve(payload: dict[str, Any], provider_id: str, model_id: str, aliases: 
     prefix, slash, rest = model_id.partition("/")
     connected = any(isinstance(p, dict) and p.get("id") == prefix for p in payload["providers"])
     if slash and rest and provider_id in (DEFAULT_OPENCODE_PROVIDER, prefix) and connected:
+        alias = (aliases or {}).get(rest)
+        if not _offers(payload, prefix, rest) and alias and _offers(payload, prefix, alias):
+            return prefix, alias
         return prefix, rest
     return provider_id, model_id
 
 
 def opencode_model_reference(provider_id: str, model_id: str) -> tuple[str, str]:
-    """`ollama/<model>` under the default provider, or the ollama provider itself, is the installed Ollama model, which
-    rae checks and configures itself."""
-    if provider_id in (DEFAULT_OPENCODE_PROVIDER, "ollama") and isinstance(model_id, str) and model_id.startswith("ollama/"):
-        return "ollama", model_id.removeprefix("ollama/")
+    """`ollama/<model>` under the default provider is an Ollama model, which rae checks and configures itself. Its name
+    keeps the prefix: a model can be named so, and the full name is looked for before the one without it."""
+    if provider_id == DEFAULT_OPENCODE_PROVIDER and isinstance(model_id, str) and model_id.startswith("ollama/"):
+        return "ollama", model_id
     return provider_id, model_id
 
 
@@ -381,14 +392,26 @@ def opencode_npx_package() -> str:
     """Return the npm package used for managed OpenCode startup."""
 
     env = os.environ.get("RAE_OPENCODE_PACKAGE", "").strip()
-    if env and _OPENCODE_1_PACKAGE.match(env):
+    if env:
+        package, source = env, "RAE_OPENCODE_PACKAGE"
+    else:
+        package, source = str(_config_manager_snapshot().get("opencode_npx_package") or DEFAULT_OPENCODE_PACKAGE), "opencode_npx_package"
+    if _npm_name(package) == "opencode-ai":
         raise OpenCodeSetupError(
-            f"RAE_OPENCODE_PACKAGE names {env}, OpenCode 1, but rae needs OpenCode 2: "
+            f"{source} names {package}, OpenCode 1, but rae needs OpenCode 2: "
             f"unset it to use {DEFAULT_OPENCODE_PACKAGE}, or set it to an @opencode/cli release."
         )
-    if env:
-        return env
-    return str(_config_manager_snapshot().get("opencode_npx_package") or DEFAULT_OPENCODE_PACKAGE)
+    return package
+
+
+def _npm_name(spec: str) -> str:
+    """The package an npm spec installs, through an alias (`name@npm:package@version`) too."""
+    spec = spec.strip()
+    spec = spec.split("@npm:", 1)[1] if "@npm:" in spec else spec.removeprefix("npm:")
+    if spec.startswith("@"):
+        scope, _, rest = spec[1:].partition("/")
+        return f"@{scope}/{rest.partition('@')[0]}"
+    return spec.partition("@")[0]
 
 
 def opencode_auto_start() -> bool:
@@ -407,6 +430,14 @@ def display_url(url: str) -> str:
     """A server's address as rae shows and saves it: credentials and a query, which may hold secrets, are left out."""
     parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+
+
+def redact_urls(text: str) -> str:
+    """Text, an error's say, with every URL in it as ``display_url`` shows it."""
+    return _URL.sub(lambda match: display_url(match.group(0)), text)
 
 
 def is_local_url(base_url: str) -> bool:

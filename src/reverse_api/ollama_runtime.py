@@ -166,13 +166,13 @@ def _server_address(base_url: str) -> tuple[str, int]:
     parsed = urlparse(base_url)
     host = parsed.hostname
     if parsed.scheme != "http" or not host or parsed.path not in {"", "/"}:
-        raise OllamaSetupError(f"Cannot auto-start Ollama for {base_url!r}; use a plain local http URL.")
+        raise OllamaSetupError(f"Cannot auto-start Ollama for {display_url(base_url)!r}; use a plain local http URL.")
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise OllamaSetupError(f"Refusing to auto-start Ollama on non-loopback host {host!r}.")
     try:
         port = parsed.port or 80
     except ValueError as e:
-        raise OllamaSetupError(f"Invalid Ollama URL {base_url!r}: {e}") from e
+        raise OllamaSetupError(f"Invalid Ollama URL {display_url(base_url)!r}: {e}") from e
     return host, port
 
 
@@ -278,7 +278,10 @@ async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
     """Validate that an installed model can drive the OpenCode agent loop."""
 
     status = await ensure_ollama_models()
-    selected = next((model for model in status.models if model.name == model_name), None)
+    # A name written with OpenCode's provider prefix: the installed model of that full name first, then of the rest.
+    selected = next((model for model in status.models if model.name == model_name), None) or next(
+        (model for model in status.models if model_name.startswith("ollama/") and model.name == model_name.removeprefix("ollama/")), None
+    )
     if selected is None:
         available = ", ".join(model.name for model in status.models) or "none"
         raise OllamaSetupError(
@@ -290,6 +293,7 @@ async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
         raise OllamaSetupError(f"Ollama model {model_name!r} has a {selected.context_length:,}-token context; OpenCode requires at least 65,536.")
     # The model's own limit says nothing of the context Ollama runs it with: the app defaults to 4,096, and a
     # Modelfile's num_ctx wins over the context rae gives an Ollama it starts. Too small silently cuts rae's prompt.
+    model_name = selected.name
     runtime = await _runtime_context_length(status.base_url, model_name)
     if runtime is not None and runtime < MIN_OPENCODE_CONTEXT:
         raise OllamaSetupError(
