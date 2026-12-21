@@ -47,9 +47,10 @@ uv tool install reverse-api-engineer   # or: pip install reverse-api-engineer
 
 The secured cryptography dependency no longer supports Intel macOS or 32-bit Windows. Use Linux (including on Intel hardware), Apple Silicon macOS, or 64-bit Windows. Installing on the retired platforms may attempt an unsupported source build requiring Rust and OpenSSL development tools; this is not a supported installation path. Do not downgrade cryptography to restore old wheels. See the [upstream platform changes](https://cryptography.io/en/latest/changelog/#v49-0-0).
 
-Agent mode (the default) captures through `npx`-launched browser tooling —
-browser MCP servers (Playwright or Chrome DevTools) or the Vercel `agent-browser`
-CLI — and needs no extra Python packages. **Manual mode** drives a local
+Agent mode (the default) captures through Node.js browser tooling: browser MCP
+servers (Playwright or Chrome DevTools), which rae installs once per pinned version
+under `~/.reverse-api/node`, or the Vercel `agent-browser` CLI. It needs no extra
+Python packages. **Manual mode** drives a local
 Playwright browser, which ships in the optional `[manual]` extra:
 
 ```bash
