@@ -32,7 +32,7 @@ from .json_output import (
     _write_json_line,
     _write_json_stdout,
 )
-from .script_runner import ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
+from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
 from .session import SessionManager, run_output_dir, run_sdk
 from .tui import (
@@ -1748,9 +1748,7 @@ def show_run(run_id: str | None, as_json: bool) -> None:
 
 
 def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
-    """The interactive `run`'s venv and per-run requirements: pip writes to the terminal, a failure is a clean error."""
-    import subprocess
-
+    """The interactive `run`'s venv and per-run requirements: installers write to the terminal, a failure is a clean error."""
     try:
         if not venv.dir.exists():
             console.print("Setting up shared venv...", style="dim")
@@ -1760,9 +1758,7 @@ def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
             venv.install("-r", str(requirements), step="requirements", capture=False)
     except TimeoutError as e:
         raise click.ClickException(str(e)) from None
-    except subprocess.CalledProcessError as e:
-        raise click.ClickException(f"could not prepare the Python environment in {venv.dir}: command exited with status {e.returncode}") from None
-    except OSError as e:
+    except InstallError as e:
         raise click.ClickException(f"could not prepare the Python environment in {venv.dir}: {e}") from None
 
 
@@ -1992,6 +1988,16 @@ def _run_script_machine_payload(
             error=e.message,
             error_kind_hint="misuse",
         )
+    except InstallError as e:
+        return _build_run_payload(
+            identifier=identifier,
+            run_id=run_id,
+            script_path=str(script) if script else None,
+            script_args=script_args,
+            scripts=scripts,
+            error=e,
+            error_kind=e.error_kind,
+        )
     except Exception as e:
         return _build_run_payload(
             identifier=identifier,
@@ -2200,13 +2206,13 @@ def run_script(
                         venv.install(missing, step="dependency", capture=False)
                     except TimeoutError as e:
                         raise click.ClickException(str(e)) from None
-                    except subprocess.CalledProcessError:
+                    except InstallError as e:
+                        if e.error_kind != "engine_failure":  # the installer could not start
+                            raise click.ClickException(f"could not install '{missing}': {e}") from None
                         raise click.ClickException(
-                            f"could not install '{missing}'; its package may have another name than the module. "
+                            f"could not install '{missing}': {e}. Its package may have another name than the module. "
                             f"Install it yourself with: {venv.pip} install <package>"
                         ) from None
-                    except OSError as e:
-                        raise click.ClickException(f"could not install '{missing}': {e}") from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
                     retry_result = subprocess.run(cmd, env=launch_env)
                     raise SystemExit(retry_result.returncode)

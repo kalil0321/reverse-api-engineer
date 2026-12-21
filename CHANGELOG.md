@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Picking an option answers the agent with that option's whole label, even one holding ` - `, and two options that read alike stay two.
 - `run` reports a failed dependency install, or a pip it cannot launch, as an error instead of a traceback.
 - Sonnet 5.5 cache reads are estimated at $0.10 per million tokens, their price, not $0.20.
+- `rae run` sets up Python dependencies with `uv` when it is on PATH and pip has no settings, which uv would ignore (a `PIP_*` variable or a `pip.conf`), else with pip; creating the shared venv also stops after 300 seconds. A failed install names its installer, its exit code and the end of its output, with no credentials in its URLs, and `--json` reports it as `engine_failure` (#195, #193).
 
 ## [0.18.0] - 2026-12-21
 
