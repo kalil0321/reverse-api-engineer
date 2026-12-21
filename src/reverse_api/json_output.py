@@ -278,15 +278,20 @@ def _build_run_payload(
     scripts: list[Path] | None = None,
     error: str | BaseException | None = None,
     error_kind_hint: str = "unknown",
+    error_kind: str | None = None,
 ) -> dict:
-    """Normalize `run --json` output into a stable machine-readable shape."""
+    """Normalize `run --json` output into a stable machine-readable shape. ``error_kind`` is the kind itself, when the
+    caller knows it: no wording of the error decides it then."""
     error_str = _format_error_message(error)
     if error_str is None and returncode not in (None, 0):
         error_str = f"script exited with code {returncode}"
-    error_kind = _classify_error(error, default=error_kind_hint) if error_str else None
-    # A caller that checked the arguments or the setup knows the kind better than any wording.
-    if error_str and (error is None or error_kind_hint in ("misuse", "config_invalid")):
-        error_kind = error_kind_hint
+    if error_str is None:
+        error_kind = None
+    elif error_kind is None:
+        error_kind = _classify_error(error, default=error_kind_hint)
+        # A caller that checked the arguments or the setup knows the kind better than any wording.
+        if error is None or error_kind_hint in ("misuse", "config_invalid"):
+            error_kind = error_kind_hint
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
         "status": "error" if error_str else "ok",

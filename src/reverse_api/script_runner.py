@@ -8,12 +8,23 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-# Seconds to wait for pip, which prints nothing while it installs.
+# Seconds to wait for each step of the venv: creating it, seeding pip, installing. pip and uv print nothing meanwhile.
 PIP_INSTALL_TIMEOUT = 300
+# How much of an installer's output to include when it fails.
+PIP_ERROR_TAIL_CHARS = 1200
 
 
 class ScriptChoiceError(ValueError):
     """No single script to run without asking: the one named is missing, or several remain."""
+
+
+class InstallError(RuntimeError):
+    """An installer failed or could not start. Its kind for --json is set here: its output, which may say anything,
+    never decides it."""
+
+    def __init__(self, message: str, *, error_kind: str = "engine_failure") -> None:
+        super().__init__(message)
+        self.error_kind = error_kind
 
 
 def choose_script(scripts: list[Path], file_name: str | None, run_id: str, *, can_ask: bool = False) -> Path | None:
@@ -31,14 +42,102 @@ def choose_script(scripts: list[Path], file_name: str | None, run_id: str, *, ca
     raise ScriptChoiceError(f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}")
 
 
-def pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
-    """Run a `pip install` command; `step` names it in the error on a timeout. Without `capture`, pip writes to the terminal."""
+# A request path as pip prints it without its host, "url: /private/demo.whl?token=...": its query and fragment may
+# hold a signed token. It ends where redact_urls ends a URL.
+_REQUEST_QUERY = re.compile(r"([^\s?#'\"]*/[^\s?#'\"]*)[?#][^\s'\"]*")
+
+
+def _output_tail(*outputs: bytes | str | None) -> str:
+    """The end of a failed installer's output, where it says why, with no credentials in its URLs and request paths."""
+    from .opencode_runtime import redact_urls
+    from .runtime_commands import decode_process_output
+
+    text = redact_urls("\n".join(part for output in outputs if (part := decode_process_output(output).strip())))
+    text = _REQUEST_QUERY.sub(r"\1", text)
+    if len(text) <= PIP_ERROR_TAIL_CHARS:
+        return text
+    return "..." + text[-PIP_ERROR_TAIL_CHARS:]
+
+
+def run_installer(action: str, cmd: list[str], *, step: str, capture: bool = True) -> None:
+    """Run an installer command; `step` and `action`, such as ``uv pip install``, name it in the error on a timeout or failure.
+
+    Without `capture`, the installer writes to the terminal. With `capture`, a failure
+    carries the last lines of its output, so the reason shows up in the error.
+    """
     import subprocess
 
     try:
-        subprocess.run(cmd, check=True, capture_output=capture, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
+        subprocess.run(cmd, check=True, capture_output=capture, timeout=PIP_INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise TimeoutError(f"{step}: pip install timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
+        raise TimeoutError(f"{step}: {action} timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
+    except subprocess.CalledProcessError as e:
+        message = f"{step}: {action} failed (exit {e.returncode})"
+        if tail := _output_tail(e.stdout, e.stderr):
+            message = f"{message}:\n{tail}"
+        raise InstallError(message) from None
+    except OSError as e:
+        kind = "permission_denied" if isinstance(e, PermissionError) else "config_invalid"
+        raise InstallError(f"{step}: could not start {action}: {e}", error_kind=kind) from None
+
+
+def _pip_config_files(venv_dir: Path) -> list[Path]:
+    """Where pip looks for configuration files, on every platform and in the venv itself."""
+    home = Path(os.path.expanduser("~"))
+    files = [
+        home / ".config" / "pip" / "pip.conf",
+        home / ".pip" / "pip.conf",
+        home / "Library" / "Application Support" / "pip" / "pip.conf",
+        Path("/etc/pip.conf"),
+    ]
+    if xdg_home := os.environ.get("XDG_CONFIG_HOME"):
+        files.append(Path(xdg_home) / "pip" / "pip.conf")
+    files += [Path(d) / "pip" / "pip.conf" for d in os.environ.get("XDG_CONFIG_DIRS", "/etc/xdg").split(os.pathsep) if d]
+    files += [Path(os.environ[name]) / "pip" / "pip.ini" for name in ("APPDATA", "PROGRAMDATA") if os.environ.get(name)]
+    return [*files, venv_dir / "pip.conf", venv_dir / "pip.ini"]
+
+
+def _pip_configured(venv_dir: Path) -> bool:
+    """Whether pip has settings, a PIP_ variable or a configuration file. uv ignores them all, so pip installs then: the
+    user's index, hash policy, constraints and certificates still apply."""
+    return any(name.upper().startswith("PIP_") for name in os.environ) or any(os.path.isfile(path) for path in _pip_config_files(venv_dir))
+
+
+def _find_uv() -> str | None:
+    """uv in PATH's absolute directories, never the working directory."""
+    from .node_packages import trusted_which
+
+    return trusted_which("uv")
+
+
+def _uv_command(venv_dir: Path, *args: str) -> list[str] | None:
+    """A uv command, or None when pip should install: uv is missing, or pip has settings uv would ignore.
+
+    With ``--no-config``, no uv settings file applies, such as a ``uv.toml`` of the project in the working directory.
+    """
+    if _pip_configured(venv_dir) or (uv := _find_uv()) is None:
+        return None
+    from .runtime_commands import resolve_windows_command
+
+    try:
+        return resolve_windows_command([uv, "--no-config", *args])
+    except ValueError:
+        return None  # a Windows batch launcher that cannot take these arguments safely
+
+
+def _create_venv_command(venv_dir: Path) -> tuple[str, list[str]]:
+    """The installer that creates the shared venv, and its command. uv seeds pip, which a run without uv installs with."""
+    if uv := _uv_command(venv_dir, "venv", "--seed", "--python", sys.executable, str(venv_dir)):
+        return "uv venv", uv
+    return "python -m venv", [sys.executable, "-m", "venv", str(venv_dir)]
+
+
+def _install_command(venv: SharedVenv, packages: list[str], *, quiet: bool) -> tuple[str, list[str]]:
+    """The installer that installs packages into the shared venv, and its command: uv when it may, else the venv's pip."""
+    quiet_args = ["-q"] if quiet else []
+    if uv := _uv_command(venv.dir, "pip", "install", "--python", str(venv.python), *quiet_args, *packages):
+        return "uv pip install", uv
+    return "pip install", [str(venv.pip), "install", *quiet_args, *packages]
 
 
 @dataclass(frozen=True)
@@ -68,10 +167,9 @@ class SharedVenv:
     def create(self, *, capture: bool = True) -> None:
         """Create the venv, with requests installed."""
         import shutil
-        import subprocess
 
         try:
-            subprocess.run([sys.executable, "-m", "venv", str(self.dir)], check=True, capture_output=capture, text=True, errors="replace")
+            run_installer(*_create_venv_command(self.dir), step="venv", capture=capture)
             self.install("requests", step="venv", capture=capture)
         except BaseException:
             # Otherwise the next run would take the incomplete venv for a finished one.
@@ -79,7 +177,12 @@ class SharedVenv:
             raise
 
     def install(self, *packages: str, step: str, capture: bool = True) -> None:
-        pip_install([str(self.pip), "install", "-q", *packages], step=step, capture=capture)
+        """Install packages into the venv: uv when it may, else the venv's pip."""
+        action, cmd = _install_command(self, list(packages), quiet=capture)
+        if action == "pip install" and self.python.is_file() and not self.pip.is_file():
+            # A venv without pip, as uv makes one without --seed: pip comes from the wheel Python bundles.
+            run_installer("python -m ensurepip", [str(self.python), "-m", "ensurepip", "--default-pip"], step=step, capture=capture)
+        run_installer(action, cmd, step=step, capture=capture)
 
 
 # Variables a generated client must not see: credentials of other tools. The code was written by a

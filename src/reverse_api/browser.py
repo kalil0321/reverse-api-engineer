@@ -14,6 +14,7 @@ from types import FrameType
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 from playwright_stealth import Stealth
 from rich.console import Console
+from rich.markup import escape
 from rich.status import Status
 
 from .utils import get_har_dir, get_timestamp, normalize_url
@@ -433,7 +434,7 @@ class ManualBrowser:
             signal.signal(signal.SIGTERM, self._handle_signal)
             console.print(" [dim]capture starting...[/dim]")
             console.print(f" [dim]━[/dim] [white]{self.run_id}[/white]")
-            console.print(f" [dim]goal[/dim]  [white]{self.prompt}[/white]")
+            console.print(f" [dim]goal[/dim]  [white]{escape(self.prompt)}[/white]")
             console.print()
             console.print(" [dim]navigate and interact to record traffic[/dim]")
             console.print(" [dim]close browser or ctrl+c to finalize[/dim]")

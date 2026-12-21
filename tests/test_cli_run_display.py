@@ -1,0 +1,130 @@
+"""list, show and run on real histories: prompts with brackets, runs saved outside the default folder, failed installs."""
+
+import json
+import subprocess
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from click.testing import CliRunner
+
+from reverse_api import cli
+from reverse_api.base_engineer import OTHER_OPTION
+from reverse_api.engineer import ClaudeEngineer
+from reverse_api.session import SessionManager
+
+PROMPT = "get [/api/v1] for [slug]"
+
+
+@pytest.fixture
+def history(tmp_path, monkeypatch):
+    sm = SessionManager(tmp_path / "history.json")
+    monkeypatch.setattr(cli, "session_manager", sm)
+    config = MagicMock(get=lambda key, default=None: str(tmp_path / "default") if key == "output_dir" else default)
+    monkeypatch.setattr(cli, "config_manager", config)
+    monkeypatch.setattr(cli.console, "_width", 300)
+    return sm
+
+
+def saved_run(base, run_id, folder="scripts", file="api_client.py"):
+    (base / folder / run_id).mkdir(parents=True)
+    (base / folder / run_id / file).write_text("")
+    (base / "har" / run_id).mkdir(parents=True)
+    (base / "har" / run_id / "recording.har").write_text('{"log": {"entries": [{}]}}')
+    (base / "messages").mkdir()
+    (base / "messages" / f"{run_id}.jsonl").write_text("")
+    return {"har_dir": str(base / "har" / run_id), "script_path": str(base / folder / run_id / file)}
+
+
+@pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["show"], ["run", "run1", "--ls"]])
+def test_a_prompt_with_brackets_shows_as_typed(history, tmp_path, args):
+    history.add_run("run1", PROMPT, timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
+    result = CliRunner().invoke(cli.main, args)
+    assert result.exit_code == 0, result.output
+    assert PROMPT in result.output
+
+
+@pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["run", "run1", "--ls"]])
+def test_names_and_prompts_show_literally(history, tmp_path, args):
+    paths = saved_run(tmp_path / "[out]", "run1", file="get[slug].py")
+    history.add_run("run1", ":rocket: jobs", timestamp="2026-01-01", paths=paths)
+    result = CliRunner().invoke(cli.main, args)
+    assert result.exit_code == 0, result.output
+    assert ":rocket: jobs" in result.output
+    shown = "get[slug].py" if "--ls" in args else str(Path(paths["script_path"]).parent)
+    assert shown in result.output
+
+
+@pytest.mark.parametrize(("mode", "folder", "file"), [("client", "scripts", "api_client.py"), ("docs", "docs", "openapi.json")])
+def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, mode, folder, file):
+    history.add_run("run1", "p", output_mode=mode, paths=saved_run(tmp_path / "custom", "run1", folder, file))
+    shown = json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).output)
+    assert shown["files"] == [file] and shown["har_entries"] == 1
+    assert shown["har_dir_exists"] and shown["messages_path_exists"] and shown["script_dir_exists"]
+
+
+PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, "No such file or directory", "pip")]
+
+
+@pytest.mark.parametrize("error", PIP_FAILURES, ids=["pip failed", "no pip"])
+def test_a_failed_pip_install_is_a_clean_error(history, tmp_path, error):
+    paths = saved_run(tmp_path / "default", "run1")
+    (tmp_path / "default/scripts/run1/requirements.txt").write_text("nope")
+    (tmp_path / "default/.venv").mkdir()
+    history.add_run("run1", "p", paths=paths)
+    with patch("subprocess.run", side_effect=error):
+        result = CliRunner().invoke(cli.main, ["run", "run1", "--no-interactive"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "could not prepare the Python environment" in result.output
+
+
+@pytest.mark.parametrize("error", PIP_FAILURES, ids=["pip failed", "no pip"])
+def test_a_failed_dependency_install_is_a_clean_error(history, tmp_path, error):
+    paths = saved_run(tmp_path / "default", "run1")
+    (tmp_path / "default/.venv").mkdir()
+    history.add_run("run1", "p", paths=paths)
+    missing = subprocess.CompletedProcess([], 1, stderr="ModuleNotFoundError: No module named 'httpx'\n")
+    with patch("subprocess.run", side_effect=[missing, error]):
+        result = CliRunner().invoke(cli.main, ["run", "run1", "--auto-install"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "could not install 'httpx'" in result.output
+
+
+def picking(*positions, multi):
+    """A questionary prompt that answers with the choices it offers at ``positions``."""
+
+    def prompt(message, choices, **kwargs):
+        values = [choices[i].value for i in positions]
+        return MagicMock(ask_async=AsyncMock(return_value=values if multi else values[0]))
+
+    return prompt
+
+
+ALIKE = [{"label": "A - B", "description": "C"}, {"label": "A", "description": "B - C"}]  # both read "A - B - C"
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize(
+    ("options", "position", "answer"),
+    [
+        ([{"label": "OAuth - PKCE", "description": "browser flow"}, {"label": "key"}], 0, "OAuth - PKCE"),
+        (ALIKE, 0, "A - B"),
+        (ALIKE, 1, "A"),
+        ([{"label": OTHER_OPTION}], 0, OTHER_OPTION),  # an option, not the free answer
+    ],
+)
+async def test_the_option_picked_is_answered_with_its_own_label(tmp_path, multi, options, position, answer):
+    eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path))
+    question = {"question": "auth?", "multiSelect": multi, "options": options}
+    with (
+        patch(f"questionary.{'checkbox' if multi else 'select'}", side_effect=picking(position, multi=multi)),
+        patch("questionary.text") as free_answer,
+    ):
+        assert await eng._ask_user_questions([question]) == {"auth?": answer}
+    free_answer.assert_not_called()
+
+
+async def test_options_that_read_alike_can_both_be_picked(tmp_path):
+    eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path))
+    with patch("questionary.checkbox", side_effect=picking(0, 1, multi=True)):
+        assert await eng._ask_user_questions([{"question": "auth?", "multiSelect": True, "options": ALIKE}]) == {"auth?": "A - B, A"}
