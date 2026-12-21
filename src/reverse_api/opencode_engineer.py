@@ -203,12 +203,13 @@ class OpenCodeEngineer(BaseEngineer):
         self._last_activity = 0.0
         self._prompted = False  # the prompt reached OpenCode, or may have
         self._prompt_id: str | None = None  # the turn's message in the session's inbox
-        self._prompt_text: str | None = None  # what the turn sent, to find it in the inbox when its id never came back
         self._delivered: dict[str, int] = {}  # inbox messages OpenCode has handed to the agent, and when
         self._cancelled: set[str] = set()  # messages of the session's inbox cancelled before delivery
-        self._inbox_before: set[str] | None = None  # the session's inbox as the prompt was sent, None when unknown
         self._withdrawn = False  # the prompt was cancelled before the agent got it: it started nothing
-        self._cleaned = False  # the turn's work was stopped already
+        self._cleanup: asyncio.Task | None = None  # stopping the turn's work, once, whatever stops the run
+        self._ends_in = 0  # stream lines that can end the turn (the session's executions, a failure), as they arrive
+        self._ends_out = 0  # and as the turn takes them; more in than out: one still waits in the queue
+        self._unknown_now = False  # the state check under way could not say everything
         self._state_unknown_since: float | None = None  # when OpenCode first could not say what of the run works
         self._connected: asyncio.Event | None = None
         self._lines: asyncio.Queue[str | BaseException | None] | None = None
@@ -408,9 +409,6 @@ class OpenCodeEngineer(BaseEngineer):
                     if event_task.done() or not connected.is_set():
                         raise RuntimeError(self._last_error or f"OpenCode's event stream did not connect within {CONNECT_WAIT:.0f}s.")
 
-                    self._prompt_text = combined_prompt
-                    before = await self._queued(client)
-                    self._inbox_before = None if before is None else {str(item["id"]) for item in before}
                     try:
                         response = await client.post(f"/api/session/{self._session_id}/prompt", json={"text": combined_prompt})
                     except (httpx.TransportError, asyncio.CancelledError, KeyboardInterrupt):
@@ -419,6 +417,7 @@ class OpenCodeEngineer(BaseEngineer):
                     response.raise_for_status()  # refused: nothing started, nothing to stop
                     self._prompted = True
                     self._prompt_id = str(_dict(opencode_data(response)).get("id") or "") or None
+                    self._failed()  # its cancellation may have come in already: then it started nothing to stop
                     # Its delivery, even its end, may have come in before this answer.
                     self._settle_at = time.monotonic()
                     lines_now = self._lines
@@ -494,6 +493,8 @@ class OpenCodeEngineer(BaseEngineer):
         finally:
             for task in self._form_tasks:
                 task.cancel()
+            if self._cleanup is not None:
+                await asyncio.shield(self._cleanup)
             # The session's browser server goes with the session, however it ended: a reused OpenCode
             # server would otherwise keep offering its tools to later sessions.
             try:
@@ -519,7 +520,7 @@ class OpenCodeEngineer(BaseEngineer):
                 # close, the stream at the first quiet moment.
                 lines: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
                 self._lines = lines
-                reader = asyncio.create_task(_read_lines(response, lines))
+                reader = asyncio.create_task(_read_lines(response, lines, self._arrived))
                 try:
                     while True:
                         # A check falls due even under a steady flow of other sessions' events.
@@ -555,8 +556,18 @@ class OpenCodeEngineer(BaseEngineer):
         if self._prompted:
             await self._stop_work()
 
+    def _can_end(self, line: str) -> bool:
+        return '"session.execution.' in line and f'"{self._session_id}"' in line
+
+    def _arrived(self, item: str | BaseException | None) -> None:
+        """Counts, as the stream delivers them, the lines that can end the turn: the check that ends it waits for them."""
+        if isinstance(item, BaseException) or (isinstance(item, str) and self._can_end(item)):
+            self._ends_in += 1
+
     async def _take(self, client: httpx.AsyncClient, line: str) -> bool:
         """One line of the event stream; True once the turn has to end now."""
+        if self._can_end(line):
+            self._ends_out += 1
         # Comments such as ": heartbeat" keep the connection open and say nothing about the run.
         if not line.startswith("data:"):
             return False
@@ -616,7 +627,8 @@ class OpenCodeEngineer(BaseEngineer):
                 # What came in while OpenCode was asked: the run may have gone on, or failed, since it answered.
                 if await self._drain(client):
                     return True
-                if self._idle_since is not None:
+                # An execution's end, or the stream's failure, still in the queue goes first.
+                if self._idle_since is not None and self._ends_in == self._ends_out:
                     self.opencode_ui.session_status("idle")
                     return True
             else:
@@ -712,15 +724,14 @@ class OpenCodeEngineer(BaseEngineer):
         never answers."""
         if not self._prompt_delivered():
             return True
+        self._unknown_now = False
         try:
             active = opencode_data(await client.get("/api/session/active"))
             if await self._running_jobs(client):
-                self._state_unknown_since = None
-                return True
+                return self._known(True)
             # A finished job's result waits in the agent's inbox, and starts it again once delivered.
             if opencode_data(await client.get(f"/api/session/{self._session_id}/inbox")):
-                self._state_unknown_since = None
-                return True
+                return self._known(True)
         except httpx.HTTPStatusError as e:
             status, request = e.response.status_code, e.request
             if not _may_pass(status):
@@ -731,14 +742,20 @@ class OpenCodeEngineer(BaseEngineer):
             return self._state_unknown(f"HTTP {status} from {request.method} {request.url.path}")
         except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
             return self._state_unknown(str(e) or type(e).__name__)
-        self._state_unknown_since = None
         for sid in active if isinstance(active, dict) else {}:
             if self._is_ours(sid) or await self._belongs(client, sid, unknown=True):
-                return True
-        return False
+                return self._known(True)
+        return self._known(False)
+
+    def _known(self, working: bool) -> bool:
+        """The check's answer; one that could say everything ends the time the run's state has been unknown."""
+        if not self._unknown_now:
+            self._state_unknown_since = None
+        return working
 
     def _state_unknown(self, reason: str) -> bool:
         """A server that cannot say what runs, for a reason that may pass, counts as still working for a while."""
+        self._unknown_now = True
         now = time.monotonic()
         if self._state_unknown_since is None:
             self._state_unknown_since = now
@@ -1014,23 +1031,26 @@ class OpenCodeEngineer(BaseEngineer):
             await self._stop_work()
 
     async def _stop_work(self) -> None:
-        """Stops all the run's work, once per turn: the prompt if it is still queued, the sessions first so that no
-        more work starts, then the background jobs an interrupted session leaves running, and a second pass for jobs
-        started meanwhile. A prompt cancelled before delivery started nothing: there is nothing to stop."""
-        if self._cleaned or self._withdrawn:
+        """Stops all the run's work, once per turn, in a task of its own that a second stop cannot cut short. A prompt
+        cancelled before delivery started nothing: there is nothing to stop."""
+        if self._withdrawn:
             return
-        self._cleaned = True
+        if self._cleanup is None:
+            self._cleanup = asyncio.create_task(self._stop_all())
+        await asyncio.shield(self._cleanup)
+
+    async def _stop_all(self) -> None:
+        """The prompt if it is still queued, the sessions first so that no more work starts, the background jobs an
+        interrupted session leaves running, then a second look for jobs started meanwhile."""
         try:
             async with self._client(5.0) as client:
                 await self._cancel_prompt(client)
                 interrupted: set[str] = set()
                 await self._interrupt(client, set(self._ours()), interrupted)
                 tried: set[str] = set()
-                for _ in range(2):
-                    running = await self._jobs_to_cancel(client, warn=not tried)
+                for last in (False, True):
+                    running = await self._jobs_to_cancel(client, warn=last)
                     new = [job for job in running if job.get("id") and str(job["id"]) not in tried]
-                    if not new:
-                        break
                     tried |= {str(job["id"]) for job in new}
                     await asyncio.gather(*(self._cancel_job(client, str(job["id"])) for job in new))
                     await self._interrupt(client, {str(job["sessionID"]) for job in new if job.get("sessionID")}, interrupted)
@@ -1074,43 +1094,23 @@ class OpenCodeEngineer(BaseEngineer):
             )
         return [{"id": job_id} for job_id, status in self._jobs.items() if status == "running"]
 
-    async def _queued(self, client: httpx.AsyncClient) -> list[dict[str, Any]] | None:
-        """What waits in the session's inbox, None when OpenCode cannot list it."""
-        try:
-            waiting = opencode_data(await client.get(f"/api/session/{self._session_id}/inbox"))
-        except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-            debug_log(f"Inbox unknown: {e}")
-            return None
-        return [item for item in waiting if isinstance(item, dict) and item.get("id")] if isinstance(waiting, list) else None
-
     async def _cancel_prompt(self, client: httpx.AsyncClient) -> None:
         """Takes this turn's prompt out of the session's inbox when the agent has not got it, so that no later turn
-        runs it. Without its id, which the server may not have answered with, it is the one new item holding its
-        text since it was sent; another client's item is never taken out on a guess."""
+        runs it. Only its id names it: without one, nothing is taken out, as another client may have queued the same."""
         sid = self._session_id
         if not sid or (self._prompt_id is not None and self._prompt_id in self._delivered):
             return
-        if self._prompt_id:
-            ids = [self._prompt_id]
-        else:
-            before, now = self._inbox_before, await self._queued(client)
-            ours = [
-                str(item["id"])
-                for item in now or []
-                if str(item["id"]) not in (before or set()) and _dict(item.get("payload")).get("text") == self._prompt_text
-            ]
-            if now is None or before is None or len(ours) > 1:
-                self.opencode_ui.compatibility_warning(
-                    "rae could not tell its prompt apart in the OpenCode session's inbox, so it left it there: the session may still run it."
-                )
-                return
-            ids = ours
-        for message_id in ids:
-            failure = await _cleanup(partial(client.delete, f"/api/session/{sid}/inbox/{message_id}"))
-            if failure:
-                self.opencode_ui.compatibility_warning(
-                    f"rae could not take its prompt out of the OpenCode session's inbox ({failure}): the session may still run it."
-                )
+        if self._prompt_id is None:
+            self.opencode_ui.compatibility_warning(
+                "rae stopped before OpenCode said which inbox item its prompt became, so the session may still run it: "
+                "check its inbox before resuming it."
+            )
+            return
+        failure = await _cleanup(partial(client.delete, f"/api/session/{sid}/inbox/{self._prompt_id}"))
+        if failure:
+            self.opencode_ui.compatibility_warning(
+                f"rae could not take its prompt out of the OpenCode session's inbox ({failure}): the session may still run it."
+            )
 
     def _is_ours(self, session_id: object) -> bool:
         """The run's session or one of its subagents'."""
@@ -1142,12 +1142,16 @@ async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
     return failure
 
 
-async def _read_lines(response: httpx.Response, lines: asyncio.Queue[str | BaseException | None]) -> None:
+async def _read_lines(
+    response: httpx.Response, lines: asyncio.Queue[str | BaseException | None], arrived: Callable[[str | BaseException | None], None]
+) -> None:
     """Puts each line of a stream in the queue, then None at its end, or the error that ended it."""
     try:
         async for line in response.aiter_lines():
+            arrived(line)
             lines.put_nowait(line)
     except Exception as e:  # noqa: BLE001  # handed to the reader of the queue
+        arrived(e)
         lines.put_nowait(e)
         return
     lines.put_nowait(None)

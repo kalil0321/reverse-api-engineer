@@ -1065,13 +1065,13 @@ async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeyp
     assert errors(eng) == ["OpenCode could not say for 0s whether the run still works (HTTP 503 from GET /api/session/active)."]
 
 
-@pytest.mark.parametrize("prompt_delay", [0.0, 0.2])
-async def test_a_prompt_cancelled_before_the_agent_got_it_ends_the_turn_at_once(tmp_path, monkeypatch, prompt_delay):
+@pytest.mark.parametrize("prompt_delay,hold", [(0.0, True), (0.2, True), (0.2, False)])
+async def test_a_prompt_cancelled_before_the_agent_got_it_ends_the_turn_at_once(tmp_path, monkeypatch, prompt_delay, hold):
     turn = [
         event("session.inbox.enqueued", sessionID=SESSION, inboxID="msg_u1", item={}),
         event("session.inbox.cancelled", sessionID=SESSION, inboxID="msg_u1"),
     ]
-    fake = FakeOpenCode(turn=turn, deliver=False, prompt_delay=prompt_delay, jobs=[SHELL]).install(monkeypatch)
+    fake = FakeOpenCode(turn=turn, deliver=False, prompt_delay=prompt_delay, jobs=[SHELL], hold=hold).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
     assert await asyncio.wait_for(eng.analyze_and_generate(), 3) is None
@@ -1096,12 +1096,6 @@ async def test_a_stop_before_the_prompt_reached_the_agent_takes_it_out_of_the_in
     assert fake.inbox == []
 
 
-def queued(eng: Any, message_id: str, text: str | None = None) -> dict[str, Any]:
-    """An inbox item of the run's session; by default it holds the prompt the run sends."""
-    sent = text if text is not None else eng._first_message(*eng._run_prompts())
-    return {"id": message_id, "sessionID": SESSION, "type": "user", "payload": {"text": sent}, "delivery": "steer"}
-
-
 async def stopped_while_sending(fake: FakeOpenCode, eng: Any) -> None:
     task = asyncio.create_task(eng.analyze_and_generate())
     await asyncio.wait_for(fake.prompted.wait(), 5)
@@ -1111,47 +1105,21 @@ async def stopped_while_sending(fake: FakeOpenCode, eng: Any) -> None:
         await task
 
 
-async def test_a_stop_while_the_prompt_is_sent_takes_out_only_the_new_item_with_its_text(tmp_path, monkeypatch):
+@pytest.mark.parametrize("alike", [False, True])
+async def test_a_stop_before_the_prompt_s_id_came_back_takes_nothing_out_and_says_it_may_be_queued(tmp_path, monkeypatch, alike):
     fake = FakeOpenCode(turn=[], deliver=False, prompt_delay=1.0).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
-    earlier = queued(eng, "msg_earlier")  # another client queued the same words before
-    fake.inbox = [earlier]
+    if alike:  # another client queued the same words: nothing but the id tells them apart
+        sent = eng._first_message(*eng._run_prompts())
+        fake.inbox = [{"id": "msg_other", "sessionID": SESSION, "type": "user", "payload": {"text": sent}, "delivery": "steer"}]
 
     await stopped_while_sending(fake, eng)
 
-    assert [p for p in fake.paths() if "/inbox/" in p] == [f"DELETE /api/session/{SESSION}/inbox/msg_u1"]
-    assert fake.inbox == [earlier]
-
-
-async def test_a_stop_that_cannot_tell_its_prompt_apart_deletes_nothing_and_says_so(tmp_path, monkeypatch):
-    fake = FakeOpenCode(turn=[], deliver=False).install(monkeypatch)
-    eng = make(tmp_path, monkeypatch)
-
-    async def two_alike(request: httpx.Request) -> httpx.Response:
-        fake.inbox += [queued(eng, "msg_one"), queued(eng, "msg_two")]
-        fake.prompted.set()
-        await asyncio.sleep(1.0)
-        return httpx.Response(200, json={"data": {"id": "msg_one"}})
-
-    fake.routes[("POST", f"/api/session/{SESSION}/prompt")] = two_alike
-
-    await stopped_while_sending(fake, eng)
-
-    assert not [p for p in fake.paths() if p.startswith("DELETE") and "/inbox/" in p]
+    assert not [p for p in fake.paths() if "/inbox" in p]
     assert [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list] == [
-        "rae could not tell its prompt apart in the OpenCode session's inbox, so it left it there: the session may still run it."
+        "rae stopped before OpenCode said which inbox item its prompt became, so the session may still run it: "
+        "check its inbox before resuming it."
     ]
-
-
-async def test_a_stop_without_the_inbox_as_it_was_before_deletes_nothing_and_says_so(tmp_path, monkeypatch):
-    unread = {("GET", f"/api/session/{SESSION}/inbox"): httpx.Response(503)}
-    fake = FakeOpenCode(turn=[], deliver=False, prompt_delay=1.0, routes=unread).install(monkeypatch)
-    eng = make(tmp_path, monkeypatch)
-
-    await stopped_while_sending(fake, eng)
-
-    assert not [p for p in fake.paths() if p.startswith("DELETE") and "/inbox/" in p]
-    assert "rae could not tell its prompt apart" in eng.opencode_ui.compatibility_warning.call_args_list[-1].args[0]
 
 
 async def test_a_failed_turn_is_cleaned_up_once(tmp_path, monkeypatch):
@@ -1334,3 +1302,102 @@ async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model
 
     prepare.assert_awaited_once_with("ollama/qwen3:4b")
     assert fake.sent("POST", "/api/session")[0]["model"] == {"providerID": "ollama", "id": "qwen3:4b"}
+
+
+@pytest.mark.parametrize("end", ["failed", "broken"])
+async def test_an_end_that_comes_in_while_the_last_check_takes_its_events_is_not_lost(tmp_path, monkeypatch, end):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    opened = asyncio.Event()
+    checks = {"n": 0}
+
+    async def active(request: httpx.Request) -> httpx.Response:
+        checks["n"] += 1
+        if checks["n"] == 2:
+            opened.set()
+            await asyncio.sleep(0.2)
+        return httpx.Response(200, json={"data": {}})
+
+    async def slow_unknown(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return httpx.Response(503)
+
+    chatter: list[dict[str, Any]] = []
+    for _ in range(30):
+        chatter += [event("session.text.delta", sessionID="ses_slow", assistantMessageID="m", ordinal=0, delta="x"), pause(0.01)]
+    last = [started(), failed("it broke late")] if end == "failed" else [broken(httpx.ReadError("cut late"))]
+    routes = {("GET", "/api/session/active"): active, ("GET", "/api/session/ses_slow"): slow_unknown}
+    FakeOpenCode(turn=[started(), succeeded(), gate(opened), *chatter, *last], routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 8) is None
+    assert "late" in errors(eng)[0]
+
+
+async def test_a_second_stop_during_cleanup_does_not_cut_it_short(tmp_path, monkeypatch):
+    interrupting = asyncio.Event()
+
+    async def slow_interrupt(request: httpx.Request) -> httpx.Response:
+        interrupting.set()
+        await asyncio.sleep(0.3)
+        return httpx.Response(200, json={"interrupted": True})
+
+    routes = {("POST", f"/api/session/{SESSION}/interrupt"): slow_interrupt}
+    fake = FakeOpenCode(turn=[started(), jobs(SHELL), pause(0.05), failed("boom")], routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    task = asyncio.create_task(eng.analyze_and_generate())
+    await asyncio.wait_for(interrupting.wait(), 5)
+    task.cancel()  # Ctrl-C while the failed turn's cleanup interrupts the session
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert "POST /api/experimental/job/sh_1/cancel" in fake.paths()
+
+
+async def test_credentials_in_a_tool_failure_or_a_retry_are_neither_shown_nor_saved(tmp_path, monkeypatch):
+    leaky = "fetch failed for https://user:example-secret@host.example/api?token=abc"
+    retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error={"type": "x", "message": leaky})
+    FakeOpenCode(turn=[*tool("call_1", "webfetch", {"url": "https://host.example"}, error=leaky), retry, succeeded()]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is not None
+
+    shown = [str(c.args) for c in eng.opencode_ui.tool_result.call_args_list + eng.opencode_ui.session_retry.call_args_list]
+    assert shown and not any("example-secret" in text or "abc" in text for text in shown)
+    assert "example-secret" not in eng.message_store.messages_path.read_text()
+
+
+async def test_an_active_session_that_stays_unreadable_ends_the_turn_within_the_retry_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    FakeOpenCode(active={"ses_unknown"}, routes={("GET", "/api/session/ses_unknown"): httpx.Response(503)}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+    assert errors(eng)[0].startswith("OpenCode could not say for 0s whether the run still works (HTTP 503 from GET /api/session/ses_unknown)")
+
+
+@pytest.mark.parametrize("first", ["none", "some"])
+async def test_a_stop_always_looks_again_for_jobs_and_says_when_it_could_not(tmp_path, monkeypatch, first):
+    listings = {"n": 0}
+    late = {"kind": "shell", "id": "sh_late", "sessionID": SESSION, "status": "running"}
+
+    def listing(request: httpx.Request) -> httpx.Response:
+        listings["n"] += 1
+        if listings["n"] == 1:
+            return httpx.Response(200, json={"data": [] if first == "none" else [SHELL]})
+        if first == "none":
+            return httpx.Response(200, json={"data": [late]})  # started while the first pass ran
+        return httpx.Response(503)
+
+    fake = FakeOpenCode(turn=[started()], routes={("GET", "/api/experimental/job"): listing}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+    eng._prompt_delivered = lambda: False  # type: ignore[method-assign]  # no state check lists the jobs before the stop
+
+    await stopped_while_sending(fake, eng)
+
+    shown = [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list]
+    if first == "none":
+        assert "POST /api/experimental/job/sh_late/cancel" in fake.paths() and shown == []
+    else:
+        assert any(m.startswith("rae could not list the run's background jobs in OpenCode (HTTP 503)") for m in shown)
