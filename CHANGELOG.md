@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- `run` sets up Python dependencies faster and more reliably: the shared venv and requirements install through `uv` when it is on PATH (falling back to pip), an unchanged `requirements.txt` is not reinstalled on every run, and a failed install now reports its exit code and the last lines of pip's output instead of a bare command error.
+- `run` sets up Python dependencies faster and more reliably: the shared venv and requirements install through `uv` when it is on PATH (falling back to pip), and a failed install now reports its exit code and the last lines of pip's output instead of a bare command error.
 
 ## [0.18.0] - 2026-12-21
 

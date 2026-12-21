@@ -12,8 +12,6 @@ from pathlib import Path
 PIP_INSTALL_TIMEOUT = 300
 # How much of an installer's output to include when it fails.
 PIP_ERROR_TAIL_CHARS = 1200
-# Remembers which requirements files the shared venv already has installed.
-REQUIREMENTS_STATE_FILE = ".rae-requirements.json"
 
 
 class ScriptChoiceError(ValueError):
@@ -87,32 +85,6 @@ def _install_command(packages: list[str], *, venv_python: Path, venv_pip: Path, 
     return [str(venv_pip), "install", *quiet_args, *packages]
 
 
-def requirements_digest(requirements: Path) -> str | None:
-    """Hash of a requirements file, or None when it does not exist or has no requirements."""
-    import hashlib
-
-    try:
-        data = requirements.read_bytes()
-    except OSError:
-        return None
-    if not data.strip():
-        return None
-    return hashlib.sha256(data).hexdigest()
-
-
-def _read_requirements_state(venv_dir: Path) -> dict[str, str]:
-    """Read the venv's record of installed requirements files; an unreadable record counts as empty."""
-    import json
-
-    try:
-        data = json.loads((venv_dir / REQUIREMENTS_STATE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {key: value for key, value in data.items() if isinstance(key, str) and isinstance(value, str)}
-
-
 @dataclass(frozen=True)
 class SharedVenv:
     """The venv Python clients run in, one for every run under the output folder."""
@@ -164,29 +136,6 @@ class SharedVenv:
             step=step,
             capture=capture,
         )
-
-    def has_requirements(self, requirements: Path, digest: str) -> bool:
-        """True when the venv already installed this requirements file with this content."""
-        return _read_requirements_state(self.dir).get(str(requirements.resolve())) == digest
-
-    def install_requirements(self, requirements: Path, digest: str, *, capture: bool = True) -> None:
-        """Install a run's requirements, then record the content that was installed."""
-        self.install("-r", str(requirements), step="requirements", capture=capture)
-        self._mark_requirements_installed(requirements, digest)
-
-    def _mark_requirements_installed(self, requirements: Path, digest: str) -> None:
-        """Remember an installed requirements file, so the next run with the same content skips the install."""
-        import json
-
-        state = _read_requirements_state(self.dir)
-        state[str(requirements.resolve())] = digest
-        state_path = self.dir / REQUIREMENTS_STATE_FILE
-        try:
-            tmp = state_path.with_name(state_path.name + ".tmp")
-            tmp.write_text(json.dumps(state), encoding="utf-8")
-            tmp.replace(state_path)
-        except OSError:
-            pass  # Best effort: forgetting only costs the next run a reinstall.
 
 
 # Variables a generated client must not see: credentials of other tools. The code was written by a

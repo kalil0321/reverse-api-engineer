@@ -160,45 +160,20 @@ def test_auto_install_installs_the_missing_module_once_and_retries(tmp_path, mon
     assert len(calls) - len(installs) == 2  # the client ran twice: before and after the install
 
 
-def test_unchanged_requirements_are_not_installed_again(tmp_path, monkeypatch):
+def test_requirements_are_installed_on_every_run(tmp_path, monkeypatch):
     calls: list[list[str]] = []
 
     def run_client(cmd, **kwargs):
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
 
-    run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="httpx>=0.25\n")
-    _, events = run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="httpx>=0.25\n")
+    for _ in range(2):
+        result, events = run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="httpx>=0.25\n")
+        assert result.exit_code == 0, result.output
+        assert [e["event"] for e in events][2:4] == ["requirements_install_started", "requirements_install_completed"]
 
-    installs = [c for c in calls if "-r" in c]
-    assert len(installs) == 1
-    assert [e["event"] for e in events][:3] == ["run_resolved", "script_selected", "requirements_install_skipped"]
-
-
-def test_changed_requirements_are_installed_again(tmp_path, monkeypatch):
-    calls: list[list[str]] = []
-
-    def run_client(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
-
-    run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx>=0.25\n")
-    run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client, requirements="httpx>=0.27\n")
-
+    # A shared venv can have changed since: another run's requirements, an auto-install, the user.
     assert len([c for c in calls if "-r" in c]) == 2
-
-
-def test_empty_requirements_are_skipped(tmp_path, monkeypatch):
-    calls: list[list[str]] = []
-
-    def run_client(cmd, **kwargs):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
-
-    _, events = run_json(tmp_path, monkeypatch, ["--json-stream"], run_client=run_client, requirements="\n  \n")
-
-    assert not any("-r" in c for c in calls)
-    assert "requirements_install_started" not in [e["event"] for e in events]
 
 
 def test_failed_requirements_install_reports_installer_output(tmp_path, monkeypatch):

@@ -32,7 +32,7 @@ from .json_output import (
     _write_json_line,
     _write_json_stdout,
 )
-from .script_runner import ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module, requirements_digest
+from .script_runner import ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
 from .session import SessionManager, run_sdk
 from .tui import (
@@ -1747,9 +1747,8 @@ def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
             console.print("Setting up shared venv...", style="dim")
             venv.create(capture=False)
             console.print("Shared venv ready.", style="dim")
-        digest = requirements_digest(requirements)
-        if digest is not None and not venv.has_requirements(requirements, digest):
-            venv.install_requirements(requirements, digest, capture=False)
+        if requirements.exists():
+            venv.install("-r", str(requirements), step="requirements", capture=False)
     except (TimeoutError, RuntimeError) as e:
         raise click.ClickException(str(e)) from None
 
@@ -1900,14 +1899,10 @@ def _run_script_machine_payload(
             emit_event("venv_setup_completed", run_id=run_id, path=str(venv.dir))
 
         requirements = script.parent / "requirements.txt"
-        digest = requirements_digest(requirements)
-        if digest is not None:
-            if venv.has_requirements(requirements, digest):
-                emit_event("requirements_install_skipped", run_id=run_id, path=str(requirements))
-            else:
-                emit_event("requirements_install_started", run_id=run_id, path=str(requirements))
-                venv.install_requirements(requirements, digest)
-                emit_event("requirements_install_completed", run_id=run_id, path=str(requirements))
+        if requirements.exists():
+            emit_event("requirements_install_started", run_id=run_id, path=str(requirements))
+            venv.install("-r", str(requirements), step="requirements")
+            emit_event("requirements_install_completed", run_id=run_id, path=str(requirements))
 
         cmd = [str(venv.python), str(script), *script_args]
         emit_event("process_started", run_id=run_id, script_path=str(script))
