@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`--json` runs fail on a leaked credential**: `agent` and `engineer` with `--json` or `--json-stream` report `error_kind: secret_in_output` when a generated file holds a credential outside the client's `.env`, naming the file and line but never the value (#191).
+
 ### Fixed
 - **Run history is no longer lost**: a `history.json` that does not parse is kept as `history.json.corrupt-<time>` instead of being replaced by the next run alone, and one that cannot be read is left as it is. Each save also takes in what another rae process, such as a scripted `agent` next to a session, saved since; there is no lock, so two saves at the very same moment can still race.
 - **A failed follow-up keeps the finished client on Cursor and Hermes**: the run ended as if it had produced nothing, so its client, tokens and cost never reached the history. The user can now also send another message, as on Codex.
