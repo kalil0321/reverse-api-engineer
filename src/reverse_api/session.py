@@ -23,11 +23,11 @@ def run_output_dir(run: dict[str, Any] | None) -> str | None:
     run = run or {}
     session = run.get("sdk_session")
     saved = session.get("output_dir") if isinstance(session, dict) else None
-    if saved:
-        return str(saved)
+    if isinstance(saved, str) and saved:
+        return saved
     paths = run.get("paths")
     har_dir = paths.get("har_dir") if isinstance(paths, dict) else None  # <base>/har/<run_id>
-    return str(Path(har_dir).parent.parent) if har_dir else None
+    return str(Path(har_dir).parent.parent) if isinstance(har_dir, str) and har_dir else None
 
 
 class SessionManager:
@@ -111,6 +111,10 @@ class SessionManager:
         for key in ("usage", "paths", "sdk_session"):
             if key in entry and not isinstance(entry[key], dict):
                 del entry[key]
+        if isinstance(entry.get("paths"), dict):
+            for key, value in list(entry["paths"].items()):
+                if not isinstance(value, str):
+                    del entry["paths"][key]
         for key in ("prompt", "timestamp", "model", "mode", "sdk", "output_mode"):
             if entry.get(key) is not None and not isinstance(entry[key], str):
                 del entry[key]

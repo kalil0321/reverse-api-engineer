@@ -333,6 +333,20 @@ class TestListAndShowMalformedFields:
         assert shown.exit_code == 0, shown.output
         assert filtered.exit_code == 0, filtered.output
 
+    def test_list_and_show_ignore_non_text_paths(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        run = {"run_id": "r2", "prompt": "jobs", "paths": {"script_path": 42, "har_dir": ["har"]}}
+        runner = CliRunner()
+        with patch("reverse_api.context.session_manager") as sm:
+            sm.history = [run]
+            sm.get_run.return_value = run
+            listed_json = runner.invoke(list_runs, ["--json"])
+            shown_json = runner.invoke(show_run, ["r2", "--json"])
+        assert listed_json.exit_code == 0, listed_json.output
+        assert json.loads(listed_json.stdout)[0]["run_id"] == "r2"
+        assert shown_json.exit_code == 0, shown_json.output
+        assert json.loads(shown_json.stdout)["status"] == "ok"
+
 
 class TestListLocalCopies:
     """`list --json` names the ./scripts folder that holds a copy of each run's scripts."""

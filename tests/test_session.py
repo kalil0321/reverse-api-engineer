@@ -360,6 +360,19 @@ def test_a_run_keeps_its_good_fields_when_another_has_the_wrong_type(tmp_path, c
     assert capsys.readouterr().err == ""
 
 
+def test_paths_keep_only_text_values(tmp_path):
+    """A path field holding another JSON type is dropped, so list, show and run do not build a Path from it."""
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{
+        "run_id": "r1",
+        "paths": {"script_path": 42, "har_dir": ["har"], "local_path": "client.py"},
+    }]))
+
+    sm = SessionManager(path)
+
+    assert sm.history[0]["paths"] == {"local_path": "client.py"}
+
+
 def test_update_run_fills_usage_and_paths_a_minimal_entry_lacks(tmp_path):
     """A run that has only a run_id can still record what engineer and resume add to it."""
     path = tmp_path / "history.json"

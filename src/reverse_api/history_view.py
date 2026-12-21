@@ -51,6 +51,8 @@ def _get_run_details(
     # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
     paths = run.get("paths")
     script_path = paths.get("script_path") if isinstance(paths, dict) else None
+    if not isinstance(script_path, str):
+        script_path = None
     run_base = Path(run_output_dir(run) or base_dir)
     folder = "docs" if run.get("output_mode") == "docs" else "scripts"
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
@@ -215,6 +217,8 @@ def show_run(
     # Artifact paths with existence
     paths = run.get("paths")
     recorded_har = paths.get("har_dir") if isinstance(paths, dict) else None
+    if not isinstance(recorded_har, str):
+        recorded_har = None
     har_dir = _run_dir(Path(recorded_har) if recorded_har else None, base_dir / "har" / rid)
     messages_path = _run_dir(get_messages_path(rid, run_output_dir(run) or output_dir), get_messages_path(rid, output_dir))
     script_dir = Path(details["script_dir"])
