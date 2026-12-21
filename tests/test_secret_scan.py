@@ -472,12 +472,12 @@ def test_only_credential_values_from_dotenv_are_tracked(tmp_path: Path) -> None:
         'acme_password = "changeme-changeme-changeme"',
         'recaptcha_token = "valid-recaptcha-token-here"',
         'acme_api_key = "<paste the key from the dashboard>"',
-        "curl 'https://api.example.com/v1/items?api_key=k9f8e7d6c5b4a3210abc'",
+        "curl 'https://api.example.com/v1/items?api_key={}'",
     ],
 )
 def test_placeholder_formats_are_not_findings(tmp_path: Path, line: str) -> None:
     client = tmp_path / "api_client.py"
-    client.write_text(line + "\n", encoding="utf-8")
+    client.write_text(line.format(_token()) + "\n", encoding="utf-8")
 
     assert scan_output_dir(client) == []
 
