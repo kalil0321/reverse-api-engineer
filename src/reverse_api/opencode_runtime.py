@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import math
 import os
+import random
 import re
 import shutil
 import signal
@@ -20,6 +22,8 @@ import time
 import warnings
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, TypeGuard
 from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
@@ -36,6 +40,9 @@ OPENCODE_USERNAME = "opencode"  # the only user OpenCode 2 accepts
 OPENCODE_INSTALL = "npm i -g @opencode/cli"
 _PASSWORD_ENV = ("OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD")  # OpenCode 2 reads both, the first one first
 _START_TIMEOUT_SECONDS = 120.0
+HTTP_RETRY_ATTEMPTS = 3
+HTTP_RETRY_BASE_DELAY = 1.0
+HTTP_RETRY_MAX_DELAY = 30.0
 
 _PROCESS: subprocess.Popen[bytes] | None = None
 _PROCESS_URL: str | None = None
@@ -118,6 +125,85 @@ def opencode_data(response: httpx.Response) -> Any:
     if not isinstance(payload, dict) or "data" not in payload:
         raise OpenCodeSetupError(f"OpenCode answered {response.request.method} {response.request.url.path} without data.")
     return payload["data"]
+
+
+def is_transient_http_status(status: int) -> bool:
+    """An HTTP error that asking again may get past: the server busy, rate-limiting, or a proxy in between."""
+    return status in (408, 425, 429) or 500 <= status < 600
+
+
+def retry_after_delay(response: httpx.Response, *, max_delay: float = HTTP_RETRY_MAX_DELAY) -> float | None:
+    """Parse ``Retry-After`` as delta-seconds or an HTTP-date, clamped to ``[0.0, max_delay]``."""
+    raw = response.headers.get("retry-after")
+    if not raw:
+        return None
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            delay = (dt - datetime.now(UTC)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return min(max(delay, 0.0), max_delay) if math.isfinite(delay) else None
+    return min(max(seconds, 0.0), max_delay) if math.isfinite(seconds) else None
+
+
+def _exponential_backoff(retry_index: int) -> float:
+    return min(HTTP_RETRY_BASE_DELAY * (2.0**retry_index) * random.uniform(0.8, 1.2), HTTP_RETRY_MAX_DELAY)
+
+
+def retry_backoff_delay(retry_index: int, response: httpx.Response) -> float:
+    """Seconds to wait before retry ``retry_index`` (0-based), honoring ``Retry-After`` when present."""
+    delay = retry_after_delay(response)
+    if delay is not None:
+        return delay
+    return _exponential_backoff(retry_index)
+
+
+def retry_stats(response: object) -> tuple[int, float]:
+    """Return ``(attempts, elapsed_seconds)`` recorded on a response by ``opencode_request``."""
+    extensions = getattr(response, "extensions", None)
+    if not isinstance(extensions, dict):
+        return 1, 0.0
+    return int(extensions.get("rae_attempts", 1)), float(extensions.get("rae_elapsed", 0.0))
+
+
+async def opencode_request(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    can_retry: Callable[[], bool] | None = None,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Send an OpenCode HTTP request, retrying transient status codes up to ``HTTP_RETRY_ATTEMPTS`` total attempts.
+
+    Transport errors are never caught or retried.
+    """
+    started = time.monotonic()
+    attempt = 1
+    sender = getattr(client, method.lower(), None)
+    while True:
+        response = await (sender(url, **kwargs) if callable(sender) else client.request(method, url, **kwargs))
+        if attempt >= HTTP_RETRY_ATTEMPTS or not isinstance(response.status_code, int) or not is_transient_http_status(response.status_code):
+            break
+        if can_retry is not None and not can_retry():
+            break
+        delay = retry_backoff_delay(attempt - 1, response)
+        await response.aclose()
+        await asyncio.sleep(delay)
+        attempt += 1
+    extensions = getattr(response, "extensions", None)
+    if isinstance(extensions, dict):
+        extensions["rae_attempts"] = attempt
+        extensions["rae_elapsed"] = time.monotonic() - started
+    return response
 
 
 def _parse_version(value: object) -> tuple[int, int, int] | None:
@@ -244,16 +330,18 @@ async def get_opencode_model_catalog(
         # A server that just started lists its models a moment later.
         deadline = time.monotonic() + wait
         while True:
-            models = opencode_data(await client.get("/api/model", params=params, timeout=10.0))
+            models = opencode_data(await opencode_request(client, "GET", "/api/model", params=params, timeout=10.0))
             if models or time.monotonic() >= deadline:
                 break
             await asyncio.sleep(0.5)
-        providers = opencode_data(await client.get("/api/provider", params=params, timeout=10.0))
-        default = opencode_data(await client.get("/api/model/default", params=params, timeout=10.0))
+        providers = opencode_data(await opencode_request(client, "GET", "/api/provider", params=params, timeout=10.0))
+        default = opencode_data(await opencode_request(client, "GET", "/api/model/default", params=params, timeout=10.0))
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 401:
             raise OpenCodeAuthError(_auth_message(str(client.base_url).rstrip("/"))) from e
-        raise OpenCodeSetupError(f"OpenCode could not list its models (HTTP {e.response.status_code} from {e.request.url.path}).") from e
+        attempts, elapsed = retry_stats(e.response)
+        suffix = f" after {attempts} attempts ({elapsed:.1f}s)" if attempts > 1 else ""
+        raise OpenCodeSetupError(f"OpenCode could not list its models (HTTP {e.response.status_code} from {e.request.url.path}){suffix}.") from e
     except httpx.RequestError as e:
         raise OpenCodeSetupError(f"Could not read the OpenCode model catalog: {str(e) or type(e).__name__}") from e
     except ValueError as e:
@@ -596,7 +684,13 @@ def _read_server_output(process: subprocess.Popen[bytes]) -> None:
 
 
 class _Starting(Exception):
-    """A server still starting: it answers 503 until it is ready."""
+    """A server still starting (503) or returning another transient HTTP status."""
+
+    def __init__(self, message: str, *, status_code: int = 503, delay: float | None = None, transient: bool = False) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.delay = delay
+        self.transient = transient
 
 
 async def _server_info(client: httpx.AsyncClient, base_url: str, timeout: float) -> dict[str, Any]:
@@ -605,7 +699,14 @@ async def _server_info(client: httpx.AsyncClient, base_url: str, timeout: float)
     if response.status_code == 401:
         raise OpenCodeAuthError(_auth_message(base_url))
     if response.status_code == 503:
-        raise _Starting(f"{display_url(base_url)} answered 503")
+        raise _Starting(f"{display_url(base_url)} answered 503", status_code=503, delay=retry_after_delay(response), transient=False)
+    if is_transient_http_status(response.status_code):
+        raise _Starting(
+            f"{display_url(base_url)} answered {response.status_code}",
+            status_code=response.status_code,
+            delay=retry_after_delay(response),
+            transient=True,
+        )
     try:
         info = response.json() if response.status_code == 200 else None
     except ValueError:
@@ -628,15 +729,31 @@ async def _server_info(client: httpx.AsyncClient, base_url: str, timeout: float)
 async def _ready_server_info(client: httpx.AsyncClient, base_url: str, wait: float = 30.0) -> dict[str, Any]:
     """The info of a server already listening, once it has finished starting."""
     deadline: float | None = None
+    transient_attempts = 0
+    transient_started: float | None = None
     while True:
         try:
             return await _server_info(client, base_url, _health_timeout(base_url))
         except _Starting as e:
             now = time.monotonic()
+            if e.transient:
+                transient_started = transient_started if transient_started is not None else now
+                transient_attempts += 1
+                if transient_attempts >= HTTP_RETRY_ATTEMPTS:
+                    elapsed = now - transient_started
+                    raise OpenCodeSetupError(
+                        f"{display_url(base_url).rstrip('/')}/api/info did not answer as an OpenCode 2 server "
+                        f"(HTTP {e.status_code}) after {transient_attempts} attempts ({elapsed:.1f}s). "
+                        "Check opencode_base_url, and any proxy in front of the server."
+                    ) from e
+                delay = e.delay if e.delay is not None else _exponential_backoff(transient_attempts - 1)
+                await asyncio.sleep(delay)
+                continue
             deadline = deadline if deadline is not None else now + wait
             if now >= deadline:
                 raise OpenCodeSetupError(f"OpenCode at {display_url(base_url)} is still starting after {wait:.0f}s (HTTP 503).") from e
-            await asyncio.sleep(0.25)
+            delay = e.delay if e.delay is not None else 0.25
+            await asyncio.sleep(min(delay, max(0.0, deadline - now)))
 
 
 async def ensure_opencode_server(
@@ -712,7 +829,8 @@ async def ensure_opencode_server(
             raise
         except (httpx.RequestError, _Starting) as e:
             last_error = e
-            await asyncio.sleep(0.25)
+            delay = e.delay if isinstance(e, _Starting) and e.delay is not None else 0.25
+            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
 
     if started:
         stop_managed_opencode_server()

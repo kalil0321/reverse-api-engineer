@@ -31,17 +31,22 @@ from .ollama_runtime import (
     validate_opencode_ollama_provider,
 )
 from .opencode_runtime import (
+    HTTP_RETRY_ATTEMPTS,
     TESTED_OPENCODE_VERSION,
     OpenCodeSetupError,
     display_url,
     ensure_opencode_server,
     is_local_url,
+    is_transient_http_status,
     opencode_base_url,
     opencode_client,
     opencode_data,
     opencode_location,
     opencode_model_reference,
+    opencode_request,
     redact_urls,
+    retry_backoff_delay,
+    retry_stats,
     url_spans,
     validate_opencode_model,
 )
@@ -114,6 +119,9 @@ def format_error(e: Exception) -> str:
                 status_code = e.response.status_code
                 status_text = escape(redact_urls(e.response.reason_phrase or "Unknown"))
                 lines.append(f"\n[dim]HTTP Status:[/dim] [yellow]{status_code}[/yellow] {status_text}")
+                attempts, elapsed = retry_stats(e.response)
+                if attempts > 1:
+                    lines.append(f"[dim]Attempts:[/dim] {attempts} ({elapsed:.1f}s)")
 
                 # Try to parse JSON response for better formatting
                 try:
@@ -218,6 +226,7 @@ class OpenCodeEngineer(BaseEngineer):
         self._unknown_now = False  # the state check under way could not say everything
         self._state_unknown_since: float | None = None  # when OpenCode first could not say what of the run works
         self._connected: asyncio.Event | None = None
+        self._stream_retry_until = 0.0
         self._lines: asyncio.Queue[str | BaseException | None] | None = None
         self._idle_since: float | None = None  # when OpenCode first said the run had stopped working
         self._stopping = False
@@ -263,7 +272,7 @@ class OpenCodeEngineer(BaseEngineer):
             self._server_version = str(server.health.get("version") or "")
             if self.resume_session:
                 # A reopened session works in its own directory, whose OpenCode config decides its models.
-                saved = _dict(opencode_data(await client.get(f"/api/session/{self.resume_session}")))
+                saved = _dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{self.resume_session}")))
                 self._directory = str(_dict(saved.get("location")).get("directory") or "") or None
             if ollama_setup is not None:
                 await validate_opencode_ollama_provider(
@@ -309,16 +318,16 @@ class OpenCodeEngineer(BaseEngineer):
         """
         if self.resume_session:
             sid = str(self.resume_session)
-            info = opencode_data(await client.get(f"/api/session/{sid}"))
+            info = opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))
             self._baselines[sid] = _usage_of(info)
             await self._known_subagents(client, sid)
             # A follow-up uses the model chosen now, as a new run would.
-            (await client.post(f"/api/session/{sid}/model", json={"model": self._model_ref()})).raise_for_status()
+            (await opencode_request(client, "POST", f"/api/session/{sid}/model", json={"model": self._model_ref()})).raise_for_status()
         else:
             body: dict[str, Any] = {"model": self._model_ref()}
             if self._location:
                 body["location"] = {"directory": self._location["location[directory]"]}
-            info = opencode_data(await client.post("/api/session", json=body))
+            info = opencode_data(await opencode_request(client, "POST", "/api/session", json=body))
             sid = str(info["id"])
         directory = _dict(info.get("location")).get("directory")
         if directory:
@@ -339,15 +348,15 @@ class OpenCodeEngineer(BaseEngineer):
         if config is None or not self.mcp_name:
             return
         startup = _dict(config.get("timeout")).get("startup", 30_000) / 1000
-        response = await client.put(
-            f"/api/experimental/mcp/{self.mcp_name}", params=self._location, json={"config": config}, timeout=startup + 30
+        response = await opencode_request(
+            client, "PUT", f"/api/experimental/mcp/{self.mcp_name}", params=self._location, json={"config": config}, timeout=startup + 30
         )
         if response.status_code == 404:
             raise RuntimeError(self._untested("OpenCode has no route to add an MCP server"))
         response.raise_for_status()
         deadline = time.monotonic() + startup
         while True:
-            servers = opencode_data(await client.get("/api/mcp", params=self._location))
+            servers = opencode_data(await opencode_request(client, "GET", "/api/mcp", params=self._location))
             server = next((item for item in servers if isinstance(item, dict) and item.get("name") == self.mcp_name), None)
             status = _dict(server.get("status") if isinstance(server, dict) else None)
             state = status.get("status")
@@ -407,7 +416,11 @@ class OpenCodeEngineer(BaseEngineer):
                 try:
                     waiter = asyncio.create_task(connected.wait())
                     try:
-                        await asyncio.wait({event_task, waiter}, timeout=CONNECT_WAIT, return_when=asyncio.FIRST_COMPLETED)
+                        while True:
+                            wait_budget = max(CONNECT_WAIT, self._stream_retry_until - time.monotonic() + CONNECT_WAIT)
+                            await asyncio.wait({event_task, waiter}, timeout=wait_budget, return_when=asyncio.FIRST_COMPLETED)
+                            if event_task.done() or connected.is_set() or time.monotonic() >= self._stream_retry_until:
+                                break
                     finally:
                         waiter.cancel()
                         await asyncio.wait({waiter}, timeout=1.0)
@@ -415,7 +428,13 @@ class OpenCodeEngineer(BaseEngineer):
                         raise RuntimeError(self._last_error or f"OpenCode's event stream did not connect within {CONNECT_WAIT:.0f}s.")
 
                     try:
-                        response = await client.post(f"/api/session/{self._session_id}/prompt", json={"text": combined_prompt})
+                        response = await opencode_request(
+                            client,
+                            "POST",
+                            f"/api/session/{self._session_id}/prompt",
+                            can_retry=lambda: not (self._inbox or self._delivered or self._running or self._own_log),
+                            json={"text": combined_prompt},
+                        )
                     except (httpx.TransportError, asyncio.CancelledError, KeyboardInterrupt):
                         self._prompted = True  # it may have reached OpenCode all the same
                         raise
@@ -518,42 +537,61 @@ class OpenCodeEngineer(BaseEngineer):
         self._last_activity = time.monotonic()
         self._connected = connected
         try:
-            async with client.stream("GET", "/api/event", params=self._location, timeout=None) as response:
-                response.raise_for_status()
-                # A reader task feeds a queue: waiting on the stream itself with a timeout would cancel, and so
-                # close, the stream at the first quiet moment.
-                lines: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
-                self._lines = lines
-                reader = asyncio.create_task(_read_lines(response, lines, self._arrived))
-                try:
-                    while True:
-                        # A check falls due even under a steady flow of other sessions' events.
-                        if self._next_check() <= 0:
-                            if await self._turn_over(client):
-                                if self._last_error:
-                                    break
-                                return
-                            continue
+            started = time.monotonic()
+            attempt = 1
+            while True:
+                async with client.stream("GET", "/api/event", params=self._location, timeout=None) as response:
+                    if not connected.is_set() and attempt < HTTP_RETRY_ATTEMPTS and is_transient_http_status(response.status_code):
+                        retry_delay = retry_backoff_delay(attempt - 1, response)
+                    else:
+                        extensions = getattr(response, "extensions", None)
+                        if isinstance(extensions, dict):
+                            extensions["rae_attempts"] = attempt
+                            extensions["rae_elapsed"] = time.monotonic() - started
+                        response.raise_for_status()
+                        # A reader task feeds a queue: waiting on the stream itself with a timeout would cancel, and so
+                        # close, the stream at the first quiet moment.
+                        lines: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
+                        self._lines = lines
+                        reader = asyncio.create_task(_read_lines(response, lines, self._arrived))
                         try:
-                            line = await asyncio.wait_for(lines.get(), timeout=max(self._next_check(), 0.001))
-                        except TimeoutError:
-                            continue
-                        if isinstance(line, BaseException):
-                            raise line
-                        if line is None:
-                            if self._settle_at is not None and await self._quiet_twice(client):
-                                return  # the turn was over: OpenCode says nothing of the run still works
-                            self._last_error = self._last_error or "OpenCode closed its event stream before the turn ended."
-                            break
-                        if await self._take(client, line):
-                            if self._last_error:
-                                break
-                            return
+                            while True:
+                                # A check falls due even under a steady flow of other sessions' events.
+                                if self._next_check() <= 0:
+                                    if await self._turn_over(client):
+                                        if self._last_error:
+                                            break
+                                        return
+                                    continue
+                                try:
+                                    line = await asyncio.wait_for(lines.get(), timeout=max(self._next_check(), 0.001))
+                                except TimeoutError:
+                                    continue
+                                if isinstance(line, BaseException):
+                                    raise line
+                                if line is None:
+                                    if self._settle_at is not None and await self._quiet_twice(client):
+                                        return  # the turn was over: OpenCode says nothing of the run still works
+                                    self._last_error = self._last_error or "OpenCode closed its event stream before the turn ended."
+                                    break
+                                if await self._take(client, line):
+                                    if self._last_error:
+                                        break
+                                    return
+                        finally:
+                            reader.cancel()
+                            await asyncio.wait({reader}, timeout=1.0)
+                        break
+                self._stream_retry_until = time.monotonic() + retry_delay
+                try:
+                    await asyncio.sleep(retry_delay)
                 finally:
-                    reader.cancel()
-                    await asyncio.wait({reader}, timeout=1.0)
+                    self._stream_retry_until = 0.0
+                attempt += 1
         except httpx.HTTPStatusError as e:
-            self._last_error = self._untested(f"OpenCode refused its event stream (HTTP {e.response.status_code})")
+            attempts, elapsed = retry_stats(e.response)
+            suffix = f" after {attempts} attempts ({elapsed:.1f}s)" if attempts > 1 else ""
+            self._last_error = self._untested(f"OpenCode refused its event stream (HTTP {e.response.status_code}){suffix}")
         except httpx.HTTPError as e:
             self._last_error = format_error(e)
             debug_log(f"Event stream failed: {self._last_error}")
@@ -748,7 +786,7 @@ class OpenCodeEngineer(BaseEngineer):
                 return self._known(True)
         except httpx.HTTPStatusError as e:
             status, request = e.response.status_code, e.request
-            if not _may_pass(status):
+            if not is_transient_http_status(status):
                 self._last_error = self._untested(
                     f"OpenCode answered HTTP {status} to {request.method} {request.url.path}, which rae reads to know when a turn is over"
                 ) + "."
@@ -827,7 +865,7 @@ class OpenCodeEngineer(BaseEngineer):
             try:
                 info = _dict(opencode_data(await client.get(f"/api/session/{current}")))
             except httpx.HTTPStatusError as e:
-                if _may_pass(e.response.status_code):
+                if is_transient_http_status(e.response.status_code):
                     # Not remembered: asked again on the session's next event, or at the next check.
                     return self._state_unknown(f"HTTP {e.response.status_code} from GET /api/session/{current}") if unknown else False
                 self._lineage[current] = False  # a session rae may not see is no session of the run
@@ -931,7 +969,7 @@ class OpenCodeEngineer(BaseEngineer):
             resources = data.get("resources")
             resources = resources if isinstance(resources, list) else []
             self.opencode_ui.permission_requested(action, ", ".join(map(str, resources)) or action)
-            response = await client.post(f"/api/session/{sid}/permission/{data['id']}/reply", json={"decision": "once"})
+            response = await opencode_request(client, "POST", f"/api/session/{sid}/permission/{data['id']}/reply", json={"decision": "once"})
             if not 200 <= response.status_code < 300:
                 self._last_error = f"Permission approval failed for {action}: OpenCode returned HTTP {response.status_code}."
                 return True
@@ -1002,7 +1040,7 @@ class OpenCodeEngineer(BaseEngineer):
         """The sessions' own totals once the turn is over: usage can be reported after an execution ends."""
         for sid in sorted(self._ours()):
             try:
-                self._session_totals[sid] = _usage_of(_dict(opencode_data(await client.get(f"/api/session/{sid}"))))
+                self._session_totals[sid] = _usage_of(_dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))))
             except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
                 debug_log(f"Usage of {sid} unknown: {e}")
         self._update_usage()
@@ -1024,7 +1062,7 @@ class OpenCodeEngineer(BaseEngineer):
             async with self._asking:
                 answers = await self._ask_user_questions(questions)
             answer = {field["key"]: _form_value(field, answers.get(q["question"], "")) for field, q in zip(askable, questions, strict=True)}
-            response = await client.post(f"{route}/reply", json={"answer": answer})
+            response = await opencode_request(client, "POST", f"{route}/reply", json={"answer": answer})
             if response.status_code >= 400:
                 await client.delete(route)
         except httpx.HTTPError as e:
@@ -1102,7 +1140,7 @@ class OpenCodeEngineer(BaseEngineer):
                 return await self._running_jobs(client)
             except httpx.HTTPStatusError as e:
                 failure = f"HTTP {e.response.status_code}"
-                if not _may_pass(e.response.status_code):
+                if not is_transient_http_status(e.response.status_code):
                     break
             except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
                 failure = redact_urls(str(e) or type(e).__name__)
@@ -1154,11 +1192,6 @@ def _refused(error: dict[str, Any]) -> bool:
     return bool(OUT_OF_CREDIT.search(" ".join(["".join(words), *codes])))
 
 
-def _may_pass(status: int) -> bool:
-    """An HTTP error that asking again may get past: the server busy, or a proxy in between."""
-    return status in (408, 425, 429) or status >= 500
-
-
 async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
     """Sends a cleanup request, and again once if it failed in a way that may pass. Why it failed, else None: what is
     already gone counts as done."""
@@ -1174,7 +1207,7 @@ async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
         if response.status_code < 400 or response.status_code == 404:
             return None
         failure = f"HTTP {response.status_code}"
-        if not _may_pass(response.status_code):
+        if not is_transient_http_status(response.status_code):
             break
     return failure
 
