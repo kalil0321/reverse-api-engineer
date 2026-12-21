@@ -61,28 +61,65 @@ def pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
         raise RuntimeError(message) from None
 
 
-def _find_uv() -> str | None:
-    """Return the uv executable when it is installed, so installs can use it instead of pip."""
-    import shutil
+# pip settings uv ignores. With one of them set, pip installs, so the user's index, links and certificates still apply.
+PIP_SETTINGS = (
+    "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_CONFIG_FILE",
+    "PIP_FIND_LINKS", "PIP_NO_INDEX", "PIP_TRUSTED_HOST", "PIP_CERT", "PIP_CLIENT_CERT",
+)
 
-    return shutil.which("uv")
+
+def _pip_config_files() -> list[Path]:
+    """Where pip looks for configuration files, on every platform."""
+    home = Path(os.path.expanduser("~"))
+    files = [
+        home / ".config" / "pip" / "pip.conf",
+        home / ".pip" / "pip.conf",
+        home / "Library" / "Application Support" / "pip" / "pip.conf",
+        Path("/etc/pip.conf"),
+    ]
+    if xdg_home := os.environ.get("XDG_CONFIG_HOME"):
+        files.append(Path(xdg_home) / "pip" / "pip.conf")
+    files += [Path(d) / "pip" / "pip.conf" for d in os.environ.get("XDG_CONFIG_DIRS", "/etc/xdg").split(os.pathsep) if d]
+    files += [Path(os.environ[name]) / "pip" / "pip.ini" for name in ("APPDATA", "PROGRAMDATA") if os.environ.get(name)]
+    return files
+
+
+def _pip_configured() -> bool:
+    return any(os.environ.get(name) for name in PIP_SETTINGS) or any(os.path.isfile(path) for path in _pip_config_files())
+
+
+def _find_uv() -> str | None:
+    """uv in PATH's absolute directories, never the working directory."""
+    from .node_packages import trusted_which
+
+    return trusted_which("uv")
+
+
+def _uv_command(*args: str) -> list[str] | None:
+    """A uv command, or None when pip should install: uv is missing, or pip has settings uv would ignore.
+
+    ``--no-config`` keeps the uv settings of the working directory's project out of rae's venv.
+    """
+    if _pip_configured() or (uv := _find_uv()) is None:
+        return None
+    from .runtime_commands import resolve_windows_command
+
+    try:
+        return resolve_windows_command([uv, "--no-config", *args])
+    except ValueError:
+        return None  # a Windows batch launcher that cannot take these arguments safely
 
 
 def _create_venv_command(venv_dir: Path) -> list[str]:
-    """Command that creates the shared venv: uv when available, else the standard library."""
-    uv = _find_uv()
-    if uv:
-        return [uv, "venv", "--python", sys.executable, str(venv_dir)]
-    return [sys.executable, "-m", "venv", str(venv_dir)]
+    """Command that creates the shared venv. uv seeds pip, which a run without uv installs with."""
+    return _uv_command("venv", "--seed", "--python", sys.executable, str(venv_dir)) or [sys.executable, "-m", "venv", str(venv_dir)]
 
 
 def _install_command(packages: list[str], *, venv_python: Path, venv_pip: Path, quiet: bool) -> list[str]:
-    """Command that installs packages into the shared venv: uv when available, else the venv's pip."""
-    uv = _find_uv()
+    """Command that installs packages into the shared venv: uv when it may, else the venv's pip."""
     quiet_args = ["-q"] if quiet else []
-    if uv:
-        return [uv, "pip", "install", "--python", str(venv_python), *quiet_args, *packages]
-    return [str(venv_pip), "install", *quiet_args, *packages]
+    uv = _uv_command("pip", "install", "--python", str(venv_python), *quiet_args, *packages)
+    return uv or [str(venv_pip), "install", *quiet_args, *packages]
 
 
 @dataclass(frozen=True)
