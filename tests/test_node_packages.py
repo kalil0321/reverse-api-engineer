@@ -262,13 +262,14 @@ def test_the_installer_gets_only_the_trusted_path(app_dir, monkeypatch, tmp_path
         def wait(self):
             pass
 
-    checkout = tmp_path / "checkout"
+    checkout, trusted = tmp_path / "checkout", tmp_path / "bin"
     checkout.mkdir()
+    trusted.mkdir()
     monkeypatch.chdir(checkout)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(checkout), ".", "/usr/bin"]))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(checkout), ".", str(trusted)]))
     monkeypatch.setattr(node_packages.subprocess, "Popen", Started)
     INSTALL_LATER(SPEC, copy_root(app_dir))
-    assert started[0]["env"]["PATH"] == "/usr/bin"
+    assert started[0]["env"]["PATH"] == str(trusted)
 
 
 def test_a_data_directory_rae_cannot_reach_goes_through_npx(node, monkeypatch):

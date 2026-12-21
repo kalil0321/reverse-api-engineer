@@ -32,7 +32,8 @@ def get_available_directory(base_path: Path, base_name: str) -> Path:
 
 def _fingerprint(path: Path) -> tuple[int, int, str]:
     info = path.stat()
-    return info.st_size, info.st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as handle:
+        return info.st_size, info.st_mtime_ns, hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 class PendingSyncEvent(TypedDict):

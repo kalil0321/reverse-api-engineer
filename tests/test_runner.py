@@ -404,3 +404,19 @@ def test_dry_run_checks_the_data_directory_rae_home_names(app_dir):
     result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--dry-run", "--headless"])
     output_dir = next(c for c in json.loads(result.stdout)["checks"] if c["name"] == "output_dir")
     assert output_dir["message"] == str(app_dir / "runs")
+
+
+def test_a_re_engineer_that_writes_no_client_keeps_the_one_that_works(tmp_path, monkeypatch):
+    from reverse_api import cli
+
+    history, partial = engineer_setup(tmp_path, monkeypatch, "done")
+    history.update_run(run_id="run1", paths={"script_path": partial["script_path"]})  # the client a first run wrote
+
+    async def wrote_another_file() -> dict[str, Any]:
+        return {"script_path": str(tmp_path / "other" / "api_client.py"), "usage": {}}
+
+    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: Engine(wrote_another_file))
+    result = cli.run_engineer("run1", output_dir=str(tmp_path / "other"), interactive=False)
+
+    assert result is not None and result["error_kind"] == "engine_failure"
+    assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]

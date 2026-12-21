@@ -948,13 +948,14 @@ def run_auto_capture(
         result = outcome.result
         interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
 
-        # Update session with results
+        # Update session with results; a resumed run that wrote no client keeps the one that works.
         if result:
             usage = result.get("usage", {})
+            missing = not outcome.stopped and _missing_client_error(result)
             session_manager.update_run(
                 run_id=run_id,
                 usage=_run_totals(resume.get("usage") or {}, usage) if resume else usage,
-                paths={"script_path": result.get("script_path")},
+                paths={} if missing and _has_client(run_id) else {"script_path": result.get("script_path")},
             )
             _keep_session_cost(run_id, engineer.cost_before, usage)
 
@@ -1291,15 +1292,15 @@ def run_engineer(
     if result and result.get("script_path"):
         stopped = result.get("error") == "interrupted"
         missing = None if stopped else _missing_client_error(result)
-        # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too:
-        # its folder is where `run --ls` finds what the agent wrote instead.
+        # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too,
+        # so `run --ls` finds what the agent wrote there, unless the run already has a client that works.
         usage = result.get("usage", {})
         session_manager.update_run(
             run_id=run_id,
             sdk=sdk,
             output_mode=output_mode,
             usage=_run_totals(spent_before, usage),
-            paths={"script_path": result.get("script_path")},
+            paths={} if missing and _has_client(run_id) else {"script_path": result.get("script_path")},
         )
         _keep_session_cost(run_id, cost_before, usage)
         if stopped:
@@ -1360,6 +1361,12 @@ def run_engineer(
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
             console.print(f" [dim]>[/dim] [white]{result['script_path']}[/white]\n")
     return result
+
+
+def _has_client(run_id: str) -> bool:
+    """Whether the run's recorded client exists, which a later attempt that wrote none must not replace."""
+    recorded = ((session_manager.get_run(run_id) or {}).get("paths") or {}).get("script_path")
+    return isinstance(recorded, str) and Path(recorded).is_file()
 
 
 def resumable(run: dict[str, Any] | None) -> bool:

@@ -2819,6 +2819,23 @@ def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
     assert short_name("chrome-devtools-0f3a9c2b7d41_navigate_page") == short_name("navigate_page")
     # A resumed run's browser stretch registers its server with the stretch's own id.
     assert short_name("chrome-devtools-0f3a9c2b7d41-1766300000-a1b2c3_navigate_page") == short_name("navigate_page")
+
+
+@pytest.mark.parametrize(
+    "name,args,shown",
+    [
+        ("fill", {"pageId": 1, "uid": "e12", "value": "hunter2-password"}, "e12"),
+        ("browser_type", {"element": "Password textbox", "ref": "e3", "text": "hunter2-password"}, "Password textbox"),
+        ("fill_form", {"elements": [{"uid": "e1", "value": "hunter2-password"}]}, "a form"),
+        ("type_text", {"text": "hunter2-password"}, "a field"),
+        ("press_key", {"key": "Enter"}, "Enter"),
+    ],
+)
+def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
+    from reverse_api.repl.bridge import describe
+
+    verb, target, *_ = describe(name, args)
+    assert (verb, target) == ("type", shown) and "hunter2" not in target
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
 
 
