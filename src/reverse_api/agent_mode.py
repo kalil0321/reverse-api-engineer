@@ -83,6 +83,17 @@ class AgentMode(BaseEngineer):
     def _run_prompts(self) -> tuple[str, str]:
         return self._build_auto_prompts()
 
+    async def _opening_message(self, brief: str) -> str | None:
+        """A resumed agent-browser run gets a new session and HAR: the brief that named them is not sent again."""
+        message = await super()._opening_message(brief)
+        if not message or not self.resume_session or self.agent_provider != "agent-browser" or self.mcp_run_id == self.run_id:
+            return message
+        from .prompts import load
+
+        session = agent_browser_prompt_fields(run_id=self.mcp_run_id, headless=self.headless)["agent_browser_session"]
+        har_path = self.har_path.parent.parent / self.mcp_run_id / "recording.har"
+        return load("auto/agent_browser_resume", agent_browser_session=session, har_path=str(har_path)) + message
+
     def _build_auto_prompts(self) -> tuple[str, str]:
         """(system prompt, user message): the role and output format, then the mission and browser workflow."""
         from .prompts import load

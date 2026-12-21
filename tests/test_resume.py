@@ -498,3 +498,24 @@ def test_haiku_4_5_never_gets_an_effort():
     with patch("reverse_api.config.ConfigManager.get", return_value="high"):
         assert utils.build_sdk_effort("claude-haiku-4-5") == {}
         assert utils.build_sdk_effort("claude-haiku-5-5") == {"effort": "high"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,renamed,told", [("agent-browser", True, True), ("agent-browser", False, False), ("auto", True, False)])
+async def test_a_resumed_agent_browser_run_is_told_its_new_session_and_har(tmp_path, provider, renamed, told):
+    from reverse_api.auto_engineer import ClaudeAutoEngineer
+
+    eng = ClaudeAutoEngineer(run_id="run1", prompt="jobs", output_dir=str(tmp_path), agent_provider=provider, verbose=False)
+    eng.resume_session = "session-1"
+    if renamed:
+        eng.mcp_run_id = "run1-1766300000"  # what cli.py gives a resumed run's new browser stretch
+    eng.message_store = MagicMock()
+    eng._prompt_follow_up = AsyncMock(return_value="now add pagination")  # type: ignore[method-assign]
+
+    sent = await eng._opening_message("the brief")
+
+    assert sent is not None and sent.endswith("now add pagination")
+    new_har = tmp_path / "har" / "run1-1766300000" / "recording.har"
+    assert ("AGENT_BROWSER_SESSION=rae-run1-1766300000" in sent and str(new_har) in sent) is told
+    assert sent == "now add pagination" or told
+    eng.message_store.save_prompt.assert_called_once_with("now add pagination", opening=True)
