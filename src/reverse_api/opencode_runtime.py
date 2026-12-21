@@ -21,7 +21,7 @@ import warnings
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypeGuard
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import urlparse
 
 import httpx2 as httpx
 
@@ -426,18 +426,21 @@ def opencode_auto_start() -> bool:
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
-def display_url(url: str) -> str:
-    """A server's address as rae shows and saves it: credentials and a query, which may hold secrets, are left out."""
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
-
-
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+# A URL's credentials: everything between its scheme and the last @ before its path. A query or fragment runs to the
+# first character that cannot be in a URL, and stops before Rich markup; brackets before it are an IPv6 host's.
+_USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^\s/?#]*@")
+_QUERY = re.compile(r"(?P<url>[A-Za-z][A-Za-z0-9+.-]*://[^\s?#'\"<>]*)[?#][^\s'\"<>\[\]]*")
 
 
 def redact_urls(text: str) -> str:
-    """Text, an error's say, with every URL in it as ``display_url`` shows it."""
-    return _URL.sub(lambda match: display_url(match.group(0)), text)
+    """Text, an error's say, with every URL in it stripped of credentials, query and fragment, which may hold secrets.
+    Plain pattern replacement: it cannot fail on a malformed URL."""
+    return _QUERY.sub(r"\g<url>", _USERINFO.sub(r"\g<scheme>", text))
+
+
+def display_url(url: str) -> str:
+    """A server's address as rae shows and saves it."""
+    return redact_urls(url)
 
 
 def is_local_url(base_url: str) -> bool:

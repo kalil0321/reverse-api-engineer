@@ -228,3 +228,16 @@ async def test_a_remote_server_failure_says_why_without_the_auto_start_hint(tmp_
     assert message.startswith("OpenCode at https://opencode.example.com could not be used:") and "providers" in message
     printed = " ".join(str(call.args[0]) for call in eng.opencode_ui.console.print.call_args_list)
     assert "auto-start" not in printed
+
+
+
+def test_an_http_error_is_formatted_without_its_credentials_whatever_its_body():
+    from reverse_api.opencode_engineer import format_error
+
+    request = httpx.Request("GET", "https://opencode:x'y@server.example/api/session?location=%2Fw")
+    response = httpx.Response(502, text="bad gateway from https://upstream.example", request=request)
+    error = httpx.HTTPStatusError("Server error '502 Bad Gateway' for url 'https://opencode:x'y@server.example/api/session?location=%2Fw'", request=request, response=response)
+
+    shown = format_error(error)
+
+    assert "x'y" not in shown and "location=" not in shown and "upstream.example" in shown

@@ -656,3 +656,15 @@ def test_a_client_that_sends_a_password_over_plain_http_says_so_before_its_first
 def test_a_url_in_any_text_is_shown_without_its_credentials_or_query():
     text = "Client error '403 Forbidden' for url 'https://person:secret@server.example/api/session?location%5Bdirectory%5D=%2Fw'"
     assert opencode_runtime.redact_urls(text) == "Client error '403 Forbidden' for url 'https://server.example/api/session'"
+
+
+@pytest.mark.parametrize(
+    "text,shown",
+    [
+        ("for url 'https://opencode:x'y@server.example/api/info'", "for url 'https://server.example/api/info'"),
+        ("bad gateway from https://upstream.example", "bad gateway from https://upstream.example"),
+        ("see http://[::1]:4096/x?token=t and https://u:p@h/?a=1#f, then", "see http://[::1]:4096/x and https://h/ then"),
+    ],
+)
+def test_redacting_never_fails_and_never_leaves_a_credential(text, shown):
+    assert opencode_runtime.redact_urls(text) == shown

@@ -87,8 +87,10 @@ def debug_log(msg: str) -> None:
 
 def format_error(e: Exception) -> str:
     """Format exception with full details in a pretty, readable format."""
+    # What the error says can name the request's URL, which can carry a password or a token: it is redacted before
+    # any markup is added around it.
     error_type = escape(type(e).__name__)
-    error_msg = escape(str(e))
+    error_msg = escape(redact_urls(str(e)))
 
     # Build comprehensive error message with pretty formatting
     lines = []
@@ -113,14 +115,14 @@ def format_error(e: Exception) -> str:
                     response_json = e.response.json()
                     import json
 
-                    response_text = json.dumps(response_json, indent=2)[:1000]  # Limit to 1000 chars
+                    response_text = redact_urls(json.dumps(response_json, indent=2)[:1000])  # Limit to 1000 chars
                     lines.append("\n[dim]Response Body:[/dim]")
                     # Split into lines and indent
                     for line in response_text.split("\n"):
                         lines.append(f"  [dim]{escape(line)}[/dim]")
                 except Exception:
                     # Fall back to text if not JSON
-                    response_text = e.response.text[:500]
+                    response_text = redact_urls(e.response.text[:500])
                     if response_text:
                         lines.append("\n[dim]Response Body:[/dim]")
                         lines.append(f"  [dim]{escape(response_text)}[/dim]")
@@ -146,13 +148,12 @@ def format_error(e: Exception) -> str:
     if DEBUG:
         import traceback
 
-        tb_str = "".join(traceback.format_exception(type(e), e, e.__traceback__))
+        tb_str = redact_urls("".join(traceback.format_exception(type(e), e, e.__traceback__)))
         lines.append("\n[dim]Traceback:[/dim]")
         for line in tb_str.split("\n"):
             lines.append(f"  [dim]{escape(line)}[/dim]")
 
-    # An error names the request's URL, which can carry a password or a token.
-    return redact_urls("\n".join(lines))
+    return "\n".join(lines)
 
 
 class OpenCodeEngineer(BaseEngineer):
@@ -875,7 +876,7 @@ class OpenCodeEngineer(BaseEngineer):
         elif kind == "session.tool.failed":
             name = self._tool_names.get(str(data.get("id")), "tool")
             error = _dict(data.get("error"))
-            output = str(error.get("message") or _content_text(data.get("content")) or "Tool error")
+            output = redact_urls(str(error.get("message") or _content_text(data.get("content")) or "Tool error"))
             self.opencode_ui.tool_result(name, True, output, call_id=str(data.get("id")))
             self.message_store.save_tool_result(name, True, output)
         elif kind == "session.usage.updated":
@@ -883,7 +884,7 @@ class OpenCodeEngineer(BaseEngineer):
             self._update_usage()
         elif kind == "session.retry.scheduled":
             error = _dict(data.get("error"))
-            message = str(error.get("message") or "")
+            message = redact_urls(str(error.get("message") or ""))
             self.opencode_ui.session_retry(int(data.get("attempt") or 1), message)
             # A subagent refused for lack of credit leaves the run waiting on it just the same.
             if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
@@ -1066,7 +1067,7 @@ class OpenCodeEngineer(BaseEngineer):
                 if not _may_pass(e.response.status_code):
                     break
             except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-                failure = str(e) or type(e).__name__
+                failure = redact_urls(str(e) or type(e).__name__)
         if warn:
             self.opencode_ui.compatibility_warning(
                 f"rae could not list the run's background jobs in OpenCode ({failure}): it cancels the ones it heard of."
@@ -1131,7 +1132,7 @@ async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
         try:
             response = await send()
         except httpx.HTTPError as e:
-            failure = str(e) or type(e).__name__
+            failure = redact_urls(str(e) or type(e).__name__)
             continue
         if response.status_code < 400 or response.status_code == 404:
             return None
