@@ -449,7 +449,8 @@ def _start_managed_server(
         if _PROCESS is not None and _PROCESS.poll() is None:
             if _PROCESS_URL != base_url:
                 raise OpenCodeSetupError(
-                    f"RAE already manages OpenCode at {display_url(_PROCESS_URL or '')}; it cannot also start {display_url(base_url)} in the same process."
+                    f"RAE already manages OpenCode at {display_url(_PROCESS_URL or '')}; "
+                    f"it cannot also start {display_url(base_url)} in the same process."
                 )
             if env_overrides is not None and _PROCESS_ENV_OVERRIDES != desired_env:
                 raise OpenCodeSetupError("The managed OpenCode server needs different provider configuration; restart it and retry.")

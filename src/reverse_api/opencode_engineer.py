@@ -11,6 +11,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,8 @@ SETTLE = 1.5
 # long, as its providers list their models over the first seconds.
 MODEL_WAIT = 5.0
 CLEANUP_RETRY = 0.5  # a cleanup request that failed is sent again once, this long after
+# How long the run's state may stay unreadable, for reasons that may pass, before the turn fails.
+STATE_RETRY_LIMIT = 60.0
 
 # Events that name the session they belong to under ``sessionID``.
 _SESSION_EVENTS = (
@@ -198,7 +201,11 @@ class OpenCodeEngineer(BaseEngineer):
         self._last_activity = 0.0
         self._prompted = False  # the prompt reached OpenCode, or may have
         self._prompt_id: str | None = None  # the turn's message in the session's inbox
+        self._prompt_text: str | None = None  # what the turn sent, to find it in the inbox when its id never came back
         self._delivered: dict[str, int] = {}  # inbox messages OpenCode has handed to the agent, and when
+        self._cancelled: set[str] = set()  # messages of the session's inbox cancelled before delivery
+        self._state_unknown_since: float | None = None  # when OpenCode first could not say what of the run works
+        self._connected: asyncio.Event | None = None
         self._lines: asyncio.Queue[str | BaseException | None] | None = None
         self._idle_since: float | None = None  # when OpenCode first said the run had stopped working
         self._stopping = False
@@ -340,7 +347,7 @@ class OpenCodeEngineer(BaseEngineer):
             return
         async with self._client(5.0) as client:
             name = self.mcp_name
-            failure = await _cleanup(lambda: client.delete(f"/api/experimental/mcp/{name}", params=self._location))
+            failure = await _cleanup(partial(client.delete, f"/api/experimental/mcp/{name}", params=self._location))
         if failure:
             self.opencode_ui.compatibility_warning(
                 f"rae could not remove the browser server {name} from OpenCode ({failure}): "
@@ -394,6 +401,7 @@ class OpenCodeEngineer(BaseEngineer):
                     if event_task.done() or not connected.is_set():
                         raise RuntimeError(self._last_error or f"OpenCode's event stream did not connect within {CONNECT_WAIT:.0f}s.")
 
+                    self._prompt_text = combined_prompt
                     try:
                         response = await client.post(f"/api/session/{self._session_id}/prompt", json={"text": combined_prompt})
                     except (httpx.TransportError, asyncio.CancelledError, KeyboardInterrupt):
@@ -497,6 +505,7 @@ class OpenCodeEngineer(BaseEngineer):
         """
         self.opencode_ui.start_streaming()
         self._last_activity = time.monotonic()
+        self._connected = connected
         try:
             async with client.stream("GET", "/api/event", params=self._location, timeout=None) as response:
                 response.raise_for_status()
@@ -525,20 +534,7 @@ class OpenCodeEngineer(BaseEngineer):
                                 return  # the turn was over: OpenCode says nothing of the run still works
                             self._last_error = self._last_error or "OpenCode closed its event stream before the turn ended."
                             break
-                        # Comments such as ": heartbeat" keep the connection open and say nothing about the run.
-                        if not line.startswith("data:"):
-                            continue
-                        try:
-                            event = json.loads(line[5:].strip())
-                        except json.JSONDecodeError as e:
-                            debug_log(f"Unreadable event: {e}")
-                            continue
-                        kind = event.get("type")
-                        if kind == "server.connected":
-                            connected.set()
-                            continue
-                        data = event.get("data")
-                        if isinstance(kind, str) and isinstance(data, dict) and await self._on_event(client, kind, data):
+                        if await self._take(client, line):
                             if self._last_error:
                                 break
                             return
@@ -552,6 +548,37 @@ class OpenCodeEngineer(BaseEngineer):
             debug_log(f"Event stream failed: {self._last_error}")
         if self._prompted:
             await self._stop_work()
+
+    async def _take(self, client: httpx.AsyncClient, line: str) -> bool:
+        """One line of the event stream; True once the turn has to end now."""
+        # Comments such as ": heartbeat" keep the connection open and say nothing about the run.
+        if not line.startswith("data:"):
+            return False
+        try:
+            event = json.loads(line[5:].strip())
+        except json.JSONDecodeError as e:
+            debug_log(f"Unreadable event: {e}")
+            return False
+        kind = event.get("type")
+        if kind == "server.connected":
+            if self._connected is not None:
+                self._connected.set()
+            return False
+        data = event.get("data")
+        return isinstance(kind, str) and isinstance(data, dict) and await self._on_event(client, kind, data)
+
+    async def _drain(self, client: httpx.AsyncClient) -> bool:
+        """Takes the events already in, which the checks just made may not have accounted for; True once the turn has
+        to end now."""
+        lines = self._lines
+        while lines is not None and not lines.empty():
+            line = lines.get_nowait()
+            if not isinstance(line, str):
+                lines.put_nowait(line)  # the stream's end, always its last item, is the loop's to see
+                return False
+            if await self._take(client, line):
+                return True
+        return False
 
     def _next_check(self) -> float:
         """Seconds until the stream's silence, or a quiet turn, has to be looked at; 0 or less once due."""
@@ -570,11 +597,18 @@ class OpenCodeEngineer(BaseEngineer):
         if self._failed():
             return True
         if self._settle_at is not None and now >= self._settle_at:
-            if await self._still_working(client):
+            working = await self._still_working(client)
+            if self._last_error:
+                return True
+            if working:
                 self._idle_since = None
             elif self._idle_since is not None:
-                self.opencode_ui.session_status("idle")
-                return True
+                # What came in while OpenCode was asked: the run may have gone on, or failed, since it answered.
+                if await self._drain(client):
+                    return True
+                if self._idle_since is not None:
+                    self.opencode_ui.session_status("idle")
+                    return True
             else:
                 self._idle_since = now
             self._settle(keep=True)
@@ -600,11 +634,14 @@ class OpenCodeEngineer(BaseEngineer):
             self._settle_at = time.monotonic() + SETTLE
 
     async def _quiet_twice(self, client: httpx.AsyncClient) -> bool:
-        """With no stream left to watch: whether OpenCode says nothing of the run works, twice, a settle apart."""
-        if await self._still_working(client):
-            return False
+        """With no stream left to watch: whether OpenCode says nothing of the run works, twice, a settle apart. True
+        too when it cannot say, with ``_last_error`` saying why."""
+        working = await self._still_working(client)
+        if self._last_error or working:
+            return bool(self._last_error)
         await asyncio.sleep(SETTLE)
-        return not await self._still_working(client)
+        working = await self._still_working(client)
+        return bool(self._last_error) or not working
 
     def _prompt_delivered(self) -> bool:
         """Whether the agent has this turn's prompt: an execution that ends before that is an earlier turn's."""
@@ -627,6 +664,9 @@ class OpenCodeEngineer(BaseEngineer):
 
     def _failed(self) -> bool:
         """Records why the session's execution of this turn failed, if it did; True then."""
+        if self._prompt_id in self._cancelled and self._prompt_id not in self._delivered and not self._stopping:
+            self._last_error = "OpenCode cancelled the prompt before the agent got it: another client of that server may have done it."
+            return True
         end = self._own_end()
         if end is None:
             return False
@@ -664,13 +704,32 @@ class OpenCodeEngineer(BaseEngineer):
             # A finished job's result waits in the agent's inbox, and starts it again once delivered.
             if opencode_data(await client.get(f"/api/session/{self._session_id}/inbox")):
                 return True
+        except httpx.HTTPStatusError as e:
+            status, request = e.response.status_code, e.request
+            if not _may_pass(status):
+                self._last_error = self._untested(
+                    f"OpenCode answered HTTP {status} to {request.method} {request.url.path}, which rae reads to know when a turn is over"
+                ) + "."
+                return False
+            return self._state_unknown(f"HTTP {status} from {request.method} {request.url.path}")
         except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-            debug_log(f"Run state unknown: {e}")
-            return True
+            return self._state_unknown(str(e) or type(e).__name__)
+        self._state_unknown_since = None
         for sid in active if isinstance(active, dict) else {}:
             if self._is_ours(sid) or await self._belongs(client, sid, unknown=True):
                 return True
         return False
+
+    def _state_unknown(self, reason: str) -> bool:
+        """A server that cannot say what runs, for a reason that may pass, counts as still working for a while."""
+        now = time.monotonic()
+        if self._state_unknown_since is None:
+            self._state_unknown_since = now
+        if now - self._state_unknown_since >= STATE_RETRY_LIMIT:
+            self._last_error = f"OpenCode could not say for {STATE_RETRY_LIMIT:.0f}s whether the run still works ({reason})."
+            return False
+        debug_log(f"Run state unknown: {reason}")
+        return True
 
     async def _known_subagents(self, client: httpx.AsyncClient, sid: str) -> None:
         """A reopened session's subagents from earlier turns, with the usage they had: they may work again."""
@@ -827,6 +886,10 @@ class OpenCodeEngineer(BaseEngineer):
             if kind == "session.inbox.delivered" and own:
                 self._seq += 1
                 self._delivered[str(data.get("inboxID"))] = self._seq
+            elif own:
+                self._cancelled.add(str(data.get("inboxID")))
+                if self._failed():
+                    return True
         elif kind.startswith("session.execution."):
             if kind == "session.execution.started":
                 self._running.add(sid)
@@ -931,6 +994,7 @@ class OpenCodeEngineer(BaseEngineer):
         an interrupted session leaves running."""
         try:
             async with self._client(5.0) as client:
+                await self._cancel_prompt(client)
                 sessions = set(self._ours())
                 try:
                     running = await self._running_jobs(client)
@@ -942,7 +1006,7 @@ class OpenCodeEngineer(BaseEngineer):
                         sessions.add(str(job["sessionID"]))
                     if job.get("id"):
                         job_id = str(job["id"])
-                        failure = await _cleanup(lambda job_id=job_id: client.post(f"/api/experimental/job/{job_id}/cancel"))
+                        failure = await _cleanup(partial(client.post, f"/api/experimental/job/{job_id}/cancel"))
                         if failure:
                             self.opencode_ui.compatibility_warning(
                                 f"rae could not cancel background job {job_id} of the run in OpenCode ({failure}): "
@@ -957,9 +1021,39 @@ class OpenCodeEngineer(BaseEngineer):
         except Exception as e:
             debug_log(f"Interrupt failed: {e}")
 
+    async def _cancel_prompt(self, client: httpx.AsyncClient) -> None:
+        """Takes this turn's prompt out of the session's inbox when the agent has not got it, so that no later turn
+        runs it. Without its id, which the server may not have answered with, it is found by its text."""
+        sid = self._session_id
+        if not sid or (self._prompt_id is not None and self._prompt_id in self._delivered):
+            return
+        ids = [self._prompt_id] if self._prompt_id else []
+        if not ids:
+            try:
+                waiting = opencode_data(await client.get(f"/api/session/{sid}/inbox"))
+            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
+                debug_log(f"Inbox unknown: {e}")
+                waiting = []
+            ids = [
+                str(item["id"])
+                for item in (waiting if isinstance(waiting, list) else [])
+                if isinstance(item, dict) and item.get("id") and _dict(item.get("payload")).get("text") == self._prompt_text
+            ]
+        for message_id in ids:
+            failure = await _cleanup(partial(client.delete, f"/api/session/{sid}/inbox/{message_id}"))
+            if failure:
+                self.opencode_ui.compatibility_warning(
+                    f"rae could not take its prompt out of the OpenCode session's inbox ({failure}): the session may still run it."
+                )
+
     def _is_ours(self, session_id: object) -> bool:
         """The run's session or one of its subagents'."""
         return session_id == self._session_id or session_id in self._child_sessions
+
+
+def _may_pass(status: int) -> bool:
+    """An HTTP error that asking again may get past: the server busy, or a proxy in between."""
+    return status in (408, 425, 429) or status >= 500
 
 
 async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
@@ -977,7 +1071,7 @@ async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
         if response.status_code < 400 or response.status_code == 404:
             return None
         failure = f"HTTP {response.status_code}"
-        if response.status_code < 500 and response.status_code != 429:
+        if not _may_pass(response.status_code):
             break
     return failure
 

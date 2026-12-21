@@ -7,8 +7,9 @@ once the prompt arrives. The event payloads follow what a real 2.6.6 server sent
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx2 as httpx
@@ -110,6 +111,11 @@ def running(*sids: str) -> dict[str, Any]:
     return {"active": list(sids)}
 
 
+def gate(opened: asyncio.Event) -> dict[str, Any]:
+    """Not an event: the fake plays the rest of the turn once ``opened`` is set."""
+    return {"gate": opened}
+
+
 class FakeOpenCode:
     """Install with ``fake.install(monkeypatch)``; read ``requests`` or ``sent(method, path)`` afterwards.
 
@@ -137,7 +143,7 @@ class FakeOpenCode:
         page_size: int = 50,
         prompt_delay: float = 0.0,
         messages: list[dict[str, Any]] | Callable[[], list[dict[str, Any]]] | None = None,
-        routes: dict[tuple[str, str], httpx.Response | Callable[[httpx.Request], httpx.Response]] | None = None,
+        routes: dict[tuple[str, str], httpx.Response | Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]] | None = None,
     ) -> None:
         self.turn = turn if turn is not None else [started(), succeeded()]
         self.version = version
@@ -199,7 +205,8 @@ class FakeOpenCode:
         self.authorizations.add(request.headers.get("authorization", ""))
         route = self.routes.get((method, path))
         if route is not None:
-            return route(request) if callable(route) else route
+            answer = route(request) if callable(route) else route
+            return await answer if inspect.isawaitable(answer) else answer
         if request.headers.get("authorization", "")[:6] != "Basic ":
             return httpx.Response(401, json={"_tag": "UnauthorizedError", "message": "Authentication required"})
 
@@ -234,6 +241,8 @@ class FakeOpenCode:
             messages = self.messages() if callable(self.messages) else self.messages
             return httpx.Response(200, json={"data": messages, "cursor": None})
         if method == "POST" and path == f"/api/session/{sid}/prompt":
+            if not self.deliver:  # it waits in the inbox until the turn says it was delivered
+                self.inbox.append({"id": "msg_u1", "sessionID": sid, "type": "user", "payload": {"text": body["text"]}, "delivery": "steer"})
             self.prompted.set()
             if self.prompt_delay:
                 await asyncio.sleep(self.prompt_delay)  # the turn's events arrive before this answer
@@ -242,6 +251,9 @@ class FakeOpenCode:
             return self._data(self.sessions[path.removeprefix("/api/session/")])
         if method == "GET" and path == f"/api/session/{sid}/inbox":
             return self._data(list(self.inbox))
+        if method == "DELETE" and path.startswith(f"/api/session/{sid}/inbox/"):
+            self.inbox = [item for item in self.inbox if item.get("id") != path.rsplit("/", 1)[-1]]
+            return httpx.Response(204)
         if method == "GET" and path == "/api/experimental/job":
             return self._data(list(self.jobs))
         if method == "POST" and path.startswith("/api/experimental/job/") and path.endswith("/cancel"):
@@ -294,6 +306,12 @@ class FakeOpenCode:
             if "inbox" in item:
                 self.inbox = list(item["inbox"])
                 continue
+            if "gate" in item:
+                await item["gate"].wait()
+                continue
+            if item.get("type") in ("session.inbox.delivered", "session.inbox.cancelled"):
+                gone = (item.get("data") or {}).get("inboxID")
+                self.inbox = [waiting_item for waiting_item in self.inbox if waiting_item.get("id") != gone]
             data = item.get("data") or {}
             if item.get("type") == "session.usage.updated" and data.get("sessionID") in self.sessions:
                 self.sessions[data["sessionID"]].update(cost=data["cost"], tokens=data["tokens"])

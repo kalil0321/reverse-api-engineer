@@ -191,7 +191,9 @@ def _start_managed_server(base_url: str) -> tuple[subprocess.Popen[bytes], bool]
     with _PROCESS_LOCK:
         if _PROCESS is not None and _PROCESS.poll() is None:
             if _PROCESS_URL != base_url:
-                raise OllamaSetupError(f"RAE already manages Ollama at {display_url(_PROCESS_URL)}; it cannot also start {display_url(base_url)}.")
+                raise OllamaSetupError(
+                    f"RAE already manages Ollama at {display_url(_PROCESS_URL or '')}; it cannot also start {display_url(base_url)}."
+                )
             return _PROCESS, False
 
         host, port = _server_address(base_url)
@@ -340,7 +342,8 @@ async def _running_models(client: httpx.AsyncClient, shown: str, model_name: str
     while True:
         try:
             response = await client.get("/api/ps", timeout=10.0)
-            failure, passing = (None, False) if response.status_code < 400 else (f"HTTP {response.status_code}", response.status_code in (429, 502, 503, 504))
+            status = response.status_code
+            failure, passing = (None, False) if status < 400 else (f"HTTP {status}", status in (408, 425, 429) or status >= 500)
         except httpx.RequestError as e:
             failure, passing = str(e) or type(e).__name__, True
         if failure is None:

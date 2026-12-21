@@ -13,7 +13,23 @@ import pytest
 from reverse_api import opencode_engineer, opencode_runtime
 from reverse_api.opencode_engineer import OpenCodeEngineer
 from tests.fake_opencode import MODELS as FAKE_MODELS
-from tests.fake_opencode import SESSION, FakeOpenCode, event, failed, jobs, pause, running, said, started, succeeded, tool, usage, waiting, zero
+from tests.fake_opencode import (
+    SESSION,
+    FakeOpenCode,
+    event,
+    failed,
+    gate,
+    jobs,
+    pause,
+    running,
+    said,
+    started,
+    succeeded,
+    tool,
+    usage,
+    waiting,
+    zero,
+)
 
 
 def make(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cls: type = OpenCodeEngineer, **kwargs: Any) -> Any:
@@ -1004,3 +1020,91 @@ async def test_a_stop_while_the_prompt_is_being_sent_stops_what_it_started(tmp_p
         await task
 
     assert f"POST /api/session/{SESSION}/interrupt" in fake.paths()
+
+
+async def test_a_failure_that_comes_in_during_the_last_check_is_not_taken_for_success(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    opened = asyncio.Event()
+    checks = {"n": 0}
+
+    async def active(request: httpx.Request) -> httpx.Response:
+        checks["n"] += 1
+        if checks["n"] == 2:
+            opened.set()
+            await asyncio.sleep(0.2)  # the failure reaches rae while it waits for this answer
+        return httpx.Response(200, json={"data": {}})
+
+    turn = [started(), succeeded(), gate(opened), started(), failed("the subagent's result broke the agent")]
+    FakeOpenCode(turn=turn, routes={("GET", "/api/session/active"): active}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert errors(eng) == ["provider.error: the subagent's result broke the agent"]
+
+
+async def test_a_route_the_server_lacks_ends_the_turn_at_once_with_what_it_answered(tmp_path, monkeypatch):
+    routes = {("GET", "/api/experimental/job"): httpx.Response(404, json={"_tag": "NotFound"})}
+    FakeOpenCode(routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 3) is None
+
+    assert errors(eng) == ["OpenCode answered HTTP 404 to GET /api/experimental/job, which rae reads to know when a turn is over."]
+
+
+async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    FakeOpenCode(routes={("GET", "/api/session/active"): httpx.Response(503)}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert errors(eng) == ["OpenCode could not say for 0s whether the run still works (HTTP 503 from GET /api/session/active)."]
+
+
+@pytest.mark.parametrize("prompt_delay", [0.0, 0.2])
+async def test_a_prompt_cancelled_before_the_agent_got_it_ends_the_turn_at_once(tmp_path, monkeypatch, prompt_delay):
+    turn = [
+        event("session.inbox.enqueued", sessionID=SESSION, inboxID="msg_u1", item={}),
+        event("session.inbox.cancelled", sessionID=SESSION, inboxID="msg_u1"),
+    ]
+    FakeOpenCode(turn=turn, deliver=False, prompt_delay=prompt_delay).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 3) is None
+
+    assert errors(eng) == ["OpenCode cancelled the prompt before the agent got it: another client of that server may have done it."]
+
+
+async def test_a_stop_before_the_prompt_reached_the_agent_takes_it_out_of_the_inbox(tmp_path, monkeypatch):
+    fake = FakeOpenCode(turn=[], deliver=False).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    task = asyncio.create_task(eng.analyze_and_generate())
+    await asyncio.wait_for(fake.prompted.wait(), 5)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert f"DELETE /api/session/{SESSION}/inbox/msg_u1" in fake.paths()
+    assert fake.inbox == []
+
+
+async def test_a_stop_while_the_prompt_is_sent_takes_out_of_the_inbox_the_prompt_rae_sent(tmp_path, monkeypatch):
+    earlier = {"id": "msg_other", "sessionID": SESSION, "type": "user", "payload": {"text": "someone else's"}, "delivery": "steer"}
+    fake = FakeOpenCode(turn=[], deliver=False, prompt_delay=1.0).install(monkeypatch)
+    fake.inbox = [earlier]
+    eng = make(tmp_path, monkeypatch)
+
+    task = asyncio.create_task(eng.analyze_and_generate())
+    await asyncio.wait_for(fake.prompted.wait(), 5)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert f"DELETE /api/session/{SESSION}/inbox/msg_u1" in fake.paths()
+    assert fake.inbox == [earlier]
