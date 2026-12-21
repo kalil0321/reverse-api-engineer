@@ -63,15 +63,31 @@ def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, mode, folder,
     assert shown["har_dir_exists"] and shown["messages_path_exists"] and shown["script_dir_exists"]
 
 
-def test_a_failed_pip_install_is_a_clean_error(history, tmp_path):
+PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, "No such file or directory", "pip")]
+
+
+@pytest.mark.parametrize("error", PIP_FAILURES, ids=["pip failed", "no pip"])
+def test_a_failed_pip_install_is_a_clean_error(history, tmp_path, error):
     paths = saved_run(tmp_path / "default", "run1")
     (tmp_path / "default/scripts/run1/requirements.txt").write_text("nope")
     (tmp_path / "default/.venv").mkdir()
     history.add_run("run1", "p", paths=paths)
-    with patch("subprocess.run", side_effect=subprocess.CalledProcessError(1, ["pip"])):
+    with patch("subprocess.run", side_effect=error):
         result = CliRunner().invoke(cli.main, ["run", "run1", "--no-interactive"])
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
     assert "could not prepare the Python environment" in result.output
+
+
+@pytest.mark.parametrize("error", PIP_FAILURES, ids=["pip failed", "no pip"])
+def test_a_failed_dependency_install_is_a_clean_error(history, tmp_path, error):
+    paths = saved_run(tmp_path / "default", "run1")
+    (tmp_path / "default/.venv").mkdir()
+    history.add_run("run1", "p", paths=paths)
+    missing = subprocess.CompletedProcess([], 1, stderr="ModuleNotFoundError: No module named 'httpx'\n")
+    with patch("subprocess.run", side_effect=[missing, error]):
+        result = CliRunner().invoke(cli.main, ["run", "run1", "--auto-install"])
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
+    assert "could not install 'httpx'" in result.output
 
 
 def picking(*positions, multi):

@@ -1762,6 +1762,8 @@ def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
         raise click.ClickException(str(e)) from None
     except subprocess.CalledProcessError as e:
         raise click.ClickException(f"could not prepare the Python environment in {venv.dir}: command exited with status {e.returncode}") from None
+    except OSError as e:
+        raise click.ClickException(f"could not prepare the Python environment in {venv.dir}: {e}") from None
 
 
 def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
@@ -2203,6 +2205,8 @@ def run_script(
                             f"could not install '{missing}'; its package may have another name than the module. "
                             f"Install it yourself with: {venv.pip} install <package>"
                         ) from None
+                    except OSError as e:
+                        raise click.ClickException(f"could not install '{missing}': {e}") from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
                     retry_result = subprocess.run(cmd, env=launch_env)
                     raise SystemExit(retry_result.returncode)
