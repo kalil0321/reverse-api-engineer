@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import traceback
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -920,8 +921,9 @@ def run_auto_capture(
         engineer.on_session = _session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
         if resume:
             engineer.resume_session, engineer.cost_before = _resume_point(resume)
-            # A new browser stretch records its own HAR instead of replacing the run's capture.
-            engineer.mcp_run_id = f"{run_id}-{int(time.time())}"
+            # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
+            # resumes of the run start in the same second.
+            engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
 
         if json_event_sink is not None:
             from .json_stream import attach_json_stream_to_engineer
