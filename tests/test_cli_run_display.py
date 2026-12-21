@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -41,6 +42,17 @@ def test_a_prompt_with_brackets_shows_as_typed(history, tmp_path, args):
     result = CliRunner().invoke(cli.main, args)
     assert result.exit_code == 0, result.output
     assert PROMPT in result.output
+
+
+@pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["run", "run1", "--ls"]])
+def test_names_and_prompts_show_literally(history, tmp_path, args):
+    paths = saved_run(tmp_path / "[out]", "run1", file="get[slug].py")
+    history.add_run("run1", ":rocket: jobs", timestamp="2026-01-01", paths=paths)
+    result = CliRunner().invoke(cli.main, args)
+    assert result.exit_code == 0, result.output
+    assert ":rocket: jobs" in result.output
+    shown = "get[slug].py" if "--ls" in args else str(Path(paths["script_path"]).parent)
+    assert shown in result.output
 
 
 @pytest.mark.parametrize(("mode", "folder", "file"), [("client", "scripts", "api_client.py"), ("docs", "docs", "openapi.json")])

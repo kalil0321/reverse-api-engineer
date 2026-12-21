@@ -1537,6 +1537,7 @@ JSON output (--json) is always a flat array (possibly empty []).
 def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, model: str | None, search: str | None) -> None:
     """List generated scripts and runs with optional filters."""
     from rich.table import Table
+    from rich.text import Text
 
     runs = list(session_manager.history)
 
@@ -1580,19 +1581,20 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
         table.add_column("script_dir")
         table.add_column("files", justify="right")
         for r in results:
-            prompt = escape(r["prompt"][:40]) + ("..." if len(r["prompt"]) > 40 else "")
+            prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
             cost_str = f"${r['cost']:.2f}" if r["cost"] is not None else ""
-            table.add_row(
+            cells = (
                 r["run_id"],
                 prompt,
-                r["timestamp"],
+                r["timestamp"] or "",
                 r["model"] or "",
                 r["mode"] or "",
                 r["sdk"] or "",
                 cost_str,
-                escape(r["script_dir"]),
+                r["script_dir"],
                 str(r["file_count"]),
             )
+            table.add_row(*map(Text, cells))
     else:
         table = Table(show_lines=False)
         table.add_column("run_id", style="cyan")
@@ -1600,13 +1602,8 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
         table.add_column("timestamp")
         table.add_column("script_dir")
         for r in results:
-            prompt = escape(r["prompt"][:40]) + ("..." if len(r["prompt"]) > 40 else "")
-            table.add_row(
-                r["run_id"],
-                prompt,
-                r["timestamp"],
-                escape(r["script_dir"]),
-            )
+            prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
+            table.add_row(*map(Text, (r["run_id"], prompt, r["timestamp"] or "", r["script_dir"])))
 
     console.print(table)
 
@@ -2080,6 +2077,7 @@ def run_script(
     import sys
 
     from rich.table import Table
+    from rich.text import Text
 
     machine_output = as_json or json_stream
     no_interactive = no_interactive or machine_output
@@ -2115,9 +2113,9 @@ def run_script(
 
     prompt_preview = (run.get("prompt") or "")[:80]
     ts = (run.get("timestamp") or "")[:19]
-    console.print(f"{run_id}  {ts}  {prompt_preview}", style="dim", markup=False)
+    console.print(Text(f"{run_id}  {ts}  {prompt_preview}", style="dim"))
     if scripts:
-        console.print(f"{scripts[0].parent}", style="dim", markup=False)
+        console.print(Text(str(scripts[0].parent), style="dim"))
 
     if not scripts:
         console.print(f"[red]No runnable scripts found for run {run_id}[/red]")
@@ -2135,7 +2133,7 @@ def run_script(
             from datetime import datetime
 
             modified = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
-            table.add_row(s.name, size, modified)
+            table.add_row(Text(s.name), size, modified)
         console.print(table)
         return
 
