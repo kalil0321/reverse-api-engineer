@@ -260,6 +260,48 @@ async def test_a_refused_permission_answer_ends_the_turn(tmp_path, monkeypatch):
     assert errors(eng) == ["Permission approval failed for shell: OpenCode returned HTTP 500."]
 
 
+async def test_a_refused_permission_answer_for_a_subagent_stops_every_session_of_the_run(tmp_path, monkeypatch):
+    child = "ses_child"
+    turn = [
+        event("session.created", sessionID=child, parentID=SESSION),
+        event("permission.asked", id="per_2", sessionID=child, action="shell", resources=[]),
+        succeeded(),
+    ]
+    route = ("POST", f"/api/session/{child}/permission/per_2/reply")
+    fake = FakeOpenCode(turn=turn, routes={route: httpx.Response(500)}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is None
+
+    assert errors(eng) == ["Permission approval failed for shell: OpenCode returned HTTP 500."]
+    assert {f"POST /api/session/{SESSION}/interrupt", f"POST /api/session/{child}/interrupt"} <= set(fake.paths())
+
+
+async def test_a_permission_answer_lost_on_the_network_ends_the_turn_and_stops_the_session(tmp_path, monkeypatch):
+    def lost(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection reset", request=request)
+
+    turn = [event("permission.asked", id="per_1", sessionID=SESSION, action="shell", resources=[]), succeeded()]
+    route = ("POST", f"/api/session/{SESSION}/permission/per_1/reply")
+    fake = FakeOpenCode(turn=turn, routes={route: lost}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is None
+
+    assert len(errors(eng)) == 1 and "connection reset" in errors(eng)[0]
+    assert f"POST /api/session/{SESSION}/interrupt" in fake.paths()
+
+
+async def test_a_refused_event_stream_fails_the_run_before_the_prompt_goes(tmp_path, monkeypatch):
+    fake = FakeOpenCode(routes={("GET", "/api/event"): httpx.Response(502)}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is None
+
+    assert len(errors(eng)) == 1 and "OpenCode refused its event stream (HTTP 502)" in errors(eng)[0]
+    assert fake.sent("POST", f"/api/session/{SESSION}/prompt") == []
+
+
 def form(*fields: dict[str, Any], sid: str = SESSION) -> dict[str, Any]:
     return event("form.created", form={"id": "frm_1", "sessionID": sid, "title": "Login", "fields": list(fields)})
 
