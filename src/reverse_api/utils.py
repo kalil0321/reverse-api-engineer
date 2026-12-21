@@ -222,16 +222,16 @@ def version_key(version: str) -> tuple[int, ...]:
     return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), int(post or 0))
 
 
-def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | None = None) -> str:
+def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: bool = True) -> str:
     """Generate a clean folder name from a prompt.
 
-    Uses Claude Agent SDK (for Claude SDK) or OpenCode API (for OpenCode SDK)
-    to generate a short, descriptive name. Falls back to simple slugification if API call fails.
+    A Claude run asks Haiku, on the provider the run already sends its prompt to. Every other SDK, and any
+    failure, slugifies the prompt, so naming never sends it anywhere else.
 
     Args:
         prompt: The task prompt to generate a folder name for
         sdk: The SDK to use ("opencode", "claude", "copilot", "cursor", "codex", or "hermes"). If None, checks config.
-        session_id: Optional OpenCode session ID to reuse. Only used when sdk="opencode".
+        show_progress: A spinner while the model answers, for a caller that waits for it.
     """
     from rich.console import Console
     from rich.status import Status
@@ -259,7 +259,7 @@ def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | 
             # Already in async context, use fallback to avoid nested asyncio.run
             return _slugify(prompt)
 
-        if sdk in ("cursor", "codex", "hermes"):
+        if sdk != "claude":
             return _slugify(prompt)
 
         from contextlib import nullcontext
@@ -268,16 +268,21 @@ def generate_folder_name(prompt: str, sdk: str | None = None, session_id: str | 
 
         # The full-screen session has its own activity line; a rich spinner would only add noise to it.
         console = Console()
-        spinner = nullcontext() if active() else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
+        quiet = active() or not show_progress
+        spinner = nullcontext() if quiet else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
         with spinner:
-            if sdk == "opencode":
-                return asyncio.run(_generate_folder_name_opencode_async(prompt, session_id))
-            return asyncio.run(_generate_folder_name_async(prompt))
+            return asyncio.run(_generate_folder_name_in_time(prompt))
     except Exception:
         pass
 
     # Fallback: simple slugify
     return _slugify(prompt)
+
+
+async def _generate_folder_name_in_time(prompt: str) -> str:
+    import asyncio
+
+    return await asyncio.wait_for(_generate_folder_name_async(prompt), FOLDER_NAME_WAIT)
 
 
 async def _generate_folder_name_async(prompt: str) -> str:
@@ -326,139 +331,31 @@ async def _generate_folder_name_async(prompt: str) -> str:
     return name if name else _slugify(prompt)
 
 
-async def _generate_folder_name_opencode_async(prompt: str, session_id: str | None = None) -> str:
-    """Async helper to generate folder name using OpenCode API with event streaming.
+FOLDER_NAME_WAIT = 15.0  # seconds a model gets to name a folder
 
-    Args:
-        prompt: The task prompt to generate a folder name for
-        session_id: Optional existing session ID to reuse. If None, creates a new session.
-    """
-    import asyncio
-    import json
 
-    import httpx2 as httpx
+def markup_to_text(message: str) -> str:
+    """An error as text: some engines format theirs with Rich markup for the terminal, which closes its tags."""
+    if "[/" not in message:
+        return message
+    from rich.errors import MarkupError
+    from rich.text import Text
 
-    from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER, ConfigManager
-    from .ollama_runtime import opencode_ollama_env, prepare_ollama_model, validate_opencode_ollama_provider
-    from .opencode_runtime import ensure_opencode_server, opencode_base_url, validate_opencode_model
+    try:
+        return Text.from_markup(message).plain
+    except MarkupError:
+        return message
 
-    base_url = opencode_base_url()
 
-    # Get config for provider and model
-    config_manager = ConfigManager(get_config_path())
-    opencode_provider = config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
-    opencode_model = config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL)
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{device}{n}" for device in ("COM", "LPT") for n in range(1, 10))}
 
-    from .prompts import FOLDER_NAME_PROMPT
 
-    folder_prompt = FOLDER_NAME_PROMPT.format(prompt=prompt)
-
-    password = os.environ.get("OPENCODE_SERVER_PASSWORD")
-    username = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
-    auth = httpx.BasicAuth(username, password) if password else None
-
-    async with httpx.AsyncClient(base_url=base_url, timeout=15.0, auth=auth) as client:
-        try:
-            env_overrides: dict[str, str] = {}
-            if opencode_provider == "ollama":
-                ollama_setup = await prepare_ollama_model(opencode_model)
-                env_overrides = opencode_ollama_env(ollama_setup)
-            await ensure_opencode_server(client, base_url=base_url, env_overrides=env_overrides)
-            if opencode_provider == "ollama":
-                await validate_opencode_ollama_provider(client, opencode_model)
-            await validate_opencode_model(client, opencode_provider, opencode_model)
-        except Exception as e:
-            raise Exception(f"OpenCode server not responding: {e}") from e
-
-        session_created = False
-        if session_id is None:
-            session_r = await client.post("/session", json={})
-            session_r.raise_for_status()
-            session_id = session_r.json()["id"]
-            session_created = True
-
-        try:
-            event_complete = asyncio.Event()
-
-            async def stream_events() -> None:
-                """Stream events and wait for session.idle."""
-                try:
-                    async with client.stream("GET", "/event", timeout=None) as response:
-                        async for line in response.aiter_lines():
-                            if not line or not line.startswith("data: "):
-                                continue
-
-                            try:
-                                data = json.loads(line[6:].strip())
-                                event_type = data.get("type")
-                                properties = data.get("properties", {})
-
-                                if event_type == "session.idle":
-                                    if properties.get("sessionID") == session_id:
-                                        event_complete.set()
-                                        return
-                                elif event_type == "session.status":
-                                    if properties.get("sessionID") == session_id:
-                                        status = properties.get("status", {})
-                                        if status.get("type") == "idle":
-                                            event_complete.set()
-                                            return
-                            except (json.JSONDecodeError, KeyError):
-                                continue
-                except Exception:
-                    # If streaming fails, set event to allow fallback
-                    event_complete.set()
-
-            event_task = asyncio.create_task(stream_events())
-
-            await asyncio.sleep(0.1)
-
-            await client.post(
-                f"/session/{session_id}/message",
-                json={
-                    "model": {
-                        "providerID": opencode_provider,
-                        "modelID": opencode_model,
-                    },
-                    "parts": [{"type": "text", "text": folder_prompt}],
-                },
-            )
-
-            try:
-                await asyncio.wait_for(event_complete.wait(), timeout=10.0)
-            except TimeoutError:
-                pass  # Fall through to fetch messages anyway
-
-            event_task.cancel()
-            try:
-                await event_task
-            except asyncio.CancelledError:
-                pass
-
-            messages_r = await client.get(f"/session/{session_id}/message")
-            if messages_r.status_code == 200:
-                messages = messages_r.json()
-                for msg in reversed(messages):
-                    info = msg.get("info", {})
-                    if info.get("role") == "assistant":
-                        parts = msg.get("parts", [])
-                        for part in parts:
-                            if part.get("type") == "text":
-                                folder_name = part.get("text", "").strip().lower()
-                                if folder_name:
-                                    name = re.sub(r"[^a-z0-9_]", "_", folder_name)
-                                    name = re.sub(r"_+", "_", name)
-                                    name = name.strip("_")[:50]
-                                    return name if name else _slugify(prompt)
-        finally:
-            # Only clean up session if we created it
-            if session_created:
-                try:
-                    await client.delete(f"/session/{session_id}")
-                except Exception:
-                    pass
-
-    return _slugify(prompt)
+def safe_folder_name(name: str, run_id: str) -> str:
+    """``name``, or ``run_<id>`` when the prompt left nothing usable: no ASCII letter or digit, or a name Windows
+    keeps for a device."""
+    if not name.strip("_") or name.upper() in _WINDOWS_RESERVED:
+        return f"run_{run_id}"
+    return name
 
 
 def _slugify(text: str) -> str:
@@ -481,8 +378,9 @@ def get_project_root() -> Path:
 
 
 def get_app_dir() -> Path:
-    """Get the central application data directory."""
-    app_dir = Path.home() / ".reverse-api"
+    """rae's data directory: ``RAE_HOME`` when set, otherwise ~/.reverse-api."""
+    configured = os.environ.get("RAE_HOME", "").strip()
+    app_dir = Path(configured).expanduser().resolve() if configured else Path.home() / ".reverse-api"
     app_dir.mkdir(parents=True, exist_ok=True)
     return app_dir
 

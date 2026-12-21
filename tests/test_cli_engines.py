@@ -6,6 +6,7 @@ model option, so ``model`` is compared for Claude only.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -162,7 +163,8 @@ def observe(mode: str, sdk: str, how: str, tmp_path: Path, monkeypatch: pytest.M
     else:
         assert "resume_session" not in after
     if mode == "agent" and resume:
-        assert after["mcp_run_id"].startswith("run1-")  # a resumed stretch records its own capture
+        # A resumed stretch records its own capture, apart from another resume started in the same second.
+        assert re.fullmatch(r"run1-\d+-[0-9a-f]{6}", after["mcp_run_id"])
     return kwargs
 
 

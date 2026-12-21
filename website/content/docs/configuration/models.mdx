@@ -66,7 +66,7 @@ The full default config:
   "opencode_provider": "opencode",
   "opencode_auto_start": true,
   "opencode_base_url": "http://127.0.0.1:4096",
-  "opencode_npx_package": "opencode-ai@1.19.6",
+  "opencode_npx_package": "@opencode/cli@2.6.6",
   "ollama_auto_start": true,
   "ollama_base_url": "http://127.0.0.1:11434",
   "output_dir": null,
@@ -82,11 +82,20 @@ If you've configured the OpenCode SDK, choose **opencode provider / model** in
 `/settings`. RAE loads the connected providers and active tool-capable models
 from your OpenCode server, marks free OpenCode options, and saves the pair
 together. Advanced users can still edit the `opencode_model` and
-`opencode_provider` keys directly.
+`opencode_provider` keys directly. With the default `opencode` provider,
+`opencode_model` also takes a full OpenCode reference such as
+`llama-server-local/qwen3-coder`: its first part then names the provider, and
+`ollama/<model>` counts as the `ollama` provider.
+
+For OpenRouter, give the OpenCode server `OPENROUTER_API_KEY` (or run
+`opencode auth login`), then set `opencode_provider` to `openrouter` and
+`opencode_model` to the OpenRouter model ID, such as `anthropic/claude-sonnet-5.5`.
 
 For Ollama, set `opencode_provider` to `ollama`. The `/settings` flow discovers
 installed models and only offers those that report tool calling plus the 64k
-context OpenCode requires. RAE does not pull models automatically.
+context OpenCode requires. Before a run, RAE also checks the context Ollama
+really runs the model with: the Ollama app defaults to 4,096 tokens, so set its
+Context length to 64k or more. RAE does not pull models automatically.
 
 ## Codex users
 

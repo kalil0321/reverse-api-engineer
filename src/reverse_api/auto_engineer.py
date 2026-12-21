@@ -12,6 +12,7 @@ from .config import PLAYWRIGHT_MCP_PACKAGE
 from .copilot_engineer import CopilotEngineer
 from .engineer import ClaudeEngineer
 from .opencode_engineer import OpenCodeEngineer
+from .opencode_runtime import is_local_url
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
@@ -59,13 +60,13 @@ class OpenCodeAutoEngineer(AgentMode, OpenCodeEngineer):
     def _get_opencode_mcp_config(self) -> dict | None:
         """The registration of this session's browser server, or None with agent-browser."""
         server = self._browser_server()
-        self.mcp_name = f"{server.name}-{self._session_id}" if server else None
+        self.mcp_name = f"{server.name}-{self.mcp_run_id}" if server else None
         if server is None:
             return None
-        return {
-            "name": self.mcp_name,
-            "config": {"type": "local", "command": ["npx", *server.args], "enabled": True, "timeout": 30000},
-        }
+        # Direct tools, as the prompts name them: OpenCode would otherwise have the agent call them from code.
+        # The first start may download the server. A remote OpenCode starts it on its own machine, through npx.
+        command = server.command(here=is_local_url(self.BASE_URL))
+        return {"type": "local", "command": command, "codemode": False, "timeout": {"startup": 120_000}}
 
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():
@@ -83,7 +84,8 @@ class CopilotAutoEngineer(AgentMode, CopilotEngineer):
         server = self._browser_server()
         if server is None:
             return {}
-        return {server.name: {"type": "local", "command": "npx", "args": server.args, "tools": ["*"], "timeout": 30000}}
+        command = server.command()
+        return {server.name: {"type": "local", "command": command[0], "args": command[1:], "tools": ["*"], "timeout": 30000}}
 
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():

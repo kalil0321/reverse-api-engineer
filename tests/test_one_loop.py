@@ -175,46 +175,21 @@ async def test_copilots_ask_tool_reaches_the_user(tmp_path, monkeypatch):
     assert "Which keyword?: python" in str(answer)
 
 
-class OpenCodeServer:
-    """The OpenCode HTTP API, as far as an agent run's browser server goes."""
+async def test_opencode_reports_a_browser_server_that_failed_to_start_and_removes_it(tmp_path, monkeypatch):
+    from tests.fake_opencode import FakeOpenCode
 
-    def __init__(self, registration: dict[str, Any]) -> None:
-        self.registration = registration
-        self.posted: list[str] = []
-
-    def client(self) -> Any:
-        server = self
-
-        async def post(path: str, json: Any = None, **_: Any) -> Any:
-            server.posted.append(path)
-            body = server.registration if path == "/mcp" else True
-            return MagicMock(status_code=200, json=lambda: body, raise_for_status=lambda: None)
-
-        class Client:
-            def __init__(self, **_: Any) -> None:
-                pass
-
-            async def __aenter__(self) -> Any:
-                return SimpleNamespace(post=post, get=AsyncMock(side_effect=test_agent_mode.Stop), delete=AsyncMock())
-
-            async def __aexit__(self, *exc: Any) -> bool:
-                return False
-
-        return Client
-
-
-async def test_opencode_reports_a_browser_server_that_failed_to_start_and_disconnects_it(tmp_path, monkeypatch):
+    fake = FakeOpenCode(mcp_status={"status": "failed", "error": "npx exited with 1"}).install(monkeypatch)
     eng = test_agent_mode.build("opencode", tmp_path, "auto")
     eng.opencode_ui = eng.ui = MagicMock()
-    server = OpenCodeServer({"playwright-session1": {"status": "failed", "error": "npx exited with 1"}})
-    monkeypatch.setattr("reverse_api.opencode_engineer.httpx.AsyncClient", server.client())
-    monkeypatch.setattr(eng, "_prepare_server", AsyncMock(return_value=True))
-    monkeypatch.setattr(eng, "_open_session", AsyncMock(return_value="session1"))
 
     assert await eng.analyze_and_generate() is None
 
     eng.ui.error.assert_called_once_with("Failed to register MCP server: failed: npx exited with 1")
-    assert server.posted == ["/mcp", "/mcp/playwright-session1/disconnect"]
+    assert [p for p in fake.paths() if "mcp" in p] == [
+        "PUT /api/experimental/mcp/playwright-run1",
+        "GET /api/mcp",
+        "DELETE /api/experimental/mcp/playwright-run1",
+    ]
 
 
 def test_ctrl_c_in_an_agent_json_run_is_announced_once_on_stderr(tmp_path, monkeypatch):

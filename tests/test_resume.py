@@ -169,27 +169,32 @@ class TestOpenCode:
             return OpenCodeEngineer(run_id="abc123", har_path=har_path, prompt="jobs", output_dir=str(tmp_path))
 
     @pytest.mark.asyncio
-    async def test_resume_checks_the_saved_session_instead_of_creating_one(self, har_path, tmp_path):
+    async def test_resume_checks_the_saved_session_instead_of_creating_one(self, har_path, tmp_path, monkeypatch):
+        import httpx2 as httpx
+
+        from tests.fake_opencode import SESSION, FakeOpenCode
+
+        fake = FakeOpenCode().install(monkeypatch)
         eng = self._eng(har_path, tmp_path)
-        eng.resume_session = "ses_1"
-        client = MagicMock()
-        client.get = AsyncMock(return_value=MagicMock(raise_for_status=MagicMock()))
-        client.post = AsyncMock()
-        assert await eng._open_session(client) == "ses_1"
-        client.get.assert_awaited_once_with("/session/ses_1")
-        client.post.assert_not_called()
+        eng.resume_session = SESSION
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:4096", auth=httpx.BasicAuth("opencode", "x")) as client:
+            assert await eng._open_session(client) == SESSION
+        # The session, its subagents from earlier turns, then the model chosen now.
+        assert fake.paths() == [f"GET /api/session/{SESSION}", "GET /api/session", f"POST /api/session/{SESSION}/model"]
 
     @pytest.mark.asyncio
-    async def test_a_new_run_creates_a_session_and_records_it(self, har_path, tmp_path):
+    async def test_a_new_run_creates_a_session_and_records_it(self, har_path, tmp_path, monkeypatch):
+        import httpx2 as httpx
+
+        from tests.fake_opencode import SESSION, FakeOpenCode
+
+        FakeOpenCode().install(monkeypatch)
         eng = self._eng(har_path, tmp_path)
         seen: list[str] = []
         eng.on_session = seen.append
-        response = MagicMock(raise_for_status=MagicMock())
-        response.json.return_value = {"id": "ses_2"}
-        client = MagicMock()
-        client.post = AsyncMock(return_value=response)
-        assert await eng._open_session(client) == "ses_2"
-        assert seen == ["ses_2"]
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:4096", auth=httpx.BasicAuth("opencode", "x")) as client:
+            assert await eng._open_session(client) == SESSION
+        assert seen == [SESSION]
 
 
 class TestCli:
@@ -493,3 +498,24 @@ def test_haiku_4_5_never_gets_an_effort():
     with patch("reverse_api.config.ConfigManager.get", return_value="high"):
         assert utils.build_sdk_effort("claude-haiku-4-5") == {}
         assert utils.build_sdk_effort("claude-haiku-5-5") == {"effort": "high"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,renamed,told", [("agent-browser", True, True), ("agent-browser", False, False), ("auto", True, False)])
+async def test_a_resumed_agent_browser_run_is_told_its_new_session_and_har(tmp_path, provider, renamed, told):
+    from reverse_api.auto_engineer import ClaudeAutoEngineer
+
+    eng = ClaudeAutoEngineer(run_id="run1", prompt="jobs", output_dir=str(tmp_path), agent_provider=provider, verbose=False)
+    eng.resume_session = "session-1"
+    if renamed:
+        eng.mcp_run_id = "run1-1766300000"  # what cli.py gives a resumed run's new browser stretch
+    eng.message_store = MagicMock()
+    eng._prompt_follow_up = AsyncMock(return_value="now add pagination")  # type: ignore[method-assign]
+
+    sent = await eng._opening_message("the brief")
+
+    assert sent is not None and sent.endswith("now add pagination")
+    new_har = tmp_path / "har" / "run1-1766300000" / "recording.har"
+    assert ("AGENT_BROWSER_SESSION=rae-run1-1766300000" in sent and str(new_har) in sent) is told
+    assert sent == "now add pagination" or told
+    eng.message_store.save_prompt.assert_called_once_with("now add pagination", opening=True)

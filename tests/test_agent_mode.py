@@ -84,43 +84,32 @@ class Runtime:
         monkeypatch.setattr("reverse_api.engineer.ClaudeSDKClient", Client)
 
     def _opencode(self, eng: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        import httpx2 as httpx
+
+        from tests.fake_opencode import FakeOpenCode
+
         runtime = self
+        fake = FakeOpenCode()
+        answer = fake.handle
 
-        async def post(path: str, json: Any = None, **_: Any) -> Any:
-            assert path == "/mcp"
-            # The server keeps one registration per session.
-            name, session = json["name"].rsplit("-", 1)
-            assert session == "session1"
-            config = json["config"]
-            runtime._receive({name: {"command": config["command"][0], "args": config["command"][1:]}})
-            raise Stop
+        async def handle(request: httpx.Request) -> httpx.Response:
+            method, path = request.method, request.url.path
+            if method == "POST" and path == "/api/session":
+                runtime.started = True
+            elif method == "PUT" and path.startswith("/api/experimental/mcp/"):
+                # One registration per run: the server's name, then the run.
+                name, run = path.rsplit("/", 1)[1].rsplit("-", 1)
+                assert run == "run1"
+                config = json.loads(request.content)["config"]
+                runtime._receive({name: {"command": config["command"][0], "args": config["command"][1:]}})
+            elif method == "POST" and path.endswith("/prompt"):
+                if runtime.servers is None:
+                    runtime.servers = {}  # no browser server was registered
+                raise Stop
+            return await answer(request)
 
-        async def send_prompt(*_: Any) -> None:
-            if runtime.servers is None:  # no browser server was registered
-                runtime.servers = {}
-            raise Stop
-
-        async def open_session(_client: Any) -> str:
-            runtime.started = True
-            return "session1"
-
-        client = SimpleNamespace(post=post, delete=AsyncMock(), get=AsyncMock(side_effect=Stop))
-
-        class Client:
-            def __init__(self, **_: Any) -> None:
-                pass
-
-            async def __aenter__(self) -> Any:
-                return client
-
-            async def __aexit__(self, *exc: Any) -> bool:
-                return False
-
-        monkeypatch.setattr("reverse_api.opencode_engineer.httpx.AsyncClient", Client)
-        monkeypatch.setattr(eng, "_prepare_server", AsyncMock(return_value=True))
-        monkeypatch.setattr(eng, "_open_session", open_session)
-        monkeypatch.setattr(eng, "_stream_events", AsyncMock(return_value=None))
-        monkeypatch.setattr(eng, "_send_prompt", send_prompt)
+        fake.transport = httpx.MockTransport(handle)
+        fake.install(monkeypatch)
 
     def _copilot(self, eng: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         copilot = pytest.importorskip("copilot")
@@ -197,12 +186,13 @@ async def test_every_sdk_starts_the_same_browser_server(tmp_path, monkeypatch, s
     assert await eng.analyze_and_generate() is None
 
     if provider == "chrome-mcp":
-        expected = {"chrome-devtools": ["npx", "-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--headless"]}
+        expected = {"chrome-devtools": ["npx", "-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--headless"]}
     else:
         har_root = str(tmp_path / "har")
         expected = {
             "playwright": [
-                "npx", "-y", PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless",
+                "npx", "-y", "--ignore-scripts", PLAYWRIGHT_MCP_PACKAGE,
+                "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless",
             ],
         }
     assert runtime.servers == expected

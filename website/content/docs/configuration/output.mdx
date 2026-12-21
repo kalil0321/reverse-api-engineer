@@ -71,3 +71,13 @@ Override the canonical run root with `output_dir`:
 Leave it `null` to keep the default canonical root. The local synced copy
 continues to use `./scripts/{descriptive_name}/` from the directory where you
 launched the CLI.
+
+## Data directory
+
+rae keeps its settings, history, runs and its copy of the browser MCP servers in
+`~/.reverse-api`. Set `RAE_HOME` to keep them somewhere else, for example a
+separate directory per project or a throwaway one for a test:
+
+```bash
+RAE_HOME=/tmp/rae-test reverse-api-engineer
+```
