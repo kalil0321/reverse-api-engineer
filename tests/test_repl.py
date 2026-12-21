@@ -2787,3 +2787,17 @@ def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
     assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
     assert short_name("chrome-devtools-0f3a9c2b7d41_navigate_page") == short_name("navigate_page")
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
+
+
+def test_code_blocks_keep_the_terminal_background():
+    from rich.markdown import Markdown
+
+    from reverse_api.repl.style import CODE_THEME
+
+    buf = io.StringIO()
+    Console(file=buf, force_terminal=True, color_system="truecolor", width=60).print(
+        Markdown("```bash\npython api_client.py --limit 10\n```", code_theme=CODE_THEME)
+    )
+    out = buf.getvalue()
+    assert "api_client.py" in out
+    assert "\x1b[48;" not in out and ";48;" not in out
