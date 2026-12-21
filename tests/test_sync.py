@@ -427,6 +427,23 @@ class TestFileSyncWatcher:
         assert (dest / "api_client.py").read_text() == "print('jobs')\n"
         assert not (dest / "old.py").exists()
 
+    def test_a_file_deleted_just_before_the_stop_leaves_the_copy_too_and_nothing_else(self, tmp_path):
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        source.mkdir()
+        dest.mkdir()
+        (dest / "notes.txt").write_text("the user's own")
+        watcher = FileSyncWatcher(source, dest, debounce_ms=50)
+        watcher.start()
+        (source / "old.py").write_text("old")
+        watcher.flush()
+        assert (dest / "old.py").exists()
+
+        (source / "old.py").unlink()
+        watcher.stop()  # at once: the observer may never deliver the deletion
+
+        assert not (dest / "old.py").exists()
+        assert (dest / "notes.txt").read_text() == "the user's own"
+
     def test_get_status_before_start(self, tmp_path):
         """Status before starting shows observer not alive."""
         source = tmp_path / "source"

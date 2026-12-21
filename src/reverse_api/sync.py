@@ -56,6 +56,8 @@ class SyncHandler(FileSystemEventHandler):
         self.pending_events: dict[str, PendingSyncEvent] = {}
         self.last_sync_time = 0.0
         self.file_count = 0
+        # What this handler copied, relative to both folders: the only files it may remove from the destination.
+        self.copied: set[Path] = set()
         # The observer thread queues, the watcher thread and the engine's flush process.
         self._lock = Lock()
 
@@ -131,6 +133,7 @@ class SyncHandler(FileSystemEventHandler):
 
         if is_delete:
             # Delete from destination
+            self.copied.discard(relative)
             if dest.exists():
                 dest.unlink()
                 self.file_count -= 1
@@ -143,6 +146,7 @@ class SyncHandler(FileSystemEventHandler):
             dest.parent.mkdir(parents=True, exist_ok=True)
             try:
                 shutil.copy2(source, dest)
+                self.copied.add(relative)
                 if dest.exists():
                     self.file_count += 1
             except FileNotFoundError:
@@ -216,6 +220,7 @@ class FileSyncWatcher:
 
         # Perform final sync of all existing files to ensure nothing is missed
         self._final_sync()
+        self._drop_deleted()
 
     def flush(self) -> None:
         """Flush pending events and perform a full sync without stopping the watcher."""
@@ -247,10 +252,24 @@ class FileSyncWatcher:
                     if not dest.exists() or item.stat().st_mtime > dest.stat().st_mtime:
                         dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(item, dest)
+                        self.handler.copied.add(relative)
                         if self.handler.on_sync:
                             self.handler.on_sync(f"Synced {item.name}")
                 except (FileNotFoundError, OSError):
                     # File was deleted or inaccessible, skip silently
+                    pass
+
+    def _drop_deleted(self) -> None:
+        """Removes the copies of files the agent deleted, whose events the observer may not have delivered before it
+        stopped. Only files this watcher copied: anything else in the destination is left alone."""
+        with self.handler._lock:
+            for relative in sorted(self.handler.copied):
+                if (self.source_dir / relative).exists():
+                    continue
+                self.handler.copied.discard(relative)
+                try:
+                    (self.dest_dir / relative).unlink(missing_ok=True)
+                except OSError:
                     pass
 
     def get_status(self) -> dict:
