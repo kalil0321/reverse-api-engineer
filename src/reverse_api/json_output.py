@@ -11,6 +11,7 @@ from typing import IO, Any, Protocol, TextIO
 
 from rich.console import Console
 
+from .secret_scan import format_findings, scan_output_dir
 from .utils import get_har_dir
 
 
@@ -60,6 +61,7 @@ ERROR_KINDS = (
     "permission_denied", # filesystem / API perm denied
     "network",           # DNS / TCP / TLS / timeout
     "engine_failure",    # SDK or capture engine crashed mid-run
+    "secret_in_output",  # generated output contains a suspected hardcoded secret
     "interrupted",       # KeyboardInterrupt / SIGINT
     "unknown",           # default fallback
 )
@@ -160,6 +162,19 @@ def _missing_client_error(result: dict) -> str | None:
     return None
 
 
+def _secret_in_output_error(result: dict) -> str | None:
+    """Fail when generated files next to the client contain hardcoded secrets."""
+    script_path = result.get("script_path")
+    if not script_path:
+        return None
+    try:
+        findings = scan_output_dir(script_path)
+    except Exception as e:
+        # An exception's text can quote what it was parsing, a secret included.
+        return f"could not scan {script_path} for hardcoded secrets ({type(e).__name__})"
+    return format_findings(findings) if findings else None
+
+
 def _build_agent_payload(
     result: dict | None,
     *,
@@ -180,10 +195,13 @@ def _build_agent_payload(
     final_error_obj = error if error is not None else inner_error
     if final_error_obj is None and not run_id:
         final_error_obj = "agent capture produced no run"
+    error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
         final_error_obj, error_kind_hint = missing, "engine_failure"
+    if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
+        final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)
-    error_kind = _classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None
+    error_kind = error_kind_override or (_classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None)
     if error is None and inner_error is not None and result.get("error_kind"):
         error_kind = result["error_kind"]
     har_path = None
@@ -226,10 +244,13 @@ def _build_engineer_payload(
     final_error_obj = error if error is not None else inner_error
     if final_error_obj is None and not result:
         final_error_obj = "engineering produced no result"
+    error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
         final_error_obj, error_kind_hint = missing, "engine_failure"
+    if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
+        final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)
-    error_kind = _classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None
+    error_kind = error_kind_override or (_classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None)
     if error is None and inner_error is not None and result.get("error_kind"):
         error_kind = result["error_kind"]
     return {
