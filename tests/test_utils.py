@@ -124,25 +124,26 @@ class TestPathHelpers:
         root = get_project_root()
         assert isinstance(root, Path)
 
-    def test_get_app_dir(self):
-        """get_app_dir returns ~/.reverse-api."""
-        app_dir = get_app_dir()
-        assert app_dir == Path.home() / ".reverse-api"
+    def test_get_app_dir(self, tmp_path, monkeypatch):
+        """get_app_dir returns ~/.reverse-api, or RAE_HOME when set."""
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.delenv("RAE_HOME")
+        assert get_app_dir() == tmp_path / ".reverse-api"
+        monkeypatch.setenv("RAE_HOME", str(tmp_path / "rae"))
+        assert get_app_dir() == (tmp_path / "rae").resolve() and (tmp_path / "rae").is_dir()
 
-    def test_get_config_path(self):
+    def test_get_config_path(self, app_dir):
         """get_config_path returns config.json in app dir."""
-        config_path = get_config_path()
-        assert config_path == Path.home() / ".reverse-api" / "config.json"
+        assert get_config_path() == app_dir / "config.json"
 
-    def test_get_history_path(self):
+    def test_get_history_path(self, app_dir):
         """get_history_path returns history.json in app dir."""
-        history_path = get_history_path()
-        assert history_path == Path.home() / ".reverse-api" / "history.json"
+        assert get_history_path() == app_dir / "history.json"
 
-    def test_get_base_output_dir_default(self):
+    def test_get_base_output_dir_default(self, app_dir):
         """get_base_output_dir returns runs/ in app dir by default."""
-        base = get_base_output_dir()
-        assert base == Path.home() / ".reverse-api" / "runs"
+        assert get_base_output_dir() == app_dir / "runs"
 
     def test_get_base_output_dir_custom(self):
         """get_base_output_dir returns custom dir when specified."""
@@ -395,13 +396,6 @@ class TestGenerateFolderName:
                 assert generate_folder_name("apple jobs api", sdk="hermes") == "apple_jobs_api"
                 run.assert_not_called()
 
-    def test_opencode_calls_opencode_async(self):
-        """OpenCode SDK calls _generate_folder_name_opencode_async."""
-        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", return_value="opencode_result"):
-                result = generate_folder_name("test prompt", sdk="opencode")
-                assert result == "opencode_result"
-
     def test_claude_calls_claude_async(self):
         """Claude SDK calls _generate_folder_name_async."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
@@ -409,22 +403,24 @@ class TestGenerateFolderName:
                 result = generate_folder_name("test prompt", sdk="claude")
                 assert result == "claude_result"
 
-    @pytest.mark.parametrize("sdk", ["cursor", "codex"])
+    def test_a_claude_name_that_never_comes_falls_back_in_time(self, monkeypatch):
+        import asyncio
+
+        async def hangs(prompt):
+            await asyncio.sleep(60)
+
+        monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", hangs)
+        monkeypatch.setattr("reverse_api.utils.FOLDER_NAME_WAIT", 0.05)
+        assert generate_folder_name("apple jobs api", sdk="claude", show_progress=False) == "apple_jobs_api"
+
+    @pytest.mark.parametrize("sdk", ["cursor", "codex", "copilot", "opencode"])
     def test_sdks_without_claude_use_the_slugify_path(self, sdk):
-        """Cursor and Codex runs slugify instead of starting a Claude session to name the folder."""
+        """Their runs slugify: naming never sends the prompt to a provider the run does not use."""
         with patch("reverse_api.utils._slugify", return_value="slug") as mock_slug, patch("asyncio.run") as run:
             result = generate_folder_name("My API!", sdk=sdk)
         assert result == "slug"
         mock_slug.assert_called_once()
         run.assert_not_called()
-
-    def test_with_session_id(self):
-        """OpenCode with session_id passes it through."""
-        with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", return_value="test_result"):
-                result = generate_folder_name("test prompt", sdk="opencode", session_id="sess123")
-                assert result == "test_result"
-
 
 class TestGenerateFolderNameAsync:
     """Test _generate_folder_name_async function."""
@@ -505,83 +501,6 @@ class TestGenerateFolderNameAsync:
 
             result = await _generate_folder_name_async("my cool api")
             assert result == "my_cool_api_v2"
-
-
-async def _instant(_seconds: float) -> None:
-    return None
-
-
-class TestGenerateFolderNameOpencodeAsync:
-    """The folder name asked of OpenCode 2, against a server in memory."""
-
-    @pytest.fixture(autouse=True)
-    def opencode_config(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("OPENCODE_BASE_URL", "http://127.0.0.1:4096")
-        monkeypatch.setattr("reverse_api.utils.get_config_path", lambda: tmp_path / "config.json")
-
-    @staticmethod
-    def answer(text: str, message_id: str = "msg_v1") -> list[dict]:
-        # Message ids grow with time; the fake's prompt is msg_u1.
-        content = [{"type": "reasoning", "text": "hmm"}, {"type": "text", "text": text}]
-        return [{"id": message_id, "type": "assistant", "time": {"created": 1, "completed": 2}, "content": content}]
-
-    async def test_a_server_rae_cannot_use_raises(self, monkeypatch):
-        import httpx2 as httpx
-
-        from reverse_api.utils import _generate_folder_name_opencode_async
-        from tests.fake_opencode import FakeOpenCode
-
-        FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(500)}).install(monkeypatch)
-        with pytest.raises(Exception, match="not responding"):
-            await _generate_folder_name_opencode_async("test prompt")
-
-    async def test_a_short_session_without_tools_names_the_folder_and_is_deleted(self, monkeypatch):
-        from reverse_api.utils import _generate_folder_name_opencode_async
-        from tests.fake_opencode import SESSION, FakeOpenCode
-
-        fake = FakeOpenCode(messages=self.answer("Apple Jobs API")).install(monkeypatch)
-
-        assert await _generate_folder_name_opencode_async("Get Apple jobs") == "apple_jobs_api"
-        session = fake.sent("POST", "/api/session")[0]
-        assert session["permissions"] == [{"action": "*", "resource": "*", "effect": "deny"}]
-        assert session["model"] == {"providerID": "opencode", "id": "big-pickle"}
-        assert "Get Apple jobs" in fake.sent("POST", f"/api/session/{SESSION}/prompt")[0]["text"]
-        assert f"DELETE /api/session/{SESSION}" in fake.paths()
-
-    async def test_a_given_session_is_used_and_kept(self, monkeypatch):
-        from reverse_api.utils import _generate_folder_name_opencode_async
-        from tests.fake_opencode import SESSION, FakeOpenCode
-
-        fake = FakeOpenCode(messages=self.answer("my_api")).install(monkeypatch)
-
-        assert await _generate_folder_name_opencode_async("test", session_id=SESSION) == "my_api"
-        assert fake.sent("POST", "/api/session") == []
-        assert f"DELETE /api/session/{SESSION}" not in fake.paths()
-
-    async def test_a_reused_session_waits_for_the_answer_to_this_prompt(self, monkeypatch):
-        from reverse_api.utils import _generate_folder_name_opencode_async
-        from tests.fake_opencode import SESSION, FakeOpenCode
-
-        earlier = self.answer("folder_2", "msg_a0")
-        reads = {"n": 0}
-
-        def messages() -> list[dict]:
-            reads["n"] += 1
-            return earlier if reads["n"] < 3 else self.answer("folder_3") + earlier
-
-        FakeOpenCode(messages=messages).install(monkeypatch)
-        monkeypatch.setattr("asyncio.sleep", _instant)
-
-        assert await _generate_folder_name_opencode_async("test", session_id=SESSION) == "folder_3"
-
-    async def test_no_answer_falls_back_to_the_prompt(self, monkeypatch):
-        from reverse_api.utils import _generate_folder_name_opencode_async
-        from tests.fake_opencode import FakeOpenCode
-
-        FakeOpenCode(messages=[{"id": "msg_u1", "type": "user", "text": "x"}]).install(monkeypatch)
-        monkeypatch.setattr("reverse_api.utils.FOLDER_NAME_WAIT", 0.3)
-
-        assert await _generate_folder_name_opencode_async("Get Apple jobs now") == "get_apple_jobs"
 
 
 class TestPathValidationExceptions:

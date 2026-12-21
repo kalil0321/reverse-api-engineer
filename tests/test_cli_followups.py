@@ -38,6 +38,14 @@ EXPECTED_ENGINEER_KEYS = {
 # ---------------------------------------------------------------------------
 
 
+
+def client(folder):
+    """A client the run wrote."""
+    path = folder / "api_client.py"
+    path.write_text("print('jobs')\n")
+    return path
+
+
 class TestTtyDetectionAtReplEntry:
     """Without a TTY and no subcommand, the REPL must NOT block on prompt_toolkit."""
 
@@ -187,7 +195,7 @@ class TestEngineerCommandJson:
         """--prompt without --fresh must reach run_engineer as additional_instructions
         even on the JSON path (regression for the cubic-dev-ai catch on PR #63)."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(tmp_path)}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--json", "-p", "add pagination"])
         assert result.exit_code == 0, result.output
         kwargs = mock_run.call_args.kwargs
@@ -197,7 +205,7 @@ class TestEngineerCommandJson:
 
     def test_fresh_with_prompt_threaded_as_main(self, tmp_path):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(tmp_path)}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(
                 engineer, ["abc123", "--json", "--fresh", "-p", "extract auth"]
             )
@@ -207,10 +215,10 @@ class TestEngineerCommandJson:
         assert kwargs["additional_instructions"] is None
         assert kwargs["is_fresh"] is True
 
-    def test_no_interactive_flag_accepted(self):
+    def test_no_interactive_flag_accepted(self, tmp_path):
         """--no-interactive is reserved for symmetry; should not crash."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": "/x.py"}):
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}):
             result = runner.invoke(engineer, ["abc123", "--no-interactive"])
         assert result.exit_code == 0, result.output
 
@@ -745,24 +753,24 @@ class TestFollowUpPromptSuppressed:
         """`engineer --json` must pass interactive=False to run_engineer so
         BaseEngineer drops the follow-up loop in the SDK."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(tmp_path)}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--json"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is False
 
-    def test_engineer_command_no_interactive_threads_through(self):
+    def test_engineer_command_no_interactive_threads_through(self, tmp_path):
         """`engineer --no-interactive` (without --json) also disables follow-up."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": "/x.py"}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--no-interactive"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is False
 
-    def test_engineer_default_threads_interactive_true(self):
+    def test_engineer_default_threads_interactive_true(self, tmp_path):
         """Without flags, run_engineer is called with interactive=True
         (preserves the current REPL UX)."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": "/x.py"}) as mock_run:
+        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is True

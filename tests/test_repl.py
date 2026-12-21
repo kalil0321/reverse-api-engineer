@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import secrets
 import threading
 from concurrent.futures import Future
 from pathlib import Path
@@ -1278,7 +1279,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     printed = io.StringIO()
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
+    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
@@ -1307,7 +1308,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     printed = io.StringIO()
     monkeypatch.setattr(cli, "session_manager", history)
     monkeypatch.setattr(cli, "config_manager", config)
-    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, sdk=None: "quotes")
+    monkeypatch.setattr(cli, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(cli, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
@@ -2817,6 +2818,28 @@ def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
     # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
     assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
     assert short_name("chrome-devtools-0f3a9c2b7d41_navigate_page") == short_name("navigate_page")
+    # A resumed run's browser stretch registers its server with the stretch's own id.
+    assert short_name("chrome-devtools-0f3a9c2b7d41-1766300000-a1b2c3_navigate_page") == short_name("navigate_page")
+
+
+TYPED = "typed-" + secrets.token_hex(6)  # what the agent types, made up for each run of the tests
+
+
+@pytest.mark.parametrize(
+    "name,args,shown",
+    [
+        ("fill", {"pageId": 1, "uid": "e12", "value": TYPED}, "e12"),
+        ("browser_type", {"element": "Password textbox", "ref": "e3", "text": TYPED}, "Password textbox"),
+        ("fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}, "a form"),
+        ("type_text", {"text": TYPED}, "a field"),
+        ("press_key", {"key": "Enter"}, "Enter"),
+    ],
+)
+def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
+    from reverse_api.repl.bridge import describe
+
+    verb, target, *_ = describe(name, args)
+    assert (verb, target) == ("type", shown) and TYPED not in target
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
 
 

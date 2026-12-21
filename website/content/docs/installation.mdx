@@ -7,7 +7,7 @@ description: Install Reverse API Engineer with uv or pip; add the [manual] extra
 - **Python 3.11+**
 - SDK credentials for your selected backend. For the default Claude SDK, set
   **`ANTHROPIC_API_KEY`**.
-- **Node.js + npx** for agent mode tooling (browser MCP stacks on `auto` / `chrome-mcp`, plus **`npx` bootstrapping** for **`agent-browser`**). `chrome-mcp` targets Node.js 20.19+.
+- **Node.js with npm and npx** for agent mode tooling (browser MCP stacks on `auto` / `chrome-mcp`, installed once per pinned version under `~/.reverse-api/node`, plus **`npx` bootstrapping** for **`agent-browser`**). `chrome-mcp` targets Node.js 20.19+.
 - A few minutes
 </Callout>
 
@@ -30,9 +30,10 @@ description: Install Reverse API Engineer with uv or pip; add the [manual] extra
 
 ## Manual mode: install the browser stack
 
-Agent mode (the default) drives capture through `npx`-launched browser tooling —
-browser MCP servers (Playwright or Chrome DevTools) or the Vercel `agent-browser`
-CLI — and needs no extra Python packages. **Manual mode** drives a local
+Agent mode (the default) drives capture through Node.js browser tooling: browser
+MCP servers (Playwright or Chrome DevTools), which rae installs once per pinned
+version under `~/.reverse-api/node`, or the Vercel `agent-browser` CLI. It needs
+no extra Python packages. **Manual mode** drives a local
 Playwright browser, which ships in the optional `[manual]` extra. Install the
 extra, then download the Chromium build:
 

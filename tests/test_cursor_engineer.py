@@ -265,7 +265,7 @@ def test_cursor_runs_the_pinned_playwright_mcp(tmp_path: Path) -> None:
 
     eng = CursorAutoEngineer(run_id="r1", prompt="p", output_dir=str(tmp_path), headless=True)
     args = eng._browser_servers()["playwright"]["args"]
-    assert args[:3] == ["-y", "rae-playwright-mcp@0.0.9", "run-mcp-server"]
+    assert args[:4] == ["-y", "--ignore-scripts", "rae-playwright-mcp@0.0.9", "run-mcp-server"]
     assert args[args.index("--save-har-path") + 1] == str(tmp_path / "har")
 
 

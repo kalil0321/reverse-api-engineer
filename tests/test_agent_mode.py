@@ -186,12 +186,13 @@ async def test_every_sdk_starts_the_same_browser_server(tmp_path, monkeypatch, s
     assert await eng.analyze_and_generate() is None
 
     if provider == "chrome-mcp":
-        expected = {"chrome-devtools": ["npx", "-y", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--headless"]}
+        expected = {"chrome-devtools": ["npx", "-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--headless"]}
     else:
         har_root = str(tmp_path / "har")
         expected = {
             "playwright": [
-                "npx", "-y", PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless",
+                "npx", "-y", "--ignore-scripts", PLAYWRIGHT_MCP_PACKAGE,
+                "run-mcp-server", "--run-id", "run1", "--save-har-path", har_root, "--headless",
             ],
         }
     assert runtime.servers == expected

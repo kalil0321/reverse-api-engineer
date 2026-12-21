@@ -482,8 +482,7 @@ class OpenCodeEngineer(BaseEngineer):
             await self._abandon()
             error_msg = format_error(e)
             debug_log(f"ConnectError in analyze_and_generate: {error_msg}")
-            self.opencode_ui.error("Connection error")
-            self.opencode_ui.console.print(f"\n[dim]Details:[/dim] {error_msg}")
+            self.opencode_ui.error(error_msg)
             self.message_store.save_error(f"Connection error: {error_msg}")
             return None
 

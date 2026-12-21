@@ -55,7 +55,7 @@ ALIASES = {
 }
 # OpenCode prefixes an MCP server's tools with the server's name, which rae makes per session: playwright-ses_4f2a…_.
 # OpenCode names a browser tool after its server, registered under the run's id: playwright-<run id>_browser_navigate.
-OPENCODE_MCP = re.compile(r"^(?:playwright|chrome-devtools)-(?:ses_[A-Za-z0-9]+_|[0-9a-f]{12}_)?")
+OPENCODE_MCP = re.compile(r"^(?:playwright|chrome-devtools)-(?:ses_[A-Za-z0-9]+_|[0-9a-f]{12}(?:-\d+-[0-9a-f]{6})?_)?")
 # The arguments that best say what a tool we have no wording for works on, most telling first.
 TARGET_KEYS = ("url", "file_path", "filePath", "path", "query", "text", "pattern", "command", "description", "name", "id")
 
@@ -106,8 +106,12 @@ def describe_browser(name: str, args: dict[str, Any]) -> tuple[str, str, str, st
         return "look", "screenshot" if "screenshot" in name else "page structure", "read", None, None
     if name in ("click", "browser_click", "hover", "browser_hover"):
         return "click", first_line(args.get("element") or args.get("uid") or args.get("ref") or "element"), "read", None, None
-    if name in ("fill", "fill_form", "browser_type", "type_text", "press_key", "browser_press_key"):
-        return "type", first_line(args.get("value") or args.get("text") or args.get("key") or "text"), "read", None, None
+    if name in ("press_key", "browser_press_key"):
+        return "type", first_line(args.get("key") or "a key"), "read", None, None
+    if name in ("fill", "fill_form", "browser_type", "type_text"):
+        # What the agent types can be a password: the step names the field, never the text.
+        field = args.get("element") or args.get("uid") or args.get("ref") or ("a form" if name == "fill_form" else "a field")
+        return "type", first_line(field), "read", None, None
     if name in ("evaluate_script", "browser_evaluate", "browser_run_code", "browser_run_code_unsafe"):
         return "script", first_line(args.get("function") or args.get("script") or args.get("code") or "page script"), "read", None, None
     if name in ("wait_for", "browser_wait_for"):
@@ -419,7 +423,10 @@ class LedgerUI:
         st.kind = kind
         st.verb = "reading traffic" if verb in ("network", "request") else KIND_VERB.get(kind, "thinking")
         if url:
-            st.host = urlparse(url).netloc or st.host
+            try:
+                st.host = urlparse(url).netloc or st.host
+            except ValueError:
+                pass  # a URL the agent got wrong, shown as it is
         self.view.step(verb, target, kind, path=Path(path) if path else None, url=url)
         content = args.get("content") if isinstance(args.get("content"), str) else args.get("file_text")
         if name == "Write" and isinstance(content, str) and path:

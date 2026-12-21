@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import traceback
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from .json_output import (
     _build_engineer_payload,
     _build_run_payload,
     _classify_error,
+    _missing_client_error,
     _normalize_usage,
     _quiet_consoles_for_json,
     _write_json_event,
@@ -53,6 +55,7 @@ from .utils import (
     predates_effort,
     recorded_cost,
     resolve_run,
+    safe_folder_name,
 )
 
 setproctitle.setproctitle("reverse-api-engineer")
@@ -324,8 +327,9 @@ def _build_dry_run_payload(
     # could legitimately exist in someone's output dir).
     import secrets
 
-    base = Path(output_dir or config_manager.get("output_dir") or "~/.reverse-api/runs").expanduser()
+    base: Path | str = output_dir or config_manager.get("output_dir") or "the default output directory"
     try:
+        base = get_base_output_dir(output_dir or config_manager.get("output_dir"))
         base.mkdir(parents=True, exist_ok=True)
         probe = base / f".rae_dry_run_probe_{os.getpid()}_{secrets.token_hex(4)}"
         # If somehow this exact filename already exists, refuse to touch it.
@@ -614,6 +618,9 @@ def agent(
                 return
             if not result.get("error_reported"):
                 click.echo(f"error: {result['error'] or 'Agent analysis failed.'}", err=True)
+            sys.exit(1)
+        if isinstance(result, dict) and (missing := _missing_client_error(result)):
+            click.echo(f"error: {missing}", err=True)
             sys.exit(1)
         return
 
@@ -920,8 +927,9 @@ def run_auto_capture(
         engineer.on_session = _session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
         if resume:
             engineer.resume_session, engineer.cost_before = _resume_point(resume)
-            # A new browser stretch records its own HAR instead of replacing the run's capture.
-            engineer.mcp_run_id = f"{run_id}-{int(time.time())}"
+            # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
+            # resumes of the run start in the same second.
+            engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
 
         if json_event_sink is not None:
             from .json_stream import attach_json_stream_to_engineer
@@ -940,13 +948,14 @@ def run_auto_capture(
         result = outcome.result
         interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
 
-        # Update session with results
+        # Update session with results; a resumed run that wrote no client keeps the one that works.
         if result:
             usage = result.get("usage", {})
+            missing = not outcome.stopped and _missing_client_error(result)
             session_manager.update_run(
                 run_id=run_id,
                 usage=_run_totals(resume.get("usage") or {}, usage) if resume else usage,
-                paths={"script_path": result.get("script_path")},
+                paths={} if missing and _has_client(run_id) else {"script_path": result.get("script_path")},
             )
             _keep_session_cost(run_id, engineer.cost_before, usage)
 
@@ -960,7 +969,7 @@ def run_auto_capture(
                 if interrupted
                 else {"error": "Agent analysis cancelled."}
                 if cancelled
-                else {"error": "Agent analysis produced no result."}
+                else outcome.failed() or {"error": "Agent analysis produced no result."}
                 if result is None
                 else {}
             ),
@@ -1129,6 +1138,12 @@ def engineer(
         )
         if isinstance(result, dict) and result.get("error_kind") == "misuse":
             sys.exit(2)
+        error = result.get("error") if isinstance(result, dict) else "failed" if result is None else None
+        if error and not (interactive and error == "interrupted"):
+            sys.exit(1)
+        if isinstance(result, dict) and (missing := _missing_client_error(result)):
+            click.echo(f"error: {missing}", err=True)
+            sys.exit(1)
         return
 
     from .json_stream import make_json_stream_sink
@@ -1252,6 +1267,7 @@ def run_engineer(
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(config_manager, model, resume)
     on_session = _session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)
+    options = spec.options(config_manager, session_model, resume)
     result = run_reverse_engineering(
         run_id=run_id,
         har_path=har_path,
@@ -1268,29 +1284,35 @@ def run_engineer(
         resume_session=resume_session,
         cost_before=cost_before,
         on_session=on_session,
-        **spec.options(config_manager, session_model, resume),
+        **options,
     )
 
 
     # A run stopped before its first turn finished has nothing to copy or record.
     if result and result.get("script_path"):
-        # Recorded first, so a run keeps what it did even when its copy fails.
+        stopped = result.get("error") == "interrupted"
+        missing = None if stopped else _missing_client_error(result)
+        # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too,
+        # so `run --ls` finds what the agent wrote there, unless the run already has a client that works.
         usage = result.get("usage", {})
         session_manager.update_run(
             run_id=run_id,
             sdk=sdk,
             output_mode=output_mode,
             usage=_run_totals(spent_before, usage),
-            paths={"script_path": result.get("script_path")},
+            paths={} if missing and _has_client(run_id) else {"script_path": result.get("script_path")},
         )
         _keep_session_cost(run_id, cost_before, usage)
-        if result.get("error") == "interrupted":
+        if stopped:
             return result  # no final copy of unfinished files; real-time sync may already have copied some
+        if missing:
+            console.print(f" [red]error:[/red] {escape(missing)}")
+            return {**result, "error": missing, "error_kind": "engine_failure", "error_reported": True}
         # Skip manual copy if real-time sync is enabled (files already synced)
         if not enable_sync:
             # Automatically copy to current directory with a readable name
             output_dir_path = Path(result["script_path"]).parent
-            base_name = generate_folder_name(prompt, sdk=sdk)
+            base_name = safe_folder_name(generate_folder_name(prompt, sdk=sdk), run_id)
 
             # Choose base path based on output mode
             if output_mode == "docs":
@@ -1339,6 +1361,12 @@ def run_engineer(
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
             console.print(f" [dim]>[/dim] [white]{result['script_path']}[/white]\n")
     return result
+
+
+def _has_client(run_id: str) -> bool:
+    """Whether the run's recorded client exists, which a later attempt that wrote none must not replace."""
+    recorded = ((session_manager.get_run(run_id) or {}).get("paths") or {}).get("script_path")
+    return isinstance(recorded, str) and Path(recorded).is_file()
 
 
 def resumable(run: dict[str, Any] | None) -> bool:
