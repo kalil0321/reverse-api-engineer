@@ -1,43 +1,64 @@
 """What an isolated run's model sees of captured traffic: its structure, never its values.
 
 Methods, routes, header, cookie and field names and the types of values are kept. Every value is replaced: header
-values by a placeholder, query and body values by their type, and path segments that look like data by a typed
-parameter. What cannot be parsed is left out, never passed through. The few literals kept are structural: media
-types, GraphQL documents with their literals removed, and persisted-query hashes.
+values by a placeholder, query and body values by their type, path segments that look like data by a typed parameter,
+and the literals of GraphQL documents by placeholders. What cannot be parsed is left out, never passed through.
+
+The literals kept are fixed vocabulary: media types, authorization schemes, ``XMLHttpRequest``, and persisted-query
+hashes (a hash checked against its document when the document is there).
+
+A name is kept when it reads as structure. Names that look like data (ids, emails, long digit or hex runs, base64-like
+tokens) and names equal to a credential value seen anywhere in the capture are replaced. A name spelled like a word
+cannot be told from data by its spelling: a username as a lowercase path segment, a person's name as a JSON key or a
+custom header name stays, unless three or more of them answer with the same shape and so read as a parameter.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
+from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit
 
 from .isolation import IsolationError, origin_of
 
 MAX_OBSERVATIONS = 200
+MAX_ROUTES = 2_000  # distinct routes read before parameters are inferred
 MAX_DEPTH = 8
 MAX_KEYS = 64
 MAX_ITEMS = 20
+MAX_NAMES = 64  # header, cookie, query and form names per observation
+MAX_SEGMENTS = 24
+MAX_UNION = 6
+MAX_OPERATIONS = 20
+MAX_SCRIPTS = 5
 MAX_BODY_CHARS = 2_000_000
 MAX_DOCUMENT_CHARS = 20_000
+MAX_OUTPUT_CHARS = 400_000
 
-_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-_HEX_RUN = re.compile(r"[0-9a-fA-F]{12,}")
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _DIGIT_RUN = re.compile(r"\d{4,}")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")
-_INTEGER = re.compile(r"^-?\d+$")
-_NUMBER = re.compile(r"^-?\d+\.\d+$")
-_NAME = re.compile(r"^[A-Za-z_$][A-Za-z0-9_.$:-]{0,63}$")
-_SEGMENT = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,39}$")
-_MEDIA = re.compile(r"^[a-z0-9.+-]+/[a-z0-9.+*-]+$")
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_GRAPHQL = re.compile(r"^\s*(query|mutation|subscription|fragment)\b|^\s*\{")
+_HEX_RUN = re.compile(r"[0-9a-fA-F]{12,}")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?")
+_INTEGER = re.compile(r"-?\d{1,64}")
+_NUMBER = re.compile(r"-?\d{1,64}\.\d{1,64}")
+_NAME = re.compile(r"[A-Za-z_$][A-Za-z0-9_.$:\[\]-]{0,63}")
+_SEGMENT = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}")
+_TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}")
+_SUBTYPE = re.compile(r"[a-z0-9][a-z0-9.+-]{0,63}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_GRAPHQL_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
+_OPERATIONS = ("query", "mutation", "subscription")
+_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
+_TOP_TYPES = {"application", "text", "image", "audio", "video", "font", "multipart", "message", "model"}
+_AUTH_SCHEMES = {"basic": "Basic", "bearer": "Bearer", "token": "Token", "digest": "Digest", "bot": "Bot", "dpop": "DPoP"}
+_SECRET_NAME = re.compile(r"token|key|secret|auth|session|csrf|xsrf|sig|pass|jwt|bearer|credential|nonce|cookie|otp|pin\b", re.I)
 
 # Headers a browser adds on its own: they tell a client nothing it needs, and some carry where the user came from.
 _NOISE = {
@@ -80,10 +101,7 @@ _NOISE = {
     "permissions-policy",
 }
 _NOISE_PREFIXES = ("sec-", "access-control-", "cf-", "x-amz-cf-", "cross-origin-", "x-cache")
-_SECRET_NAME = re.compile(r"token|key|secret|auth|session|csrf|xsrf|sig|pass|jwt|bearer|credential|nonce", re.I)
-_AUTH_SCHEMES = {"basic", "bearer", "token", "digest", "bot", "dpop", "negotiate"}
 _STATIC_MEDIA = ("image/", "font/", "video/", "audio/", "text/css", "application/wasm", "application/font")
-_STATIC_SCRIPT = ("javascript", "ecmascript")
 _STATIC_SUFFIXES = (
     ".js",
     ".mjs",
@@ -109,18 +127,84 @@ _STATIC_SUFFIXES = (
 )
 
 
-def _safe_name(name: object) -> bool:
-    """Whether a key, header or cookie name reads as structure: data such as an email or an id used as a key does not."""
-    if not isinstance(name, str) or not _NAME.match(name):
+def _has_control(text: str) -> bool:
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in text)
+
+
+def _hex_run(text: str) -> bool:
+    """A run of 12 or more hex digits with a digit in it: a hash or an id, not a word such as 'feedbackface'."""
+    return any(any(c.isdigit() for c in m.group(0)) for m in _HEX_RUN.finditer(text))
+
+
+def _opaque(text: str) -> bool:
+    """A base64-like token: two or more each of digits, capitals and small letters over 8 characters or more, or base64
+    padding."""
+    if text.endswith("="):
+        return True
+    digits, upper, lower = (sum(test(c) for c in text) for test in (str.isdigit, str.isupper, str.islower))
+    return len(text) >= 8 and digits >= 2 and upper >= 2 and lower >= 2
+
+
+def _is_email(text: str) -> bool:
+    if text.count("@") != 1 or len(text) > 254 or any(c.isspace() for c in text):
         return False
-    return not (_DIGIT_RUN.search(name) or _HEX_RUN.search(name) or sum(c.isdigit() for c in name) > 3)
+    local, _, domain = text.partition("@")
+    return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
 
 
-def _name(name: object, stand_in: str) -> str:
-    return str(name) if _safe_name(name) else stand_in
+def _datum(text: str) -> bool:
+    """Whether a name reads as data rather than structure."""
+    return bool(_DIGIT_RUN.search(text)) or _hex_run(text) or sum(c.isdigit() for c in text) > 3 or _opaque(text)
 
 
-def kind(text: str, depth: int = 0) -> Any:
+def media(value: object) -> str | None:
+    """A media type, lowercased and without parameters, when it is one; vendor and unknown types that look like data are not."""
+    if not isinstance(value, str):
+        return None
+    raw = value.split(";", 1)[0].strip()
+    found = raw.lower()
+    if found == "*/*":
+        return found
+    top, slash, sub = found.partition("/")
+    if not slash or top not in _TOP_TYPES:
+        return None
+    if sub == "*":
+        return found
+    if not _SUBTYPE.fullmatch(sub) or _datum(raw.partition("/")[2]):  # its case tells a base64 token from a word
+        return None
+    return found
+
+
+def _media_list(value: str) -> list[str]:
+    """The media types of an Accept header, split on commas outside quoted parameters."""
+    items: list[str] = []
+    current: list[str] = []
+    quoted = escaped = False
+    for ch in value[:4096]:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quoted:
+            escaped = True
+        elif ch == '"':
+            quoted = not quoted
+        elif ch == "," and not quoted:
+            items.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    items.append("".join(current))
+    found: list[str] = []
+    for item in items:
+        if (kind := media(item)) and kind not in found:
+            found.append(kind)
+    return found[:8]
+
+
+def _secret_name(name: object) -> bool:
+    return isinstance(name, str) and bool(_SECRET_NAME.search(name))
+
+
+def kind(text: str, depth: int = 0, shaper: _Shaper | None = None) -> Any:
     """The type of a value given as text, or the shape of JSON given as text."""
     value = text.strip()
     if not value:
@@ -130,109 +214,585 @@ def kind(text: str, depth: int = 0) -> Any:
         return "boolean"
     if low == "null":
         return "null"
-    if _INTEGER.match(value):
+    if _INTEGER.fullmatch(value):
         return "integer"
-    if _NUMBER.match(value):
+    if _NUMBER.fullmatch(value):
         return "number"
-    if _UUID.match(value):
+    if _UUID.fullmatch(value):
         return "uuid"
-    if _EMAIL.match(value):
+    if _is_email(value):
         return "email"
-    if _DATETIME.match(value):
+    if _DATETIME.fullmatch(value):
         return "date-time"
-    if _DATE.match(value):
+    if _DATE.fullmatch(value):
         return "date"
     if low.startswith(("http://", "https://")):
         return "url"
-    if value[0] in "{[" and depth < MAX_DEPTH:
+    if value[0] in "{[" and depth < MAX_DEPTH and len(value) <= MAX_BODY_CHARS:
         try:
-            return schema(json.loads(value), depth + 1)
+            parsed = json.loads(value)
         except (ValueError, RecursionError):
             return "string"
+        return (shaper or _Shaper(set())).schema(parsed, depth + 1)
     return "string"
 
 
-def schema(value: Any, depth: int = 0) -> Any:
-    """The shape of a JSON value, with every value replaced by its type."""
-    if depth >= MAX_DEPTH:
-        return "..."
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, int):
-        return "integer"
-    if isinstance(value, float):
-        return "number"
-    if value is None:
-        return "null"
-    if isinstance(value, str):
-        found = kind(value, depth)
-        if not isinstance(found, str):
-            return {"json": found}
-        # A JSON string of digits is still a string to a client; only its formats are worth naming.
-        return "string" if found in ("integer", "number", "boolean", "null", "empty") else found
-    if isinstance(value, list):
-        if not value:
-            return []
-        merged: Any = None
-        for item in value[:MAX_ITEMS]:
-            merged = merge(merged, schema(item, depth + 1)) if merged is not None else schema(item, depth + 1)
-        return [merged]
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for key, item in value.items():
-            if len(out) >= MAX_KEYS:
-                out["..."] = f"{len(value) - MAX_KEYS} more keys"
-                break
-            name = _name(key, "<key>")
-            out[name] = merge(out[name], schema(item, depth + 1)) if name in out else schema(item, depth + 1)
-        return out
-    return "unknown"
-
-
 def merge(a: Any, b: Any) -> Any:
-    """One shape for two: objects keep the keys of both, other differences become a union of types."""
+    """One shape for two, whatever their order: objects keep the keys of both, a null takes the other's shape, and
+    other differences become a union of types."""
     if a == b:
+        return a
+    if a == "null" and not isinstance(b, str):
+        return b
+    if b == "null" and not isinstance(a, str):
         return a
     if isinstance(a, dict) and isinstance(b, dict):
         out = dict(a)
         for key, value in b.items():
-            out[key] = merge(out[key], value) if key in out else value
+            if key in out:
+                out[key] = merge(out[key], value)
+            elif len([k for k in out if k != "..."]) < MAX_KEYS:
+                out[key] = value
+            else:
+                out["..."] = "more keys"
         return out
     if isinstance(a, list) and isinstance(b, list):
         if not a or not b:
             return a or b
         return [merge(a[0], b[0])]
-    if isinstance(a, str) and isinstance(b, str):
-        return "|".join(sorted(set(a.split("|")) | set(b.split("|"))))
+    if isinstance(a, str) and isinstance(b, str) and "mixed" not in (a, b):
+        union = sorted(set(a.split("|")) | set(b.split("|")))
+        return "|".join(union) if len(union) <= MAX_UNION else "mixed"
     return "mixed"
 
 
-def graphql_document(document: str) -> str:
-    """A GraphQL document with its string and number literals and comments removed; names and structure stay."""
-    text = re.sub(r'"""[\s\S]*?"""', '"<string>"', document)
-    text = re.sub(r'"(?:[^"\\\n]|\\.)*"', '"<string>"', text)
-    text = re.sub(r"#[^\n]*", "", text)
-    text = re.sub(r"(?<![\w$])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w$])", "0", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:MAX_DOCUMENT_CHARS]
+def _tokens(document: str) -> list[tuple[str, str]] | None:
+    """A GraphQL document's tokens, or None when it does not lex: an unterminated string, a stray character."""
+    tokens: list[tuple[str, str]] = []
+    i, n = 0, len(document)
+    while i < n:
+        c = document[i]
+        if c in " \t\n\r,﻿":
+            i += 1
+        elif c == "#":
+            end = document.find("\n", i)
+            i = n if end < 0 else end
+        elif document.startswith("...", i):
+            tokens.append(("punct", "..."))
+            i += 3
+        elif c in "!$&()[]{}:=@|":
+            tokens.append(("punct", c))
+            i += 1
+        elif c == "_" or (c.isascii() and c.isalpha()):
+            j = i + 1
+            while j < n and (document[j] == "_" or (document[j].isascii() and document[j].isalnum())):
+                j += 1
+            tokens.append(("name", document[i:j]))
+            i = j
+        elif c == "-" or (c.isascii() and c.isdigit()):
+            j = i + 1 if c == "-" else i
+            start = j
+            while j < n and document[j].isascii() and document[j].isdigit():
+                j += 1
+            if j == start:
+                return None
+            if j < n and document[j] == ".":
+                j += 1
+                while j < n and document[j].isascii() and document[j].isdigit():
+                    j += 1
+            if j < n and document[j] in "eE":
+                j += 1
+                if j < n and document[j] in "+-":
+                    j += 1
+                while j < n and document[j].isascii() and document[j].isdigit():
+                    j += 1
+            tokens.append(("number", ""))
+            i = j
+        elif document.startswith('"""', i):
+            j = i + 3
+            while True:
+                end = document.find('"""', j)
+                if end < 0:
+                    return None
+                if document[end - 1] == "\\":  # \""" is an escaped triple quote inside a block string
+                    j = end + 3
+                    continue
+                break
+            tokens.append(("string", ""))
+            i = end + 3
+        elif c == '"':
+            j = i + 1
+            while j < n and document[j] != '"':
+                if document[j] in "\n\r":
+                    return None
+                j += 2 if document[j] == "\\" else 1
+            if j >= n:
+                return None
+            tokens.append(("string", ""))
+            i = j + 1
+        else:
+            return None
+    return tokens
 
 
-def _graphql_request(value: dict[str, Any]) -> dict[str, Any] | None:
-    query = value.get("query")
-    if not (isinstance(query, str) and _GRAPHQL.match(query)) and not _persisted(value):
-        return None
-    out: dict[str, Any] = {"type": "graphql"}
-    if isinstance(query, str):
-        out["document"] = graphql_document(query)
-    name = value.get("operationName")
-    if isinstance(name, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$", name):
-        out["operationName"] = name
-    if "variables" in value:
-        out["variables"] = schema(value["variables"])
-    hashed = _persisted(value)
-    if hashed:
-        out["persistedQuery"] = {"sha256Hash": hashed}
-    return out
+class _GraphQL:
+    """A GraphQL document rebuilt from its tokens: names kept when they read as structure, every literal in a value
+    position (arguments, variable defaults, list and object values) replaced by a placeholder of its kind."""
+
+    def __init__(self, tokens: list[tuple[str, str]], shaper: _Shaper) -> None:
+        self.t, self.i, self.shaper = tokens, 0, shaper
+        self.out: list[str] = []
+        self.renamed: dict[str, str] = {}
+        self.operations: list[str] = []
+
+    def name(self, text: str) -> str:
+        if self.shaper.safe(text) and _GRAPHQL_NAME.fullmatch(text):
+            return text
+        return self.renamed.setdefault(text, f"_name{len(self.renamed) + 1}")
+
+    def at(self, k: int = 0) -> tuple[str, str]:
+        if self.i + k >= len(self.t):
+            raise ValueError("unexpected end")
+        return self.t[self.i + k]
+
+    def expect(self, text: str) -> None:
+        if self.at()[1] != text:
+            raise ValueError(f"expected {text}")
+        self.i += 1
+
+    def value(self) -> str:
+        kind_, text = self.at()
+        self.i += 1
+        if text == "$":
+            k, var = self.at()
+            if k != "name":
+                raise ValueError("a variable has a name")
+            self.i += 1
+            return "$" + self.name(var)
+        if kind_ == "string":
+            return '"<string>"'
+        if kind_ == "number":
+            return "0"
+        if kind_ == "name":
+            return "null" if text == "null" else "false" if text in ("true", "false") else "ENUM"
+        if text == "[":
+            items = []
+            while self.at()[1] != "]":
+                items.append(self.value())
+            self.i += 1
+            return "[" + " ".join(items) + "]"
+        if text == "{":
+            fields = []
+            while self.at()[1] != "}":
+                k, field = self.at()
+                if k != "name":
+                    raise ValueError("an object field has a name")
+                self.i += 1
+                self.expect(":")
+                fields.append(f"{self.name(field)}: {self.value()}")
+            self.i += 1
+            return "{" + ", ".join(fields) + "}"
+        raise ValueError("not a value")
+
+    def arguments(self) -> str:
+        self.expect("(")
+        parts = []
+        if self.at()[1] == "$":
+            while self.at()[1] != ")":
+                self.expect("$")
+                k, var = self.at()
+                if k != "name":
+                    raise ValueError("a variable has a name")
+                self.i += 1
+                self.expect(":")
+                type_ = []
+                while self.at()[0] == "name" or self.at()[1] in ("[", "]", "!"):
+                    k, text = self.at()
+                    type_.append(self.name(text) if k == "name" else text)
+                    self.i += 1
+                default = ""
+                if self.at()[1] == "=":
+                    self.i += 1
+                    default = " = " + self.value()
+                parts.append(f"${self.name(var)}: {''.join(type_)}{default}{self.directives()}")
+        else:
+            while self.at()[1] != ")":
+                k, arg = self.at()
+                if k != "name":
+                    raise ValueError("an argument has a name")
+                self.i += 1
+                self.expect(":")
+                parts.append(f"{self.name(arg)}: {self.value()}")
+        self.i += 1
+        return "(" + ", ".join(parts) + ")"
+
+    def directives(self) -> str:
+        out = ""
+        while self.i < len(self.t) and self.at()[1] == "@":
+            self.i += 1
+            k, name = self.at()
+            if k != "name":
+                raise ValueError("a directive has a name")
+            self.i += 1
+            out += " @" + self.name(name)
+            if self.i < len(self.t) and self.at()[1] == "(":
+                out += self.arguments()
+        return out
+
+    def document(self) -> str:
+        first = self.t[0] if self.t else ("", "")
+        if not (first[1] == "{" or (first[0] == "name" and first[1] in (*_OPERATIONS, "fragment"))):
+            raise ValueError("not a GraphQL document")
+        if self.t[-1][1] != "}":
+            raise ValueError("a GraphQL document ends with a selection set")  # so "query alice" from a search box is text
+        depth = 0
+        while self.i < len(self.t):
+            k, text = self.at()
+            if text == "(":
+                arguments = self.arguments()
+                if self.out:
+                    self.out[-1] += arguments
+                else:
+                    self.out.append(arguments)
+                continue
+            if text == "@":
+                self.out.append(self.directives().strip())
+                continue
+            self.i += 1
+            if text == "$":
+                raise ValueError("a variable outside arguments")
+            if text == "{":
+                depth += 1
+            elif text == "}":
+                depth -= 1
+                if depth < 0:
+                    raise ValueError("unbalanced braces")
+            if k == "name":
+                if depth == 0 and text in _OPERATIONS and self.i < len(self.t) and self.at()[0] == "name":
+                    self.operations.append(self.name(self.at()[1]))
+                self.out.append(self.name(text))
+            elif k in ("string", "number"):
+                raise ValueError("a literal outside a value")
+            else:
+                self.out.append(text)
+        if depth != 0:
+            raise ValueError("unbalanced braces")
+        return " ".join(self.out)
+
+
+class _Scripts(HTMLParser):
+    """The JSON a page carries in script tags, such as Next.js's __NEXT_DATA__: often where its data is."""
+
+    def __init__(self, shaper: _Shaper) -> None:
+        super().__init__(convert_charrefs=True)
+        self.shaper, self.reading = shaper, False
+        self.found: list[dict[str, Any]] = []
+        self.id: str | None = None
+        self.data: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "script" or len(self.found) >= MAX_SCRIPTS:
+            return
+        values = dict(attrs)
+        if (values.get("type") or "").strip().lower() in ("application/json", "application/ld+json"):
+            self.reading, self.id, self.data = True, values.get("id"), []
+
+    def handle_data(self, data: str) -> None:
+        if self.reading:
+            self.data.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag != "script" or not self.reading:
+            return
+        self.reading = False
+        try:
+            value = json.loads("".join(self.data))
+        except (ValueError, RecursionError):
+            return
+        script_id = self.shaper.name(self.id, "<id>") if self.id is not None else None
+        self.found.append({"id": script_id, "schema": self.shaper.schema(value)})
+
+
+class _Shaper:
+    def __init__(self, blocked: set[str]) -> None:
+        self.blocked = blocked
+        """Credential values seen in the capture, in the spellings a name could take: none may come out as a name."""
+
+    def safe(self, name: object, pattern: re.Pattern[str] = _NAME) -> bool:
+        if not isinstance(name, str) or not pattern.fullmatch(name) or _datum(name):
+            return False
+        return name not in self.blocked and name.lower() not in self.blocked
+
+    def name(self, name: object, stand_in: str) -> str:
+        return name if isinstance(name, str) and self.safe(name) else stand_in
+
+    def segment(self, raw: str) -> str:
+        text = unquote(raw)
+        if not text:
+            return ""
+        if _has_control(text):
+            return "{segment}"
+        if _INTEGER.fullmatch(text):
+            return "{int}"
+        if _UUID.fullmatch(text):
+            return "{uuid}"
+        if _is_email(text):
+            return "{email}"
+        if _hex_run(text):
+            return "{hex}"
+        if _opaque(text) or text in self.blocked or text.lower() in self.blocked or raw in self.blocked:
+            return "{token}"
+        if _SEGMENT.fullmatch(text) and not _datum(text):
+            return text
+        return "{segment}"
+
+    def schema(self, value: Any, depth: int = 0, key: object = None) -> Any:
+        """The shape of a JSON value, with every value replaced by its type. A credential's value is opaque: JSON
+        inside it is not read."""
+        if depth >= MAX_DEPTH:
+            return "..."
+        if isinstance(value, bool):
+            return "boolean"
+        if isinstance(value, int):
+            return "integer"
+        if isinstance(value, float):
+            return "number"
+        if value is None:
+            return "null"
+        if isinstance(value, str):
+            if _secret_name(key):
+                return "string"
+            found = kind(value, depth, self)
+            if not isinstance(found, str):
+                return {"json": found}
+            # A JSON string of digits is still a string to a client; only its formats are worth naming.
+            return "string" if found in ("integer", "number", "boolean", "null", "empty") else found
+        if isinstance(value, list):
+            if not value:
+                return []
+            merged: Any = None
+            for item in value[:MAX_ITEMS]:
+                shaped = self.schema(item, depth + 1, key)
+                merged = shaped if merged is None else merge(merged, shaped)
+            return [merged]
+        if isinstance(value, dict):
+            out: dict[str, Any] = {}
+            for count, (k, item) in enumerate(value.items()):
+                if count >= MAX_KEYS:
+                    out["..."] = f"{len(value) - MAX_KEYS} more keys"
+                    break
+                name = self.name(k, "<key>")
+                shaped = self.schema(item, depth + 1, k)
+                out[name] = merge(out[name], shaped) if name in out else shaped
+            return out
+        return "unknown"
+
+    def graphql(self, value: dict[str, Any]) -> dict[str, Any] | None:
+        """One operation of a GraphQL request, or None when the request is not one."""
+        query, hashed = value.get("query"), _persisted(value)
+        document = self.document(query) if isinstance(query, str) else None
+        if document is None and not (hashed and query is None):
+            return None
+        operation: dict[str, Any] = {}
+        if document is not None:
+            operation["document"] = document["text"]
+            name = value.get("operationName")
+            if isinstance(name, str) and name in document["names"]:
+                operation["operationName"] = name
+        if "variables" in value:
+            operation["variables"] = self.schema(value["variables"])
+        if hashed and (query is None or hashlib.sha256(str(query).encode()).hexdigest() == hashed):
+            operation["persistedQuery"] = {"sha256Hash": hashed}
+        return operation
+
+    def document(self, text: str) -> dict[str, Any] | None:
+        if len(text) > MAX_DOCUMENT_CHARS:
+            return None
+        tokens = _tokens(text)
+        if not tokens:
+            return None
+        rebuilt = _GraphQL(tokens, self)
+        try:
+            out = rebuilt.document()
+        except (ValueError, IndexError, RecursionError):
+            return None
+        return {"text": out, "names": [n for n in rebuilt.operations if not n.startswith("_name")]}
+
+    def headers(self, headers: object) -> tuple[dict[str, str], set[str]]:
+        """Header names with placeholder values, and the cookie names they carry."""
+        out: dict[str, str] = {}
+        cookies: set[str] = set()
+        for header in headers if isinstance(headers, list) else []:
+            if not isinstance(header, dict):
+                continue
+            name, value = header.get("name"), header.get("value")
+            if not isinstance(name, str) or not isinstance(value, str) or not _TOKEN.fullmatch(name):
+                continue
+            low = name.lower()
+            if low in _NOISE or low.startswith(_NOISE_PREFIXES):
+                continue
+            if low == "cookie":
+                cookies |= {self.name(n, "<cookie>") for n in _cookie_header_names(value)}
+                out["cookie"] = "<COOKIE>"
+            elif low == "set-cookie":
+                cookies |= {self.name(n, "<cookie>") for n in _set_cookie_names(value)}
+                out["set-cookie"] = "<COOKIE>"
+            elif len(out) < MAX_NAMES:
+                out[self.name(low, "<header>")] = _header_value(low, value)
+        return out, set(list(cookies)[:MAX_NAMES])
+
+    def cookies(self, cookies: object) -> set[str]:
+        if not isinstance(cookies, list):
+            return set()
+        names = (c.get("name") for c in cookies[:MAX_NAMES] if isinstance(c, dict))
+        return {self.name(n, "<cookie>") for n in names if isinstance(n, str) and _TOKEN.fullmatch(n)}
+
+    def fields(self, pairs: Iterable[tuple[str, str]], stand_in: str) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in pairs:
+            name = self.name(key, stand_in)
+            found = "string" if _secret_name(key) else kind(value, 0, self)
+            if name in out:
+                out[name] = merge(out[name], found)
+            elif len(out) < MAX_NAMES:
+                out[name] = found
+        return out
+
+    def query(self, query: str) -> dict[str, Any]:
+        pairs = parse_qsl(query, keep_blank_values=True)[: MAX_NAMES * 4]
+        values = dict(pairs)
+        out: dict[str, Any] = {}
+        for key, value in pairs:
+            name = self.name(key, "<param>")
+            found: Any
+            if key == "query" and (document := self.document(value)):
+                found = {"graphql": document["text"]}
+            elif key in ("variables", "extensions") and not _secret_name(key):
+                try:
+                    parsed = json.loads(value)
+                except (ValueError, RecursionError):
+                    found = kind(value, 0, self)
+                else:
+                    hashed = _persisted({"extensions": parsed}) if key == "extensions" else None
+                    if hashed and ("query" not in values or hashlib.sha256(values["query"].encode()).hexdigest() == hashed):
+                        found = {"persistedQuery": {"sha256Hash": hashed}}
+                    else:
+                        found = self.schema(parsed)
+            else:
+                found = "string" if _secret_name(key) else kind(value, 0, self)
+            if name in out:
+                out[name] = merge(out[name], found)
+            elif len(out) < MAX_NAMES:
+                out[name] = found
+        return out
+
+    def body(self, content: object, *, request: bool, mime: str | None = None, params: object = None) -> dict[str, Any] | None:
+        if not isinstance(content, dict):
+            return None
+        mime = media(content.get("mimeType")) or media(mime) or ""
+        if isinstance(params, list) and params:
+            fields: dict[str, Any] = {}
+            for param in params[: MAX_NAMES * 4]:
+                if not isinstance(param, dict):
+                    continue
+                name = self.name(param.get("name"), "<field>")
+                value = param.get("value")
+                if param.get("fileName") is not None:
+                    found: Any = "file"
+                elif _secret_name(param.get("name")):
+                    found = "string"
+                else:
+                    found = kind(value if isinstance(value, str) else "", 0, self)
+                fields[name] = merge(fields[name], found) if name in fields else found
+            return {"type": "form", "fields": fields}
+        text = content.get("text")
+        if not isinstance(text, str) or not text:
+            return None
+        if content.get("encoding") == "base64":
+            if len(text) > MAX_BODY_CHARS * 4 // 3 + 4:
+                return {"type": "omitted", "reason": "too large"}
+            try:
+                text = base64.b64decode(text, validate=True).decode("utf-8")
+            except (binascii.Error, ValueError, UnicodeDecodeError):
+                return {"type": "omitted", "reason": "binary"}
+        if len(text) > MAX_BODY_CHARS:
+            return {"type": "omitted", "reason": "too large"}
+        if mime == "application/x-www-form-urlencoded":
+            return {"type": "form", "fields": self.fields(parse_qsl(text, keep_blank_values=True)[: MAX_NAMES * 4], "<field>")}
+        if request and mime == "application/graphql":
+            document = self.document(text)
+            if document is None:
+                return {"type": "omitted", "reason": "unparseable GraphQL"}
+            return {"type": "graphql", "operations": [{"document": document["text"]}]}
+        if mime.endswith(("/json", "+json")) or (mime in ("", "text/plain") and text.lstrip()[:1] in ("{", "[")):
+            try:
+                value = json.loads(text)
+            except (ValueError, RecursionError):
+                return {"type": "omitted", "reason": "unparseable JSON"}
+            return self.json_body(value, request=request)
+        if mime == "text/html":
+            scripts = _Scripts(self)
+            try:
+                scripts.feed(text)
+                scripts.close()
+            except (AssertionError, ValueError):
+                pass
+            return {"type": "html", "embedded_json": scripts.found}
+        if mime.startswith("text/"):
+            return {"type": "text", "media": mime}
+        return {"type": "omitted", "reason": mime or "unsupported media type"}
+
+    def json_body(self, value: Any, *, request: bool) -> dict[str, Any]:
+        if request and isinstance(value, dict) and (operation := self.graphql(value)) is not None:
+            return {"type": "graphql", "operations": [operation]}
+        if request and isinstance(value, list) and value and all(isinstance(v, dict) for v in value[:MAX_OPERATIONS]):
+            operations = [self.graphql(v) for v in value[:MAX_OPERATIONS]]
+            if all(o is not None for o in operations):
+                return {"type": "graphql", "operations": operations}
+        return {"type": "json", "schema": self.schema(value)}
+
+
+def _header_value(name: str, value: str) -> str:
+    if name == "content-type":
+        return media(value) or "<VALUE>"
+    if name == "accept":
+        return ", ".join(_media_list(value)) or "<VALUE>"
+    if name == "x-requested-with" and value == "XMLHttpRequest":
+        return value
+    if name in ("authorization", "proxy-authorization"):
+        scheme, space, _ = value.strip().partition(" ")
+        canonical = _AUTH_SCHEMES.get(scheme.lower())
+        return f"{canonical} <CREDENTIAL>" if canonical and space else "<CREDENTIAL>"
+    if _secret_name(name):
+        return "<SECRET>"
+    return "<VALUE>"
+
+
+def _cookie_header_names(value: str) -> list[str]:
+    """The names in a Cookie header. Quotes or line breaks make it ambiguous: then the HAR's cookie list says."""
+    if '"' in value or "\n" in value or "\r" in value:
+        return []
+    names = []
+    for part in value.split(";"):
+        name, eq, _ = part.strip().partition("=")
+        if eq and _TOKEN.fullmatch(name):
+            names.append(name)
+    return names
+
+
+def _set_cookie_names(value: str) -> list[str]:
+    """The names of Set-Cookie lines, one cookie a line; a continuation line makes the header ambiguous."""
+    names = []
+    for line in value.split("\n"):
+        line = line.rstrip("\r")
+        if not line:
+            continue
+        if line[0] in " \t" or '"' in line.split(";", 1)[0]:
+            return []
+        name, eq, _ = line.split(";", 1)[0].partition("=")
+        if eq and _TOKEN.fullmatch(name.strip()):
+            names.append(name.strip())
+    return names
 
 
 def _persisted(value: dict[str, Any]) -> str | None:
@@ -240,275 +800,268 @@ def _persisted(value: dict[str, Any]) -> str | None:
     extensions = value.get("extensions")
     persisted = extensions.get("persistedQuery") if isinstance(extensions, dict) else None
     hashed = persisted.get("sha256Hash") if isinstance(persisted, dict) else None
-    return hashed if isinstance(hashed, str) and _SHA256.match(hashed) else None
+    return hashed if isinstance(hashed, str) and _SHA256.fullmatch(hashed) else None
 
 
-def _media(value: str) -> str | None:
-    media = value.split(";", 1)[0].strip().lower()
-    return media if _MEDIA.match(media) else None
+def _spellings(value: str) -> set[str]:
+    raw = value.encode()
+    spellings = {value, value.lower(), quote(value, safe=""), quote_plus(value)}
+    for encode in (base64.b64encode, base64.urlsafe_b64encode):
+        encoded = encode(raw).decode()
+        spellings |= {encoded, encoded.rstrip("=")}
+    return {s for s in spellings if s}
 
 
-def _header_value(name: str, value: str) -> str:
-    low = name.lower()
-    if low == "content-type":
-        return _media(value) or "<VALUE>"
-    if low == "accept":
-        kinds = [m for m in (_media(part) for part in value.split(",")) if m]
-        return ", ".join(kinds[:8]) or "<VALUE>"
-    if low == "x-requested-with" and value == "XMLHttpRequest":
-        return value
-    if low in ("authorization", "proxy-authorization"):
-        scheme = value.strip().split(" ", 1)[0]
-        return f"{scheme} <CREDENTIAL>" if scheme.lower() in _AUTH_SCHEMES and " " in value.strip() else "<CREDENTIAL>"
-    if _SECRET_NAME.search(low):
-        return "<SECRET>"
-    return "<VALUE>"
+def _credentials(entries: list[Any]) -> set[str]:
+    """Every credential value in the capture, in the spellings a name could take: an authorization token, cookie
+    values, and the values of headers, parameters and fields whose names say they hold a secret."""
+    found: set[str] = set()
 
+    def add(value: object) -> None:
+        if isinstance(value, str) and len(value.strip()) >= 6:
+            found.update(_spellings(value.strip()))
 
-def _headers(headers: object) -> tuple[dict[str, str], list[str]]:
-    """Header names with placeholder values, and the cookie names they carry."""
-    out: dict[str, str] = {}
-    cookies: list[str] = []
-    for header in headers if isinstance(headers, list) else []:
-        if not isinstance(header, dict):
+    for entry in entries:
+        if not isinstance(entry, dict):
             continue
-        name, value = header.get("name"), header.get("value")
-        if not isinstance(name, str) or not isinstance(value, str):
-            continue
-        low = name.lower()
-        if low.startswith(":") or low in _NOISE or low.startswith(_NOISE_PREFIXES):
-            continue
-        if low == "cookie":
-            cookies.extend(_cookie_name(part.split("=", 1)[0]) for part in value.split(";") if "=" in part)
-            out["cookie"] = "<COOKIE>"
-        elif low == "set-cookie":
-            cookies.extend(_cookie_name(line.split("=", 1)[0]) for line in value.split("\n") if "=" in line)
-            out["set-cookie"] = "<COOKIE>"
-        else:
-            out[_name(low, "<header>")] = _header_value(low, value)
-    return out, cookies
-
-
-def _cookie_name(name: str) -> str:
-    return _name(name.strip(), "<cookie>")
-
-
-def _cookie_names(cookies: object) -> list[str]:
-    return [_cookie_name(c["name"]) for c in cookies if isinstance(c, dict) and isinstance(c.get("name"), str)] if isinstance(cookies, list) else []
-
-
-def _segment(raw: str) -> str:
-    segment = unquote(raw)
-    if not segment:
-        return ""
-    if _INTEGER.match(segment):
-        return "{int}"
-    if _UUID.match(segment):
-        return "{uuid}"
-    if _EMAIL.match(segment):
-        return "{email}"
-    if _HEX_RUN.search(segment):
-        return "{hex}"
-    if _SEGMENT.match(segment) and not _DIGIT_RUN.search(segment) and sum(c.isdigit() for c in segment) <= 3:
-        return segment
-    return "{segment}"
-
-
-def _text(content: object) -> tuple[str, str | None, str | None]:
-    """A body's media type and text, or why it has no text worth reading."""
-    if not isinstance(content, dict):
-        return "", None, None
-    mime = _media(str(content.get("mimeType") or "")) or ""
-    text = content.get("text")
-    if not isinstance(text, str) or not text:
-        return mime, None, None
-    if content.get("encoding") == "base64":
-        try:
-            text = base64.b64decode(text, validate=True).decode("utf-8")
-        except (binascii.Error, ValueError, UnicodeDecodeError):
-            return mime, None, "binary"
-    if len(text) > MAX_BODY_CHARS:
-        return mime, None, "too large"
-    return mime, text, None
-
-
-def _json_body(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict) and (found := _graphql_request(value)):
-        return found
-    if isinstance(value, list) and value and all(isinstance(v, dict) and _graphql_request(v) for v in value[:MAX_ITEMS]):
-        return {"type": "graphql-batch", "operations": [_graphql_request(v) for v in value[:MAX_ITEMS]]}
-    return {"type": "json", "schema": schema(value)}
-
-
-def _embedded_json(html: str) -> list[dict[str, Any]]:
-    """The JSON a page carries in script tags, such as Next.js's __NEXT_DATA__: often where its data is."""
-    found: list[dict[str, Any]] = []
-    for match in re.finditer(r"<script\b([^>]*)>([\s\S]*?)</script>", html, re.I):
-        attributes, body = match.group(1), match.group(2)
-        if not re.search(r"type\s*=\s*[\"']?application/(ld\+)?json", attributes, re.I):
-            continue
-        try:
-            value = json.loads(body)
-        except (ValueError, RecursionError):
-            continue
-        name = re.search(r"\bid\s*=\s*[\"']([^\"']+)[\"']", attributes)
-        found.append({"id": _name(name.group(1), "<id>") if name else None, "schema": schema(value)})
-        if len(found) >= 5:
-            break
+        for side in ("request", "response"):
+            message = entry.get(side)
+            if isinstance(message, dict):
+                _message_credentials(message, add)
+        request = entry.get("request")
+        if isinstance(request, dict) and isinstance(request.get("url"), str):
+            _request_credentials(request, add)
     return found
 
 
-def _body(content: object, *, params: object = None) -> dict[str, Any] | None:
-    mime, text, omitted = _text(content)
-    if omitted:
-        return {"type": "omitted", "reason": omitted}
-    if isinstance(params, list) and params:
-        fields: dict[str, Any] = {}
-        for param in params:
-            if isinstance(param, dict):
-                name = _name(param.get("name"), "<field>")
-                fields[name] = "file" if param.get("fileName") is not None else kind(str(param.get("value") or ""))
-        return {"type": "form", "fields": fields}
-    if text is None:
-        return None
-    if mime == "application/x-www-form-urlencoded":
-        return {"type": "form", "fields": {_name(k, "<field>"): kind(v) for k, v in parse_qsl(text, keep_blank_values=True)}}
-    if mime.endswith(("/json", "+json")) or (not mime or mime == "text/plain") and text.lstrip()[:1] in ("{", "["):
+def _message_credentials(message: dict[str, Any], add: Any) -> None:
+    headers = message.get("headers")
+    for header in headers if isinstance(headers, list) else []:
+        if not isinstance(header, dict) or not isinstance(header.get("value"), str) or not isinstance(header.get("name"), str):
+            continue
+        name, value = header["name"].lower(), header["value"]
+        if name in ("authorization", "proxy-authorization"):
+            add(value)
+            add(value.strip().partition(" ")[2])
+        elif name == "cookie":
+            for part in value.split(";"):
+                add(part.partition("=")[2])
+        elif name == "set-cookie":
+            for line in value.split("\n"):
+                add(line.split(";", 1)[0].partition("=")[2])
+        elif _secret_name(name):
+            add(value)
+    cookies = message.get("cookies")
+    for cookie in cookies if isinstance(cookies, list) else []:
+        if isinstance(cookie, dict):
+            add(cookie.get("value"))
+
+
+def _request_credentials(request: dict[str, Any], add: Any) -> None:
+    def walk(value: Any, key: object = None, depth: int = 0) -> None:
+        if depth > MAX_DEPTH:
+            return
+        if isinstance(value, dict):
+            for k, v in list(value.items())[:MAX_KEYS]:
+                walk(v, k, depth + 1)
+        elif isinstance(value, list):
+            for v in value[:MAX_ITEMS]:
+                walk(v, key, depth + 1)
+        elif _secret_name(key):
+            add(value)
+
+    try:
+        query = urlsplit(request["url"]).query
+    except ValueError:
+        return
+    for key, value in parse_qsl(query, keep_blank_values=True)[:MAX_NAMES]:
+        if _secret_name(key):
+            add(value)
+    post = request.get("postData")
+    text = post.get("text") if isinstance(post, dict) else None
+    if isinstance(text, str) and len(text) <= MAX_BODY_CHARS:
         try:
-            return _json_body(json.loads(text))
+            walk(json.loads(text))
         except (ValueError, RecursionError):
-            return {"type": "omitted", "reason": "unparseable JSON"}
-    if mime == "text/html":
-        return {"type": "html", "embedded_json": _embedded_json(text)}
-    if mime.startswith("text/"):
-        return {"type": "text", "media": mime}
-    return {"type": "omitted", "reason": mime or "unknown type"}
+            for key, value in parse_qsl(text, keep_blank_values=True)[:MAX_NAMES]:
+                if _secret_name(key):
+                    add(value)
 
 
-def _query(query: str) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in parse_qsl(query, keep_blank_values=True):
-        name = _name(key, "<param>")
-        if key == "query" and _GRAPHQL.match(value):
-            found: Any = {"graphql": graphql_document(value)}
-        elif key in ("variables", "extensions"):
-            try:
-                parsed = json.loads(value)
-            except (ValueError, RecursionError):
-                found = kind(value)
-            else:
-                found = {"persistedQuery": {"sha256Hash": h}} if key == "extensions" and (h := _persisted({"extensions": parsed})) else schema(parsed)
-        else:
-            found = kind(value)
-        out[name] = merge(out[name], found) if name in out else found
-    return out
-
-
-def _static(url_path: str, mime: str | None) -> bool:
-    if mime and (mime.startswith(_STATIC_MEDIA) or any(s in mime for s in _STATIC_SCRIPT)):
+def _static(path: str, response_media: str | None) -> bool:
+    if response_media and (response_media.endswith(("/json", "+json")) or response_media == "text/html"):
+        return False
+    if response_media and (response_media.startswith(_STATIC_MEDIA) or "javascript" in response_media or "ecmascript" in response_media):
         return True
-    return url_path.lower().endswith(_STATIC_SUFFIXES)
+    return path.lower().endswith(_STATIC_SUFFIXES)
 
 
-def observe(entries: Iterable[Any], *, origins: Collection[str] | None = None) -> dict[str, Any]:
+def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = None) -> dict[str, Any]:
     """The structure of HAR entries, for an isolated run's model. ``origins`` keeps only requests to those origins.
 
     Requests with the same method, route and status are one observation, their shapes merged.
     """
+    listed = list(entries) if isinstance(entries, Iterable) and not isinstance(entries, (str, bytes, dict)) else []
+    allowed = set(origins) if origins is not None else None
+    shaper = _Shaper(_credentials(listed))
     left_out = {"other_origin": 0, "static": 0, "unparseable": 0, "websocket": 0, "over_limit": 0}
     shaped: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for entry in entries:
+    for entry in listed:
         request = entry.get("request") if isinstance(entry, dict) else None
-        response = entry.get("response") if isinstance(entry, dict) else None
         if not isinstance(request, dict) or not isinstance(request.get("url"), str):
             left_out["unparseable"] += 1
             continue
         try:
             origin = origin_of(request["url"])
-            parts = urlsplit(request["url"])
+            parts = urlsplit(request["url"].strip(" "))
         except (IsolationError, ValueError):
             left_out["unparseable"] += 1
             continue
-        if origins is not None and origin not in origins:
+        if allowed is not None and origin not in allowed:
             left_out["other_origin"] += 1
             continue
         if entry.get("_webSocketMessages"):
             left_out["websocket"] += 1
             continue
-        response = response if isinstance(response, dict) else {}
-        response_mime = _media(str((response.get("content") or {}).get("mimeType") or "")) if isinstance(response.get("content"), dict) else None
-        if _static(parts.path, response_mime):
+        response: dict[str, Any] = entry["response"] if isinstance(entry.get("response"), dict) else {}
+        content: dict[str, Any] = response["content"] if isinstance(response.get("content"), dict) else {}
+        if _static(parts.path, media(content.get("mimeType"))):
             left_out["static"] += 1
             continue
-        method = str(request.get("method") or "GET").upper()
-        if not re.match(r"^[A-Z]{1,16}$", method):
-            left_out["unparseable"] += 1
-            continue
-        segments = tuple(_segment(s) for s in parts.path.split("/")[1:])
-        status = response.get("status") if isinstance(response.get("status"), int) else None
-        key = (method, origin, segments, status)
+        method = request.get("method")
+        method = method.upper() if isinstance(method, str) and method.upper() in _METHODS else "GET" if method is None else "OTHER"
+        raw_segments = parts.path.split("/")[1:]
+        segments = [shaper.segment(s) for s in raw_segments[:MAX_SEGMENTS]] + (["{...}"] if len(raw_segments) > MAX_SEGMENTS else [])
+        status = response.get("status")
+        status = status if type(status) is int and 100 <= status <= 599 else None
+        key = (method, origin, tuple(segments), status)
         if key not in shaped:
-            if len(shaped) >= MAX_OBSERVATIONS:
+            if len(shaped) >= MAX_ROUTES:
                 left_out["over_limit"] += 1
                 continue
-            shaped[key] = {"method": method, "origin": origin, "segments": list(segments), "status": status, "count": 0}
+            shaped[key] = {"method": method, "origin": origin, "segments": segments, "status": status, "count": 0, "cookies": [set(), set()]}
         observation = shaped[key]
         observation["count"] += 1
-        request_headers, request_cookies = _headers(request.get("headers"))
-        response_headers, response_cookies = _headers(response.get("headers"))
+        request_headers, request_cookies = shaper.headers(request.get("headers"))
+        response_headers, response_cookies = shaper.headers(response.get("headers"))
+        observation["cookies"][0] |= request_cookies | shaper.cookies(request.get("cookies"))
+        observation["cookies"][1] |= response_cookies | shaper.cookies(response.get("cookies"))
         post = request.get("postData") if isinstance(request.get("postData"), dict) else None
+        query = parts.query
+        if not query and isinstance(request.get("queryString"), list):
+            pairs = [(q.get("name"), q.get("value")) for q in request["queryString"] if isinstance(q, dict)]
+            query = "&".join(f"{quote(n)}={quote(v)}" for n, v in pairs if isinstance(n, str) and isinstance(v, str))
         found: dict[str, Any] = {
-            "query": _query(parts.query),
+            "query": shaper.query(query),
             "request_headers": request_headers,
-            "request_cookies": sorted(set(request_cookies + _cookie_names(request.get("cookies")))),
-            "request_body": _body(post, params=post.get("params")) if post else None,
+            "request_body": shaper.body(post, request=True, mime=request_headers.get("content-type"), params=post.get("params")) if post else None,
             "response_headers": response_headers,
-            "response_cookies": sorted(set(response_cookies + _cookie_names(response.get("cookies")))),
-            "response_body": _body(response.get("content")),
+            "response_body": shaper.body(content, request=False),
         }
         for name, value in found.items():
-            if name.endswith("_cookies"):
-                observation[name] = sorted(set(observation.get(name, [])) | set(value))
-            elif value is not None and value != {}:
-                observation[name] = merge(observation[name], value) if name in observation else value
-    _collapse_parameters(shaped)
+            if value is not None and value != {}:
+                observation[name] = _merge_field(name, observation[name], value) if name in observation else value
+    return _finish(shaped, left_out)
+
+
+def _identity(operation: dict[str, Any]) -> tuple[Any, ...]:
+    return operation.get("operationName"), operation.get("document"), json.dumps(operation.get("persistedQuery"))
+
+
+def _merge_field(name: str, a: Any, b: Any) -> Any:
+    if name.endswith("_body") and isinstance(a, dict) and isinstance(b, dict) and a.get("type") == b.get("type"):
+        if a["type"] == "graphql":
+            operations = list(a["operations"])
+            for operation in b["operations"]:
+                same = next((o for o in operations if _identity(o) == _identity(operation)), None)
+                if same is None and len(operations) < MAX_OPERATIONS:
+                    operations.append(operation)
+                elif same is not None and "variables" in operation:
+                    same["variables"] = merge(same["variables"], operation["variables"]) if "variables" in same else operation["variables"]
+            return {"type": "graphql", "operations": operations}
+        if a["type"] == "html":
+            scripts = {s["id"]: s for s in a["embedded_json"]}
+            for script in b["embedded_json"]:
+                if script["id"] in scripts:
+                    scripts[script["id"]] = {"id": script["id"], "schema": merge(scripts[script["id"]]["schema"], script["schema"])}
+                elif len(scripts) < MAX_SCRIPTS:
+                    scripts[script["id"]] = script
+            return {"type": "html", "embedded_json": list(scripts.values())}
+    return merge(a, b)
+
+
+def _informative(body: Any) -> bool:
+    """Whether a response's shape says enough to tell two endpoints apart: an empty object does not."""
+    if not isinstance(body, dict):
+        return False
+    if body.get("type") == "json":
+        return bool(body.get("schema")) and body["schema"] not in ("string", "integer", "number", "boolean", "null")
+    return body.get("type") == "html" and bool(body.get("embedded_json"))
+
+
+def _collapse_parameters(observations: list[dict[str, Any]]) -> None:
+    """A path position that takes three or more values, where the rest of the route and an informative response
+    shape are the same, is a parameter: /users/alice, /users/bob and /users/carol are /users/{segment}. Endpoints that
+    only share a prefix, such as /api/jobs and /api/teams, answer with different shapes and stay apart. A parameter
+    found for one status holds for the route's other statuses too."""
+    by_route: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for observation in observations:
+        by_route.setdefault((observation["method"], observation["origin"], len(observation["segments"])), []).append(observation)
+    for group in by_route.values():
+        if len(group) < 3:
+            continue
+        for position in range(len(group[0]["segments"])):
+            rests: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+            for observation in group:
+                segments = observation["segments"]
+                rests.setdefault(tuple(segments[:position] + segments[position + 1 :]), []).append(observation)
+            for members in rests.values():
+                literals = {o["segments"][position] for o in members if not o["segments"][position].startswith("{")}
+                if len(literals) < 3:
+                    continue
+                shapes: dict[tuple[Any, str], set[str]] = {}
+                for o in members:
+                    if _informative(o.get("response_body")) and not o["segments"][position].startswith("{"):
+                        shape = json.dumps(o["response_body"], sort_keys=True)
+                        shapes.setdefault((o["status"], shape), set()).add(o["segments"][position])
+                if any(len(values) >= 3 for values in shapes.values()):
+                    for o in members:
+                        if not o["segments"][position].startswith("{"):
+                            o["segments"][position] = "{segment}"
+
+
+def _finish(shaped: dict[tuple[Any, ...], dict[str, Any]], left_out: dict[str, int]) -> dict[str, Any]:
+    observations = list(shaped.values())
+    _collapse_parameters(observations)
     # Routes that became one parameter merge into one observation.
     merged: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for observation in shaped.values():
-        segments = observation.pop("segments")
-        observation["url"] = observation.pop("origin") + "/" + "/".join(segments)
+    for observation in observations:
+        observation["url"] = observation.pop("origin") + "/" + "/".join(observation.pop("segments"))
         route = (observation["method"], observation["url"], observation["status"])
-        if route not in merged:
+        into = merged.get(route)
+        if into is None:
             merged[route] = observation
             continue
-        into = merged[route]
+        into["count"] += observation["count"]
+        into["cookies"][0] |= observation["cookies"][0]
+        into["cookies"][1] |= observation["cookies"][1]
         for name, value in observation.items():
-            if name == "count":
-                into["count"] += value
-            elif name.endswith("_cookies"):
-                into[name] = sorted(set(into.get(name, [])) | set(value))
-            elif name not in ("method", "url", "status"):
-                into[name] = merge(into[name], value) if name in into else value
-    observations = [{k: v for k, v in o.items() if v not in (None, [], {})} | {"count": o["count"]} for o in merged.values()]
-    return {"observations": observations, "left_out": {k: v for k, v in left_out.items() if v}}
-
-
-def _collapse_parameters(shaped: dict[tuple[Any, ...], dict[str, Any]]) -> None:
-    """A path position that takes three or more values, where the rest of the route and the response's shape are the
-    same, is a parameter: /users/alice, /users/bob and /users/carol are /users/{segment}. Endpoints that only share a
-    prefix, such as /api/jobs and /api/teams, answer with different shapes and stay apart."""
-    by_route: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
-    for (method, origin, segments, _status), observation in shaped.items():
-        by_route.setdefault((method, origin, len(segments)), []).append(observation)
-    for observations in by_route.values():
-        for position in range(len(observations[0]["segments"])):
-            groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
-            for observation in observations:
-                rest = tuple(s for i, s in enumerate(observation["segments"]) if i != position)
-                groups.setdefault(rest, []).append(observation)
-            for group in groups.values():
-                literals = {o["segments"][position] for o in group if not o["segments"][position].startswith("{")}
-                answers = {json.dumps(o.get("response_body"), sort_keys=True) for o in group}
-                if len(literals) >= 3 and len(answers) == 1 and group[0].get("response_body") is not None:
-                    for observation in group:
-                        observation["segments"][position] = "{segment}"
+            if name.endswith(("_headers", "_body")) or name == "query":
+                into[name] = _merge_field(name, into[name], value) if name in into else value
+    ordered = sorted(merged.values(), key=lambda o: -o["count"])
+    if len(ordered) > MAX_OBSERVATIONS:
+        left_out["over_limit"] += sum(o["count"] for o in ordered[MAX_OBSERVATIONS:])
+        ordered = ordered[:MAX_OBSERVATIONS]
+    out = []
+    size = 0
+    for observation in ordered:
+        request_cookies, response_cookies = observation.pop("cookies")
+        observation["request_cookies"] = sorted(request_cookies)[:MAX_NAMES]
+        observation["response_cookies"] = sorted(response_cookies)[:MAX_NAMES]
+        shown = {k: v for k, v in observation.items() if v not in (None, [], {})} | {"count": observation["count"]}
+        size += len(json.dumps(shown))
+        if size > MAX_OUTPUT_CHARS:
+            left_out["over_limit"] += observation["count"]
+            continue
+        out.append(shown)
+    return {"observations": out, "left_out": {k: v for k, v in left_out.items() if v}}

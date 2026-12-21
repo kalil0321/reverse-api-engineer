@@ -4,16 +4,18 @@ none of them in what comes out."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import secrets
 import string
+import time
 from typing import Any
 from urllib.parse import quote, quote_plus
 
 import pytest
 
 from reverse_api import traffic
-from reverse_api.traffic import graphql_document, kind, merge, observe, schema
+from reverse_api.traffic import _Shaper, kind, merge, observe
 from tests.fake_secrets import fake_secret
 
 
@@ -22,23 +24,38 @@ def word() -> str:
     return "".join(secrets.choice(string.ascii_lowercase) for _ in range(9))
 
 
+def alpha_secret() -> str:
+    """A credential spelled in letters only: it can pass for a word."""
+    return "".join(secrets.choice(string.ascii_letters) for _ in range(14))
+
+
+def document(text: str) -> str | None:
+    found = _Shaper(set()).document(text)
+    return found["text"] if found else None
+
+
+def schema(value: Any) -> Any:
+    return _Shaper(set()).schema(value)
+
+
 def entry(
-    method: str,
+    method: Any,
     url: str,
     *,
-    headers: dict[str, str] | None = None,
+    headers: dict[str, str] | list[tuple[str, str]] | None = None,
     post: dict[str, Any] | None = None,
-    status: int = 200,
+    status: Any = 200,
     response_headers: dict[str, str] | None = None,
     body: str | None = None,
     mime: str = "application/json",
     **extra: Any,
 ) -> dict[str, Any]:
+    pairs = list(headers.items()) if isinstance(headers, dict) else list(headers or [])
     return {
         "request": {
             "method": method,
             "url": url,
-            "headers": [{"name": k, "value": v} for k, v in (headers or {}).items()],
+            "headers": [{"name": k, "value": v} for k, v in pairs],
             **({"postData": post} if post else {}),
         },
         "response": {
@@ -50,12 +67,24 @@ def entry(
     }
 
 
+def gql(body: dict[str, Any] | list[Any]) -> dict[str, Any]:
+    return entry("POST", "https://a.example/graphql", post={"mimeType": "application/json", "text": json.dumps(body)}, body="{}")
+
+
+def only(out: dict[str, Any]) -> dict[str, Any]:
+    [observation] = out["observations"]
+    return observation
+
+
 class Canaries:
     def __init__(self) -> None:
         self.values: list[str] = []
 
     def secret(self) -> str:
         return self.add(fake_secret("c"))
+
+    def alpha(self) -> str:
+        return self.add(alpha_secret())
 
     def name(self) -> str:
         return self.add(word())
@@ -65,22 +94,29 @@ class Canaries:
         return value
 
     def leaked(self, text: str) -> list[str]:
-        forms = {v: (v, quote(v), quote_plus(v), base64.b64encode(v.encode()).decode().rstrip("=")) for v in self.values}
-        return [v for v, spellings in forms.items() if any(s in text for s in spellings)]
+        def spellings(v: str) -> set[str]:
+            raw = v.encode()
+            return {v, quote(v), quote_plus(v), base64.b64encode(raw).decode().rstrip("="), base64.urlsafe_b64encode(raw).decode().rstrip("=")}
+
+        return [v for v in self.values if any(s in text for s in spellings(v))]
 
 
 @pytest.fixture
-def capture() -> tuple[list[dict[str, Any]], Canaries]:
+def capture() -> tuple[list[dict[str, Any]], Canaries, str]:
     c = Canaries()
     email = f"{c.name()}@{c.name()}.example"
     c.add(email)
-    password, token, session, new_session, csrf = c.secret(), c.secret(), c.secret(), c.secret(), c.secret()
+    password, token, session, new_session, csrf = c.alpha(), c.alpha(), c.alpha(), c.secret(), c.alpha()
     person, street, account = f"{c.name()} {c.name()}", f"{c.name()} street", c.add(str(secrets.randbelow(10**9) + 10**9))
     phone = c.add(f"+1 555 01{secrets.randbelow(90) + 10}")
-    gql_email, gql_id, gql_var = c.add(f"{c.name()}@x.example"), c.add(str(secrets.randbelow(10**8) + 10**8)), c.secret()
-    file_name, upload_value, page_secret, page_name, b64_secret = c.secret(), c.secret(), c.secret(), c.name(), c.secret()
-    third_party = c.secret()
-    persisted = secrets.token_hex(32)
+    gql_email, gql_id, gql_var, gql_enum = c.add(f"{c.name()}@x.example"), c.add(str(secrets.randbelow(10**8) + 10**8)), c.alpha(), c.alpha().upper()
+    file_name, upload_value, page_secret, page_name, b64_secret = c.alpha(), c.alpha(), c.alpha(), c.name(), c.alpha()
+    third_party = c.alpha()
+    query = (
+        f'query Profile($t: String = "{c.alpha()}") {{ user(email: "{gql_email}", id: {gql_id}, kind: {gql_enum}) '
+        f'{{ name orders(first: 10) @include(if: true) {{ total note(x: """a\\"""{c.alpha()}""") }} }} }} # {c.name()}'
+    )
+    persisted = hashlib.sha256(query.encode()).hexdigest()
     entries = [
         entry(
             "POST",
@@ -99,17 +135,20 @@ def capture() -> tuple[list[dict[str, Any]], Canaries]:
                 "X-CSRF-Token": csrf,
                 "X-Customer": person,
                 "Accept": "application/json, text/plain;q=0.9",
-                "User-Agent": f"Mozilla {c.secret()}",
-                "sec-ch-ua": c.secret(),
+                "User-Agent": f"Mozilla {c.alpha()}",
+                "sec-ch-ua": c.alpha(),
             },
             body=json.dumps(
                 {
                     "orders": [{"id": account, "total": 12.5, "shipTo": {"street": street, "phone": phone}}] * 3,
                     email: {"note": person},
-                    "next": f"https://app.example.com/api/v2/orders?cursor={c.secret()}",
+                    "next": f"https://app.example.com/api/v2/orders?cursor={c.alpha()}",
+                    "password": json.dumps({c.alpha(): 1}),
                 }
             ),
         ),
+        # The session token comes back as a path segment and as a JSON key: still a credential.
+        entry("GET", f"https://app.example.com/reset/{token}", body=json.dumps({session: True, "ok": True})),
         entry(
             "POST",
             "https://app.example.com/graphql",
@@ -119,16 +158,13 @@ def capture() -> tuple[list[dict[str, Any]], Canaries]:
                 "text": json.dumps(
                     {
                         "operationName": "Profile",
-                        "query": (
-                            f'query Profile {{ user(email: "{gql_email}", id: {gql_id}) '
-                            f"{{ name orders(first: 10) {{ total }} }} }} # {c.name()}"
-                        ),
+                        "query": query,
                         "variables": {"token": gql_var},
                         "extensions": {"persistedQuery": {"version": 1, "sha256Hash": persisted}},
                     }
                 ),
             },
-            body=json.dumps({"data": {"user": {"name": person}}}),
+            body=json.dumps({"data": {"user": {"name": person}}, "query": f"query {c.name()}"}),
         ),
         entry(
             "POST",
@@ -145,28 +181,36 @@ def capture() -> tuple[list[dict[str, Any]], Canaries]:
             mime="text/html",
             body=(
                 f"<html><body><h1>Hello {page_name}</h1>"
-                f'<script id="__NEXT_DATA__" type="application/json">{json.dumps({"props": {"token": page_secret, "name": person}})}</script>'
+                f'<script data-id="{c.alpha()}" id="__NEXT_DATA__" type="application/json">'
+                f"{json.dumps({'props': {'token': page_secret, 'name': person}})}</script>"
                 "</body></html>"
             ),
         ),
         entry("GET", "https://app.example.com/api/v2/me", body=base64.b64encode(json.dumps({"key": b64_secret}).encode()).decode()),
         entry("GET", f"https://tracker.example.net/collect?uid={third_party}", body="{}"),
-        entry("GET", "https://app.example.com/live", _webSocketMessages=[{"data": c.secret()}]),
-        entry("GET", "https://app.example.com/static/app.js", mime="application/javascript", body=f"var k='{c.secret()}'"),
+        entry("GET", "https://app.example.com/live", _webSocketMessages=[{"data": c.alpha()}]),
+        entry("GET", "https://app.example.com/static/app.js", mime="application/javascript", body=f"var k='{c.alpha()}'"),
     ]
-    entries[5]["response"]["content"]["encoding"] = "base64"
+    entries[6]["response"]["content"]["encoding"] = "base64"
     entries.append(persisted)  # type: ignore[arg-type]  # not an entry: counted, never read
-    return entries, c
+    return entries, c, persisted
 
 
 def test_no_credential_or_personal_value_comes_out_in_any_spelling(capture):
-    entries, canaries = capture
+    entries, canaries, _ = capture
     out = json.dumps(observe(entries, origins={"https://app.example.com"}))
     assert canaries.leaked(out) == []
 
 
+def test_without_origins_every_site_is_kept_with_its_values_replaced(capture):
+    entries, canaries, _ = capture
+    out = observe(entries)
+    assert any(o["url"] == "https://tracker.example.net/collect" for o in out["observations"])
+    assert canaries.leaked(json.dumps(out)) == []
+
+
 def test_the_structure_a_client_needs_is_kept(capture):
-    entries, _ = capture
+    entries, _, persisted = capture
     out = observe(entries, origins={"https://app.example.com"})
     by_url = {(o["method"], o["url"]): o for o in out["observations"]}
 
@@ -187,13 +231,23 @@ def test_the_structure_a_client_needs_is_kept(capture):
     assert orders["request_cookies"] == ["sid", "theme"]
     body = orders["response_body"]["schema"]
     assert body["orders"] == [{"id": "string", "total": "number", "shipTo": {"street": "string", "phone": "string"}}]
-    assert body["<key>"] == {"note": "string"} and body["next"] == "url"
+    assert body["<key>"] == {"note": "string"} and body["next"] == "url" and body["password"] == "string"
 
-    graphql = by_url["POST", "https://app.example.com/graphql"]["request_body"]
-    assert graphql["operationName"] == "Profile"
-    assert graphql["document"] == 'query Profile { user(email: "<string>", id: 0) { name orders(first: 0) { total } } }'
-    assert graphql["variables"] == {"token": "string"}
-    assert len(graphql["persistedQuery"]["sha256Hash"]) == 64
+    reset = by_url["GET", "https://app.example.com/reset/{token}"]
+    assert reset["response_body"]["schema"] == {"<key>": "boolean", "ok": "boolean"}
+
+    [operation] = by_url["POST", "https://app.example.com/graphql"]["request_body"]["operations"]
+    assert operation == {
+        "document": (
+            'query Profile($t: String = "<string>") { user(email: "<string>", id: 0, kind: ENUM) '
+            '{ name orders(first: 0) @include(if: false) { total note(x: "<string>") } } }'
+        ),
+        "operationName": "Profile",
+        "variables": {"token": "string"},
+        "persistedQuery": {"sha256Hash": persisted},
+    }
+    # A response is never read as a GraphQL request, whatever its fields are called.
+    assert by_url["POST", "https://app.example.com/graphql"]["response_body"]["schema"]["query"] == "string"
 
     assert by_url["POST", "https://app.example.com/upload"]["request_body"] == {"type": "form", "fields": {"doc": "file", "label": "string"}}
     page = by_url["GET", "https://app.example.com/account"]["response_body"]
@@ -202,11 +256,100 @@ def test_the_structure_a_client_needs_is_kept(capture):
     assert out["left_out"] == {"other_origin": 1, "static": 1, "unparseable": 1, "websocket": 1}
 
 
-def test_without_origins_every_site_is_kept_with_its_values_replaced(capture):
-    entries, canaries = capture
-    out = observe(entries)
-    assert any(o["url"] == "https://tracker.example.net/collect" for o in out["observations"])
-    assert canaries.leaked(json.dumps(out)) == []
+class TestGraphQL:
+    @pytest.mark.parametrize(
+        ("text", "rebuilt"),
+        [
+            ("query Q($a:Int=123456$b:Int=4){f(a:$a,b:$b)}", "query Q($a: Int = 0, $b: Int = 0) { f(a: $a, b: $b) }"),
+            ('query Q{f(x:"""a\\"""BlueJay""")}', 'query Q { f(x: "<string>") }'),
+            ('query Q{f(x:BLUEJAY,b:true,n:null,l:[1,"a"],o:{k:2})}', 'query Q { f(x: ENUM, b: false, n: null, l: [0 "<string>"], o: {k: 0}) }'),
+            ("query Q{f @skip(if:true)}", "query Q { f @skip(if: false) }"),
+            ("# hello\nquery Q {id}", "query Q { id }"),
+            ("﻿{ me { name } }", "{ me { name } }"),
+            ("fragment F on User { id } query { ...F }", "fragment F on User { id } query { ... F }"),
+            (
+                "mutation Pay($card_123456789:ID!){ alice_123456789:pay(id:$card_123456789) @tag_123456789 }",
+                "mutation Pay($_name1: ID!) { _name2 : pay(id: $_name1) @_name3 }",
+            ),
+        ],
+    )
+    def test_literals_go_names_that_read_as_data_are_renamed_and_structure_stays(self, text, rebuilt):
+        assert document(text) == rebuilt
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "query alice@example.org",
+            "query alice",
+            "{alice@example.org}",
+            'query Alice { me(password:"BlueJay',
+            'query Q { f(x: """never closed) }',
+            "query Q { f } }",
+            "query Q { f(x: 1",
+            "query Q { $x }",
+            'query Q { "BlueJay" }',
+            "x" * (traffic.MAX_DOCUMENT_CHARS + 1),
+        ],
+    )
+    def test_text_that_is_not_a_whole_document_is_not_one(self, text):
+        assert document(text) is None
+
+    def test_a_search_for_text_that_looks_like_graphql_is_a_string(self):
+        out = only(observe([gql({"query": "query alice@example.org", "extensions": {"persistedQuery": {"sha256Hash": "f" * 64}}})]))
+        assert out["request_body"] == {"type": "json", "schema": {"query": "string", "extensions": {"persistedQuery": {"sha256Hash": "string"}}}}
+
+    def test_a_query_string_that_is_not_graphql_is_a_string(self):
+        out = observe([entry("GET", "https://a.example/s?query=%7Balice%40example.org%7D", body="{}")])
+        assert only(out)["query"] == {"query": "email"} and "alice" not in json.dumps(out)
+
+    def test_an_operation_name_must_be_one_the_document_defines(self):
+        [operation] = only(observe([gql({"query": "query A { a }", "operationName": "user123456789"})]))["request_body"]["operations"]
+        assert "operationName" not in operation
+
+    def test_a_hash_is_kept_only_when_it_is_its_documents(self):
+        text = "query A { a }"
+        right, wrong = hashlib.sha256(text.encode()).hexdigest(), "e" * 64
+        [kept] = only(observe([gql({"query": text, "extensions": {"persistedQuery": {"sha256Hash": right}}})]))["request_body"]["operations"]
+        [dropped] = only(observe([gql({"query": text, "extensions": {"persistedQuery": {"sha256Hash": wrong}}})]))["request_body"]["operations"]
+        assert kept["persistedQuery"] == {"sha256Hash": right} and "persistedQuery" not in dropped
+
+    def test_a_hash_without_its_document_is_kept_since_the_server_holds_the_query(self):
+        hashed = secrets.token_hex(32)
+        [operation] = only(observe([gql({"extensions": {"persistedQuery": {"sha256Hash": hashed}}, "variables": {"id": 1}})]))["request_body"][
+            "operations"
+        ]
+        assert operation == {"variables": {"id": "integer"}, "persistedQuery": {"sha256Hash": hashed}}
+
+    def test_a_hash_with_a_trailing_newline_is_not_a_hash(self):
+        out = observe([gql({"extensions": {"persistedQuery": {"sha256Hash": "e" * 64 + "\n"}}})])
+        assert "e" * 64 not in json.dumps(out)
+
+    def test_a_batch_keeps_each_operation_and_batches_merge_by_operation(self):
+        a, b, c = ({"query": f"query {n} {{ {n.lower()} }}", "operationName": n} for n in "ABC")
+        out = only(observe([gql([a, b]), gql([a, c])]))
+        assert [o["operationName"] for o in out["request_body"]["operations"]] == ["A", "B", "C"]
+
+    def test_a_raw_graphql_body_is_read(self):
+        e = entry(
+            "POST", "https://a.example/graphql", post={"mimeType": "application/graphql", "text": 'query Q { me(id: "x") { name } }'}, body="{}"
+        )
+        assert only(observe([e]))["request_body"] == {"type": "graphql", "operations": [{"document": 'query Q { me(id: "<string>") { name } }'}]}
+
+    def test_a_get_keeps_its_document_and_a_hash_that_matches_it(self):
+        text = 'query Q { q(s: "' + fake_secret() + '") }'
+        url = "https://a.example/graphql?" + "&".join(
+            [
+                "query=" + quote(text),
+                "variables=" + quote(json.dumps({"id": fake_secret()})),
+                "extensions=" + quote(json.dumps({"persistedQuery": {"sha256Hash": hashlib.sha256(text.encode()).hexdigest()}})),
+            ]
+        )
+        query = only(observe([entry("GET", url, body="{}")]))["query"]
+        assert query == {
+            "query": {"graphql": 'query Q { q(s: "<string>") }'},
+            "variables": {"id": "string"},
+            "extensions": {"persistedQuery": {"sha256Hash": hashlib.sha256(text.encode()).hexdigest()}},
+        }
 
 
 class TestPaths:
@@ -218,31 +361,115 @@ class TestPaths:
             ("oauth2", "oauth2"),
             ("graphql", "graphql"),
             ("index.html", "index.html"),
+            ("getUserV2Profile", "getUserV2Profile"),
             ("12345", "{int}"),
             ("3f2504e0-4f89-11d3-9a0c-0305e82c3301", "{uuid}"),
             ("jane%40example.com", "{email}"),
             ("a1b2c3d4e5f6a7b8", "{hex}"),
+            ("YWxpY2U6YWJj", "{token}"),
+            ("abc%0A", "{segment}"),
             ("item-2024-1234", "{segment}"),
             ("~jane", "{segment}"),
             ("x" * 41, "{segment}"),
         ],
     )
     def test_a_segment_that_looks_like_data_becomes_a_typed_parameter(self, segment, shown):
-        out = observe([entry("GET", f"https://a.example/{segment}", body="{}")])
-        assert out["observations"][0]["url"] == f"https://a.example/{shown}"
+        assert only(observe([entry("GET", f"https://a.example/{segment}", body="{}")]))["url"] == f"https://a.example/{shown}"
 
     def test_a_position_with_three_values_is_a_parameter_and_its_requests_merge(self):
         names = [word() for _ in range(3)]
         out = observe([entry("GET", f"https://a.example/users/{n}/posts", body='{"id": 1}') for n in names])
         assert [(o["url"], o["count"]) for o in out["observations"]] == [("https://a.example/users/{segment}/posts", 3)]
 
-    def test_endpoints_that_answer_differently_are_not_a_parameter(self):
+    def test_a_parameter_found_for_one_status_holds_for_the_others(self):
+        names = [word() for _ in range(3)]
+        entries = [entry("GET", f"https://a.example/users/{n}", body='{"id": 1}') for n in names]
+        entries.append(entry("GET", f"https://a.example/users/{names[1]}", status=404, body='{"error": "x"}'))
+        out = json.dumps(observe(entries))
+        assert not any(n in out for n in names)
+
+    def test_endpoints_that_answer_differently_or_say_nothing_are_not_a_parameter(self):
         out = observe([entry("GET", f"https://a.example/api/{n}", body=json.dumps({n: 1})) for n in ("jobs", "teams", "users")])
         assert sorted(o["url"] for o in out["observations"]) == [f"https://a.example/api/{n}" for n in ("jobs", "teams", "users")]
+        out = observe([entry("GET", f"https://a.example/api/{n}", body="{}") for n in ("search", "list", "create")])
+        assert len(out["observations"]) == 3
+
+    def test_a_typed_parameter_is_kept_when_its_neighbours_collapse(self):
+        entries = [entry("GET", f"https://a.example/u/{n}", body='{"id": 1}') for n in ("alpha", "bravo", "charlie")]
+        entries.append(entry("GET", "https://a.example/u/123", body='{"id": 1}'))
+        assert sorted(o["url"] for o in observe(entries)["observations"]) == ["https://a.example/u/{int}", "https://a.example/u/{segment}"]
 
     def test_two_values_are_not_enough_to_tell(self):
         out = observe([entry("GET", f"https://a.example/{n}", body="{}") for n in ("jobs", "teams")])
         assert sorted(o["url"] for o in out["observations"]) == ["https://a.example/jobs", "https://a.example/teams"]
+
+    def test_many_routes_do_not_crowd_out_the_rest(self, monkeypatch):
+        entries = [entry("GET", f"https://a.example/users/u{word()}", body='{"id": 1}') for _ in range(traffic.MAX_OBSERVATIONS)]
+        entries.append(entry("GET", "https://a.example/api/orders", body='{"orders": []}'))
+        assert "https://a.example/api/orders" in [o["url"] for o in observe(entries)["observations"]]
+
+
+class TestNames:
+    def test_keys_that_are_data_are_replaced(self):
+        assert schema({"jane@x.example": 1, "user_123456": 2, "a1b2c3d4e5f6a7": 3, "YWxpY2U6YWJj": 4, "abc\n": 5, "ok_name": 6}) == {
+            "<key>": "integer",
+            "ok_name": "integer",
+        }
+
+    def test_a_credential_seen_anywhere_never_comes_out_as_a_name(self):
+        token = alpha_secret()
+        entries = [
+            entry("GET", "https://a.example/me", headers={"Authorization": f"Bearer {token}"}, body="{}"),
+            entry("GET", f"https://a.example/reset/{quote(token[:1])}{token[1:]}?{token}=1", headers={token: "x"}, body=json.dumps({token: 1})),
+        ]
+        assert token not in json.dumps(observe(entries)) and token.lower() not in json.dumps(observe(entries))
+
+    def test_a_credentials_json_is_not_read(self):
+        assert schema({"password": json.dumps({"BlueJay": 1})}) == {"password": "string"}
+        assert only(observe([entry("GET", "https://a.example/x?token=%7B%22BlueJay%22%3A1%7D", body="{}")]))["query"] == {"token": "string"}
+
+    def test_cookie_values_never_become_cookie_names(self):
+        out = observe(
+            [
+                entry("GET", "https://a.example/x", headers={"Cookie": 'sid="x;BlueJay=1"'}, body="{}"),
+                entry("GET", "https://a.example/y", response_headers={"Set-Cookie": "sid=x\n Qmx1ZUpheQ=="}, body="{}"),
+            ]
+        )
+        assert "BlueJay" not in json.dumps(out) and "Qmx1ZUpheQ" not in json.dumps(out)
+
+    def test_html_attributes_other_than_id_are_not_taken_for_it(self):
+        html = (
+            '<script data-id="BlueJay" type="application/json">{"x":1}</script>'
+            '<script data-type="application/json" title=\'id="Red"\'>{"y":1}</script>'
+        )
+        body = only(observe([entry("GET", "https://a.example/p", mime="text/html", body=html)]))["response_body"]
+        assert body == {"type": "html", "embedded_json": [{"id": None, "schema": {"x": "integer"}}]}
+
+    def test_method_and_status_carry_nothing_but_their_vocabulary(self):
+        out = observe(
+            [entry("BlueJay", "https://a.example/x", status=5551234567, body="{}"), entry("GET\n", "https://a.example/y", status=True, body="{}")]
+        )
+        assert {(o["method"], o.get("status")) for o in out["observations"]} == {("OTHER", None)}
+
+
+class TestHeaders:
+    def test_accept_parameters_do_not_smuggle_media_types(self):
+        headers = {"Accept": 'text/plain;note="a,application/BlueJay,b", */*'}
+        assert only(observe([entry("GET", "https://a.example/x", headers=headers, body="{}")]))["request_headers"] == {"accept": "text/plain, */*"}
+
+    @pytest.mark.parametrize("value", ["alice/secret", "application/v1.anna-5551234567", "text/x-YWxpY2U6YWJj"])
+    def test_media_types_that_look_like_data_are_not_kept(self, value):
+        out = observe([entry("GET", "https://a.example/x", headers={"Content-Type": value}, body="x", mime=value)])
+        assert value.lower() not in json.dumps(out).lower()
+
+    def test_the_authorization_scheme_comes_out_in_its_one_spelling(self):
+        headers = {"Authorization": "bEaReR xyzxyzxyz", "Proxy-Authorization": "Weird xyzxyzxyz"}
+        out = only(observe([entry("GET", "https://a.example/x", headers=headers, body="{}")]))["request_headers"]
+        assert out == {"authorization": "Bearer <CREDENTIAL>", "proxy-authorization": "<CREDENTIAL>"}
+
+    def test_browser_noise_headers_are_dropped(self):
+        headers = {"Accept-Language": "fr", "sec-fetch-mode": "cors", "Access-Control-Allow-Origin": "*", "X-Api-Version": "3", ":authority": "a"}
+        assert only(observe([entry("GET", "https://a.example/x", headers=headers, body="{}")]))["request_headers"] == {"x-api-version": "<VALUE>"}
 
 
 class TestValues:
@@ -257,6 +484,7 @@ class TestValues:
             ("2024-05-01", "date"),
             ("2024-05-01T10:00:00Z", "date-time"),
             ("https://x.example/a?b=c", "url"),
+            ("a@b.example", "email"),
             ('{"a": [1, "x"]}', {"a": ["integer|string"]}),
             ("{not json", "string"),
         ],
@@ -272,88 +500,136 @@ class TestValues:
         wide = schema({f"k{i}": i for i in range(100)})
         assert len(wide) == traffic.MAX_KEYS + 1 and wide["..."] == "36 more keys"
 
+    def test_a_merged_shape_has_bounds_too(self):
+        merged = schema([{f"a{i}": 1 for i in range(64)}, {f"b{i}": 1 for i in range(64)}])
+        assert len(merged[0]) == traffic.MAX_KEYS + 1
+
     def test_json_nested_in_strings_has_bounds_too(self):
         text = "1"
         for _ in range(12):
             text = json.dumps({"a": text})
         assert "..." in json.dumps(kind(text))
 
-    def test_keys_that_are_data_are_replaced(self):
-        assert schema({"jane@x.example": 1, "user_123456": 2, "a1b2c3d4e5f6a7": 3, "ok_name": 4}) == {"<key>": "integer", "ok_name": "integer"}
-
-    def test_merging_keeps_both_objects_keys_and_unions_types(self):
+    def test_merging_keeps_both_objects_keys_takes_nulls_and_unions_types_in_any_order(self):
         assert merge({"a": "integer"}, {"b": "string", "a": "null"}) == {"a": "integer|null", "b": "string"}
+        assert merge("null", {"name": "string"}) == {"name": "string"} == merge({"name": "string"}, "null")
+        assert merge(merge({"a": "integer"}, "null"), "string") == merge("string", merge("null", {"a": "integer"})) == "mixed"
         assert merge(["integer"], []) == ["integer"]
-        assert merge("string", {"a": "integer"}) == "mixed"
+
+    def test_repeated_fields_merge_their_types(self):
+        e = entry("POST", "https://a.example/f", post={"mimeType": "application/x-www-form-urlencoded", "text": "a=1&a=x&user[name]=b"}, body="{}")
+        assert only(observe([e]))["request_body"] == {"type": "form", "fields": {"a": "integer|string", "user[name]": "string"}}
 
 
 class TestBodies:
     def test_a_body_that_says_json_but_is_not_is_left_out(self):
-        out = observe([entry("GET", "https://a.example/x", body="{oops " + fake_secret())])
-        assert out["observations"][0]["response_body"] == {"type": "omitted", "reason": "unparseable JSON"}
+        assert only(observe([entry("GET", "https://a.example/x", body="{oops " + fake_secret())]))["response_body"] == {
+            "type": "omitted",
+            "reason": "unparseable JSON",
+        }
 
     def test_binary_is_left_out(self):
         e = entry("GET", "https://a.example/x", body=base64.b64encode(b"\xff\xfe\x00" + fake_secret().encode()).decode(), mime="application/pdf")
         e["response"]["content"]["encoding"] = "base64"
-        assert observe([e])["observations"][0]["response_body"] == {"type": "omitted", "reason": "binary"}
+        assert only(observe([e]))["response_body"] == {"type": "omitted", "reason": "binary"}
 
-    def test_an_unknown_type_is_left_out_with_its_media_type(self):
-        out = observe([entry("GET", "https://a.example/x", body=fake_secret(), mime="application/x-protobuf")])
-        assert out["observations"][0]["response_body"] == {"type": "omitted", "reason": "application/x-protobuf"}
+    def test_an_unknown_type_is_left_out_with_its_media_type_when_that_is_one(self):
+        out = only(observe([entry("GET", "https://a.example/x", body=fake_secret(), mime="application/x-protobuf")]))
+        assert out["response_body"] == {"type": "omitted", "reason": "application/x-protobuf"}
 
-    def test_a_body_too_large_to_read_is_left_out(self, monkeypatch):
+    def test_a_body_too_large_to_read_is_left_out_before_it_is_decoded(self, monkeypatch):
         monkeypatch.setattr(traffic, "MAX_BODY_CHARS", 10)
-        out = observe([entry("GET", "https://a.example/x", body=json.dumps({"a": fake_secret()}))])
-        assert out["observations"][0]["response_body"] == {"type": "omitted", "reason": "too large"}
+        e = entry("GET", "https://a.example/x", body=base64.b64encode(json.dumps({"a": fake_secret()}).encode()).decode())
+        e["response"]["content"]["encoding"] = "base64"
+        assert only(observe([e]))["response_body"] == {"type": "omitted", "reason": "too large"}
 
-    def test_a_batch_of_graphql_operations_is_read_as_one(self):
-        ops = [{"query": "query A { a }", "operationName": "A"}, {"query": "mutation B { b(x: 1) }", "operationName": "B"}]
-        body = observe([entry("POST", "https://a.example/graphql", post={"mimeType": "application/json", "text": json.dumps(ops)}, body="{}")])
-        assert body["observations"][0]["request_body"]["type"] == "graphql-batch"
-        assert [o["document"] for o in body["observations"][0]["request_body"]["operations"]] == ["query A { a }", "mutation B { b(x: 0) }"]
-
-    def test_a_graphql_get_keeps_its_document_and_its_persisted_hash(self):
-        hashed = secrets.token_hex(32)
-        url = "https://a.example/graphql?" + "&".join(
-            [
-                "query=" + quote('query Q { q(s: "' + fake_secret() + '") }'),
-                "variables=" + quote(json.dumps({"id": fake_secret()})),
-                "extensions=" + quote(json.dumps({"persistedQuery": {"sha256Hash": hashed}})),
-            ]
-        )
-        query = observe([entry("GET", url, body="{}")])["observations"][0]["query"]
-        assert query == {
-            "query": {"graphql": 'query Q { q(s: "<string>") }'},
-            "variables": {"id": "string"},
-            "extensions": {"persistedQuery": {"sha256Hash": hashed}},
+    def test_form_params_are_read_even_when_the_raw_text_is_too_large(self, monkeypatch):
+        monkeypatch.setattr(traffic, "MAX_BODY_CHARS", 10)
+        post = {"mimeType": "multipart/form-data", "params": [{"name": "doc", "fileName": "a.pdf"}], "text": "x" * 100}
+        assert only(observe([entry("POST", "https://a.example/u", post=post, body="{}")]))["request_body"] == {
+            "type": "form",
+            "fields": {"doc": "file"},
         }
 
-    def test_a_hash_that_is_not_one_stays_hidden(self):
-        value = fake_secret()
-        body = {"query": "query A { a }", "extensions": {"persistedQuery": {"sha256Hash": value}}}
-        out = observe([entry("POST", "https://a.example/g", post={"mimeType": "application/json", "text": json.dumps(body)}, body="{}")])
-        assert value not in json.dumps(out)
+    def test_a_body_without_its_own_type_takes_the_headers(self):
+        e = entry("POST", "https://a.example/f", headers={"Content-Type": "application/x-www-form-urlencoded"}, post={"text": "ok=1"}, body="{}")
+        assert only(observe([e]))["request_body"] == {"type": "form", "fields": {"ok": "integer"}}
+
+    def test_a_json_answer_is_not_static_whatever_the_path_says(self):
+        assert only(observe([entry("POST", "https://a.example/api/users.js", body='{"id": 1}')]))["response_body"]["type"] == "json"
+
+    def test_the_hars_query_list_is_read_when_the_url_has_none(self):
+        e = entry("GET", "https://a.example/s", body="{}")
+        e["request"]["queryString"] = [{"name": "page", "value": "2"}]
+        assert only(observe([e]))["query"] == {"page": "integer"}
 
 
-def test_graphql_literals_go_but_names_stay():
-    doc = 'query Q($id: ID!) { user(id: $id, name: """block ' + fake_secret() + '""", n: -1.5e3, tag: "a\\"b") { field2 orders(first: 10) } }'
-    assert graphql_document(doc) == 'query Q($id: ID!) { user(id: $id, name: "<string>", n: 0, tag: "<string>") { field2 orders(first: 0) } }'
+class TestHostileInput:
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            None,
+            42,
+            "not a list",
+            [None, 1, "x", {}, {"request": 1}, {"request": {"url": 1}}],
+            [{"request": {"url": "https://a.example/", "method": 10**4300}}],
+            [{"request": {"url": "https://a.example/", "headers": [{"name": 10**4300, "value": "x"}]}}],
+            [{"request": {"url": "https://a.example/", "postData": {"mimeType": [1], "params": [{"name": 1, "value": [1]}]}}}],
+            [{"request": {"url": "https://a.example/"}, "response": {"content": {"mimeType": 10**4300, "text": 5}}}],
+        ],
+    )
+    def test_nothing_raises(self, bad):
+        assert isinstance(observe(bad), dict)
 
+    def test_deep_nesting_does_not_raise(self):
+        value: Any = None
+        for _ in range(10_000):
+            value = [value]
+        assert isinstance(observe([{"request": {"url": "https://a.example/", "method": value}}]), dict)
 
-def test_browser_noise_headers_are_dropped():
-    headers = {"Accept-Language": "fr", "sec-fetch-mode": "cors", "Access-Control-Allow-Origin": "*", "X-Api-Version": "3", ":authority": "a"}
-    out = observe([entry("GET", "https://a.example/x", headers=headers, body="{}")])
-    assert out["observations"][0]["request_headers"] == {"x-api-version": "<VALUE>"}
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda n: entry("GET", "https://a.example/x", body=json.dumps({"a": "a@" + "." * n + "@"})),
+            lambda n: entry("GET", "https://a.example/x", mime="text/html", body="<script>" * n),
+            lambda n: gql({"query": "{" + '\\"' * n}),
+            lambda n: entry("GET", "https://a.example" + "/a" * n, body="{}"),
+            lambda n: entry("GET", "https://a.example/x?" + "&".join(f"query={{f{i}}}" for i in range(n)), body="{}"),
+        ],
+    )
+    def test_time_grows_linearly(self, make):
+        def timed(n: int) -> float:
+            start = time.perf_counter()
+            observe([make(n)])
+            return time.perf_counter() - start
+
+        timed(500)
+        small, large = timed(2_000), timed(8_000)
+        assert large < max(small * 12, 0.05)  # four times the input; quadratic work would take sixteen times as long
+
+    def test_many_requests_to_one_route_stay_bounded(self):
+        entries = [
+            entry("GET", "https://a.example/x", headers={f"x-h{word()}": "1"}, response_headers={"Set-Cookie": f"c{word()}=1"}, body="{}")
+            for _ in range(300)
+        ]
+        out = only(observe(entries))
+        assert len([k for k in out["request_headers"] if k != "..."]) <= traffic.MAX_NAMES
+        assert len(out["response_cookies"]) <= traffic.MAX_NAMES
+
+    def test_the_output_has_a_total_budget(self, monkeypatch):
+        monkeypatch.setattr(traffic, "MAX_OUTPUT_CHARS", 1_000)
+        entries = [entry("GET", f"https://a.example/r{w}", body=json.dumps({f"k{i}": i for i in range(50)})) for w in ("alpha", "bravo", "charlie")]
+        out = observe(entries)
+        assert len(json.dumps(out["observations"])) <= 1_000 and out["left_out"]["over_limit"] >= 1
 
 
 def test_requests_with_the_same_route_and_status_merge_their_shapes():
-    out = observe([entry("GET", "https://a.example/x?a=1", body='{"a": 1}'), entry("GET", "https://a.example/x?b=x", body='{"b": null}')])
-    [only] = out["observations"]
-    assert only["count"] == 2 and only["query"] == {"a": "integer", "b": "string"}
-    assert only["response_body"] == {"type": "json", "schema": {"a": "integer", "b": "null"}}
+    out = only(observe([entry("GET", "https://a.example/x?a=1", body='{"a": 1}'), entry("GET", "https://a.example/x?b=x", body='{"b": null}')]))
+    assert out["count"] == 2 and out["query"] == {"a": "integer", "b": "string"}
+    assert out["response_body"] == {"type": "json", "schema": {"a": "integer", "b": "null"}}
 
 
 def test_there_is_a_limit_on_observations(monkeypatch):
     monkeypatch.setattr(traffic, "MAX_OBSERVATIONS", 2)
-    out = observe([entry("GET", f"https://a.example/r{i}", body="{}") for i in range(5)])
+    out = observe([entry("GET", f"https://a.example/{w}", body="{}") for w in ("alpha", "bravo", "charlie", "delta", "echo")])
     assert len(out["observations"]) == 2 and out["left_out"] == {"over_limit": 3}
