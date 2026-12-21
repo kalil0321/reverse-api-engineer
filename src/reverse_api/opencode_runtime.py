@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx2 as httpx
 
+from .config import DEFAULT_OPENCODE_PROVIDER
 from .runtime_commands import resolve_windows_command
 from .utils import get_config_path
 
@@ -244,11 +245,22 @@ def _offers(payload: dict[str, Any], provider_id: str, model_id: str) -> bool:
 
 
 def _resolve(payload: dict[str, Any], provider_id: str, model_id: str) -> tuple[str, str]:
-    """The pair to use. A model written as `provider/model`, as OpenCode itself writes models, names its provider."""
-    if not _offers(payload, provider_id, model_id):
-        prefix, slash, rest = model_id.partition("/")
-        if slash and _offers(payload, prefix, rest):
-            return prefix, rest
+    """The pair to use. Under the default provider, a model written as `provider/model`, as OpenCode writes models,
+    names a connected provider. Another configured provider is kept: gateway model IDs such as OpenRouter's
+    `openai/gpt-5` start with the name of a provider too."""
+    if _offers(payload, provider_id, model_id):
+        return provider_id, model_id
+    prefix, slash, rest = model_id.partition("/")
+    connected = any(isinstance(p, dict) and p.get("id") == prefix for p in payload["providers"])
+    if slash and rest and provider_id in (DEFAULT_OPENCODE_PROVIDER, prefix) and connected:
+        return prefix, rest
+    return provider_id, model_id
+
+
+def opencode_model_reference(provider_id: str, model_id: str) -> tuple[str, str]:
+    """`ollama/<model>` under the default provider is an Ollama model, which rae checks and configures itself."""
+    if provider_id == DEFAULT_OPENCODE_PROVIDER and isinstance(model_id, str) and model_id.startswith("ollama/"):
+        return "ollama", model_id.removeprefix("ollama/")
     return provider_id, model_id
 
 

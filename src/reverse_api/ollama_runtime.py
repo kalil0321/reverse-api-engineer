@@ -73,6 +73,8 @@ class OllamaProviderSetup:
 
     status: OllamaStatus
     model: OllamaModel
+    runtime_context_length: int | None = None
+    """The context Ollama runs the model with, when it says."""
 
 
 def _config_manager_snapshot() -> dict[str, Any]:
@@ -282,16 +284,15 @@ async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
         raise OllamaSetupError(f"Ollama model {model_name!r} does not advertise tool calling, which RAE requires.")
     if selected.context_length < MIN_OPENCODE_CONTEXT:
         raise OllamaSetupError(f"Ollama model {model_name!r} has a {selected.context_length:,}-token context; OpenCode requires at least 65,536.")
-    if status.allocated_context_length is None:
-        # The model's own limit says nothing of the context this Ollama runs it with: the app defaults to 4,096,
-        # which silently cuts rae's prompt.
-        runtime = await _runtime_context_length(status.base_url, model_name)
-        if runtime is not None and runtime < MIN_OPENCODE_CONTEXT:
-            raise OllamaSetupError(
-                f"Ollama at {status.base_url} runs {model_name!r} with a {runtime:,}-token context; OpenCode requires at least 65,536. "
-                "Set Context length to 64k or more in the Ollama app's settings, or start Ollama with OLLAMA_CONTEXT_LENGTH=65536."
-            )
-    return OllamaProviderSetup(status=status, model=selected)
+    # The model's own limit says nothing of the context Ollama runs it with: the app defaults to 4,096, and a
+    # Modelfile's num_ctx wins over the context rae gives an Ollama it starts. Too small silently cuts rae's prompt.
+    runtime = await _runtime_context_length(status.base_url, model_name)
+    if runtime is not None and runtime < MIN_OPENCODE_CONTEXT:
+        raise OllamaSetupError(
+            f"Ollama at {status.base_url} runs {model_name!r} with a {runtime:,}-token context; OpenCode requires at least 65,536. "
+            "Set Context length to 64k or more in the Ollama app's settings, or start Ollama with OLLAMA_CONTEXT_LENGTH=65536."
+        )
+    return OllamaProviderSetup(status=status, model=selected, runtime_context_length=runtime)
 
 
 async def _runtime_context_length(base_url: str, model_name: str) -> int | None:
@@ -303,25 +304,28 @@ async def _runtime_context_length(base_url: str, model_name: str) -> int | None:
             loading = await client.post("/api/generate", json={"model": model_name, "prompt": ""})
             if loading.status_code >= 400:
                 try:
-                    reason = str(loading.json().get("error") or "")
+                    body = loading.json()
                 except ValueError:
-                    reason = ""
+                    body = None
+                reason = str(body.get("error") or "") if isinstance(body, dict) else ""
                 raise OllamaSetupError(f"Ollama could not load {model_name!r}: {reason or f'HTTP {loading.status_code}'}.")
-            loaded = (await client.get("/api/ps")).json().get("models")
-        except (httpx.RequestError, ValueError, AttributeError):
+            running = (await client.get("/api/ps")).json()
+        except (httpx.RequestError, ValueError):
             return None
+    loaded = running.get("models") if isinstance(running, dict) else None
     for entry in loaded if isinstance(loaded, list) else []:
         if isinstance(entry, dict) and model_name in (entry.get("name"), entry.get("model")):
             try:
-                return int(entry["context_length"])
+                context = int(entry["context_length"])
             except (KeyError, TypeError, ValueError):
                 return None
+            return context if context > 0 else None
     return None
 
 
 def opencode_ollama_env(setup: OllamaProviderSetup) -> dict[str, str]:
     """Inline OpenCode config, merged into the user's: the Ollama rae checked, and the context rae gave an Ollama it
-    started, which is smaller than what the models report.
+    started or that Ollama runs the model with, both smaller than what the models report.
 
     The address is always given, so that an ``ollama`` provider in the user's own config cannot send the run to
     another server offering a model of the same name.
@@ -335,6 +339,10 @@ def opencode_ollama_env(setup: OllamaProviderSetup) -> dict[str, str]:
         for model in setup.status.compatible_models:
             context_length = min(model.context_length, setup.status.allocated_context_length)
             limits[model.name]["limit"] = {"context": context_length, "output": min(context_length, 8192)}
+    if setup.runtime_context_length is not None:
+        # OpenCode plans for the model's own limit unless told the smaller one Ollama really gives it.
+        context_length = min(setup.model.context_length, setup.runtime_context_length)
+        limits[setup.model.name]["limit"] = {"context": context_length, "output": min(context_length, 8192)}
 
     raw = os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:

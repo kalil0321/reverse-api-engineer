@@ -203,14 +203,52 @@ async def test_a_model_ollama_cannot_load_says_why_before_the_run(monkeypatch: p
 
 
 @pytest.mark.asyncio
-async def test_the_ollama_rae_started_is_not_probed(monkeypatch: pytest.MonkeyPatch):
-    asked = ollama_answers(monkeypatch, httpx.Response(500), loaded(4096))
+async def test_the_ollama_rae_started_is_checked_too_as_a_modelfile_can_shrink_its_context(monkeypatch: pytest.MonkeyPatch):
+    ollama_answers(monkeypatch, httpx.Response(200, json={"done_reason": "load"}), loaded(8192))
     status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models(), started=True, allocated_context_length=65_536)
 
     with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
-        await ollama_runtime.prepare_ollama_model("qwen3:4b")
+        with pytest.raises(ollama_runtime.OllamaSetupError, match="with a 8,192-token context"):
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
 
-    assert asked == []
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ps",
+    [
+        httpx.Response(200, json={"models": [{"name": "qwen3:4b", "context_length": 0}]}),
+        httpx.Response(200, json=["not", "an", "object"]),
+        httpx.Response(200, text="not json"),
+    ],
+)
+async def test_a_context_ollama_does_not_really_report_does_not_block_the_run(monkeypatch: pytest.MonkeyPatch, ps: httpx.Response):
+    ollama_answers(monkeypatch, httpx.Response(200, json={"done_reason": "load"}), ps)
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        setup = await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert setup.runtime_context_length is None
+
+
+@pytest.mark.asyncio
+async def test_a_load_error_without_a_json_object_still_stops_the_run(monkeypatch: pytest.MonkeyPatch):
+    ollama_answers(monkeypatch, httpx.Response(500, json=["out of memory"]), loaded(None))
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        with pytest.raises(ollama_runtime.OllamaSetupError, match=r"could not load 'qwen3:4b': HTTP 500"):
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+
+def test_opencode_is_told_the_context_ollama_really_runs_the_model_with(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+    setup = ollama_runtime.OllamaProviderSetup(status=status, model=status.models[0], runtime_context_length=65_536)
+
+    config = json.loads(ollama_runtime.opencode_ollama_env(setup)["OPENCODE_CONFIG_CONTENT"])
+
+    assert config["providers"]["ollama"]["models"]["qwen3:4b"]["limit"] == {"context": 65_536, "output": 8192}
 
 
 def setup_for(base_url: str = "http://127.0.0.1:11434", allocated: int | None = None) -> ollama_runtime.OllamaProviderSetup:

@@ -34,6 +34,7 @@ from .opencode_runtime import (
     opencode_base_url,
     opencode_data,
     opencode_location,
+    opencode_model_reference,
     validate_opencode_model,
 )
 from .opencode_ui import OpenCodeUI
@@ -159,8 +160,9 @@ class OpenCodeEngineer(BaseEngineer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # Pop OpenCode-specific kwargs before passing to parent class
-        self.opencode_provider = kwargs.pop("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
-        self.opencode_model = kwargs.pop("opencode_model", DEFAULT_OPENCODE_MODEL)
+        self.opencode_provider, self.opencode_model = opencode_model_reference(
+            kwargs.pop("opencode_provider", DEFAULT_OPENCODE_PROVIDER), kwargs.pop("opencode_model", DEFAULT_OPENCODE_MODEL)
+        )
         self.BASE_URL = opencode_base_url()
 
         super().__init__(*args, **kwargs)

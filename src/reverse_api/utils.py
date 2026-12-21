@@ -344,6 +344,7 @@ async def _generate_folder_name_opencode_async(prompt: str, session_id: str | No
         opencode_base_url,
         opencode_data,
         opencode_location,
+        opencode_model_reference,
         validate_opencode_model,
     )
     from .prompts import FOLDER_NAME_PROMPT
@@ -353,6 +354,7 @@ async def _generate_folder_name_opencode_async(prompt: str, session_id: str | No
     config_manager = ConfigManager(get_config_path())
     provider = config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
     model = config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL)
+    provider, model = opencode_model_reference(provider, model)
 
     async with httpx.AsyncClient(base_url=base_url, timeout=15.0, auth=opencode_auth(base_url)) as client:
         try:

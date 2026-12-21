@@ -219,6 +219,35 @@ async def test_a_model_written_as_provider_slash_model_runs_on_that_provider(pro
         assert await opencode_runtime.validate_opencode_model(client, provider, model) == used
 
 
+async def test_a_provider_set_on_purpose_is_kept_when_its_model_id_starts_with_another_provider():
+    # OpenRouter's `openai/...` IDs must not quietly run on the user's own OpenAI account.
+    async with opencode(catalog_routes()) as client:
+        with pytest.raises(opencode_runtime.OpenCodeSetupError, match="provider 'openrouter' is not connected"):
+            await opencode_runtime.validate_opencode_model(client, "openrouter", "openai/gpt-paid")
+
+
+async def test_a_mistyped_reference_suggests_the_models_of_the_provider_it_names():
+    async with opencode(catalog_routes(GATEWAY_MODELS)) as client:
+        with pytest.raises(opencode_runtime.OpenCodeSetupError) as refused:
+            await opencode_runtime.validate_opencode_model(client, "opencode", "llama-server-local/qwen38-flsh")
+
+    assert str(refused.value).startswith(
+        "Invalid OpenCode model pairing: llama-server-local/qwen38-flsh is not available. Try: llama-server-local/qwen38-flash."
+    )
+
+
+@pytest.mark.parametrize(
+    "configured,used",
+    [
+        (("opencode", "ollama/qwen3:4b"), ("ollama", "qwen3:4b")),
+        (("ollama", "qwen3:4b"), ("ollama", "qwen3:4b")),
+        (("openrouter", "ollama/qwen3:4b"), ("openrouter", "ollama/qwen3:4b")),
+    ],
+)
+def test_an_ollama_reference_under_the_default_provider_is_an_ollama_model(configured, used):
+    assert opencode_runtime.opencode_model_reference(*configured) == used
+
+
 async def test_a_catalog_the_server_cannot_give_says_which_route_failed():
     routes = {**catalog_routes(), "/api/model": httpx.Response(500)}
     async with opencode(routes) as client:

@@ -418,6 +418,21 @@ async def test_a_password_protected_server_on_another_machine_runs_the_model_its
     assert errors(eng) == []
 
 
+async def test_an_ollama_model_written_with_its_provider_gets_rae_s_ollama_checks(tmp_path, monkeypatch):
+    from reverse_api.ollama_runtime import OllamaSetupError
+
+    fake = FakeOpenCode().install(monkeypatch)
+    prepare = AsyncMock(side_effect=OllamaSetupError("Ollama checked"))
+    monkeypatch.setattr(opencode_engineer, "prepare_ollama_model", prepare)
+    eng = make(tmp_path, monkeypatch, opencode_model="ollama/qwen3:4b")
+
+    assert await eng.analyze_and_generate() is None
+
+    prepare.assert_awaited_once_with("qwen3:4b")
+    assert errors(eng) == ["Ollama checked"]
+    assert fake.sent("POST", "/api/session") == []
+
+
 async def test_a_refused_password_names_the_variable_it_came_from(tmp_path, monkeypatch):
     FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
