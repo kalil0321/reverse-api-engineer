@@ -270,12 +270,16 @@ def _offers(payload: dict[str, Any], provider_id: str, model_id: str) -> bool:
     return isinstance(provider, dict) and isinstance(_dict_of(provider.get("models")).get(model_id), dict)
 
 
-def _resolve(payload: dict[str, Any], provider_id: str, model_id: str) -> tuple[str, str]:
-    """The pair to use. Under the default provider, a model written as `provider/model`, as OpenCode writes models,
-    names a connected provider. Another configured provider is kept: gateway model IDs such as OpenRouter's
-    `openai/gpt-5` start with the name of a provider too."""
+def _resolve(payload: dict[str, Any], provider_id: str, model_id: str, aliases: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """The pair to use. A model the provider offers keeps its name; else a shorthand in ``aliases`` names the model
+    it stands for. Under the default provider, a model written as `provider/model`, as OpenCode writes models, names a
+    connected provider. Another configured provider is kept: gateway model IDs such as OpenRouter's `openai/gpt-5`
+    start with the name of a provider too."""
     if _offers(payload, provider_id, model_id):
         return provider_id, model_id
+    alias = (aliases or {}).get(model_id)
+    if alias and _offers(payload, provider_id, alias):
+        return provider_id, alias
     prefix, slash, rest = model_id.partition("/")
     connected = any(isinstance(p, dict) and p.get("id") == prefix for p in payload["providers"])
     if slash and rest and provider_id in (DEFAULT_OPENCODE_PROVIDER, prefix) and connected:
@@ -302,6 +306,7 @@ async def validate_opencode_model(
     location: Mapping[str, str] | None = None,
     *,
     wait: float = 0.0,
+    aliases: Mapping[str, str] | None = None,
 ) -> tuple[str, str]:
     """Validate the configured pair before creating a session or starting agent work, and return the pair to use.
 
@@ -310,10 +315,10 @@ async def validate_opencode_model(
 
     payload = await get_opencode_model_catalog(client, location)
     deadline = time.monotonic() + wait
-    while not _offers(payload, *_resolve(payload, provider_id, model_id)) and time.monotonic() < deadline:
+    while not _offers(payload, *_resolve(payload, provider_id, model_id, aliases)) and time.monotonic() < deadline:
         await asyncio.sleep(1.0)
         payload = await get_opencode_model_catalog(client, location, wait=0)
-    provider_id, model_id = _resolve(payload, provider_id, model_id)
+    provider_id, model_id = _resolve(payload, provider_id, model_id, aliases)
     providers = [provider for provider in payload["providers"] if isinstance(provider, dict)]
     raw_defaults = payload.get("default")
     defaults = raw_defaults if isinstance(raw_defaults, dict) else {}

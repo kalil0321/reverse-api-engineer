@@ -19,6 +19,7 @@ from rich.markup import escape
 from .base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE, BaseEngineer
 from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 from .ollama_runtime import (
+    MIN_OPENCODE_CONTEXT,
     OllamaProviderSetup,
     OllamaSetupError,
     opencode_ollama_env,
@@ -212,7 +213,7 @@ class OpenCodeEngineer(BaseEngineer):
         return opencode_location(self.BASE_URL)
 
     def _model_ref(self) -> dict[str, str]:
-        return {"providerID": self.opencode_provider, "id": self.MODEL_MAP.get(self.opencode_model, self.opencode_model)}
+        return {"providerID": self.opencode_provider, "id": self.opencode_model}
 
     def _untested(self, what: str) -> str:
         """Why a route failed, with the version gap that likely explains it."""
@@ -226,7 +227,8 @@ class OpenCodeEngineer(BaseEngineer):
         try:
             ollama_setup: OllamaProviderSetup | None = None
             env_overrides: dict[str, str] = {}
-            if self.opencode_provider == "ollama":
+            # A server on another machine reaches an Ollama rae cannot see: its catalog alone says what it offers.
+            if self.opencode_provider == "ollama" and is_local_url(self.BASE_URL):
                 ollama_setup = await prepare_ollama_model(self.opencode_model)
                 env_overrides = opencode_ollama_env(ollama_setup)
 
@@ -250,8 +252,18 @@ class OpenCodeEngineer(BaseEngineer):
                 self.opencode_ui.compatibility_warning(server.version_warning)
             # A server lists the models of its slower providers a few seconds after it starts.
             self.opencode_provider, self.opencode_model = await validate_opencode_model(
-                client, self.opencode_provider, self._model_ref()["id"], self._location, wait=MODEL_WAIT * (3 if server.started else 1)
+                client,
+                self.opencode_provider,
+                self.opencode_model,
+                self._location,
+                wait=MODEL_WAIT * (3 if server.started else 1),
+                aliases=self.MODEL_MAP,
             )
+            if self.opencode_provider == "ollama" and ollama_setup is None:
+                self.opencode_ui.compatibility_warning(
+                    f"OpenCode at {display_url(self.BASE_URL)} runs ollama/{self.opencode_model} on the Ollama it reaches: "
+                    f"rae cannot check that it gives the model the {MIN_OPENCODE_CONTEXT:,}-token context OpenCode needs."
+                )
             return True
         except (OllamaSetupError, OpenCodeSetupError) as e:
             debug_log(f"OpenCode setup failed: {e}")

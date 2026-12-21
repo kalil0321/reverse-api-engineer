@@ -486,6 +486,42 @@ async def test_a_password_sent_over_plain_http_to_another_machine_is_warned_abou
         )
 
 
+async def test_a_remote_servers_ollama_model_is_checked_in_its_catalog_and_not_on_this_machine(tmp_path, monkeypatch):
+    theirs = {"id": "qwen3:4b", "providerID": "ollama", "capabilities": {"tools": True}, "cost": [], "status": "active"}
+    fake = FakeOpenCode(models=[*FAKE_MODELS, theirs]).install(monkeypatch)
+    monkeypatch.setattr(opencode_engineer, "prepare_ollama_model", AsyncMock(side_effect=AssertionError("probed this machine")))
+    monkeypatch.setattr(opencode_engineer, "validate_opencode_ollama_provider", AsyncMock(side_effect=AssertionError("compared")))
+    eng = make(tmp_path, monkeypatch, opencode_provider="ollama", opencode_model="qwen3:4b")
+    eng.BASE_URL = "https://gpu.example"
+
+    assert await eng.analyze_and_generate() is not None
+
+    assert fake.sent("POST", "/api/session")[0]["model"] == {"providerID": "ollama", "id": "qwen3:4b"}
+    assert [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list] == [
+        "OpenCode at https://gpu.example runs ollama/qwen3:4b on the Ollama it reaches: rae cannot check that it gives "
+        "the model the 65,536-token context OpenCode needs."
+    ]
+
+
+async def test_a_model_named_like_a_shorthand_keeps_its_own_name(tmp_path, monkeypatch):
+    private = {"id": "opus", "providerID": "private", "capabilities": {"tools": True}, "cost": [], "status": "active"}
+    fake = FakeOpenCode(models=[*FAKE_MODELS, private]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_model="private/opus")
+
+    assert await eng.analyze_and_generate() is not None
+
+    assert fake.sent("POST", "/api/session")[0]["model"] == {"providerID": "private", "id": "opus"}
+
+
+async def test_a_shorthand_names_the_model_it_stands_for(tmp_path, monkeypatch):
+    fake = FakeOpenCode().install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_provider="anthropic", opencode_model="opus")
+
+    assert await eng.analyze_and_generate() is not None
+
+    assert fake.sent("POST", "/api/session")[0]["model"] == {"providerID": "anthropic", "id": "claude-opus-4-6"}
+
+
 async def test_a_model_without_tools_is_refused(tmp_path, monkeypatch):
     FakeOpenCode().install(monkeypatch)
     eng = make(tmp_path, monkeypatch, opencode_model="no-tools")
