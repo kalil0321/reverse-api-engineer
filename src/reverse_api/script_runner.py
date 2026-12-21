@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-# Seconds to wait for pip or uv, which print nothing while they install.
+# Seconds to wait for each step of the venv: creating it, seeding pip, installing. pip and uv print nothing meanwhile.
 PIP_INSTALL_TIMEOUT = 300
 # How much of an installer's output to include when it fails.
 PIP_ERROR_TAIL_CHARS = 1200
@@ -33,16 +33,19 @@ def choose_script(scripts: list[Path], file_name: str | None, run_id: str, *, ca
     raise ScriptChoiceError(f"multiple scripts found for run {run_id}; pass --file <name> to choose. Available: {available}")
 
 
-def _pip_output_tail(stdout: str | None, stderr: str | None) -> str:
-    """Last lines of a failed installer's output, where pip prints the actual reason."""
-    text = "\n".join(part.strip() for part in (stdout, stderr) if part and part.strip())
+def _output_tail(*outputs: bytes | str | None) -> str:
+    """The end of a failed installer's output, where it says why, with no credentials in its URLs."""
+    from .opencode_runtime import redact_urls
+    from .runtime_commands import decode_process_output
+
+    text = redact_urls("\n".join(part for output in outputs if (part := decode_process_output(output).strip())))
     if len(text) <= PIP_ERROR_TAIL_CHARS:
         return text
     return "..." + text[-PIP_ERROR_TAIL_CHARS:]
 
 
-def pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
-    """Run an installer command; `step` names it in the error on a timeout or failure.
+def run_installer(action: str, cmd: list[str], *, step: str, capture: bool = True) -> None:
+    """Run an installer command; `step` and `action`, such as ``uv pip install``, name it in the error on a timeout or failure.
 
     Without `capture`, the installer writes to the terminal. With `capture`, a failure
     carries the last lines of its output, so the reason shows up in the error.
@@ -50,13 +53,12 @@ def pip_install(cmd: list[str], *, step: str, capture: bool = True) -> None:
     import subprocess
 
     try:
-        subprocess.run(cmd, check=True, capture_output=capture, text=True, errors="replace", timeout=PIP_INSTALL_TIMEOUT)
+        subprocess.run(cmd, check=True, capture_output=capture, timeout=PIP_INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise TimeoutError(f"{step}: pip install timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
+        raise TimeoutError(f"{step}: {action} timed out after {PIP_INSTALL_TIMEOUT} seconds") from None
     except subprocess.CalledProcessError as e:
-        message = f"{step}: pip install failed (exit {e.returncode})"
-        tail = _pip_output_tail(getattr(e, "stdout", None), getattr(e, "stderr", None))
-        if tail:
+        message = f"{step}: {action} failed (exit {e.returncode})"
+        if tail := _output_tail(e.stdout, e.stderr):
             message = f"{message}:\n{tail}"
         raise RuntimeError(message) from None
 
@@ -110,16 +112,19 @@ def _uv_command(*args: str) -> list[str] | None:
         return None  # a Windows batch launcher that cannot take these arguments safely
 
 
-def _create_venv_command(venv_dir: Path) -> list[str]:
-    """Command that creates the shared venv. uv seeds pip, which a run without uv installs with."""
-    return _uv_command("venv", "--seed", "--python", sys.executable, str(venv_dir)) or [sys.executable, "-m", "venv", str(venv_dir)]
+def _create_venv_command(venv_dir: Path) -> tuple[str, list[str]]:
+    """The installer that creates the shared venv, and its command. uv seeds pip, which a run without uv installs with."""
+    if uv := _uv_command("venv", "--seed", "--python", sys.executable, str(venv_dir)):
+        return "uv venv", uv
+    return "python -m venv", [sys.executable, "-m", "venv", str(venv_dir)]
 
 
-def _install_command(packages: list[str], *, venv_python: Path, venv_pip: Path, quiet: bool) -> list[str]:
-    """Command that installs packages into the shared venv: uv when it may, else the venv's pip."""
+def _install_command(packages: list[str], *, venv_python: Path, venv_pip: Path, quiet: bool) -> tuple[str, list[str]]:
+    """The installer that installs packages into the shared venv, and its command: uv when it may, else the venv's pip."""
     quiet_args = ["-q"] if quiet else []
-    uv = _uv_command("pip", "install", "--python", str(venv_python), *quiet_args, *packages)
-    return uv or [str(venv_pip), "install", *quiet_args, *packages]
+    if uv := _uv_command("pip", "install", "--python", str(venv_python), *quiet_args, *packages):
+        return "uv pip install", uv
+    return "pip install", [str(venv_pip), "install", *quiet_args, *packages]
 
 
 @dataclass(frozen=True)
@@ -149,17 +154,9 @@ class SharedVenv:
     def create(self, *, capture: bool = True) -> None:
         """Create the venv, with requests installed."""
         import shutil
-        import subprocess
 
         try:
-            try:
-                subprocess.run(_create_venv_command(self.dir), check=True, capture_output=capture, text=True, errors="replace")
-            except subprocess.CalledProcessError as e:
-                message = f"venv: could not create the shared venv (exit {e.returncode})"
-                tail = _pip_output_tail(getattr(e, "stdout", None), getattr(e, "stderr", None))
-                if tail:
-                    message = f"{message}:\n{tail}"
-                raise RuntimeError(message) from None
+            run_installer(*_create_venv_command(self.dir), step="venv", capture=capture)
             self.install("requests", step="venv", capture=capture)
         except BaseException:
             # Otherwise the next run would take the incomplete venv for a finished one.
@@ -167,12 +164,9 @@ class SharedVenv:
             raise
 
     def install(self, *packages: str, step: str, capture: bool = True) -> None:
-        """Install packages into the venv: uv when available, else the venv's pip."""
-        pip_install(
-            _install_command(list(packages), venv_python=self.python, venv_pip=self.pip, quiet=capture),
-            step=step,
-            capture=capture,
-        )
+        """Install packages into the venv: uv when it may, else the venv's pip."""
+        action, cmd = _install_command(list(packages), venv_python=self.python, venv_pip=self.pip, quiet=capture)
+        run_installer(action, cmd, step=step, capture=capture)
 
 
 # Variables a generated client must not see: credentials of other tools. The code was written by a

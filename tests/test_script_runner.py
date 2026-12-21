@@ -222,13 +222,62 @@ def test_a_venv_creation_failure_reports_installer_output(tmp_path):
     venv = SharedVenv(tmp_path / ".venv")
 
     def run(cmd, **kwargs):
-        raise subprocess.CalledProcessError(1, cmd, output="", stderr="No Python at the requested path")
+        (venv.dir / "bin").mkdir(parents=True)  # what the failed creation leaves
+        raise subprocess.CalledProcessError(1, cmd, output=b"", stderr=b"Error: No Python at the requested path\n")
 
-    with (
-        patch("reverse_api.script_runner._find_uv", return_value=None),
-        patch("subprocess.run", side_effect=run),
-        pytest.raises(RuntimeError, match="could not create the shared venv"),
-    ):
+    with patch("subprocess.run", side_effect=run), pytest.raises(RuntimeError) as failure:
+        venv.create()
+    assert str(failure.value) == "venv: python -m venv failed (exit 1):\nError: No Python at the requested path"
+    assert not venv.dir.exists()
+
+
+def _failing_install(venv: SharedVenv, error: BaseException) -> str:
+    """The error of installing httpx into an existing venv when the installer raises ``error``."""
+
+    def run(cmd, **kwargs):
+        assert kwargs["timeout"] == 300 and "text" not in kwargs  # output arrives as bytes, whatever the locale
+        raise error
+
+    with patch("subprocess.run", side_effect=run), pytest.raises((RuntimeError, TimeoutError)) as failure:
+        venv.install("httpx", step="dependency")
+    return str(failure.value)
+
+
+def test_a_failed_install_names_the_installer_that_ran(tmp_path, uv):
+    venv = SharedVenv(tmp_path / ".venv")
+    error = subprocess.CalledProcessError(2, [uv], output=b"", stderr=b"error: No solution found when resolving: `httpx`")
+
+    assert _failing_install(venv, error) == "dependency: uv pip install failed (exit 2):\nerror: No solution found when resolving: `httpx`"
+    assert _failing_install(venv, subprocess.TimeoutExpired([uv], 300)) == "dependency: uv pip install timed out after 300 seconds"
+
+
+def test_a_failed_install_reports_its_output_decoded_and_without_url_credentials(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+    stdout = "Collecting café\n".encode()
+    stderr = b"ERROR: HTTP error 404 while getting https://user:s3cret@pypi.example/simple/cafe/?token=abc123#frag\n"
+
+    message = _failing_install(venv, subprocess.CalledProcessError(1, ["pip"], output=stdout, stderr=stderr))
+
+    assert message == "dependency: pip install failed (exit 1):\nCollecting café\nERROR: HTTP error 404 while getting https://pypi.example/simple/cafe/"
+
+
+def test_only_the_end_of_a_long_installer_output_is_reported(tmp_path):
+    venv = SharedVenv(tmp_path / ".venv")
+    stderr = ("x" * 5000 + "\nERROR: the reason").encode()
+
+    message = _failing_install(venv, subprocess.CalledProcessError(1, ["pip"], output=None, stderr=stderr))
+
+    assert message.endswith("\nERROR: the reason") and len(message) < 1300
+
+
+def test_a_hung_uv_venv_times_out_and_is_removed(tmp_path, uv):
+    venv = SharedVenv(tmp_path / ".venv")
+
+    def run(cmd, **kwargs):
+        venv.dir.mkdir()
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])  # seeding pip can wait on the index
+
+    with patch("subprocess.run", side_effect=run), pytest.raises(TimeoutError, match="^venv: uv venv timed out after 300 seconds$"):
         venv.create()
     assert not venv.dir.exists()
 
@@ -300,7 +349,7 @@ def test_failed_requirements_install_reports_installer_output(tmp_path, monkeypa
     def run_client(cmd, **kwargs):
         if "-r" in cmd:
             raise subprocess.CalledProcessError(
-                1, cmd, output="", stderr="ERROR: Could not find a version that satisfies the requirement httpx"
+                1, cmd, output=b"", stderr=b"ERROR: Could not find a version that satisfies the requirement httpx"
             )
         return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
 
@@ -315,14 +364,15 @@ def test_failed_requirements_install_reports_installer_output(tmp_path, monkeypa
 def test_failed_requirements_install_is_a_clean_terminal_error(tmp_path, monkeypatch):
     def run_client(cmd, **kwargs):
         if "-r" in cmd:
-            raise subprocess.CalledProcessError(1, cmd, output="", stderr="no network")
+            assert not kwargs["capture_output"]  # pip writes to the terminal
+            raise subprocess.CalledProcessError(1, cmd)
         return subprocess.CompletedProcess(cmd, 0, b"ok\n", b"")
 
     result, _ = run_json(tmp_path, monkeypatch, [], run_client=run_client, requirements="httpx\n")
 
     assert result.exit_code == 1
-    assert "requirements: pip install failed (exit 1)" in result.output
-    assert "no network" in result.output
+    assert "Error: requirements: pip install failed (exit 1)\n" in result.output
+    assert "Traceback" not in result.output
 
 
 def test_a_missing_file_is_a_misuse(tmp_path, monkeypatch):
