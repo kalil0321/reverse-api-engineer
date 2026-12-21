@@ -1274,7 +1274,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
-    monkeypatch.setattr(cli, "console", Console(file=printed))
+    monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
         cli.run_engineer("a1")
@@ -1303,7 +1303,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
-    monkeypatch.setattr(cli, "console", Console(file=printed))
+    monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
         cli.run_engineer("a1", output_mode="docs")
@@ -2426,7 +2426,6 @@ class TestPortedScreens:
     def test_esc_ends_the_browsing_and_keeps_the_capture(self, app_session, tmp_path, monkeypatch):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import cli
 
         session, _history = app_session
         stopped: list[bool] = []
@@ -2447,7 +2446,7 @@ class TestPortedScreens:
                 return tmp_path / "recording.har"
 
         monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
-        with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(cli, "run_engineer") as engineer:
+        with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
             result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
