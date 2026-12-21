@@ -397,8 +397,10 @@ async def test_a_model_the_server_does_not_offer_is_refused_before_the_session(t
 
 
 async def test_a_password_protected_server_on_another_machine_runs_the_model_its_config_names(tmp_path, monkeypatch):
+    password = f"pw-{tmp_path.name}"
+
     def info(request: httpx.Request) -> httpx.Response:
-        if request.headers.get("authorization") != httpx.BasicAuth("opencode", "s3cret")._auth_header:
+        if request.headers.get("authorization") != httpx.BasicAuth("opencode", password)._auth_header:
             return httpx.Response(401, json={"_tag": "UnauthorizedError"})
         return httpx.Response(200, json={"version": "2.6.6"})
 
@@ -406,7 +408,7 @@ async def test_a_password_protected_server_on_another_machine_runs_the_model_its
     fake = FakeOpenCode(models=[*FAKE_MODELS, local], routes={("GET", "/api/info"): info}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch, opencode_model="llama-server-local/qwen38-flash")
     eng.BASE_URL = "https://opencode.example.com"
-    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "s3cret")
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", password)
 
     assert await eng.analyze_and_generate() is not None
 
@@ -420,7 +422,7 @@ async def test_a_refused_password_names_the_variable_it_came_from(tmp_path, monk
     FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
     eng.BASE_URL = "https://opencode.example.com"
-    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "stale")
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", f"stale-{tmp_path.name}")
 
     assert await eng.analyze_and_generate() is None
 
