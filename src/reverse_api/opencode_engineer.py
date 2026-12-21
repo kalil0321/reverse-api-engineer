@@ -570,7 +570,9 @@ class OpenCodeEngineer(BaseEngineer):
                 event = json.loads(item[5:].strip())
             except json.JSONDecodeError:
                 return
-            data = _dict(event.get("data") if isinstance(event, dict) else None)
+            if not isinstance(event, dict):
+                return
+            data = _dict(event.get("data"))
             sid, parent = str(data.get("sessionID") or ""), data.get("parentID")
             if event.get("type") == "session.created" and parent and (self._is_ours(parent) or parent in self._arriving):
                 self._arriving.add(sid)
@@ -589,6 +591,8 @@ class OpenCodeEngineer(BaseEngineer):
             event = json.loads(line[5:].strip())
         except json.JSONDecodeError as e:
             debug_log(f"Unreadable event: {e}")
+            return False
+        if not isinstance(event, dict):
             return False
         kind = event.get("type")
         if kind == "server.connected":

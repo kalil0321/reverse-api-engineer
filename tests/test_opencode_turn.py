@@ -392,6 +392,17 @@ async def test_garbage_in_the_stream_is_skipped(tmp_path, monkeypatch):
     assert await eng.analyze_and_generate() is not None
 
 
+async def test_non_object_json_in_the_stream_is_skipped(tmp_path, monkeypatch):
+    fake = FakeOpenCode(turn=[succeeded()])
+    real_sse = fake._sse
+    garbage = b'data: 123\n\ndata: null\n\ndata: []\n\ndata: ["session.created"]\n\ndata: "text"\n\n'
+    fake._sse = lambda item: (garbage if item.get("type") == "session.execution.succeeded" else b"") + real_sse(item)  # type: ignore[method-assign]
+    fake.install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is not None
+
+
 async def test_a_stop_interrupts_the_session_and_its_subagents(tmp_path, monkeypatch):
     child = "ses_child"
     fake = FakeOpenCode(turn=[event("session.created", sessionID=child, parentID=SESSION)], hold=True).install(monkeypatch)
