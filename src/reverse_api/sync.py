@@ -1,5 +1,6 @@
 """Real-time file synchronization with watchdog."""
 
+import hashlib
 import os
 import shutil
 import stat
@@ -29,6 +30,11 @@ def get_available_directory(base_path: Path, base_name: str) -> Path:
     raise FileExistsError(f"no free folder for {base_name} in {base_path}")
 
 
+def _fingerprint(path: Path) -> tuple[int, int, str]:
+    info = path.stat()
+    return info.st_size, info.st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 class PendingSyncEvent(TypedDict):
     time: float
     is_delete: bool
@@ -53,9 +59,9 @@ class SyncHandler(FileSystemEventHandler):
         self.pending_events: dict[str, PendingSyncEvent] = {}
         self.last_sync_time = 0.0
         self.file_count = 0
-        # The files this handler copied, relative to both folders, with the size and time of each copy: the only
-        # files it may remove from the destination, and only while they are still that copy.
-        self.copied: dict[Path, tuple[int, int]] = {}
+        # The files this handler copied, relative to both folders, with what each copy holds: the only files it may
+        # remove from the destination, and only while they are still that copy.
+        self.copied: dict[Path, tuple[int, int, str]] = {}
         # The observer thread queues, the watcher thread and the engine's flush process.
         self._lock = Lock()
 
@@ -125,8 +131,7 @@ class SyncHandler(FileSystemEventHandler):
 
     def keep(self, relative: Path) -> None:
         """Records the copy just made at ``relative``."""
-        copy = (self.dest_dir / relative).stat()
-        self.copied[relative] = (copy.st_size, copy.st_mtime_ns)
+        self.copied[relative] = _fingerprint(self.dest_dir / relative)
 
     def remove_copy(self, relative: Path) -> bool:
         """Removes this handler's copy at ``relative``, unless the file there is no longer it: another file, a changed
@@ -136,8 +141,7 @@ class SyncHandler(FileSystemEventHandler):
         try:
             if recorded is None or not dest.parent.resolve().is_relative_to(self.dest_dir.resolve()):
                 return False
-            current = dest.lstat()
-            if not stat.S_ISREG(current.st_mode) or (current.st_size, current.st_mtime_ns) != recorded:
+            if not stat.S_ISREG(dest.lstat().st_mode) or _fingerprint(dest) != recorded:
                 return False
             dest.unlink()
         except OSError:

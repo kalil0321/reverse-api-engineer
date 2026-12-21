@@ -251,15 +251,9 @@ class BaseEngineer(ABC):
         return safe_folder_name(name, self.run_id)
 
     def start_sync(self) -> None:
-        """Start real-time file sync if enabled. A run whose folder Haiku names starts meanwhile, and what it writes
-        first is copied once the folder opens. A copy that cannot be made is reported; the run goes on."""
+        """Start real-time file sync if enabled. The run starts while its folder is named and opened, and what it
+        writes first is copied once the folder opens. A copy that cannot be made is reported; the run goes on."""
         if not self.enable_sync:
-            return
-        if not self.names_folder_with_claude:
-            try:
-                self._publish(*self._open_watcher(self._folder_name()))
-            except Exception as e:
-                self._sync_failed(e)
             return
 
         def name_then_open() -> None:
@@ -316,10 +310,6 @@ class BaseEngineer(ABC):
             watcher.stop()
             raise
         return watcher, local_dir
-
-    def _publish(self, watcher: FileSyncWatcher, local_dir: Path) -> None:
-        self.sync_watcher, self.local_scripts_dir = watcher, local_dir
-        self.ui.sync_started(str(local_dir))
 
     def stop_sync(self) -> None:
         """Stop real-time file sync, once the folder it copies to has its name."""

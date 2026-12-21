@@ -327,8 +327,9 @@ def _build_dry_run_payload(
     # could legitimately exist in someone's output dir).
     import secrets
 
-    base = get_base_output_dir(output_dir or config_manager.get("output_dir"))
+    base: Path | str = output_dir or config_manager.get("output_dir") or "the default output directory"
     try:
+        base = get_base_output_dir(output_dir or config_manager.get("output_dir"))
         base.mkdir(parents=True, exist_ok=True)
         probe = base / f".rae_dry_run_probe_{os.getpid()}_{secrets.token_hex(4)}"
         # If somehow this exact filename already exists, refuse to touch it.
@@ -947,14 +948,13 @@ def run_auto_capture(
         result = outcome.result
         interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
 
-        # Update session with results; a client the agent never wrote is not one, unless the run was stopped mid-way.
+        # Update session with results
         if result:
             usage = result.get("usage", {})
-            written = result.get("script_path") and Path(result["script_path"]).is_file()
             session_manager.update_run(
                 run_id=run_id,
                 usage=_run_totals(resume.get("usage") or {}, usage) if resume else usage,
-                paths={"script_path": result["script_path"]} if written or outcome.stopped else {},
+                paths={"script_path": result.get("script_path")},
             )
             _keep_session_cost(run_id, engineer.cost_before, usage)
 
@@ -1291,14 +1291,15 @@ def run_engineer(
     if result and result.get("script_path"):
         stopped = result.get("error") == "interrupted"
         missing = None if stopped else _missing_client_error(result)
-        # Recorded first, so a run keeps what it did even when its copy fails; a client it never wrote is not kept.
+        # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too:
+        # its folder is where `run --ls` finds what the agent wrote instead.
         usage = result.get("usage", {})
         session_manager.update_run(
             run_id=run_id,
             sdk=sdk,
             output_mode=output_mode,
             usage=_run_totals(spent_before, usage),
-            paths={} if missing else {"script_path": result.get("script_path")},
+            paths={"script_path": result.get("script_path")},
         )
         _keep_session_cost(run_id, cost_before, usage)
         if stopped:

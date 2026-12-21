@@ -379,10 +379,11 @@ def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, 
 
     assert result.exit_code == 1, result.output
     assert f"without writing a client at {missing}" in result.output.replace("\n", "")  # the terminal wraps it
-    # Nothing announced, copied or recorded as the run's client.
+    # Nothing announced or copied; the path stays recorded, so `run --ls` still finds what the agent wrote there.
     assert "decoding complete" not in result.output
     assert sorted(p.name for p in (tmp_path / "scripts").iterdir()) == ["run1"]
-    assert "script_path" not in cli.session_manager.get_run("run1")["paths"]
+    if command == "engineer":
+        assert cli.session_manager.get_run("run1")["paths"]["script_path"] == str(missing)
 
 
 def test_a_json_stream_error_event_carries_text_not_markup():

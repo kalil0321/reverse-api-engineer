@@ -250,3 +250,30 @@ def test_a_resumed_opencode_stretch_registers_its_browser_server_under_its_own_n
     eng.mcp_run_id = "run1-1766300000-a1b2c3"  # what cli.py gives a resumed stretch
     eng._get_opencode_mcp_config()
     assert eng.mcp_name == "chrome-devtools-run1-1766300000-a1b2c3"
+
+
+def test_the_installer_gets_only_the_trusted_path(app_dir, monkeypatch, tmp_path):
+    started: list[dict] = []
+
+    class Started:
+        def __init__(self, command, **kwargs):
+            started.append(kwargs)
+
+        def wait(self):
+            pass
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(checkout), ".", "/usr/bin"]))
+    monkeypatch.setattr(node_packages.subprocess, "Popen", Started)
+    INSTALL_LATER(SPEC, copy_root(app_dir))
+    assert started[0]["env"]["PATH"] == "/usr/bin"
+
+
+def test_a_data_directory_rae_cannot_reach_goes_through_npx(node, monkeypatch):
+    def unreachable():
+        raise PermissionError("RAE_HOME is not readable")
+
+    monkeypatch.setattr(node_packages, "get_app_dir", unreachable)
+    assert node_packages.node_command(SPEC, [])[0] == "npx"

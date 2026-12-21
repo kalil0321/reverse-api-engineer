@@ -517,3 +517,23 @@ class TestFileSyncWatcher:
 
         # Final sync should have copied the file
         assert (dest / "pre_existing.py").exists()
+
+
+def test_a_copy_replaced_by_other_content_of_the_same_size_and_time_is_kept(tmp_path):
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    handler = SyncHandler(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("print('a')")
+    handler._queue_sync(str(source / "api_client.py"))
+    handler.process_pending()
+    copy = dest / "api_client.py"
+    when = copy.stat()
+    copy.write_text("print('b')")  # the user's own version, same length
+    os.utime(copy, ns=(when.st_atime_ns, when.st_mtime_ns))
+
+    (source / "api_client.py").unlink()
+    handler._queue_sync(str(source / "api_client.py"), is_delete=True)
+    handler.process_pending()
+
+    assert copy.read_text() == "print('b')"

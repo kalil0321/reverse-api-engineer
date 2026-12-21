@@ -2817,6 +2817,8 @@ def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
     # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
     assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
     assert short_name("chrome-devtools-0f3a9c2b7d41_navigate_page") == short_name("navigate_page")
+    # A resumed run's browser stretch registers its server with the stretch's own id.
+    assert short_name("chrome-devtools-0f3a9c2b7d41-1766300000-a1b2c3_navigate_page") == short_name("navigate_page")
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
 
 

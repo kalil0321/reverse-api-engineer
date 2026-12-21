@@ -751,6 +751,7 @@ class TestBaseEngineerSync:
                     mock_watcher_cls.return_value = mock_watcher
 
                     eng.start_sync()
+                    eng._naming.join()
 
                     assert eng.sync_watcher is mock_watcher
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
@@ -781,6 +782,7 @@ class TestBaseEngineerSync:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
                     eng.start_sync()
+                    eng._naming.join()
                     assert eng.sync_watcher is not None
 
 
@@ -861,6 +863,7 @@ class TestSyncFolderNaming:
         (tmp_path / "scripts").write_text("a file where the folder would go")
 
         eng.start_sync()
+        eng._naming.join()
 
         assert eng.sync_watcher is None and eng.local_scripts_dir is None
         assert "could not be copied to ./scripts" in eng.ui.sync_error.call_args.args[0]
@@ -899,12 +902,13 @@ class TestSyncFolderNaming:
         eng.names_folder_with_claude = False
         eng.prompt = prompt
         eng.start_sync()
+        eng._naming.join()
         try:
             assert eng.local_scripts_dir == tmp_path / "scripts" / "run_r1"
         finally:
             eng.stop_sync()
 
-    def test_opencode_names_its_folder_from_the_prompt_at_once(self, tmp_path, monkeypatch):
+    def test_opencode_names_its_folder_from_the_prompt_without_a_model(self, tmp_path, monkeypatch):
         from reverse_api.opencode_engineer import OpenCodeEngineer
 
         har_path = tmp_path / "test.har"
@@ -923,6 +927,7 @@ class TestSyncFolderNaming:
         monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", no_model)
 
         eng.start_sync()
+        eng._naming.join()
         try:
             assert eng.local_scripts_dir == tmp_path / "scripts" / "the_jobs_api"
         finally:

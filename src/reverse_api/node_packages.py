@@ -38,7 +38,10 @@ def node_command(spec: str, args: list[str]) -> list[str]:
     node = trusted_which("node")
     if match is None or node is None:
         return npx_command(spec, args)
-    root = _copy_root(match["name"], match["version"])
+    try:
+        root = _copy_root(match["name"], match["version"])
+    except OSError:
+        return npx_command(spec, args)  # no data directory rae can use
     entry = _entry_point(root, match["name"], match["version"])
     if entry is None:
         _install_later(spec, root)
@@ -105,6 +108,8 @@ def _install_later(spec: str, root: Path) -> None:
         process = subprocess.Popen(
             [sys.executable, "-P", "-m", "reverse_api.node_packages", spec, str(root)],
             cwd=root.parent,
+            # The PATH trusted here: in the installer's own folder the working directory would pass again.
+            env={**os.environ, "PATH": os.pathsep.join(_trusted_dirs())},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
