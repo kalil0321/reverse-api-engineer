@@ -87,27 +87,49 @@ def default_model_for_configured_sdk(sdk: str | None = None) -> str:
     return sdk_for(str(sdk or config_manager.get("sdk", "claude") or "claude").lower()).configured_model(config_manager)
 
 
+# A server that just started lists its slower providers' models over its first seconds.
+_CATALOG_WAIT = 15.0  # at most this long after the start
+_CATALOG_SETTLE = 3.0  # until no model was added for this long
+_CATALOG_POLL = 1.0
+
+
 async def _load_opencode_catalog_for_settings() -> dict:
     """Start or reuse OpenCode and load its live provider/model catalog."""
-    import httpx2 as httpx
+    import asyncio
 
     from .opencode_runtime import (
         ensure_opencode_server,
         get_opencode_model_catalog,
         opencode_base_url,
+        opencode_client,
+        opencode_location,
     )
 
     base_url = opencode_base_url()
-    password = os.environ.get("OPENCODE_SERVER_PASSWORD")
-    username = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
-    auth = httpx.BasicAuth(username, password) if password else None
-    async with httpx.AsyncClient(base_url=base_url, timeout=120.0, auth=auth) as client:
-        await ensure_opencode_server(client, base_url=base_url)
-        return await get_opencode_model_catalog(client)
+    location = opencode_location(base_url)
+    async with opencode_client(base_url, 120.0) as client:
+        # Reading the catalog takes the server as it runs: a run may be using it with its own provider settings.
+        status = await ensure_opencode_server(client, base_url=base_url)
+        catalog = await get_opencode_model_catalog(client, location)
+        # The latest list is the one kept: a model can also change, its tools found after it was listed.
+        loop = asyncio.get_running_loop()
+        deadline, last_growth = loop.time() + _CATALOG_WAIT, loop.time()
+        while status.started and loop.time() < deadline and loop.time() - last_growth < _CATALOG_SETTLE:
+            await asyncio.sleep(_CATALOG_POLL)
+            later = await get_opencode_model_catalog(client, location, wait=0)
+            if _model_count(later) > _model_count(catalog):
+                last_growth = loop.time()
+            catalog = later
+        return catalog
 
 
-def opencode_provider_choices(catalog: dict) -> list[tuple[str, str]]:
-    """(provider id, title) for each provider with a tool-capable model, plus ollama for local models."""
+def _model_count(catalog: dict) -> int:
+    return sum(len(p.get("models") or {}) for p in catalog.get("providers", []) if isinstance(p, dict))
+
+
+def opencode_provider_choices(catalog: dict, local: bool = True) -> list[tuple[str, str]]:
+    """(provider id, title) for each provider with a tool-capable model, plus ollama for this machine's models when the
+    server runs on it too: a server on another machine offers only the Ollama models it reaches."""
     from .opencode_runtime import opencode_model_is_selectable
 
     choices = []
@@ -119,7 +141,7 @@ def opencode_provider_choices(catalog: dict) -> list[tuple[str, str]]:
             continue
         provider_id, name = str(provider["id"]), str(provider.get("name") or "")
         choices.append((provider_id, f"{provider_id} — {name}" if name and name != provider_id else provider_id))
-    if "ollama" not in {provider_id for provider_id, _ in choices}:
+    if local and "ollama" not in {provider_id for provider_id, _ in choices}:
         choices.append(("ollama", "ollama — installed local models"))
     return choices
 

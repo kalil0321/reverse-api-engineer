@@ -169,27 +169,32 @@ class TestOpenCode:
             return OpenCodeEngineer(run_id="abc123", har_path=har_path, prompt="jobs", output_dir=str(tmp_path))
 
     @pytest.mark.asyncio
-    async def test_resume_checks_the_saved_session_instead_of_creating_one(self, har_path, tmp_path):
+    async def test_resume_checks_the_saved_session_instead_of_creating_one(self, har_path, tmp_path, monkeypatch):
+        import httpx2 as httpx
+
+        from tests.fake_opencode import SESSION, FakeOpenCode
+
+        fake = FakeOpenCode().install(monkeypatch)
         eng = self._eng(har_path, tmp_path)
-        eng.resume_session = "ses_1"
-        client = MagicMock()
-        client.get = AsyncMock(return_value=MagicMock(raise_for_status=MagicMock()))
-        client.post = AsyncMock()
-        assert await eng._open_session(client) == "ses_1"
-        client.get.assert_awaited_once_with("/session/ses_1")
-        client.post.assert_not_called()
+        eng.resume_session = SESSION
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:4096", auth=httpx.BasicAuth("opencode", "x")) as client:
+            assert await eng._open_session(client) == SESSION
+        # The session, its subagents from earlier turns, then the model chosen now.
+        assert fake.paths() == [f"GET /api/session/{SESSION}", "GET /api/session", f"POST /api/session/{SESSION}/model"]
 
     @pytest.mark.asyncio
-    async def test_a_new_run_creates_a_session_and_records_it(self, har_path, tmp_path):
+    async def test_a_new_run_creates_a_session_and_records_it(self, har_path, tmp_path, monkeypatch):
+        import httpx2 as httpx
+
+        from tests.fake_opencode import SESSION, FakeOpenCode
+
+        FakeOpenCode().install(monkeypatch)
         eng = self._eng(har_path, tmp_path)
         seen: list[str] = []
         eng.on_session = seen.append
-        response = MagicMock(raise_for_status=MagicMock())
-        response.json.return_value = {"id": "ses_2"}
-        client = MagicMock()
-        client.post = AsyncMock(return_value=response)
-        assert await eng._open_session(client) == "ses_2"
-        assert seen == ["ses_2"]
+        async with httpx.AsyncClient(base_url="http://127.0.0.1:4096", auth=httpx.BasicAuth("opencode", "x")) as client:
+            assert await eng._open_session(client) == SESSION
+        assert seen == [SESSION]
 
 
 class TestCli:

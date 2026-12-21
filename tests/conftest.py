@@ -71,3 +71,11 @@ def _no_chrome_browser_url(monkeypatch):
     """Keep a developer's own chrome_browser_url (config or env) out of chrome-mcp argument tests."""
     monkeypatch.delenv("RAE_CHROME_BROWSER_URL", raising=False)
     monkeypatch.setattr("reverse_api.chrome_mcp._configured_browser_url", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def quick_opencode_turns(monkeypatch):
+    """An OpenCode turn ends after its sessions have stayed quiet for a moment; tests need not wait that long."""
+    monkeypatch.setattr("reverse_api.opencode_engineer.SETTLE", 0.01)
+    monkeypatch.setattr("reverse_api.opencode_engineer.SILENCE_LIMIT", 5.0)  # a turn that never ends fails fast
+    monkeypatch.setattr("reverse_api.opencode_engineer.MODEL_WAIT", 0.05)

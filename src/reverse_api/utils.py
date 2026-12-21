@@ -326,136 +326,88 @@ async def _generate_folder_name_async(prompt: str) -> str:
     return name if name else _slugify(prompt)
 
 
-async def _generate_folder_name_opencode_async(prompt: str, session_id: str | None = None) -> str:
-    """Async helper to generate folder name using OpenCode API with event streaming.
+FOLDER_NAME_WAIT = 15.0  # seconds OpenCode gets to name a folder
 
-    Args:
-        prompt: The task prompt to generate a folder name for
-        session_id: Optional existing session ID to reuse. If None, creates a new session.
-    """
+
+async def _generate_folder_name_opencode_async(prompt: str, session_id: str | None = None) -> str:
+    """Asks OpenCode for a folder name, in the given session or in a short-lived one of its own."""
     import asyncio
-    import json
+    import time
 
     import httpx2 as httpx
 
     from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER, ConfigManager
     from .ollama_runtime import opencode_ollama_env, prepare_ollama_model, validate_opencode_ollama_provider
-    from .opencode_runtime import ensure_opencode_server, opencode_base_url, validate_opencode_model
-
-    base_url = opencode_base_url()
-
-    # Get config for provider and model
-    config_manager = ConfigManager(get_config_path())
-    opencode_provider = config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
-    opencode_model = config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL)
-
+    from .opencode_runtime import (
+        ensure_opencode_server,
+        opencode_auth,
+        opencode_base_url,
+        opencode_data,
+        opencode_location,
+        opencode_model_reference,
+        validate_opencode_model,
+    )
     from .prompts import FOLDER_NAME_PROMPT
 
-    folder_prompt = FOLDER_NAME_PROMPT.format(prompt=prompt)
+    base_url = opencode_base_url()
+    location = opencode_location(base_url)
+    config_manager = ConfigManager(get_config_path())
+    provider = config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
+    model = config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL)
+    provider, model = opencode_model_reference(provider, model)
 
-    password = os.environ.get("OPENCODE_SERVER_PASSWORD")
-    username = os.environ.get("OPENCODE_SERVER_USERNAME", "opencode")
-    auth = httpx.BasicAuth(username, password) if password else None
-
-    async with httpx.AsyncClient(base_url=base_url, timeout=15.0, auth=auth) as client:
+    async with httpx.AsyncClient(base_url=base_url, timeout=15.0, auth=opencode_auth(base_url)) as client:
         try:
             env_overrides: dict[str, str] = {}
-            if opencode_provider == "ollama":
-                ollama_setup = await prepare_ollama_model(opencode_model)
-                env_overrides = opencode_ollama_env(ollama_setup)
+            if provider == "ollama":
+                env_overrides = opencode_ollama_env(await prepare_ollama_model(model))
             await ensure_opencode_server(client, base_url=base_url, env_overrides=env_overrides)
-            if opencode_provider == "ollama":
-                await validate_opencode_ollama_provider(client, opencode_model)
-            await validate_opencode_model(client, opencode_provider, opencode_model)
+            if provider == "ollama":
+                await validate_opencode_ollama_provider(client, model, location)
+            provider, model = await validate_opencode_model(client, provider, model, location)
         except Exception as e:
             raise Exception(f"OpenCode server not responding: {e}") from e
 
-        session_created = False
-        if session_id is None:
-            session_r = await client.post("/session", json={})
-            session_r.raise_for_status()
-            session_id = session_r.json()["id"]
-            session_created = True
-
+        created = session_id is None
+        if created:
+            # Naming a folder needs no tool.
+            body: dict[str, Any] = {
+                "model": {"providerID": provider, "id": model},
+                "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
+            }
+            if location:
+                body["location"] = {"directory": location["location[directory]"]}
+            session_id = str(opencode_data(await client.post("/api/session", json=body))["id"])
         try:
-            event_complete = asyncio.Event()
-
-            async def stream_events() -> None:
-                """Stream events and wait for session.idle."""
-                try:
-                    async with client.stream("GET", "/event", timeout=None) as response:
-                        async for line in response.aiter_lines():
-                            if not line or not line.startswith("data: "):
-                                continue
-
-                            try:
-                                data = json.loads(line[6:].strip())
-                                event_type = data.get("type")
-                                properties = data.get("properties", {})
-
-                                if event_type == "session.idle":
-                                    if properties.get("sessionID") == session_id:
-                                        event_complete.set()
-                                        return
-                                elif event_type == "session.status":
-                                    if properties.get("sessionID") == session_id:
-                                        status = properties.get("status", {})
-                                        if status.get("type") == "idle":
-                                            event_complete.set()
-                                            return
-                            except (json.JSONDecodeError, KeyError):
-                                continue
-                except Exception:
-                    # If streaming fails, set event to allow fallback
-                    event_complete.set()
-
-            event_task = asyncio.create_task(stream_events())
-
-            await asyncio.sleep(0.1)
-
-            await client.post(
-                f"/session/{session_id}/message",
-                json={
-                    "model": {
-                        "providerID": opencode_provider,
-                        "modelID": opencode_model,
-                    },
-                    "parts": [{"type": "text", "text": folder_prompt}],
-                },
+            asked = opencode_data(
+                await client.post(f"/api/session/{session_id}/prompt", json={"text": FOLDER_NAME_PROMPT.format(prompt=prompt)})
             )
-
-            try:
-                await asyncio.wait_for(event_complete.wait(), timeout=10.0)
-            except TimeoutError:
-                pass  # Fall through to fetch messages anyway
-
-            event_task.cancel()
-            try:
-                await event_task
-            except asyncio.CancelledError:
-                pass
-
-            messages_r = await client.get(f"/session/{session_id}/message")
-            if messages_r.status_code == 200:
-                messages = messages_r.json()
-                for msg in reversed(messages):
-                    info = msg.get("info", {})
-                    if info.get("role") == "assistant":
-                        parts = msg.get("parts", [])
-                        for part in parts:
-                            if part.get("type") == "text":
-                                folder_name = part.get("text", "").strip().lower()
-                                if folder_name:
-                                    name = re.sub(r"[^a-z0-9_]", "_", folder_name)
-                                    name = re.sub(r"_+", "_", name)
-                                    name = name.strip("_")[:50]
-                                    return name if name else _slugify(prompt)
+            asked_id = str(asked.get("id") or "") if isinstance(asked, dict) else ""
+            deadline = time.monotonic() + FOLDER_NAME_WAIT
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.25)
+                messages = opencode_data(await client.get(f"/api/session/{session_id}/message"))
+                # Newest first. Message ids grow with time: only an answer after this prompt counts, as a reused
+                # session also holds the answers to earlier ones.
+                answer = next(
+                    (
+                        m
+                        for m in (messages if isinstance(messages, list) else [])
+                        if isinstance(m, dict) and m.get("type") == "assistant" and str(m.get("id") or "") > asked_id
+                    ),
+                    None,
+                )
+                if answer is None or not (answer.get("time") or {}).get("completed"):
+                    continue
+                texts = [c.get("text", "") for c in answer.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
+                folder_name = " ".join(texts).strip().lower()
+                name = re.sub(r"_+", "_", re.sub(r"[^a-z0-9_]", "_", folder_name)).strip("_")[:50]
+                return name or _slugify(prompt)
         finally:
-            # Only clean up session if we created it
-            if session_created:
+            if created:
                 try:
-                    await client.delete(f"/session/{session_id}")
-                except Exception:
+                    await client.delete(f"/api/session/{session_id}")
+                except httpx.HTTPError:
                     pass
 
     return _slugify(prompt)

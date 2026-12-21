@@ -507,254 +507,81 @@ class TestGenerateFolderNameAsync:
             assert result == "my_cool_api_v2"
 
 
+async def _instant(_seconds: float) -> None:
+    return None
+
+
 class TestGenerateFolderNameOpencodeAsync:
-    """Test _generate_folder_name_opencode_async function."""
+    """The folder name asked of OpenCode 2, against a server in memory."""
 
-    @pytest.mark.asyncio
-    async def test_health_check_fails(self):
-        """Raises when OpenCode server not responding."""
+    @pytest.fixture(autouse=True)
+    def opencode_config(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("OPENCODE_BASE_URL", "http://127.0.0.1:4096")
+        monkeypatch.setattr("reverse_api.utils.get_config_path", lambda: tmp_path / "config.json")
+
+    @staticmethod
+    def answer(text: str, message_id: str = "msg_v1") -> list[dict]:
+        # Message ids grow with time; the fake's prompt is msg_u1.
+        content = [{"type": "reasoning", "text": "hmm"}, {"type": "text", "text": text}]
+        return [{"id": message_id, "type": "assistant", "time": {"created": 1, "completed": 2}, "content": content}]
+
+    async def test_a_server_rae_cannot_use_raises(self, monkeypatch):
+        import httpx2 as httpx
+
         from reverse_api.utils import _generate_folder_name_opencode_async
+        from tests.fake_opencode import FakeOpenCode
 
-        mock_client = AsyncMock()
-        mock_client.get = AsyncMock(side_effect=ConnectionError("refused"))
+        FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(500)}).install(monkeypatch)
+        with pytest.raises(Exception, match="not responding"):
+            await _generate_folder_name_opencode_async("test prompt")
 
-        with patch("reverse_api.config.ConfigManager"):
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    with pytest.raises(Exception, match="not responding"):
-                        await _generate_folder_name_opencode_async("test prompt")
-
-    @pytest.mark.asyncio
-    async def test_creates_session_when_no_id(self):
-        """Creates a new session when session_id is None."""
+    async def test_a_short_session_without_tools_names_the_folder_and_is_deleted(self, monkeypatch):
         from reverse_api.utils import _generate_folder_name_opencode_async
+        from tests.fake_opencode import SESSION, FakeOpenCode
 
-        mock_session_create = MagicMock()
-        mock_session_create.raise_for_status = MagicMock()
-        mock_session_create.json.return_value = {"id": "new_sess_123"}
+        fake = FakeOpenCode(messages=self.answer("Apple Jobs API")).install(monkeypatch)
 
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = [
-            {
-                "info": {"role": "assistant"},
-                "parts": [{"type": "text", "text": "apple_jobs_api"}],
-            }
-        ]
+        assert await _generate_folder_name_opencode_async("Get Apple jobs") == "apple_jobs_api"
+        session = fake.sent("POST", "/api/session")[0]
+        assert session["permissions"] == [{"action": "*", "resource": "*", "effect": "deny"}]
+        assert session["model"] == {"providerID": "opencode", "id": "big-pickle"}
+        assert "Get Apple jobs" in fake.sent("POST", f"/api/session/{SESSION}/prompt")[0]["text"]
+        assert f"DELETE /api/session/{SESSION}" in fake.paths()
 
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            if path == "/session":
-                return mock_session_create
-            return MagicMock()
-
-        # Mock the stream context manager
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"new_sess_123"}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("Get Apple jobs")
-                    assert result == "apple_jobs_api"
-                    # Session should be cleaned up
-                    mock_client.delete.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_reuses_existing_session(self):
-        """Reuses session_id when provided."""
+    async def test_a_given_session_is_used_and_kept(self, monkeypatch):
         from reverse_api.utils import _generate_folder_name_opencode_async
+        from tests.fake_opencode import SESSION, FakeOpenCode
 
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = [
-            {
-                "info": {"role": "assistant"},
-                "parts": [{"type": "text", "text": "test_api"}],
-            }
-        ]
+        fake = FakeOpenCode(messages=self.answer("my_api")).install(monkeypatch)
 
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
+        assert await _generate_folder_name_opencode_async("test", session_id=SESSION) == "my_api"
+        assert fake.sent("POST", "/api/session") == []
+        assert f"DELETE /api/session/{SESSION}" not in fake.paths()
 
-        async def mock_post(path, **kwargs):
-            return MagicMock()
-
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"existing_sess"}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-        mock_client.delete = AsyncMock()
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("test", session_id="existing_sess")
-                    assert result == "test_api"
-                    # Should NOT delete session since we didn't create it
-                    mock_client.delete.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_no_assistant_messages_returns_slugified(self):
-        """Falls back to slugify when no assistant messages found."""
+    async def test_a_reused_session_waits_for_the_answer_to_this_prompt(self, monkeypatch):
         from reverse_api.utils import _generate_folder_name_opencode_async
+        from tests.fake_opencode import SESSION, FakeOpenCode
 
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = []  # No messages
+        earlier = self.answer("folder_2", "msg_a0")
+        reads = {"n": 0}
 
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
+        def messages() -> list[dict]:
+            reads["n"] += 1
+            return earlier if reads["n"] < 3 else self.answer("folder_3") + earlier
 
-        async def mock_post(path, **kwargs):
-            return MagicMock()
+        FakeOpenCode(messages=messages).install(monkeypatch)
+        monkeypatch.setattr("asyncio.sleep", _instant)
 
-        mock_stream_response = AsyncMock()
+        assert await _generate_folder_name_opencode_async("test", session_id=SESSION) == "folder_3"
 
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.idle","properties":{"sessionID":"sess1"}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("test api", session_id="sess1")
-                    # Falls through to the final return
-                    assert result == "test_api"
-
-    @pytest.mark.asyncio
-    async def test_session_status_idle_event(self):
-        """Handles session.status with idle type."""
+    async def test_no_answer_falls_back_to_the_prompt(self, monkeypatch):
         from reverse_api.utils import _generate_folder_name_opencode_async
+        from tests.fake_opencode import FakeOpenCode
 
-        mock_messages_response = MagicMock()
-        mock_messages_response.status_code = 200
-        mock_messages_response.json.return_value = [
-            {
-                "info": {"role": "assistant"},
-                "parts": [{"type": "text", "text": "data_api"}],
-            }
-        ]
+        FakeOpenCode(messages=[{"id": "msg_u1", "type": "user", "text": "x"}]).install(monkeypatch)
+        monkeypatch.setattr("reverse_api.utils.FOLDER_NAME_WAIT", 0.3)
 
-        async def mock_get(path, **kwargs):
-            if path == "/global/health":
-                return _opencode_health_response()
-            if path == "/config/providers":
-                return _opencode_catalog_response()
-            if "/message" in path:
-                return mock_messages_response
-            return MagicMock()
-
-        async def mock_post(path, **kwargs):
-            return MagicMock()
-
-        mock_stream_response = AsyncMock()
-
-        async def mock_aiter_lines():
-            yield 'data: {"type":"session.status","properties":{"sessionID":"sess1","status":{"type":"idle"}}}'
-
-        mock_stream_response.aiter_lines = mock_aiter_lines
-
-        mock_stream_cm = AsyncMock()
-        mock_stream_cm.__aenter__ = AsyncMock(return_value=mock_stream_response)
-        mock_stream_cm.__aexit__ = AsyncMock(return_value=False)
-
-        mock_client = AsyncMock()
-        mock_client.get = mock_get
-        mock_client.post = mock_post
-        mock_client.stream = MagicMock(return_value=mock_stream_cm)
-
-        with patch("reverse_api.config.ConfigManager") as mock_cm:
-            mock_cm.return_value.get.side_effect = lambda key, default=None: {
-                "opencode_provider": "anthropic",
-                "opencode_model": "claude-opus-4-6",
-            }.get(key, default)
-            with patch("reverse_api.utils.get_config_path"):
-                with patch("httpx2.AsyncClient") as mock_async:
-                    mock_async.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-                    mock_async.return_value.__aexit__ = AsyncMock(return_value=False)
-
-                    result = await _generate_folder_name_opencode_async("test", session_id="sess1")
-                    assert result == "data_api"
+        assert await _generate_folder_name_opencode_async("Get Apple jobs now") == "get_apple_jobs"
 
 
 class TestPathValidationExceptions:
