@@ -146,8 +146,12 @@ def _url_holds_secret(url: str) -> bool:
     return any(_reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN) for name, value in params)
 
 
+def _is_url(value: str) -> bool:
+    return value.lower().startswith(("http://", "https://"))
+
+
 def _is_credential_free_url(value: str) -> bool:
-    return value.lower().startswith(("http://", "https://")) and not _url_holds_secret(value)
+    return _is_url(value) and not _url_holds_secret(value)
 
 
 def _is_interpolated(value: str) -> bool:
@@ -250,7 +254,7 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     for line in content.splitlines():
         pair = _parse_dotenv_line(line)
         # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
-        if pair and (_reads_as_credential(pair[0]) or _url_holds_secret(pair[1])) and _is_nontrivial_env_value(pair[1]):
+        if pair and (_reads_as_credential(pair[0]) or (_is_url(pair[1]) and _url_holds_secret(pair[1]))) and _is_nontrivial_env_value(pair[1]):
             secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
