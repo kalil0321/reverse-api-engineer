@@ -22,7 +22,7 @@ def app_dir(tmp_path_factory, monkeypatch):
     app = tmp_path_factory.mktemp("reverse-api")
     monkeypatch.setenv("RAE_HOME", str(app))
     # Tests never install npm packages: a browser server without rae's own copy goes through npx.
-    monkeypatch.setattr("reverse_api.node_packages._install", lambda spec, root: False)
+    monkeypatch.setattr("reverse_api.node_packages._install_later", lambda spec, root: None)
     if (cli := sys.modules.get("reverse_api.cli")) is not None:
         from reverse_api.config import ConfigManager
         from reverse_api.session import SessionManager
