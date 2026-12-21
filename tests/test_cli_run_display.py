@@ -71,7 +71,9 @@ PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, 
 def test_a_failed_pip_install_is_a_clean_error(history, tmp_path, error):
     paths = saved_run(tmp_path / "default", "run1")
     (tmp_path / "default/scripts/run1/requirements.txt").write_text("nope")
-    (tmp_path / "default/.venv").mkdir()
+    (tmp_path / "default/.venv/bin").mkdir(parents=True)
+    (tmp_path / "default/.venv/bin/python").write_text("#!/bin/sh\n")
+    (tmp_path / "default/.venv/bin/pip").write_text("#!/bin/sh\n")
     history.add_run("run1", "p", paths=paths)
     with patch("subprocess.run", side_effect=error):
         result = CliRunner().invoke(cli.main, ["run", "run1", "--no-interactive"])
@@ -82,7 +84,9 @@ def test_a_failed_pip_install_is_a_clean_error(history, tmp_path, error):
 @pytest.mark.parametrize("error", PIP_FAILURES, ids=["pip failed", "no pip"])
 def test_a_failed_dependency_install_is_a_clean_error(history, tmp_path, error):
     paths = saved_run(tmp_path / "default", "run1")
-    (tmp_path / "default/.venv").mkdir()
+    (tmp_path / "default/.venv/bin").mkdir(parents=True)
+    (tmp_path / "default/.venv/bin/python").write_text("#!/bin/sh\n")
+    (tmp_path / "default/.venv/bin/pip").write_text("#!/bin/sh\n")
     history.add_run("run1", "p", paths=paths)
     missing = subprocess.CompletedProcess([], 1, stderr="ModuleNotFoundError: No module named 'httpx'\n")
     with patch("subprocess.run", side_effect=[missing, error]):

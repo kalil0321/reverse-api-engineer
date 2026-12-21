@@ -164,10 +164,17 @@ class SharedVenv:
     def pip(self) -> Path:
         return self._bin / ("pip.exe" if sys.platform == "win32" else "pip")
 
+    @property
+    def is_ready(self) -> bool:
+        """Whether its Python exists: a killed creation can leave the folder behind."""
+        return self.python.is_file()
+
     def create(self, *, capture: bool = True) -> None:
         """Create the venv, with requests installed."""
         import shutil
 
+        if self.dir.exists() and not self.is_ready:
+            shutil.rmtree(self.dir, ignore_errors=True)
         try:
             run_installer(*_create_venv_command(self.dir), step="venv", capture=capture)
             self.install("requests", step="venv", capture=capture)

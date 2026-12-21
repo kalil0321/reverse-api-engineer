@@ -611,6 +611,34 @@ class TestRunCommandSharedVenv:
         # Only the script execution call — no venv create, no pip install
         assert mock_sub.call_count == 1
 
+    def test_recreates_an_incomplete_shared_venv(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        venv = tmp_path / ".venv"
+        (venv / "bin").mkdir(parents=True)  # creation was interrupted before python was written
+
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("subprocess.run", return_value=ok) as mock_sub:
+            result = cli_runner.invoke(main, ["run", "def789ghi012"])
+
+        assert result.exit_code == 0, result.output
+        assert mock_sub.call_count == 3
+        assert "venv" in mock_sub.call_args_list[0][0][0]
+
+    def test_recreates_an_incomplete_shared_venv_for_json_runs(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        venv = tmp_path / ".venv"
+        (venv / "bin").mkdir(parents=True)
+
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("subprocess.run", return_value=ok) as mock_sub:
+            result = cli_runner.invoke(main, ["run", "def789ghi012", "--json"])
+
+        payload = json.loads(result.stdout)
+        assert payload["status"] == "ok", payload
+        assert "venv" in mock_sub.call_args_list[0][0][0]
+
     def test_installs_per_run_requirements(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
