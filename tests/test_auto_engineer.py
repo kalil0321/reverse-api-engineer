@@ -995,6 +995,26 @@ class TestOpenCodeAutoEngineerAnalyze:
         assert config["command"][:3] == ["npx", "-y", "rae-playwright-mcp@0.0.9"] and config["codemode"] is False
         assert fake.mcp == {}
 
+    @pytest.mark.parametrize("answers,warned", [([500, 500], True), ([500, 204], False), ([404], False)])
+    async def test_a_browser_server_that_cannot_be_removed_is_warned_about_and_the_run_kept(self, tmp_path, monkeypatch, answers, warned):
+        from tests.fake_opencode import FakeOpenCode, succeeded
+
+        statuses = list(answers)
+        route = ("DELETE", "/api/experimental/mcp/playwright-test123")
+        fake = FakeOpenCode(turn=[succeeded()], routes={route: lambda request: httpx.Response(statuses.pop(0))}).install(monkeypatch)
+        eng = self._make_engineer(tmp_path, monkeypatch)
+
+        assert await eng.analyze_and_generate() is not None
+
+        assert fake.paths().count("DELETE /api/experimental/mcp/playwright-test123") == len(answers)
+        shown = [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list]
+        assert shown == (
+            ["rae could not remove the browser server playwright-test123 from OpenCode (HTTP 500): "
+             "later sessions on that server keep its tools until it restarts."]
+            if warned
+            else []
+        )
+
     async def test_a_browser_server_still_starting_is_waited_for(self, tmp_path, monkeypatch):
         from tests.fake_opencode import FakeOpenCode
 

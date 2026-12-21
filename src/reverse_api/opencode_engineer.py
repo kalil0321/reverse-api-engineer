@@ -9,6 +9,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -57,6 +58,7 @@ SETTLE = 1.5
 # How long rae waits for the configured model on a server already running; one it just started gets three times as
 # long, as its providers list their models over the first seconds.
 MODEL_WAIT = 5.0
+CLEANUP_RETRY = 0.5  # a cleanup request that failed is sent again once, this long after
 
 # Events that name the session they belong to under ``sessionID``.
 _SESSION_EVENTS = (
@@ -337,9 +339,15 @@ class OpenCodeEngineer(BaseEngineer):
         if not self.mcp_name:
             return
         async with self._client(5.0) as client:
-            response = await client.delete(f"/api/experimental/mcp/{self.mcp_name}", params=self._location)
-            response.raise_for_status()
-            debug_log(f"Removed MCP server: {self.mcp_name}")
+            name = self.mcp_name
+            failure = await _cleanup(lambda: client.delete(f"/api/experimental/mcp/{name}", params=self._location))
+        if failure:
+            self.opencode_ui.compatibility_warning(
+                f"rae could not remove the browser server {name} from OpenCode ({failure}): "
+                "later sessions on that server keep its tools until it restarts."
+            )
+        else:
+            debug_log(f"Removed MCP server: {name}")
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with OpenCode."""
@@ -925,14 +933,21 @@ class OpenCodeEngineer(BaseEngineer):
             async with self._client(5.0) as client:
                 sessions = set(self._ours())
                 try:
-                    for job in await self._running_jobs(client):
-                        if job.get("sessionID"):
-                            sessions.add(str(job["sessionID"]))
-                        if job.get("id"):
-                            r = await client.post(f"/api/experimental/job/{job['id']}/cancel")
-                            debug_log(f"Cancel job {job['id']}: HTTP {r.status_code}")
+                    running = await self._running_jobs(client)
                 except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
                     debug_log(f"Jobs unknown: {e}")
+                    running = []
+                for job in running:
+                    if job.get("sessionID"):
+                        sessions.add(str(job["sessionID"]))
+                    if job.get("id"):
+                        job_id = str(job["id"])
+                        failure = await _cleanup(lambda job_id=job_id: client.post(f"/api/experimental/job/{job_id}/cancel"))
+                        if failure:
+                            self.opencode_ui.compatibility_warning(
+                                f"rae could not cancel background job {job_id} of the run in OpenCode ({failure}): "
+                                "it may still be running there."
+                            )
                 for sid in sorted(sessions):
                     try:
                         r = await client.post(f"/api/session/{sid}/interrupt")
@@ -945,6 +960,26 @@ class OpenCodeEngineer(BaseEngineer):
     def _is_ours(self, session_id: object) -> bool:
         """The run's session or one of its subagents'."""
         return session_id == self._session_id or session_id in self._child_sessions
+
+
+async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
+    """Sends a cleanup request, and again once if it failed in a way that may pass. Why it failed, else None: what is
+    already gone counts as done."""
+    failure: str | None = None
+    for attempt in range(2):
+        if attempt:
+            await asyncio.sleep(CLEANUP_RETRY)
+        try:
+            response = await send()
+        except httpx.HTTPError as e:
+            failure = str(e) or type(e).__name__
+            continue
+        if response.status_code < 400 or response.status_code == 404:
+            return None
+        failure = f"HTTP {response.status_code}"
+        if response.status_code < 500 and response.status_code != 429:
+            break
+    return failure
 
 
 async def _read_lines(response: httpx.Response, lines: asyncio.Queue[str | BaseException | None]) -> None:

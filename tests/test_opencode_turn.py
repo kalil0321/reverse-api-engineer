@@ -870,6 +870,30 @@ async def test_a_stop_cancels_background_jobs_and_interrupts_sessions_rae_had_no
     assert "POST /api/session/ses_unseen_child/interrupt" in paths and f"POST /api/session/{SESSION}/interrupt" in paths
 
 
+async def test_a_job_that_cannot_be_cancelled_leaves_the_others_cancelled_and_is_warned_about(tmp_path, monkeypatch):
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("reset", request=request)
+
+    second = {"kind": "subagent", "id": "job_2", "sessionID": SESSION, "status": "running"}
+    routes = {("POST", "/api/experimental/job/sh_1/cancel"): broken}
+    fake = FakeOpenCode(turn=[started(), jobs(SHELL, second)], hold=True, routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    task = asyncio.create_task(eng.analyze_and_generate())
+    await asyncio.wait_for(fake.prompted.wait(), 5)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    paths = fake.paths()
+    assert paths.count("POST /api/experimental/job/sh_1/cancel") == 2  # tried again once
+    assert "POST /api/experimental/job/job_2/cancel" in paths and f"POST /api/session/{SESSION}/interrupt" in paths
+    assert [c.args[0] for c in eng.opencode_ui.compatibility_warning.call_args_list] == [
+        "rae could not cancel background job sh_1 of the run in OpenCode (reset): it may still be running there."
+    ]
+
+
 async def test_other_sessions_streaming_all_the_time_do_not_keep_a_finished_turn_open(tmp_path, monkeypatch):
     other = event("session.text.delta", sessionID="ses_other", assistantMessageID="m", ordinal=0, delta="x")
     traffic = [item for _ in range(600) for item in (pause(0.005), other)]
