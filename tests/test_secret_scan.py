@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -472,6 +473,7 @@ def test_only_credential_values_from_dotenv_are_tracked(tmp_path: Path) -> None:
         'acme_password = "changeme-changeme-changeme"',
         'recaptcha_token = "valid-recaptcha-token-here"',
         'acme_api_key = "<paste the key from the dashboard>"',
+        'SESSION_COOKIE = "\u2039secret:123456\u203a"',
         "curl 'https://api.example.com/v1/items?api_key={}'",
     ],
 )
@@ -656,3 +658,45 @@ def test_a_directory_is_scanned_alone(tmp_path: Path) -> None:
 
     (own / "notes.md").write_text(f"{FAKE_GH_TOKEN}\n", encoding="utf-8")
     assert [(f.path.name, f.line) for f in scan_output_dir(own)] == [("notes.md", 1)]
+
+
+def _base32_token() -> str:
+    return "B" + base64.b32encode(secrets.token_bytes(15)).decode("ascii")
+
+
+@pytest.mark.parametrize("name", ["ACME_CF_CLEARANCE", "ACME_DATADOME", "ACME__CF_BM", "ACME_ABCK"])
+def test_a_captured_anti_bot_cookie_in_dotenv_is_tracked(tmp_path: Path, name: str) -> None:
+    value = fake_secret("cf")
+    (tmp_path / ".env").write_text(f"{name}={value}\n", encoding="utf-8")
+    client = tmp_path / "api_client.py"
+    client.write_text(f'session.cookies.set("cf_clearance", "{value}")\n', encoding="utf-8")
+
+    assert [f.reason for f in scan_output_dir(client)] == [f"value from .env ({name})"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'api_key = "{base64.b64encode(secrets.token_bytes(32)).decode("ascii")}"',
+        f'COOKIE = "session={fake_secret("s3ss")}"',
+        f'"Authorization": "Bearer {_base32_token()}"',
+        f'HEADERS = {{"Cookie": "a={secrets.token_hex(1050)}; b={secrets.token_hex(1050)}"}}',
+        f"curl -H 'Authorization: Bearer {fake_secret('AAAA')}%3D{fake_secret('Zq')}'",
+    ],
+    ids=["base64 padding", "16-character cookie", "uppercase bearer", "long cookies", "URL-encoded bearer"],
+)
+def test_a_hardcoded_credential_of_any_shape_is_caught(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(line + "\n", encoding="utf-8")
+
+    assert [f.line for f in scan_output_dir(client)] == [1]
+
+
+def test_a_signed_url_with_an_uppercase_signature_is_tracked(tmp_path: Path) -> None:
+    url = f"https://cdn.acme.test/export.csv?Expires=1700000000&Signature={_base32_token()}"
+    (tmp_path / ".env").write_text(f"ACME_EXPORT_URL={url}\n", encoding="utf-8")
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    (tmp_path / "NOTES.md").write_text(f"{url}\n", encoding="utf-8")
+
+    assert [f.reason for f in scan_output_dir(client)] == ["value from .env (ACME_EXPORT_URL)"]

@@ -87,6 +87,8 @@ _CREDENTIAL_TAILS = (
     "privatekey",
     "accesskey",
 )
+# Cookies that anti-bot services set, captured as credentials: cf_clearance, __cf_bm, datadome, _abck.
+_CAPTURED_COOKIE_NAMES = ("cfclearance", "cfbm", "datadome", "abck", "bmsz", "akbmsc", "pxhd", "pxvid", "incapses", "visidincap", "reese84")
 _NAME_PART_RE = re.compile(r"[A-Z]{1,128}(?![a-z])|[A-Z]?[a-z]{1,128}|[0-9]{1,128}")
 # Reserved for documentation: a URL on one of these is an example.
 _DOCUMENTATION_HOSTS = ("example.com", "example.net", "example.org")
@@ -95,11 +97,13 @@ _TRIVIAL_ENV_VALUES = frozenset({"true", "false", "null", "none"})
 _PLACEHOLDER_WORDS = frozenset({"your", "placeholder", "changeme", "replaceme", "redacted", "dummy", "fake", "sample", "example"})
 # Every quantifier is bounded and every token pattern starts at a token boundary, so a line scans in linear time.
 _MAX_TOKEN = 8192
-_ALL_CAPS_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,4096}$")
-# <token>, ${ACME_TOKEN}, xxxx, ****, and a value cut short with an ellipsis.
-_PLACEHOLDER_RE = re.compile(r"^<[^<>]{1,256}>$|^\$\{[^{}]{1,256}\}$|[xX]{4}|\*{3}|\.\.\.|\u2026")
+# A string holding the name of an environment variable, such as "ACME_SESSION_COOKIE", rather than its value.
+_ENV_VAR_NAME_RE = re.compile(r"[A-Z][A-Z0-9]{0,63}(?:_[A-Z0-9]{1,64}){1,32}")
+# <token>, ‹secret:1›, ${ACME_TOKEN}, xxxx, ****, and a value cut short with an ellipsis.
+_PLACEHOLDER_RE = re.compile(r"^<[^<>]{1,256}>$|^\u2039[^\u2039\u203a]{1,256}\u203a$|^\$\{[^{}]{1,256}\}$|[xX]{4}|\*{3}|\.\.\.|\u2026")
 _NON_WORD_RE = re.compile(r"[^a-z0-9]")
-_INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]{0,128}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
+# {name}, {os.environ.get('ACME_TOKEN')}, ${ACME_TOKEN}, $env:ACME_TOKEN, #{token}, %s, %(token)s
+_INTERPOLATION_RE = re.compile(r"\{[^{}\n]{0,256}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
 # A key that is not an identifier is not an assignment, and as a name it could show a value.
 _DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=")
 _DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"')
@@ -113,7 +117,8 @@ _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[
 _JWT_RE = re.compile(
     rf"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}"
 )
-_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([A-Za-z0-9._~+/=-]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
+# Token characters, and % for a token copied URL-encoded.
+_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([A-Za-z0-9._~+/=%-]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
 _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,1024}\b")),
@@ -122,10 +127,11 @@ _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,1024}\b")),
     ("API key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,1024}\b")),
 )
-# A quoted string assigned to a name: `NAME = "v"`, `"name": "v"`, `name: str = "v"`, `name := "v"`, `'name' => 'v'`.
+# A name and the opening quote of the string assigned to it: `NAME = "v"`, `"name": "v"`, `name: str = "v"`,
+# `name := "v"`, `'name' => 'v'`.
 _ASSIGNMENT_RE = re.compile(
     r"""(?<![A-Za-z0-9_$])(?P<name>[A-Za-z_$][A-Za-z0-9_$]{0,127})["']?\]?(?::\s{0,8}[A-Za-z_][\w.\[\]|,]{0,64})?"""
-    r"""\s{0,16}(?::=|=>|[:=])\s{0,16}[rRbBuUfF]{0,2}(?P<quote>["'`])(?P<value>[^"'`\n]{1,4096})(?P=quote)"""
+    r"""\s{0,16}(?::=|=>|[:=])\s{0,16}[rRbBuUfF]{0,2}(?P<quote>["'`])"""
 )
 
 
@@ -160,7 +166,14 @@ def _reads_as_credential(name: str) -> bool:
     if parts[-1] == "id" and len(parts) > 1 and parts[-2] in ("session", "sess"):
         return True
     forms = {parts[-1], parts[-1].removesuffix("s")}
-    return bool(forms & _CREDENTIAL_WORDS) or any(form.endswith(_CREDENTIAL_TAILS) for form in forms)
+    if forms & _CREDENTIAL_WORDS or any(form.endswith(_CREDENTIAL_TAILS) for form in forms):
+        return True
+    return "".join(part.lower() for part in _NAME_PART_RE.findall(name)).endswith(_CAPTURED_COOKIE_NAMES)
+
+
+def _is_cookie_name(name: str) -> bool:
+    parts = _NAME_PART_RE.findall(name)
+    return bool(parts) and parts[-1].lower() in ("cookie", "cookies")
 
 
 def _url_secret(url: str) -> str | None:
@@ -249,18 +262,31 @@ def _looks_like_secret(value: str, min_len: int) -> bool:
         and not _is_placeholder(value)
         and not _is_interpolated(value)
         and not _is_credential_free_url(value)
-        and not _ALL_CAPS_NAME_RE.match(value)
     )
 
 
-def _literal_secret(value: str, min_len: int) -> str | None:
+def _literal_secret(value: str, min_len: int, *, cookie: bool) -> str | None:
     """Judged part by part, so a hardcoded part is found beside an interpolated one: a cookie's values, a header's words."""
-    for part in value.split(";"):
-        pair = _COOKIE_PAIR_RE.match(part)
-        for word in part[pair.end() if pair else 0 :].split():
-            if _looks_like_secret(word, min_len):
-                return word
+    if cookie:
+        # A cookie's values are short; Base64 padding elsewhere is no cookie pair.
+        pairs = [(m.end() if (m := _COOKIE_PAIR_RE.match(part)) else 0, part) for part in value.split(";")]
+        words, min_len = [part[start:].strip() for start, part in pairs], _MIN_ENV_VALUE_LEN
+    else:
+        words = value.split()
+    for word in words:
+        if _looks_like_secret(word, min_len) and not _ENV_VAR_NAME_RE.fullmatch(word):
+            return word
     return None
+
+
+def _assignments(line: str) -> Iterator[tuple[str, str]]:
+    """Each name on the line assigned a quoted string, with the whole string however long, in linear time."""
+    pos = 0
+    while match := _ASSIGNMENT_RE.search(line, pos):
+        end = line.find(match["quote"], match.end())
+        end = len(line) if end < 0 else end
+        yield match["name"], line[match.end() : end]
+        pos = end + 1
 
 
 def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
@@ -329,7 +355,7 @@ def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, 
             return "JWT token", m[0]
     for m in _BEARER_RE.finditer(line):
         # Followed by interpolation, the literal is only the start of the token.
-        if not line.startswith(("{", "$", "%", "#{"), m.end()) and _looks_like_secret(m[1], 16):
+        if not _INTERPOLATION_RE.match(line, m.end()) and _looks_like_secret(m[1], 16):
             return "Bearer token", m[1]
     for label, pattern in _PREFIX_PATTERNS:
         for m in pattern.finditer(line):
@@ -338,12 +364,12 @@ def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, 
     for m in _URL_RE.finditer(line):
         if secret := _url_secret(m[0]):
             return "URL with credentials", secret
-    for m in _ASSIGNMENT_RE.finditer(line):
-        if _reads_as_credential(m["name"]) and (secret := _literal_secret(m["value"], _MIN_LITERAL_LEN)):
+    for name, value in _assignments(line):
+        if _reads_as_credential(name) and (secret := _literal_secret(value, _MIN_LITERAL_LEN, cookie=_is_cookie_name(name))):
             return "hardcoded credential literal", secret
     # A dotenv file holds its values unquoted.
     pair = _parse_dotenv_line(line) if dotenv_style else None
-    if pair and _reads_as_credential(pair[0]) and (secret := _literal_secret(pair[1], _MIN_ENV_VALUE_LEN)):
+    if pair and _reads_as_credential(pair[0]) and (secret := _literal_secret(pair[1], _MIN_ENV_VALUE_LEN, cookie=_is_cookie_name(pair[0]))):
         return "hardcoded credential literal", secret
     return None
 
