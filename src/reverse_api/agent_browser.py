@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 
 from .runtime_commands import resolve_windows_command
 from .utils import get_config_path
@@ -62,7 +63,7 @@ def print_agent_browser_setup_notices(console: Console, setup: AgentBrowserSetup
     """Emit install/fallback chatter before streaming."""
 
     for note in setup.notices:
-        console.print(f"\n[yellow]agent-browser[/yellow]: {note}")
+        console.print(f"\n[yellow]agent-browser[/yellow]: {escape(note)}")
 
 
 def _config_manager_snapshot() -> dict[str, Any]:

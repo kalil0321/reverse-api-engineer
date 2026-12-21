@@ -34,7 +34,7 @@ from .json_output import (
 )
 from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
 from .sdks import SDKS, sdk_for
-from .session import SessionManager, run_sdk
+from .session import SessionManager, run_output_dir, run_sdk
 from .tui import (
     ERROR_CTA,
     RETIRED_MODEL_IDS,
@@ -1236,7 +1236,7 @@ def run_engineer(
             har_dir = get_har_dir(run_id, output_dir)
             har_path = har_dir / "recording.har"
             if not har_path.exists():
-                console.print(f" [red]not found:[/red] {run_id}")
+                console.print(f" [red]not found:[/red] {escape(run_id)}")
                 return None
             if not prompt:
                 prompt = "Reverse engineer captured APIs" if output_mode == "client" else "Generate OpenAPI documentation"
@@ -1255,7 +1255,7 @@ def run_engineer(
                     )
                 else:
                     message = f"run {run_id} has no HAR at {har_path}"
-                console.print(f" [red]error:[/red] {message}")
+                console.print(f" [red]error:[/red] {escape(message)}")
                 return {"error": message, "error_kind": "misuse", "error_reported": True}
 
     sdk = _session_sdk(resume) or config_manager.get("sdk", "claude")
@@ -1341,11 +1341,11 @@ def run_engineer(
                 session.copied(local_dir.resolve())
             elif output_mode == "docs":
                 console.print(" [dim]>[/dim] [white]documentation complete[/white]")
-                console.print(f" [dim]>[/dim] [white]{result['script_path']}[/white]")
+                console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
                 console.print(f" [dim]>[/dim] [white]copied to ./docs/{local_dir.name}[/white]\n")
             else:
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
-                console.print(f" [dim]>[/dim] [white]{result['script_path']}[/white]")
+                console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
                 console.print(f" [dim]>[/dim] [white]copied to ./scripts/{local_dir.name}[/white]\n")
         elif _in_session():
             if output_mode == "docs":
@@ -1359,7 +1359,7 @@ def run_engineer(
                 console.print(" [dim]>[/dim] [white]documentation complete[/white]")
             else:
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
-            console.print(f" [dim]>[/dim] [white]{result['script_path']}[/white]\n")
+            console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]\n")
     return result
 
 
@@ -1475,6 +1475,11 @@ def _local_copies() -> dict[frozenset[str], str]:
     return copies
 
 
+def _run_dir(recorded: Path | None, default: Path) -> Path:
+    """A run's folder where the run recorded it, such as under its --output-dir, else under the configured output folder."""
+    return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
+
+
 def _get_run_details(
     run: dict, base_dir: Path | None = None, local_copies: dict[frozenset[str], str] | None = None
 ) -> dict:
@@ -1482,7 +1487,11 @@ def _get_run_details(
     run_id = run.get("run_id", "")
     if base_dir is None:
         base_dir = get_base_output_dir(config_manager.get("output_dir"))
-    script_dir = base_dir / "scripts" / run_id
+    # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
+    script_path = (run.get("paths") or {}).get("script_path")
+    run_base = Path(run_output_dir(run) or base_dir)
+    folder = "docs" if run.get("output_mode") == "docs" else "scripts"
+    script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
     if script_dir.exists():
@@ -1528,6 +1537,7 @@ JSON output (--json) is always a flat array (possibly empty []).
 def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, model: str | None, search: str | None) -> None:
     """List generated scripts and runs with optional filters."""
     from rich.table import Table
+    from rich.text import Text
 
     runs = list(session_manager.history)
 
@@ -1573,10 +1583,10 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
         for r in results:
             prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
             cost_str = f"${r['cost']:.2f}" if r["cost"] is not None else ""
-            table.add_row(
+            cells = (
                 r["run_id"],
                 prompt,
-                r["timestamp"],
+                r["timestamp"] or "",
                 r["model"] or "",
                 r["mode"] or "",
                 r["sdk"] or "",
@@ -1584,6 +1594,7 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
                 r["script_dir"],
                 str(r["file_count"]),
             )
+            table.add_row(*map(Text, cells))
     else:
         table = Table(show_lines=False)
         table.add_column("run_id", style="cyan")
@@ -1592,12 +1603,7 @@ def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, mo
         table.add_column("script_dir")
         for r in results:
             prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
-            table.add_row(
-                r["run_id"],
-                prompt,
-                r["timestamp"],
-                r["script_dir"],
-            )
+            table.add_row(*map(Text, (r["run_id"], prompt, r["timestamp"] or "", r["script_dir"])))
 
     console.print(table)
 
@@ -1646,7 +1652,7 @@ def show_run(run_id: str | None, as_json: bool) -> None:
         if as_json:
             click.echo(json.dumps(_show_error_payload("run not found", run_id)))
             sys.exit(1)
-        console.print(f"Run not found: {run_id}")
+        console.print(f"Run not found: {escape(run_id or '')}")
         return
 
     details = _get_run_details(run)
@@ -1666,8 +1672,9 @@ def show_run(run_id: str | None, as_json: bool) -> None:
     details["cache_read_input_tokens"] = usage.get("cache_read_tokens", 0)
 
     # Artifact paths with existence
-    har_dir = base_dir / "har" / rid
-    messages_path = get_messages_path(rid, output_dir)
+    recorded_har = (run.get("paths") or {}).get("har_dir")
+    har_dir = _run_dir(Path(recorded_har) if recorded_har else None, base_dir / "har" / rid)
+    messages_path = _run_dir(get_messages_path(rid, run_output_dir(run) or output_dir), get_messages_path(rid, output_dir))
     script_dir = Path(details["script_dir"])
 
     details["har_dir"] = str(har_dir)
@@ -1734,14 +1741,14 @@ def show_run(run_id: str | None, as_json: bool) -> None:
     for key, val in rows:
         if val is None or val == "":
             continue
-        table.add_row(key, val if isinstance(val, Text) else str(val))
+        table.add_row(key, val if isinstance(val, Text) else Text(str(val)))
 
     console.print(f"\nRun {rid}")
     console.print(table)
 
 
 def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
-    """The interactive `run`'s venv and per-run requirements: installers write to the terminal, failures are clean errors."""
+    """The interactive `run`'s venv and per-run requirements: installers write to the terminal, a failure is a clean error."""
     try:
         if not venv.dir.exists():
             console.print("Setting up shared venv...", style="dim")
@@ -1749,8 +1756,10 @@ def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
             console.print("Shared venv ready.", style="dim")
         if requirements.exists():
             venv.install("-r", str(requirements), step="requirements", capture=False)
-    except (TimeoutError, InstallError) as e:
+    except TimeoutError as e:
         raise click.ClickException(str(e)) from None
+    except InstallError as e:
+        raise click.ClickException(f"could not prepare the Python environment in {venv.dir}: {e}") from None
 
 
 def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
@@ -2076,6 +2085,7 @@ def run_script(
     import sys
 
     from rich.table import Table
+    from rich.text import Text
 
     machine_output = as_json or json_stream
     no_interactive = no_interactive or machine_output
@@ -2111,9 +2121,9 @@ def run_script(
 
     prompt_preview = (run.get("prompt") or "")[:80]
     ts = (run.get("timestamp") or "")[:19]
-    console.print(f"{run_id}  {ts}  {prompt_preview}", style="dim")
+    console.print(Text(f"{run_id}  {ts}  {prompt_preview}", style="dim"))
     if scripts:
-        console.print(f"{scripts[0].parent}", style="dim")
+        console.print(Text(str(scripts[0].parent), style="dim"))
 
     if not scripts:
         console.print(f"[red]No runnable scripts found for run {run_id}[/red]")
@@ -2131,7 +2141,7 @@ def run_script(
             from datetime import datetime
 
             modified = datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
-            table.add_row(s.name, size, modified)
+            table.add_row(Text(s.name), size, modified)
         console.print(table)
         return
 
@@ -2194,8 +2204,15 @@ def run_script(
                 if install:
                     try:
                         venv.install(missing, step="dependency", capture=False)
-                    except (TimeoutError, InstallError) as e:
+                    except TimeoutError as e:
                         raise click.ClickException(str(e)) from None
+                    except InstallError as e:
+                        if e.error_kind != "engine_failure":  # the installer could not start
+                            raise click.ClickException(f"could not install '{missing}': {e}") from None
+                        raise click.ClickException(
+                            f"could not install '{missing}': {e}. Its package may have another name than the module. "
+                            f"Install it yourself with: {venv.pip} install <package>"
+                        ) from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
                     retry_result = subprocess.run(cmd, env=launch_env)
                     raise SystemExit(retry_result.returncode)

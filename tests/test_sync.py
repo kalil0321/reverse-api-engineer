@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 
 from reverse_api.sync import (
     FileSyncWatcher,
@@ -518,6 +518,30 @@ class TestFileSyncWatcher:
         # Final sync should have copied the file
         assert (dest / "pre_existing.py").exists()
 
+    def test_renames_are_synced_while_watching(self, tmp_path):
+        """A file written aside and renamed into place arrives, and a renamed file leaves no copy under its old name."""
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        source.mkdir()
+        watcher = FileSyncWatcher(source, dest, debounce_ms=50)
+
+        def wait_for(names):
+            deadline = time.time() + 5
+            while time.time() < deadline and {p.name for p in dest.iterdir()} != names:
+                time.sleep(0.05)
+            assert {p.name for p in dest.iterdir()} == names
+
+        watcher.start()
+        try:
+            (source / "old.py").write_text("1")
+            wait_for({"old.py"})
+            (source / "client.py.tmp.1").write_text("2")
+            os.replace(source / "client.py.tmp.1", source / "client.py")
+            os.replace(source / "old.py", source / "new.py")
+            wait_for({"client.py", "new.py"})
+        finally:
+            watcher.stop()
+        assert {p.name for p in dest.iterdir()} == {"client.py", "new.py"}
+
 
 def test_a_copy_replaced_by_other_content_of_the_same_size_and_time_is_kept(tmp_path):
     source, dest = tmp_path / "source", tmp_path / "dest"
@@ -537,3 +561,152 @@ def test_a_copy_replaced_by_other_content_of_the_same_size_and_time_is_kept(tmp_
     handler.process_pending()
 
     assert copy.read_text() == "print('b')"
+
+
+def _symlink(link, target, **kwargs):
+    try:
+        link.symlink_to(target, **kwargs)
+    except OSError:
+        pytest.skip("this system does not allow symlinks here")
+
+
+def _folders(tmp_path):
+    source, dest = tmp_path / "source", tmp_path / "dest"
+    source.mkdir()
+    dest.mkdir()
+    return source, dest
+
+
+def _newer(path):
+    later = path.stat().st_mtime + 10
+    os.utime(path, (later, later))
+
+
+def test_a_copy_never_replaces_a_file_the_watcher_did_not_copy(tmp_path):
+    source, dest = _folders(tmp_path)
+    (dest / "new.py").write_text("the user's own")
+    (source / "old.py").write_text("agent")
+    os.replace(source / "old.py", source / "new.py")
+    _newer(source / "new.py")
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    watcher.handler.on_moved(FileMovedEvent(str(source / "old.py"), str(source / "new.py")))
+    watcher.flush()  # the event, then the full pass
+    assert (dest / "new.py").read_text() == "the user's own"
+
+
+def test_a_copy_changed_since_the_watcher_made_it_is_not_replaced(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("v1")
+    watcher.flush()
+    (dest / "api_client.py").write_text("the user's edit")
+    (source / "api_client.py").write_text("v2")
+    _newer(source / "api_client.py")
+    watcher.handler._queue_sync(str(source / "api_client.py"))
+    watcher.flush()
+    assert (dest / "api_client.py").read_text() == "the user's edit"
+
+
+def test_a_copy_still_as_the_watcher_made_it_is_updated(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("v1")
+    watcher.flush()
+    (source / "api_client.py").write_text("v2")
+    watcher.handler._queue_sync(str(source / "api_client.py"))
+    watcher.flush()
+    assert (dest / "api_client.py").read_text() == "v2"
+
+
+def test_a_copy_never_writes_through_a_link_out_of_the_destination(tmp_path):
+    source, dest = _folders(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (source / "pkg").mkdir()
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    (source / "api_client.py").write_text("v1")
+    (source / "pkg" / "settings.json").write_text("{}")
+    watcher.flush()
+    # The copies become links to files that hold just what they did.
+    for relative in ("api_client.py", "pkg/settings.json"):
+        target = elsewhere / Path(relative).name
+        shutil.copy2(dest / relative, target)
+    (dest / "api_client.py").unlink()
+    _symlink(dest / "api_client.py", elsewhere / "api_client.py")
+    shutil.rmtree(dest / "pkg")
+    _symlink(dest / "pkg", elsewhere, target_is_directory=True)
+
+    for relative in ("api_client.py", "pkg/settings.json", "pkg/new.py"):
+        (source / relative).write_text("from the agent")
+        _newer(source / relative)
+        watcher.handler._queue_sync(str(source / relative))
+    watcher.flush()
+
+    assert (elsewhere / "api_client.py").read_text() == "v1"
+    assert (elsewhere / "settings.json").read_text() == "{}"
+    assert not (elsewhere / "new.py").exists()
+
+
+def test_a_source_that_is_a_link_or_is_reached_through_one_is_not_copied(tmp_path):
+    source, dest = _folders(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "secret.txt").write_text("not the run's")
+    _symlink(source / "alias.py", tmp_path / "elsewhere" / "secret.txt")
+    _symlink(source / "linked", tmp_path / "elsewhere", target_is_directory=True)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    watcher.handler._queue_sync(str(source / "alias.py"))
+    watcher.handler._queue_sync(str(source / "linked" / "secret.txt"))
+    watcher.flush()
+    assert not os.path.lexists(dest / "alias.py")
+    assert not os.path.lexists(dest / "linked")
+
+
+def test_file_count_counts_each_copy_once(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    for content in ("v1", "v2", "v3"):  # the same file saved again and again
+        (source / "api_client.py").write_text(content)
+        watcher.handler._queue_sync(str(source / "api_client.py"))
+        watcher.handler.process_pending()
+    (source / "README.md").write_text("found by the full pass")
+    watcher.flush()
+    assert watcher.handler.file_count == 2
+
+
+def test_a_copy_that_fails_halfway_does_not_block_the_next(tmp_path):
+    import errno
+
+    source, dest = _folders(tmp_path)
+    handler = SyncHandler(source, dest, on_error=MagicMock(), debounce_ms=0)
+
+    def disk_full(src, dst, **kwargs):
+        Path(dst).write_text("print(")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    (source / "api_client.py").write_text("print('jobs')")
+    handler._queue_sync(str(source / "api_client.py"))
+    with patch("shutil.copy2", side_effect=disk_full):
+        handler.process_pending()
+    handler.on_error.assert_called_once()
+
+    (source / "api_client.py").write_text("print('jobs, again')")
+    handler._queue_sync(str(source / "api_client.py"))
+    handler.process_pending()
+    assert (dest / "api_client.py").read_text() == "print('jobs, again')"
+    assert [p.name for p in dest.iterdir()] == ["api_client.py"]
+
+
+def test_a_symlink_loop_in_the_destination_is_skipped(tmp_path):
+    source, dest = _folders(tmp_path)
+    (source / "pkg").mkdir()
+    (source / "pkg" / "old.py").write_text("old")
+    watcher = FileSyncWatcher(source, dest, debounce_ms=0)
+    watcher.flush()
+    shutil.rmtree(dest / "pkg")
+    _symlink(dest / "pkg", Path("pkg"), target_is_directory=True)  # pkg -> pkg
+
+    (source / "pkg" / "old.py").unlink()
+    (source / "pkg" / "new.py").write_text("new")
+    watcher.flush()
+    watcher._drop_deleted()
+    assert (dest / "pkg").is_symlink()

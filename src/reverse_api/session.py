@@ -1,8 +1,10 @@
 """Session and history management for reverse-api."""
 
+import contextlib
 import json
 import sys
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -12,41 +14,92 @@ def run_sdk(run: dict[str, Any]) -> str | None:
     return run.get("sdk") or (run.get("sdk_session") or {}).get("sdk")
 
 
+def run_output_dir(run: dict[str, Any] | None) -> str | None:
+    """The folder a run saved its files under, when it is not the default: its session's, else its HAR folder's base."""
+    run = run or {}
+    saved = (run.get("sdk_session") or {}).get("output_dir")
+    if saved:
+        return str(saved)
+    har_dir = (run.get("paths") or {}).get("har_dir")  # <base>/har/<run_id>
+    return str(Path(har_dir).parent.parent) if har_dir else None
+
+
 class SessionManager:
     """Handles history tracking and persistence of runs."""
 
     def __init__(self, history_path: Path) -> None:
         self.history_path = history_path
         self.history: list[dict[str, Any]] = []
+        # Runs this process added, and runs it updated, since its last save.
+        self._added: set[str] = set()
+        self._changed: set[str] = set()
         self.load()
 
     def load(self) -> None:
         """Load history from disk."""
-        if self.history_path.exists():
-            try:
-                with open(self.history_path, encoding="utf-8-sig") as f:
-                    self.history = self._valid_entries(json.load(f))
-            except (json.JSONDecodeError, UnicodeError, OSError):
-                # Fallback to empty history if file is corrupted
-                self.history = []
+        try:
+            self.history = self._read()
+        except (ValueError, OSError) as e:
+            # save() sets a file that does not parse aside, and leaves one it cannot read as it is.
+            self.history = []
+            print(f"warning: could not read {self.history_path} ({e}); starting with an empty history", file=sys.stderr)
 
-    def _valid_entries(self, data: Any) -> list[dict[str, Any]]:
-        """The entries that have a usable run_id; the others are reported and left out."""
-        if not isinstance(data, list):
+    def _read(self) -> list[dict[str, Any]]:
+        """The entries on disk, none without a file. Raises ValueError when it does not parse, OSError when it
+        cannot be read."""
+        try:
+            with open(self.history_path, encoding="utf-8-sig") as f:
+                data = json.load(f)
+        except FileNotFoundError:
             return []
-        valid = []
+        if not isinstance(data, list):
+            raise ValueError(f"expected a JSON list, not {type(data).__name__}")
+        return self._valid_entries(data)
+
+    def _merge_saved(self) -> bool:
+        """Takes in what other rae processes saved since this one read the file, so saving does not undo it.
+
+        A run this process added or updated since its last save keeps its version, even when the file no longer has
+        it, and one it added comes first; any other run is as the file has it, or gone. False when the file does not
+        parse; raises OSError when it cannot be read. Two saves in the very same moment can still race.
+        """
+        try:
+            saved = self._read()
+        except ValueError:
+            return False
+        ours = {run["run_id"]: run for run in self.history if run["run_id"] in self._added | self._changed}
+        on_disk = {run["run_id"] for run in saved}
+        first = [run for run_id, run in ours.items() if run_id in self._added or run_id not in on_disk]
+        self.history = first + [ours.get(run["run_id"], run) for run in saved if run["run_id"] not in self._added]
+        return True
+
+    def _valid_entries(self, data: list[Any]) -> list[dict[str, Any]]:
+        """The entries that have a usable run_id, the first of each run_id; the others are reported and left out."""
+        valid, seen, repeated = [], set(), 0
         for entry in data:
             run_id = entry.get("run_id") if isinstance(entry, dict) else None
             if isinstance(run_id, int) and not isinstance(run_id, bool):
                 entry["run_id"] = run_id = str(run_id)
-            if isinstance(run_id, str) and run_id:
-                valid.append(entry)
-        if dropped := len(data) - len(valid):
+            if not (isinstance(run_id, str) and run_id):
+                continue
+            if run_id in seen:
+                repeated += 1  # get_run and update_run go by the first
+                continue
+            seen.add(run_id)
+            valid.append(entry)
+        if dropped := len(data) - len(valid) - repeated:
             print(f"warning: ignored {dropped} malformed history entries in {self.history_path}", file=sys.stderr)
+        if repeated:
+            print(f"warning: ignored {repeated} repeated history entries in {self.history_path}, keeping the first of each run", file=sys.stderr)
         return valid
 
     def save(self) -> None:
-        """Save history to disk."""
+        """Save history to disk, with what other rae processes saved since this one read it."""
+        try:
+            parses = self._merge_saved()
+        except OSError as e:
+            print(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it", file=sys.stderr)
+            return
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Close the temporary file before replacement (required on Windows),
         # and keep it on the same filesystem for atomic replacement.
@@ -58,10 +111,17 @@ class SessionManager:
             ) as f:
                 temp_path = Path(f.name)
                 json.dump(self.history, f, indent=4)
+            if not parses and self.history_path.exists():
+                # Kept so that its runs can still be recovered by hand.
+                backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
+                self.history_path.replace(backup)
+                print(f"warning: kept the unreadable history as {backup}", file=sys.stderr)
             temp_path.replace(self.history_path)
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
+        self._added.clear()
+        self._changed.clear()
 
     def add_run(self, run_id: str, prompt: str, **kwargs: Any) -> None:
         """Add a new run to history."""
@@ -80,10 +140,14 @@ class SessionManager:
         # Avoid duplicates if updating existing run
         self.history = [r for r in self.history if r["run_id"] != run_id]
         self.history.insert(0, run_data)  # Most recent first
+        self._added.add(run_id)
         self.save()
 
     def update_run(self, run_id: str, **kwargs: Any) -> None:
         """Update an existing run with more data (e.g., usage after engineer)."""
+        with contextlib.suppress(OSError):  # save() reports it
+            self._merge_saved()  # the update goes on the run as last saved
+        self._changed.add(run_id)
         for run in self.history:
             if run["run_id"] == run_id:
                 if "usage" in kwargs:

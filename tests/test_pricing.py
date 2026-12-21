@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from reverse_api.pricing import (
     _LITELLM_MODEL_MAP,
     MODEL_PRICING,
@@ -292,3 +294,7 @@ class TestCalculateCost:
         sonnet_cost = calculate_cost("claude-sonnet-4-6", input_tokens=1_000_000, output_tokens=1_000_000)
         haiku_cost = calculate_cost("claude-haiku-4-5", input_tokens=1_000_000, output_tokens=1_000_000)
         assert haiku_cost < sonnet_cost
+
+
+def test_sonnet_5_5_cache_reads_cost_a_twentieth_of_input():
+    assert calculate_cost("claude-sonnet-5-5", cache_read_tokens=1_000_000) == pytest.approx(0.10)

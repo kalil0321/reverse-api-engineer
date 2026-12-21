@@ -458,7 +458,8 @@ def test_failed_requirements_install_is_a_clean_terminal_error(tmp_path, monkeyp
     result, _ = run_json(tmp_path, monkeypatch, [], run_client=run_client, requirements="httpx\n")
 
     assert result.exit_code == 1
-    assert "Error: requirements: pip install failed (exit 1)\n" in result.output
+    venv = tmp_path / ".venv"
+    assert f"Error: could not prepare the Python environment in {venv}: requirements: pip install failed (exit 1)\n" in result.output
     assert "Traceback" not in result.output
 
 
@@ -485,7 +486,8 @@ def test_an_installer_that_cannot_start_is_a_clean_terminal_error(tmp_path, monk
     result, _ = run_json(tmp_path, monkeypatch, [], run_client=run_client, requirements="httpx\n")
 
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit), result.exception
-    assert "Error: requirements: could not start pip install: [Errno 2] No such file or directory" in result.output
+    venv = tmp_path / ".venv"
+    assert f"Error: could not prepare the Python environment in {venv}: requirements: could not start pip install: [Errno 2]" in result.output
 
 
 def test_a_missing_file_is_a_misuse(tmp_path, monkeypatch):

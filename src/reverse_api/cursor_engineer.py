@@ -448,7 +448,15 @@ class CursorEngineer(BaseEngineer):
                 if res.get("error"):
                     self.ui.error(str(res["error"]))
                     self.message_store.save_error(str(res["error"]))
-                    return None
+                    # A failed follow-up keeps the client an earlier turn finished, and the user may try again.
+                    if last_result is None:
+                        return None
+                    follow = await self._prompt_follow_up()
+                    if not follow:
+                        return last_result
+                    turn_prompt = follow
+                    self.message_store.save_prompt(turn_prompt)
+                    continue
 
                 aid = res.get("agentId")
                 if isinstance(aid, str) and aid:

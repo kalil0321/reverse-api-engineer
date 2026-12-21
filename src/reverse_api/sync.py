@@ -4,6 +4,7 @@ import hashlib
 import os
 import shutil
 import stat
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -36,6 +37,15 @@ def _fingerprint(path: Path) -> tuple[int, int, str]:
         return info.st_size, info.st_mtime_ns, hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _resolves_within(path: Path, root: Path) -> bool:
+    """Whether ``path`` resolves inside ``root``; one that cannot be resolved, through a symlink loop for one, does
+    not."""
+    try:
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop, before Python 3.13
+        return False
+
+
 class PendingSyncEvent(TypedDict):
     time: float
     is_delete: bool
@@ -59,9 +69,8 @@ class SyncHandler(FileSystemEventHandler):
         self.debounce_ms = debounce_ms / 1000.0  # Convert to seconds
         self.pending_events: dict[str, PendingSyncEvent] = {}
         self.last_sync_time = 0.0
-        self.file_count = 0
         # The files this handler copied, relative to both folders, with what each copy holds: the only files it may
-        # remove from the destination, and only while they are still that copy.
+        # replace or remove in the destination, and only while they are still that copy.
         self.copied: dict[Path, tuple[int, int, str]] = {}
         # The observer thread queues, the watcher thread and the engine's flush process.
         self._lock = Lock()
@@ -102,6 +111,16 @@ class SyncHandler(FileSystemEventHandler):
         if not event.is_directory and not self._is_ignored_file(os.fsdecode(event.src_path)):
             self._queue_sync(os.fsdecode(event.src_path), is_delete=True)
 
+    def on_moved(self, event: FileSystemEvent) -> None:
+        """Handle a rename: editors and agents often write a temporary file and rename it over the real one."""
+        if event.is_directory:
+            return  # its files are reported one by one
+        source, dest = os.fsdecode(event.src_path), os.fsdecode(event.dest_path)
+        if not self._is_ignored_file(source):
+            self._queue_sync(source, is_delete=True)
+        if not self._is_ignored_file(dest):
+            self._queue_sync(dest)
+
     def _queue_sync(self, file_path: str, is_delete: bool = False) -> None:
         """Queue a file for syncing with debouncing."""
         with self._lock:
@@ -130,50 +149,69 @@ class SyncHandler(FileSystemEventHandler):
                     if self.on_error:
                         self.on_error(f"Error syncing {Path(file_path).name}: {str(e)}")
 
+    @property
+    def file_count(self) -> int:
+        return len(self.copied)
+
     def keep(self, relative: Path) -> None:
         """Records the copy just made at ``relative``."""
         self.copied[relative] = _fingerprint(self.dest_dir / relative)
 
+    def _is_own_copy(self, relative: Path) -> bool:
+        """Whether the destination file at ``relative`` is still the copy this handler made, in the destination."""
+        dest = self.dest_dir / relative
+        recorded = self.copied.get(relative)
+        if recorded is None or not _resolves_within(dest.parent, self.dest_dir):
+            return False
+        return stat.S_ISREG(dest.lstat().st_mode) and _fingerprint(dest) == recorded
+
+    def make_copy(self, relative: Path) -> bool:
+        """Copies the source file at ``relative``, unless it is a link or reached through one out of the watched
+        folder, or the copy would replace a file that is not this handler's unchanged copy or go through a link out of
+        the destination. True once copied."""
+        source, dest = self.source_dir / relative, self.dest_dir / relative
+        try:
+            if not stat.S_ISREG(source.lstat().st_mode) or not _resolves_within(source.parent, self.source_dir):
+                return False
+            if not _resolves_within(dest.parent, self.dest_dir):
+                return False
+            if os.path.lexists(dest) and not self._is_own_copy(relative):
+                return False
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            # Written aside, then moved in: a copy that fails halfway leaves no partial file to block the next one.
+            handle, temp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+            os.close(handle)
+            try:
+                shutil.copy2(source, temp)
+                os.replace(temp, dest)
+            finally:
+                Path(temp).unlink(missing_ok=True)
+            self.keep(relative)
+        except FileNotFoundError:
+            # Deleted while being copied
+            return False
+        return True
+
     def remove_copy(self, relative: Path) -> bool:
         """Removes this handler's copy at ``relative``, unless the file there is no longer it: another file, a changed
         one, or one reached through a link out of the destination is left alone."""
-        recorded = self.copied.pop(relative, None)
-        dest = self.dest_dir / relative
         try:
-            if recorded is None or not dest.parent.resolve().is_relative_to(self.dest_dir.resolve()):
+            if not self._is_own_copy(relative):
                 return False
-            if not stat.S_ISREG(dest.lstat().st_mode) or _fingerprint(dest) != recorded:
-                return False
-            dest.unlink()
+            (self.dest_dir / relative).unlink()
         except OSError:
             return False
-        self.file_count -= 1
+        finally:
+            self.copied.pop(relative, None)
         return True
 
     def _sync_file(self, source_path: str, is_delete: bool = False) -> None:
         """Sync a single file from source to destination."""
         source = Path(source_path)
         relative = self._relative(source)
-        dest = self.dest_dir / relative
 
-        if is_delete:
-            if not self.remove_copy(relative):
-                return
-        else:
-            # Check if source file exists before attempting to copy
-            if not source.exists():
-                return
-
-            # Copy to destination
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                shutil.copy2(source, dest)
-                self.keep(relative)
-                if dest.exists():
-                    self.file_count += 1
-            except FileNotFoundError:
-                # File was deleted between existence check and copy, skip silently
-                return
+        if not (self.remove_copy(relative) if is_delete else self.make_copy(relative)):
+            return
 
         # Update last sync time
         self.last_sync_time = time.time()
@@ -272,12 +310,9 @@ class FileSyncWatcher:
                 # Only sync if destination doesn't exist or is older
                 try:
                     if not dest.exists() or item.stat().st_mtime > dest.stat().st_mtime:
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(item, dest)
-                        self.handler.keep(relative)
-                        if self.handler.on_sync:
+                        if self.handler.make_copy(relative) and self.handler.on_sync:
                             self.handler.on_sync(f"Synced {item.name}")
-                except (FileNotFoundError, OSError):
+                except OSError:
                     # File was deleted or inaccessible, skip silently
                     pass
 

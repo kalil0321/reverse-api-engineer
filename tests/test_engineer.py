@@ -200,7 +200,7 @@ class TestAskUserInteractive:
         eng = self._make_engineer(tmp_path)
 
         mock_select = MagicMock()
-        mock_select.ask_async = AsyncMock(return_value="Option A - Description A")
+        mock_select.ask_async = AsyncMock(return_value=0)  # the first option's value
 
         with patch("reverse_api.base_engineer.questionary.select", return_value=mock_select) as mock_sel:
             answers = await eng._ask_user_interactive([{
@@ -216,7 +216,7 @@ class TestAskUserInteractive:
             # Verify OTHER_OPTION was appended to choices
             call_kwargs = mock_sel.call_args
             choices = call_kwargs.kwargs.get("choices") or call_kwargs[1].get("choices")
-            assert OTHER_OPTION in choices
+            assert OTHER_OPTION in [choice.title for choice in choices]
 
     @pytest.mark.asyncio
     async def test_single_select_other_option(self, tmp_path):
@@ -245,7 +245,7 @@ class TestAskUserInteractive:
         eng = self._make_engineer(tmp_path)
 
         mock_checkbox = MagicMock()
-        mock_checkbox.ask_async = AsyncMock(return_value=["Option A - Desc", "Option B"])
+        mock_checkbox.ask_async = AsyncMock(return_value=[0, 1])
 
         with patch("reverse_api.base_engineer.questionary.checkbox", return_value=mock_checkbox):
             answers = await eng._ask_user_interactive([{
@@ -265,7 +265,7 @@ class TestAskUserInteractive:
         eng = self._make_engineer(tmp_path)
 
         mock_checkbox = MagicMock()
-        mock_checkbox.ask_async = AsyncMock(return_value=["Option A", OTHER_OPTION])
+        mock_checkbox.ask_async = AsyncMock(return_value=[0, OTHER_OPTION])
 
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="custom extra")
@@ -364,7 +364,7 @@ class TestAskUserInteractive:
         eng = self._make_engineer(tmp_path)
 
         mock_select = MagicMock()
-        mock_select.ask_async = AsyncMock(return_value="A")
+        mock_select.ask_async = AsyncMock(return_value=0)
 
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="free answer")
