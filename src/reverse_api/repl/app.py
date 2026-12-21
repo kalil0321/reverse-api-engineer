@@ -44,7 +44,7 @@ from rich.console import Console, RenderableType
 from rich.text import Text
 
 from ..messages import MessageStore
-from ..session import run_sdk
+from ..session import run_output_dir, run_sdk
 from ..utils import recorded_cost, usage_tokens
 from . import clipboard, settings
 from .bridge import Bridge, LedgerUI, activate, first_line, short_name
@@ -144,16 +144,6 @@ def open_target(target: str) -> None:
 def host_in(prompt: str) -> str:
     m = URL_IN_PROMPT.search(prompt)
     return (m.group(1) or m.group(2) or "") if m else ""
-
-
-def run_output_dir(run: dict[str, Any] | None) -> str | None:
-    """The folder a run saved its files under, when it is not the default: its session's, else its HAR folder's base."""
-    run = run or {}
-    saved = (run.get("sdk_session") or {}).get("output_dir")
-    if saved:
-        return str(saved)
-    har_dir = (run.get("paths") or {}).get("har_dir")  # <base>/har/<run_id>
-    return str(Path(har_dir).parent.parent) if har_dir else None
 
 
 def user_words(prompt: Any) -> str:

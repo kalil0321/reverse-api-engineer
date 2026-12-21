@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Run history is no longer lost**: a `history.json` that does not parse is kept as `history.json.corrupt-<time>` instead of being replaced by the next run alone, and one that cannot be read is left as it is. Each save also takes in what another rae process, such as a scripted `agent` next to a session, saved since; there is no lock, so two saves at the very same moment can still race.
+- **A failed follow-up keeps the finished client on Cursor and Hermes**: the run ended as if it had produced nothing, so its client, tokens and cost never reached the history. The user can now also send another message, as on Codex.
+- `list`, `show` and `run` no longer crash on a prompt holding something like `[/api/v1]`, and show prompts and file names as written, `[slug]` and `:rocket:` included.
+- `show` and `list` find the files of runs saved with `--output-dir`, and of documentation runs.
+- Real-time sync follows renames: a file written aside and renamed into place is copied at once, and a renamed file no longer leaves its old copy behind. A copy never replaces a file that sync did not write or that changed since, never goes through a link out of the local folder, and skips files that are links.
+- Picking an option answers the agent with that option's whole label, even one holding ` - `, and two options that read alike stay two.
+- `run` reports a failed dependency install, or a pip it cannot launch, as an error instead of a traceback.
+- Sonnet 5.5 cache reads are estimated at $0.10 per million tokens, their price, not $0.20.
+
 ## [0.18.0] - 2026-12-21
 
 ### Added

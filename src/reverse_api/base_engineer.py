@@ -393,14 +393,8 @@ class BaseEngineer(ABC):
 
             try:
                 if multi_select:
-                    choices = [
-                        f"{self._get_opt_field(opt, 'label')} - {self._get_opt_field(opt, 'description')}"
-                        if self._get_opt_field(opt, "description")
-                        else self._get_opt_field(opt, "label")
-                        for opt in options
-                    ]
+                    choices = self._option_choices(options)
                     if choices:
-                        choices.append(OTHER_OPTION)
                         selected = await questionary.checkbox(
                             f" > {question_text}",
                             choices=choices,
@@ -418,7 +412,7 @@ class BaseEngineer(ABC):
                             raise KeyboardInterrupt
 
                         has_other = OTHER_OPTION in selected
-                        labels = [s.split(" - ")[0] if " - " in s else s for s in selected if s != OTHER_OPTION]
+                        labels = [self._get_opt_field(options[s], "label") for s in selected if s != OTHER_OPTION]
 
                         if has_other:
                             other_text = await questionary.text(
@@ -442,14 +436,8 @@ class BaseEngineer(ABC):
                             raise KeyboardInterrupt
                         answers[question_text] = answer.strip()
                 else:
-                    choices = [
-                        f"{self._get_opt_field(opt, 'label')} - {self._get_opt_field(opt, 'description')}"
-                        if self._get_opt_field(opt, "description")
-                        else self._get_opt_field(opt, "label")
-                        for opt in options
-                    ]
+                    choices = self._option_choices(options)
                     if choices:
-                        choices.append(OTHER_OPTION)
                         answer = await questionary.select(
                             f" > {question_text}",
                             choices=choices,
@@ -475,8 +463,7 @@ class BaseEngineer(ABC):
                                 raise KeyboardInterrupt
                             answers[question_text] = answer.strip()
                         else:
-                            label = answer.split(" - ")[0] if " - " in answer else answer
-                            answers[question_text] = label
+                            answers[question_text] = self._get_opt_field(options[answer], "label")
                     else:
                         answer = await questionary.text(
                             f" > {question_text}",
@@ -536,6 +523,16 @@ class BaseEngineer(ABC):
         else:
             value = getattr(opt, field, "")
         return "" if value is None else str(value)
+
+    @classmethod
+    def _option_choices(cls, options: list[Any]) -> list[questionary.Choice]:
+        """Each option as "label - description", valued by its position since two can read alike, then Other. Empty
+        without options."""
+        choices = []
+        for index, opt in enumerate(options):
+            label, description = cls._get_opt_field(opt, "label"), cls._get_opt_field(opt, "description")
+            choices.append(questionary.Choice(title=f"{label} - {description}" if description else label, value=index))
+        return [*choices, questionary.Choice(title=OTHER_OPTION, value=OTHER_OPTION)] if choices else []
 
     def _get_output_extension(self) -> str:
         """Return file extension based on output language."""

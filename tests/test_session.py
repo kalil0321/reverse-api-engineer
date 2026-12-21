@@ -242,3 +242,98 @@ def test_interrupted_save_preserves_previous_history(tmp_path, monkeypatch):
 )
 def test_a_runs_sdk(run, sdk):
     assert run_sdk(run) == sdk
+
+
+@pytest.mark.parametrize("content", ['[{"run_id": "old", "prompt": "x"},', '{"run_id": "old"}'])
+def test_an_unreadable_history_is_set_aside_not_overwritten(tmp_path, content, capsys):
+    path = tmp_path / "history.json"
+    path.write_text(content)
+    sm = SessionManager(path)
+    assert path.read_text() == content  # reading alone changes nothing
+    sm.add_run("new", "y")
+    sm.add_run("newer", "z")
+    assert [r["run_id"] for r in json.loads(path.read_text())] == ["newer", "new"]
+    (backup,) = tmp_path.glob("history.json.corrupt-*")
+    assert backup.read_text() == content
+    assert "could not read" in capsys.readouterr().err
+
+
+def test_two_processes_keep_each_others_runs(tmp_path):
+    path = tmp_path / "history.json"
+    SessionManager(path).add_run("shared", "x")
+    session, other = SessionManager(path), SessionManager(path)
+    other.add_run("theirs", "y")
+    other.update_run("shared", usage={"input_tokens": 5})
+    session.add_run("ours", "z")
+    session.update_run("ours", usage={"input_tokens": 7})
+    saved = {r["run_id"]: r for r in json.loads(path.read_text())}
+    assert list(saved) == ["ours", "theirs", "shared"]
+    assert saved["shared"]["usage"] == {"input_tokens": 5}
+    assert saved["ours"]["usage"] == {"input_tokens": 7}
+
+
+def test_an_update_saved_by_another_process_survives_a_later_save(tmp_path):
+    path = tmp_path / "history.json"
+    a, b = SessionManager(path), SessionManager(path)
+    a.add_run("r", "x", usage={"input_tokens": 1})
+    b.update_run("r", usage={"input_tokens": 5}, paths={"script_path": "client.py"})
+    a.add_run("s", "y")
+    saved = {r["run_id"]: r for r in json.loads(path.read_text())}
+    assert list(saved) == ["s", "r"]
+    assert saved["r"]["usage"] == {"input_tokens": 5} and saved["r"]["paths"] == {"script_path": "client.py"}
+
+
+def test_runs_gone_from_the_file_do_not_come_back(tmp_path):
+    path = tmp_path / "history.json"
+    sm = SessionManager(path)
+    sm.add_run("old", "x")
+    path.write_text("[]")  # cleared by another process
+    sm.add_run("new", "y")
+    assert [r["run_id"] for r in json.loads(path.read_text())] == ["new"]
+
+
+def test_two_processes_that_read_a_corrupt_history_set_it_aside_once(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text("[{")
+    a, b = SessionManager(path), SessionManager(path)
+    a.add_run("a", "x")
+    b.add_run("b", "y")
+    assert [r["run_id"] for r in json.loads(path.read_text())] == ["b", "a"]
+    (backup,) = tmp_path.glob("history.json.corrupt-*")
+    assert backup.read_text() == "[{"
+
+
+def test_a_history_that_cannot_be_read_is_left_as_it_is(tmp_path, monkeypatch, capsys):
+    from unittest.mock import Mock
+
+    from reverse_api import session
+
+    path = tmp_path / "history.json"
+    path.write_text('[{"run_id": "old", "prompt": "x"}]')
+    original = path.read_bytes()
+    with monkeypatch.context() as patched:
+        patched.setattr(session, "open", Mock(side_effect=PermissionError("denied")), raising=False)
+        sm = SessionManager(path)
+        sm.add_run("new", "y")
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("history.json.*"))
+    assert "not saved" in capsys.readouterr().err
+
+    sm.add_run("newer", "z")  # readable again: what could not be saved is saved now
+    assert [r["run_id"] for r in json.loads(path.read_text())] == ["newer", "new", "old"]
+
+
+def test_a_run_added_again_is_the_latest_again(tmp_path):
+    path = tmp_path / "history.json"
+    sm = SessionManager(path)
+    for run_id in ("a", "b", "a"):
+        sm.add_run(run_id, run_id)
+    assert [r["run_id"] for r in json.loads(path.read_text())] == ["a", "b"]
+    assert [r["run_id"] for r in SessionManager(path).get_history()] == ["a", "b"]
+
+
+def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "r", "prompt": "new", "usage": {}}, {"run_id": "r", "prompt": "old", "usage": {}}]))
+    SessionManager(path).update_run("r", usage={"input_tokens": 5})
+    assert [(r["prompt"], r["usage"]) for r in json.loads(path.read_text())] == [("new", {"input_tokens": 5})]

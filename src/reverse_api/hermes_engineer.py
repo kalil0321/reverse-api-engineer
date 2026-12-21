@@ -358,21 +358,25 @@ class HermesEngineer(BaseEngineer):
         try:
             while True:
                 res = await self._one_turn(turn_prompt, resume_session)
-                if res.get("error"):
-                    msg = str(res["error"])
-                    self.ui.error(msg)
-                    self.message_store.save_error(msg)
-                    return None
-
                 if self.sdk_session_id:
                     resume_session = self.sdk_session_id
 
                 client_path = self.scripts_dir / self._get_client_filename()
-                if not client_path.exists():
-                    msg = f"hermes finished without writing {client_path.name} in {self.scripts_dir}"
-                    self.ui.error(msg)
-                    self.message_store.save_error(msg)
-                    return None
+                failure = str(res["error"]) if res.get("error") else None
+                if failure is None and not client_path.exists():
+                    failure = f"hermes finished without writing {client_path.name} in {self.scripts_dir}"
+                if failure is not None:
+                    self.ui.error(failure)
+                    self.message_store.save_error(failure)
+                    # A failed follow-up keeps the client an earlier turn finished, and the user may try again.
+                    if last_result is None:
+                        return None
+                    follow = await self._prompt_follow_up()
+                    if not follow:
+                        return {**last_result, "usage": dict(self.usage_metadata)}  # the failed turns spent too
+                    turn_prompt = follow
+                    self.message_store.save_prompt(turn_prompt)
+                    continue
 
                 local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
                 self.usage_metadata.setdefault("estimated_cost_usd", 0.0)
