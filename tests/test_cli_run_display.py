@@ -8,6 +8,7 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api import cli
+from reverse_api.base_engineer import OTHER_OPTION
 from reverse_api.engineer import ClaudeEngineer
 from reverse_api.session import SessionManager
 
@@ -61,9 +62,41 @@ def test_a_failed_pip_install_is_a_clean_error(history, tmp_path):
     assert "could not prepare the Python environment" in result.output
 
 
-@pytest.mark.parametrize(("multi", "picked"), [(False, "OAuth - PKCE - browser flow"), (True, ["OAuth - PKCE - browser flow"])])
-async def test_an_option_label_holding_a_dash_is_answered_whole(tmp_path, multi, picked):
+def picking(*positions, multi):
+    """A questionary prompt that answers with the choices it offers at ``positions``."""
+
+    def prompt(message, choices, **kwargs):
+        values = [choices[i].value for i in positions]
+        return MagicMock(ask_async=AsyncMock(return_value=values if multi else values[0]))
+
+    return prompt
+
+
+ALIKE = [{"label": "A - B", "description": "C"}, {"label": "A", "description": "B - C"}]  # both read "A - B - C"
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize(
+    ("options", "position", "answer"),
+    [
+        ([{"label": "OAuth - PKCE", "description": "browser flow"}, {"label": "key"}], 0, "OAuth - PKCE"),
+        (ALIKE, 0, "A - B"),
+        (ALIKE, 1, "A"),
+        ([{"label": OTHER_OPTION}], 0, OTHER_OPTION),  # an option, not the free answer
+    ],
+)
+async def test_the_option_picked_is_answered_with_its_own_label(tmp_path, multi, options, position, answer):
     eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path))
-    question = {"question": "auth?", "multiSelect": multi, "options": [{"label": "OAuth - PKCE", "description": "browser flow"}, {"label": "key"}]}
-    with patch(f"questionary.{'checkbox' if multi else 'select'}", return_value=MagicMock(ask_async=AsyncMock(return_value=picked))):
-        assert await eng._ask_user_questions([question]) == {"auth?": "OAuth - PKCE"}
+    question = {"question": "auth?", "multiSelect": multi, "options": options}
+    with (
+        patch(f"questionary.{'checkbox' if multi else 'select'}", side_effect=picking(position, multi=multi)),
+        patch("questionary.text") as free_answer,
+    ):
+        assert await eng._ask_user_questions([question]) == {"auth?": answer}
+    free_answer.assert_not_called()
+
+
+async def test_options_that_read_alike_can_both_be_picked(tmp_path):
+    eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path))
+    with patch("questionary.checkbox", side_effect=picking(0, 1, multi=True)):
+        assert await eng._ask_user_questions([{"question": "auth?", "multiSelect": True, "options": ALIKE}]) == {"auth?": "A - B, A"}
