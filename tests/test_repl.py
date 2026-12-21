@@ -1623,6 +1623,25 @@ class TestResume:
         assert session.st.running and session.st.verb == "reopening"
         work.assert_called_once()
 
+    def test_a_replayed_log_ignores_entries_that_are_not_messages(self, app_session, tmp_path):
+        session, history = app_session
+        log = tmp_path / "messages" / "a1.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            "123\n"
+            '{"type": "prompt", "content": "all quotes", "timestamp": "2026-11-01T19:14:19"}\n'
+            '["not", "a", "message"]\n',
+            encoding="utf-8",
+        )
+        history.get_run.return_value = {
+            "run_id": "a1",
+            "prompt": "quotes",
+            "paths": {"har_dir": str(tmp_path / "har" / "a1")},
+        }
+        with patch.object(session, "work"):
+            session.run_command("/resume a1")
+        assert "all quotes" in plain(session.transcript)
+
     def test_a_replayed_card_names_the_sdk_the_run_ran_on(self, app_session, tmp_path):
         session, history = app_session
         session.st.sdk = "claude"
