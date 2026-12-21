@@ -39,30 +39,57 @@ _BINARY_EXTENSIONS = frozenset(
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 _MIN_ENV_VALUE_LEN = 8
 _MIN_LITERAL_LEN = 20
-# A name reads as a credential when it ends in one of these, after any prefix: ACME_API_KEY, x-api-key, sessionId.
-_CREDENTIAL_SUFFIXES = (
-    "key",
+# A name reads as a credential when its last part is one of these: ACME_API_KEY, x-api-key, sessionId, APIKEY.
+_CREDENTIAL_WORDS = frozenset(
+    {
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "passphrase",
+        "pass",
+        "pwd",
+        "cookie",
+        "session",
+        "sessionid",
+        "sessid",
+        "sid",
+        "auth",
+        "authorization",
+        "bearer",
+        "signature",
+        "sig",
+        "credential",
+        "csrf",
+        "xsrf",
+        "jwt",
+        "apikey",
+        "secretkey",
+        "privatekey",
+        "accesskey",
+    }
+)
+# Or ends with one of these, too long to end another word by chance: csrftoken, PHPSESSID, clientsecret.
+_CREDENTIAL_TAILS = (
     "token",
     "secret",
     "password",
     "passwd",
-    "passphrase",
-    "pass",
-    "pwd",
     "cookie",
-    "session",
     "sessionid",
-    "sid",
-    "auth",
-    "authorization",
-    "bearer",
+    "sessid",
     "signature",
-    "sig",
     "credential",
-    "csrf",
-    "xsrf",
-    "jwt",
+    "authorization",
+    "apikey",
+    "secretkey",
+    "privatekey",
+    "accesskey",
 )
+_NAME_PART_RE = re.compile(r"[A-Z]{1,128}(?![a-z])|[A-Z]?[a-z]{1,128}|[0-9]{1,128}")
+# Reserved for documentation: a URL on one of these is an example.
+_DOCUMENTATION_HOSTS = ("example.com", "example.net", "example.org")
 _TRIVIAL_ENV_VALUES = frozenset({"true", "false", "null", "none"})
 # Whole words only, so a real value that happens to contain one, such as api.todoist.com, is still checked.
 _PLACEHOLDER_WORDS = frozenset({"your", "placeholder", "changeme", "replaceme", "redacted", "dummy", "fake", "sample", "example"})
@@ -74,7 +101,7 @@ _PLACEHOLDER_RE = re.compile(r"^<[^<>]{1,256}>$|^\$\{[^{}]{1,256}\}$|[xX]{4}|\*{
 _NON_WORD_RE = re.compile(r"[^a-z0-9]")
 _INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]{0,128}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
 # A key that is not an identifier is not an assignment, and as a name it could show a value.
-_DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=\s{0,16}")
+_DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=")
 _DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"')
 _SINGLE_QUOTED_RE = re.compile(r"'([^']{0,65536})'")
 _INLINE_COMMENT_RE = re.compile(r"\s#")
@@ -86,7 +113,7 @@ _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[
 _JWT_RE = re.compile(
     rf"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}"
 )
-_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([^\s\"'`<>,;)\]]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
+_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([A-Za-z0-9._~+/=-]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
 _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,1024}\b")),
@@ -126,20 +153,28 @@ def _is_placeholder(value: str) -> bool:
 
 
 def _reads_as_credential(name: str) -> bool:
-    letters = "".join(c for c in name.lower() if "a" <= c <= "z")
-    return letters.endswith(_CREDENTIAL_SUFFIXES) or (letters.endswith("s") and letters[:-1].endswith(_CREDENTIAL_SUFFIXES))
+    parts = [part.lower() for part in _NAME_PART_RE.findall(name) if not part.isdigit()]
+    if not parts:
+        return False
+    # session_id, sessionId
+    if parts[-1] == "id" and len(parts) > 1 and parts[-2] in ("session", "sess"):
+        return True
+    forms = {parts[-1], parts[-1].removesuffix("s")}
+    return bool(forms & _CREDENTIAL_WORDS) or any(form.endswith(_CREDENTIAL_TAILS) for form in forms)
 
 
 def _url_secret(url: str) -> str | None:
     """The URL's userinfo, or a credential-named parameter's value in its query or fragment, as written, if it looks real."""
-    if _is_placeholder(url):
-        return None
     try:
         parts = urlsplit(url)
+        host = parts.hostname or ""
         userinfo = [parts.username or "", parts.password or ""]
     except ValueError:
         # The error would quote the URL. One that does not parse counts when it has userinfo.
         return re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0].rpartition("@")[0] or None
+    if host in _DOCUMENTATION_HOSTS or host.endswith(tuple(f".{h}" for h in _DOCUMENTATION_HOSTS)):
+        return None
+    # Each value is judged alone: a placeholder in one parameter says nothing of another.
     params = [pair.partition("=") for pair in f"{parts.query}&{parts.fragment}".split("&")]
     for part in userinfo:
         if _looks_like_secret(part, _MIN_ENV_VALUE_LEN):
@@ -233,15 +268,17 @@ def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
     match = _DOTENV_ASSIGN_RE.match(line)
     if match is None:
         return None
+    # The space before a comment stays, so `KEY= # note` is empty.
     raw = line[match.end() :]
-    if raw.startswith('"'):
-        quoted = _DOUBLE_QUOTED_RE.match(raw)
-    elif raw.startswith("'"):
-        quoted = _SINGLE_QUOTED_RE.match(raw)
+    value = raw.lstrip()
+    if value.startswith('"'):
+        quoted = _DOUBLE_QUOTED_RE.match(value)
+    elif value.startswith("'"):
+        quoted = _SINGLE_QUOTED_RE.match(value)
     else:
         return match["key"], _INLINE_COMMENT_RE.split(raw, maxsplit=1)[0].strip()
     # An unclosed quote runs to the end of the line.
-    return match["key"], quoted[1] if quoted else raw[1:].strip()
+    return match["key"], quoted[1] if quoted else value[1:].strip()
 
 
 def _is_dotenv_style(name: str) -> bool:
@@ -259,7 +296,7 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     for line in content.splitlines():
         pair = _parse_dotenv_line(line)
         # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
-        if pair and (_reads_as_credential(pair[0]) or (_is_url(pair[1]) and _url_secret(pair[1]))) and _is_nontrivial_env_value(pair[1]):
+        if pair and (_url_secret(pair[1]) if _is_url(pair[1]) else _reads_as_credential(pair[0]) and _is_nontrivial_env_value(pair[1])):
             secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
@@ -291,7 +328,8 @@ def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, 
         if not _is_placeholder(m[0]):
             return "JWT token", m[0]
     for m in _BEARER_RE.finditer(line):
-        if _looks_like_secret(m[1], 16):
+        # Followed by interpolation, the literal is only the start of the token.
+        if not line.startswith(("{", "$", "%", "#{"), m.end()) and _looks_like_secret(m[1], 16):
             return "Bearer token", m[1]
     for label, pattern in _PREFIX_PATTERNS:
         for m in pattern.finditer(line):
