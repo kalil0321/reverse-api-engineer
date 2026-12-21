@@ -167,7 +167,11 @@ def _secret_in_output_error(result: dict) -> str | None:
     script_path = result.get("script_path")
     if not script_path:
         return None
-    findings = scan_output_dir(script_path)
+    try:
+        findings = scan_output_dir(script_path)
+    except Exception as e:
+        # An exception's text can quote what it was parsing, a secret included.
+        return f"could not scan {script_path} for hardcoded secrets ({type(e).__name__})"
     return format_findings(findings) if findings else None
 
 

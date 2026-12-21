@@ -1,6 +1,7 @@
 """Tests for post-generation secret scanning in generated client directories."""
 
 import base64
+import json
 import os
 import time
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
-from reverse_api.secret_scan import scan_output_dir
+from reverse_api.secret_scan import format_findings, scan_output_dir
 
 from .fake_secrets import fake_secret
 
@@ -284,3 +285,60 @@ def test_dependency_folders_are_pruned_before_the_walk_enters_them(tmp_path: Pat
     assert scan_output_dir(client) == []
     assert client.parent in listed
     assert not [p for p in listed if {"node_modules", ".venv"} & set(p.parts)]
+
+
+def _payloads(client: Path) -> tuple[dict, dict]:
+    return (
+        _build_agent_payload({"run_id": "r1", "mode": "auto", "script_path": str(client), "usage": {}}, prompt="p", url=None),
+        _build_engineer_payload({"script_path": str(client), "usage": {}}, run_id="r1", prompt=None, fresh=False),
+    )
+
+
+@pytest.mark.parametrize("with_dotenv", [True, False])
+def test_a_url_that_does_not_parse_is_a_finding_and_never_reaches_the_json(tmp_path: Path, with_dotenv: bool) -> None:
+    password = fake_secret("pw")
+    # The full-width colon makes urlsplit reject the host, quoting it in its error.
+    url = f"https://rae:{password}@proxy.acme.test\uff1a8080/"
+    scripts_dir = tmp_path / "scripts" / "r1"
+    scripts_dir.mkdir(parents=True)
+    if with_dotenv:
+        (scripts_dir / ".env").write_text(f"ACME_PROXY={url}\n", encoding="utf-8")
+    client = scripts_dir / "api_client.py"
+    client.write_text(f'password = "{url}"\n', encoding="utf-8")
+
+    for payload in _payloads(client):
+        assert payload["error_kind"] == "secret_in_output"
+        assert password not in json.dumps(payload)
+
+
+def test_a_scanner_failure_reports_no_exception_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secret = fake_secret()
+
+    def fail(script_path: object) -> list:
+        raise ValueError(f"netloc 'rae:{secret}@host' contains invalid characters")
+
+    monkeypatch.setattr("reverse_api.json_output.scan_output_dir", fail)
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+
+    for payload in _payloads(client):
+        assert payload["status"] == "error"
+        assert payload["error_kind"] == "secret_in_output"
+        assert secret not in payload["error"]
+
+
+def test_findings_never_show_a_value_in_a_file_name_or_a_dotenv_key(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r1"
+    client = _write_clean_client(scripts_dir)
+    keyed, cookie = fake_secret("k"), fake_secret("c")
+    (scripts_dir / ".env").write_text(
+        f"ACME_API_KEY={FAKE_SESSION}\n{FAKE_SESSION}_TOKEN={keyed}\nCookie: {cookie}={keyed}x\n",
+        encoding="utf-8",
+    )
+    (scripts_dir / f"notes-{FAKE_SESSION}.md").write_text(f"{FAKE_SESSION}\n", encoding="utf-8")
+    (scripts_dir / f"{FAKE_GH_TOKEN}.md").write_text(f'GH = "{FAKE_GH_TOKEN}"\n{keyed}x\n', encoding="utf-8")
+
+    findings = scan_output_dir(client)
+    shown = format_findings(findings) + "".join(f"{f.path} {f.reason}" for f in findings)
+    assert len(findings) == 3
+    for value in (FAKE_SESSION, FAKE_GH_TOKEN, cookie):
+        assert value not in shown

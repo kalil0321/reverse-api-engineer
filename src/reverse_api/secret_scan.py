@@ -61,6 +61,7 @@ _INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]{0,128}\}|\$[A-Za-z_{(]|#\{|%(
 _SECRET_QUERY_PARAMS = frozenset(
     {"token", "key", "secret", "sig", "signature", "auth", "password", "access_token", "api_key"}
 )
+_DOTENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,255}")
 _BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]{0,4096}$")
 _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]{1,128}$")
 
@@ -85,7 +86,7 @@ _SECRET_ASSIGN_RE = re.compile(
 
 @dataclass(frozen=True)
 class SecretFinding:
-    """A single suspected hardcoded credential (value is never stored)."""
+    """A single suspected hardcoded credential. No value is stored, and ``path`` masks any known value in its name."""
 
     path: Path
     line: int
@@ -109,10 +110,15 @@ def _is_credential_free_url(value: str) -> bool:
     low = value.lower()
     if not low.startswith(("http://", "https://")):
         return False
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+        params = parse_qsl(parts.query, keep_blank_values=True)
+    except ValueError:
+        # A URL that does not parse may still carry credentials, and the error quotes it.
+        return False
     if parts.username or parts.password:
         return False
-    for param, _ in parse_qsl(parts.query, keep_blank_values=True):
+    for param, _ in params:
         param_low = param.lower()
         if param_low in _SECRET_QUERY_PARAMS or any(secret_key in param_low for secret_key in _SECRET_QUERY_PARAMS):
             return False
@@ -191,7 +197,8 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
             value = value[1:-1]
         elif " #" in value:
             value = value.split(" #", 1)[0].rstrip()
-        if key and _is_nontrivial_env_value(value):
+        # Anything else is not an assignment, and as a name it could show a value.
+        if _DOTENV_KEY_RE.fullmatch(key) and _is_nontrivial_env_value(value):
             secrets.append((key, value))
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
@@ -243,6 +250,15 @@ def _match_line_pattern(line: str) -> str | None:
     return None
 
 
+def _mask(text: str, env_secrets: list[tuple[str, str]]) -> str:
+    """``text`` with the known values and anything shaped like a token replaced, for a name shown in a finding."""
+    for _, value in env_secrets:
+        text = text.replace(value, "***")
+    for pattern in (_JWT_RE, *(p for _, p in _PREFIX_PATTERNS)):
+        text = pattern.sub("***", text)
+    return text
+
+
 def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     """Scan generated files alongside ``script_path`` for leaked secrets.
 
@@ -273,12 +289,12 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
             reason: str | None = None
             for key, value in env_secrets:
                 if value in line:
-                    reason = f"value from .env ({key})"
+                    reason = f"value from .env ({_mask(key, env_secrets)})"
                     break
             if reason is None:
                 reason = _match_line_pattern(line)
             if reason is not None:
-                findings.append(SecretFinding(path=path, line=lineno, reason=reason))
+                findings.append(SecretFinding(path=Path(_mask(str(path), env_secrets)), line=lineno, reason=reason))
     return findings
 
 
