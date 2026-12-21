@@ -8,7 +8,7 @@ import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 _EXCLUDED_FILENAMES = frozenset({".env", ".gitignore"})
 _EXCLUDED_DIRS = frozenset({"__pycache__", "node_modules", ".venv", ".git", "dist", "build", "target"})
@@ -130,20 +130,24 @@ def _reads_as_credential(name: str) -> bool:
     return letters.endswith(_CREDENTIAL_SUFFIXES) or (letters.endswith("s") and letters[:-1].endswith(_CREDENTIAL_SUFFIXES))
 
 
-def _url_holds_secret(url: str) -> bool:
-    """Userinfo, or a credential-named parameter in the query or the fragment, with a value that looks real."""
+def _url_secret(url: str) -> str | None:
+    """The URL's userinfo, or a credential-named parameter's value in its query or fragment, as written, if it looks real."""
     if _is_placeholder(url):
-        return False
+        return None
     try:
         parts = urlsplit(url)
         userinfo = [parts.username or "", parts.password or ""]
-        params = parse_qsl(parts.query, keep_blank_values=True) + parse_qsl(parts.fragment, keep_blank_values=True)
     except ValueError:
         # The error would quote the URL. One that does not parse counts when it has userinfo.
-        return "@" in re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0]
-    if any(_looks_like_secret(part, _MIN_ENV_VALUE_LEN) for part in userinfo):
-        return True
-    return any(_reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN) for name, value in params)
+        return re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0].rpartition("@")[0] or None
+    params = [pair.partition("=") for pair in f"{parts.query}&{parts.fragment}".split("&")]
+    for part in userinfo:
+        if _looks_like_secret(part, _MIN_ENV_VALUE_LEN):
+            return part
+    for name, _, value in params:
+        if _reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN):
+            return value
+    return None
 
 
 def _is_url(value: str) -> bool:
@@ -151,7 +155,7 @@ def _is_url(value: str) -> bool:
 
 
 def _is_credential_free_url(value: str) -> bool:
-    return _is_url(value) and not _url_holds_secret(value)
+    return _is_url(value) and _url_secret(value) is None
 
 
 def _is_interpolated(value: str) -> bool:
@@ -214,13 +218,14 @@ def _looks_like_secret(value: str, min_len: int) -> bool:
     )
 
 
-def _literal_holds_secret(value: str, min_len: int) -> bool:
+def _literal_secret(value: str, min_len: int) -> str | None:
     """Judged part by part, so a hardcoded part is found beside an interpolated one: a cookie's values, a header's words."""
     for part in value.split(";"):
         pair = _COOKIE_PAIR_RE.match(part)
-        if any(_looks_like_secret(word, min_len) for word in part[pair.end() if pair else 0 :].split()):
-            return True
-    return False
+        for word in part[pair.end() if pair else 0 :].split():
+            if _looks_like_secret(word, min_len):
+                return word
+    return None
 
 
 def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
@@ -254,7 +259,7 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     for line in content.splitlines():
         pair = _parse_dotenv_line(line)
         # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
-        if pair and (_reads_as_credential(pair[0]) or (_is_url(pair[1]) and _url_holds_secret(pair[1]))) and _is_nontrivial_env_value(pair[1]):
+        if pair and (_reads_as_credential(pair[0]) or (_is_url(pair[1]) and _url_secret(pair[1]))) and _is_nontrivial_env_value(pair[1]):
             secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
@@ -280,44 +285,62 @@ def _read_text_lines(path: Path) -> list[str]:
     return raw.decode("utf-8", errors="replace").splitlines()
 
 
-def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> str | None:
-    """Return a high-confidence secret category name if any match on the line embeds a literal secret."""
-    if any(not _is_placeholder(m[0]) for m in _JWT_RE.finditer(line)):
-        return "JWT token"
-    if any(_looks_like_secret(m[1], 16) for m in _BEARER_RE.finditer(line)):
-        return "Bearer token"
+def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, str] | None:
+    """A high-confidence secret category name and the literal it found, if any match on the line embeds one."""
+    for m in _JWT_RE.finditer(line):
+        if not _is_placeholder(m[0]):
+            return "JWT token", m[0]
+    for m in _BEARER_RE.finditer(line):
+        if _looks_like_secret(m[1], 16):
+            return "Bearer token", m[1]
     for label, pattern in _PREFIX_PATTERNS:
-        if any(not _is_placeholder(m[0]) for m in pattern.finditer(line)):
-            return label
-    if any(_url_holds_secret(m[0]) for m in _URL_RE.finditer(line)):
-        return "URL with credentials"
+        for m in pattern.finditer(line):
+            if not _is_placeholder(m[0]):
+                return label, m[0]
+    for m in _URL_RE.finditer(line):
+        if secret := _url_secret(m[0]):
+            return "URL with credentials", secret
     for m in _ASSIGNMENT_RE.finditer(line):
-        if _reads_as_credential(m["name"]) and _literal_holds_secret(m["value"], _MIN_LITERAL_LEN):
-            return "hardcoded credential literal"
+        if _reads_as_credential(m["name"]) and (secret := _literal_secret(m["value"], _MIN_LITERAL_LEN)):
+            return "hardcoded credential literal", secret
     # A dotenv file holds its values unquoted.
     pair = _parse_dotenv_line(line) if dotenv_style else None
-    if pair and _reads_as_credential(pair[0]) and _literal_holds_secret(pair[1], _MIN_ENV_VALUE_LEN):
-        return "hardcoded credential literal"
+    if pair and _reads_as_credential(pair[0]) and (secret := _literal_secret(pair[1], _MIN_ENV_VALUE_LEN)):
+        return "hardcoded credential literal", secret
     return None
 
 
-def _mask(text: str, env_secrets: list[tuple[str, str]]) -> str:
-    """``text`` with the known values and anything shaped like a token replaced, for a name shown in a finding."""
-    for _, value in env_secrets:
-        text = text.replace(value, "***")
-    for pattern in (_JWT_RE, *(p for _, p in _PREFIX_PATTERNS)):
-        text = pattern.sub("***", text)
-    return text
+class _Masker:
+    """Shows a file name or a dotenv key with every value the scan knows of, or found, replaced, each name once per scan."""
+
+    def __init__(self, env_secrets: list[tuple[str, str]]) -> None:
+        self.values = {value for _, value in env_secrets}
+        self._shown: dict[str, str] = {}
+
+    def __call__(self, text: str) -> str:
+        if text not in self._shown:
+            shown = text
+            for value in sorted(self.values, key=len, reverse=True):
+                shown = shown.replace(value, "***")
+            for pattern in (_JWT_RE, *(p for _, p in _PREFIX_PATTERNS)):
+                shown = pattern.sub("***", shown)
+            self._shown[text] = shown
+        return self._shown[text]
 
 
-def _scan_lines(path: Path, lines: list[str], env_secrets: list[tuple[str, str]]) -> Iterator[SecretFinding]:
-    shown = Path(_mask(str(path), env_secrets))
+# A finding before its names are masked: the path, the line, and the .env key or the category.
+_Found = tuple[Path, int, str | None, str]
+
+
+def _scan_lines(path: Path, lines: list[str], env_secrets: list[tuple[str, str]], masker: _Masker) -> Iterator[_Found]:
     dotenv_style = _is_dotenv_style(path.name)
     for lineno, line in enumerate(lines, start=1):
-        reason = next((f"value from .env ({_mask(key, env_secrets)})" for key, value in env_secrets if value in line), None)
-        reason = reason or _match_line_pattern(line, dotenv_style=dotenv_style)
-        if reason is not None:
-            yield SecretFinding(path=shown, line=lineno, reason=reason)
+        key = next((key for key, value in env_secrets if value in line), None)
+        if key is not None:
+            yield path, lineno, key, ""
+        elif match := _match_line_pattern(line, dotenv_style=dotenv_style):
+            masker.values.add(match[1])
+            yield path, lineno, None, match[0]
 
 
 def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
@@ -337,13 +360,15 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     scripts_dir = client.parent
     # A folder that is a link leads outside the run.
     if not _is_real_dir(str(scripts_dir)):
-        return [SecretFinding(path=client, line=0, reason="its folder is a link")]
+        return [SecretFinding(path=Path(_Masker([])(str(client))), line=0, reason="its folder is a link")]
 
     env_secrets = _load_env_secrets(scripts_dir)
+    masker = _Masker(env_secrets)
+    found: list[_Found] = []
     try:
-        findings = list(_scan_lines(client, _read_text_lines(client), env_secrets))
+        found.extend(_scan_lines(client, _read_text_lines(client), env_secrets, masker))
     except _Unscannable as e:
-        findings = [SecretFinding(path=Path(_mask(str(client), env_secrets)), line=0, reason=str(e))]
+        found.append((client, 0, None, str(e)))
     for path in _iter_scannable_files(scripts_dir):
         if path == client:
             continue
@@ -351,8 +376,12 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
             lines = _read_text_lines(path)
         except _Unscannable:
             continue
-        findings.extend(_scan_lines(path, lines, env_secrets))
-    return findings
+        found.extend(_scan_lines(path, lines, env_secrets, masker))
+    # Masked last, so a name never shows a literal found anywhere in the scan.
+    return [
+        SecretFinding(path=Path(masker(str(path))), line=line, reason=f"value from .env ({masker(key)})" if key else reason)
+        for path, line, key, reason in found
+    ]
 
 
 def format_findings(findings: list[SecretFinding]) -> str:

@@ -578,3 +578,26 @@ def test_the_cli_fails_a_run_whose_client_leaks_a_secret(tmp_path: Path, flag: s
     assert payload["error_kind"] == "secret_in_output"
     assert payload["error"] == f"possible hardcoded secret in {client}:2 (value from .env (ACME_API_KEY))"
     assert FAKE_SESSION not in run.output
+
+
+def test_a_literal_found_in_a_file_is_masked_in_its_name(tmp_path: Path) -> None:
+    token = _token()
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    (tmp_path / f"notes-{token}.md").write_text(f'ACME_API_KEY="{token}"\n', encoding="utf-8")
+
+    for payload in _payloads(client):
+        assert payload["error_kind"] == "secret_in_output"
+        assert token not in json.dumps(payload)
+
+
+def test_names_are_masked_once_per_scan_when_every_line_matches(tmp_path: Path) -> None:
+    first = fake_secret("first") + fake_secret("_")
+    others = "".join(f"ACME_K{i}_TOKEN={fake_secret('k')}\n" for i in range(8000))
+    (tmp_path / ".env").write_text(f"ACME_FIRST_TOKEN={first}\n{others}", encoding="utf-8")
+    client = tmp_path / "api_client.py"
+    client.write_text(f"{first}\n" * 8000, encoding="utf-8")
+    started = time.perf_counter()
+
+    assert len(scan_output_dir(client)) == 8000
+    assert time.perf_counter() - started < 0.5
