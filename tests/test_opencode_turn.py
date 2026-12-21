@@ -1401,3 +1401,71 @@ async def test_a_stop_always_looks_again_for_jobs_and_says_when_it_could_not(tmp
         assert "POST /api/experimental/job/sh_late/cancel" in fake.paths() and shown == []
     else:
         assert any(m.startswith("rae could not list the run's background jobs in OpenCode (HTTP 503)") for m in shown)
+
+
+
+async def test_a_quota_error_whose_only_sign_is_in_a_url_query_still_stops_the_turn(tmp_path, monkeypatch):
+    message = "HTTP 402: https://provider.example/errors?code=insufficient_quota"
+    retry = event("session.retry.scheduled", sessionID=SESSION, assistantMessageID="m", attempt=1, at=0, error={"type": "provider.error", "message": message})
+    FakeOpenCode(turn=[started(), retry], hold=True).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+    assert errors(eng) == ["The provider refused the request: HTTP 402: https://provider.example/errors"]
+
+
+async def test_a_running_subagent_keeps_the_turn_open_whatever_unreadable_session_is_listed_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    child = "ses_child"
+    active = {"ses_unknown", child}  # the unreadable one comes first
+
+    def listed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": {sid: {"type": "running"} for sid in sorted(active, reverse=True)}})
+
+    routes = {("GET", "/api/session/active"): listed, ("GET", "/api/session/ses_unknown"): httpx.Response(503)}
+    turn = [event("session.created", sessionID=child, parentID=SESSION), started(), succeeded(), pause(0.8), running()]
+    fake = FakeOpenCode(turn=turn, routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    async def done_after_a_while() -> None:
+        await asyncio.sleep(0.8)
+        active.clear()
+
+    helper = asyncio.create_task(done_after_a_while())
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is not None
+    await helper
+    assert errors(eng) == [] and f"POST /api/session/{child}/interrupt" not in fake.paths()
+
+
+async def test_a_subagent_s_fatal_retry_that_comes_in_during_the_last_check_is_not_lost(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    opened = asyncio.Event()
+    checks = {"n": 0}
+
+    async def active(request: httpx.Request) -> httpx.Response:
+        checks["n"] += 1
+        if checks["n"] == 2:
+            opened.set()
+            await asyncio.sleep(0.2)
+        return httpx.Response(200, json={"data": {}})
+
+    async def slow_unknown(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        return httpx.Response(503)
+
+    chatter: list[dict[str, Any]] = []
+    for _ in range(30):
+        chatter += [event("session.text.delta", sessionID="ses_slow", assistantMessageID="m", ordinal=0, delta="x"), pause(0.01)]
+    child = "ses_child"
+    fatal = event(
+        "session.retry.scheduled", sessionID=child, assistantMessageID="m", attempt=1, at=0,
+        error={"type": "provider.free-limit", "message": "Free usage exceeded"},
+    )
+    turn = [started(), succeeded(), gate(opened), *chatter, event("session.created", sessionID=child, parentID=SESSION), fatal]
+    routes = {("GET", "/api/session/active"): active, ("GET", "/api/session/ses_slow"): slow_unknown}
+    FakeOpenCode(turn=turn, routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 8) is None
+    assert errors(eng) == ["The provider refused the request: Free usage exceeded"]

@@ -222,8 +222,7 @@ class OpenCodeEngineer(BaseEngineer):
         return opencode_client(self.BASE_URL, timeout, warn=self.opencode_ui.compatibility_warning)
 
     def _report(self, message: str, **kwargs: Any) -> None:
-        """Shows and saves why the run failed, without the secrets a URL in it may hold."""
-        message = redact_urls(message)
+        """Shows and saves why the run failed. The message is redacted already: a second pass could cut its markup."""
         self.opencode_ui.error(message, **kwargs)
         self.message_store.save_error(message)
 
@@ -557,7 +556,8 @@ class OpenCodeEngineer(BaseEngineer):
             await self._stop_work()
 
     def _can_end(self, line: str) -> bool:
-        return '"session.execution.' in line and f'"{self._session_id}"' in line
+        """The session's executions, and retries, which a refusal ends the turn with, from any session of the tree."""
+        return ('"session.execution.' in line and f'"{self._session_id}"' in line) or '"session.retry.scheduled"' in line
 
     def _arrived(self, item: str | BaseException | None) -> None:
         """Counts, as the stream delivers them, the lines that can end the turn: the check that ends it waits for them."""
@@ -702,13 +702,13 @@ class OpenCodeEngineer(BaseEngineer):
                 error = _dict(data.get("error"))
                 message = str(error.get("message") or "OpenCode could not finish the turn.")
                 if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
-                    self._last_error = f"The provider refused the request: {message}"
+                    self._last_error = f"The provider refused the request: {redact_urls(message)}"
                 else:
                     status = error.get("status")
-                    self._last_error = f"{error.get('type') or 'error'}{f' ({status})' if status else ''}: {message}"
+                    self._last_error = f"{error.get('type') or 'error'}{f' ({status})' if status else ''}: {redact_urls(message)}"
                 return True
             if outcome == "interrupted" and not self._stopping:
-                self._last_error = f"OpenCode stopped the turn ({data.get('reason') or 'no reason given'})."
+                self._last_error = f"OpenCode stopped the turn ({redact_urls(str(data.get('reason') or 'no reason given'))})."
                 return True
         return False
 
@@ -742,8 +742,12 @@ class OpenCodeEngineer(BaseEngineer):
             return self._state_unknown(f"HTTP {status} from {request.method} {request.url.path}")
         except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
             return self._state_unknown(str(e) or type(e).__name__)
-        for sid in active if isinstance(active, dict) else {}:
-            if self._is_ours(sid) or await self._belongs(client, sid, unknown=True):
+        listed = list(active) if isinstance(active, dict) else []
+        # A session known to be the run's settles it, whatever other session cannot be looked up.
+        if any(self._is_ours(sid) for sid in listed):
+            return self._known(True)
+        for sid in listed:
+            if await self._belongs(client, sid, unknown=True):
                 return self._known(True)
         return self._known(False)
 
@@ -901,11 +905,11 @@ class OpenCodeEngineer(BaseEngineer):
             self._update_usage()
         elif kind == "session.retry.scheduled":
             error = _dict(data.get("error"))
-            message = redact_urls(str(error.get("message") or ""))
-            self.opencode_ui.session_retry(int(data.get("attempt") or 1), message)
+            message = str(error.get("message") or "")  # what decides; only redacted copies are shown and kept
+            self.opencode_ui.session_retry(int(data.get("attempt") or 1), redact_urls(message))
             # A subagent refused for lack of credit leaves the run waiting on it just the same.
             if error.get("type") == "provider.free-limit" or OUT_OF_CREDIT.search(message):
-                self._last_error = f"The provider refused the request: {message}"
+                self._last_error = f"The provider refused the request: {redact_urls(message)}"
                 return True
         elif kind == "permission.asked" and data.get("id"):
             # What the user's config would ask about is granted for this once only.
