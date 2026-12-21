@@ -15,7 +15,7 @@ from typing import Any
 import click
 from rich.console import Console
 
-from . import context
+from . import context, isolation
 from .engineering import run_engineer
 from .json_output import _missing_client_error
 from .model_choices import default_model_for_configured_sdk
@@ -35,6 +35,7 @@ def run_manual_capture(
     output_dir: str | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for manual capture."""
+    isolation.require("manual")
     output_dir = output_dir or context.config_manager.get("output_dir")
 
     # Manual mode drives a local Playwright browser, which ships in the optional
@@ -111,6 +112,7 @@ def run_agent_capture(
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for agent capture mode."""
+    isolation.require("agent")
     output_dir = output_dir or context.config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")
@@ -193,6 +195,7 @@ def run_auto_capture(
 
     ``resume`` is a past run's history entry: the run reopens its SDK session instead of starting one.
     """
+    isolation.require("agent")
     output_dir = output_dir or context.config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")

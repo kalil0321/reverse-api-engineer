@@ -98,6 +98,10 @@ def _classify_error(error: str | BaseException | None, *, default: str = "unknow
             return "permission_denied"
         if isinstance(error, (ConnectionError, TimeoutError)):
             return "network"
+        from .isolation import IsolationError
+
+        if isinstance(error, IsolationError):
+            return "config_invalid"
         msg = str(error)
     else:
         msg = error

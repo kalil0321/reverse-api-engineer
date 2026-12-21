@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
-from . import context
+from . import context, isolation
 from .json_output import AGENT_JSON_SCHEMA_VERSION
 from .model_choices import default_model_for_configured_sdk
 from .sdks import SDKS
-from .utils import get_base_output_dir
+from .utils import _validate_path_component, get_base_output_dir
 
 
 def build_dry_run_payload(
@@ -69,26 +70,8 @@ def build_dry_run_payload(
         })
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
-    # Codex and Hermes authenticate through their own setup, so their checks are their own, not a key.
     sdk = context.config_manager.get("sdk", "claude")
-    spec = SDKS.get(sdk)
-    sdk_env_var = spec.key_env if spec else None
-    if spec is not None and spec.check is not None:
-        checks.append(spec.check(context.config_manager))
-    elif sdk_env_var is None:
-        checks.append({
-            "name": "sdk",
-            "status": "error",
-            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', or 'hermes'",
-        })
-    elif not os.environ.get(sdk_env_var):
-        checks.append({
-            "name": f"sdk:{sdk}",
-            "status": "warn",
-            "message": f"{sdk_env_var} not set in env (the SDK may still resolve auth via a config file)",
-        })
-    else:
-        checks.append({"name": f"sdk:{sdk}", "status": "ok", "message": f"{sdk_env_var} present"})
+    checks.append(_sdk_check(sdk))
 
     # 5. Node.js + npx — MCP providers need both; agent-browser with a global binary does not.
     node = shutil.which("node")
@@ -225,3 +208,126 @@ def build_dry_run_payload(
         },
         "checks": checks,
     }
+
+
+def _sdk_check(sdk: str) -> dict[str, str]:
+    """Whether the configured SDK can sign in. Codex and Hermes authenticate through their own setup, so their checks
+    are their own, not a key."""
+    spec = SDKS.get(sdk)
+    sdk_env_var = spec.key_env if spec else None
+    if spec is not None and spec.check is not None:
+        return spec.check(context.config_manager)
+    if sdk_env_var is None:
+        return {
+            "name": "sdk",
+            "status": "error",
+            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', or 'hermes'",
+        }
+    if not os.environ.get(sdk_env_var):
+        return {
+            "name": f"sdk:{sdk}",
+            "status": "warn",
+            "message": f"{sdk_env_var} not set in env (the SDK may still resolve auth via a config file)",
+        }
+    return {"name": f"sdk:{sdk}", "status": "ok", "message": f"{sdk_env_var} present"}
+
+
+def _capture_checks(run_id: str | None) -> list[dict[str, str]]:
+    """Whether ``run_id`` names a run whose HAR engineer can read. Creates nothing on the way."""
+    if not run_id:
+        return [{"name": "run", "status": "error", "message": "RUN_ID is required"}]
+    try:
+        _validate_path_component(run_id)
+    except ValueError:
+        return [{"name": "run", "status": "error", "message": f"{run_id!r} is not a run id"}]
+    run = context.session_manager.get_run(run_id)
+    if run is None:
+        if (get_base_output_dir(None) / "har" / run_id / "recording.har").exists():
+            return [
+                {"name": "run", "status": "ok", "message": f"{run_id} (not in history)"},
+                {"name": "har", "status": "ok", "message": "recording.har"},
+            ]
+        return [{"name": "run", "status": "error", "message": f"no run {run_id}"}]
+    found = [{"name": "run", "status": "ok", "message": str(run["run_id"])}]
+    har_dir = (run.get("paths") or {}).get("har_dir")
+    har = Path(har_dir) if har_dir else get_base_output_dir(None) / "har" / run_id
+    if (har / "recording.har").exists():
+        found.append({"name": "har", "status": "ok", "message": "recording.har"})
+    else:
+        found.append({"name": "har", "status": "error", "message": f"run {run_id} has no HAR to engineer"})
+    return found
+
+
+def _outcome(checks: list[dict[str, str]], misuse: tuple[str, ...]) -> tuple[str | None, str | None]:
+    first = next((c for c in checks if c["status"] == "error"), None)
+    if first is None:
+        return None, None
+    return f"{first['name']}: {first['message']}", "misuse" if first["name"] in misuse else "config_invalid"
+
+
+def build_engineer_dry_run_payload(*, run_id: str | None, model: str | None, output_dir: str | None) -> dict[str, Any]:
+    """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
+    sdk = context.config_manager.get("sdk", "claude")
+    checks = [*_capture_checks(run_id), _sdk_check(sdk)]
+    error, error_kind = _outcome(checks, ("run", "har"))
+    return {
+        "schema_version": AGENT_JSON_SCHEMA_VERSION,
+        "status": "error" if error else "ok",
+        "run_id": run_id or None,
+        "prompt": None,
+        "fresh": False,
+        "mode": "dry-run",
+        "script_path": None,
+        "usage": {},
+        "error": error,
+        "error_kind": error_kind,
+        "would_run": {"sdk": sdk, "model": model or default_model_for_configured_sdk(sdk) or None, "output_dir": output_dir},
+        "checks": checks,
+    }
+
+
+def build_isolated_dry_run_payload(
+    kind: str,
+    policy: isolation.Policy | isolation.IsolationError,
+    *,
+    url: str | None = None,
+    run_id: str | None = None,
+    output_dir: str | None = None,
+) -> dict[str, Any]:
+    """--dry-run of an isolated run: the policy's checks only. Nothing is probed, started or written, and the prompt
+    and URL are not echoed back."""
+    if isinstance(policy, isolation.IsolationError):
+        checks = [{"name": "isolated", "status": "error", "message": str(policy)}]
+        would_run: dict[str, Any] = {"isolation": None, "output_dir": output_dir}
+    else:
+        checks = isolation.checks(policy, kind, url=url)
+        if kind == "engineer":
+            checks[1:1] = _capture_checks(run_id)
+        summary = policy.summary()
+        if kind == "agent":
+            try:
+                summary["allowed_origins"] = list(isolation.allowed_origins(policy, url))
+            except isolation.IsolationError:
+                pass
+        would_run = {"isolation": summary, "output_dir": output_dir}
+    error, error_kind = _outcome(checks, ("run", "har"))
+    payload: dict[str, Any] = {
+        "schema_version": AGENT_JSON_SCHEMA_VERSION,
+        "status": "error" if error else "ok",
+        "run_id": run_id or None,
+        "prompt": None,
+    }
+    if kind == "agent":
+        payload.update({"url": None, "har_path": None})
+    else:
+        payload["fresh"] = False
+    payload.update({
+        "mode": "dry-run",
+        "script_path": None,
+        "usage": {},
+        "error": error,
+        "error_kind": error_kind,
+        "would_run": would_run,
+        "checks": checks,
+    })
+    return payload

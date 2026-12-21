@@ -10,9 +10,9 @@ import setproctitle
 from rich.console import Console
 from rich.markup import escape
 
-from . import __version__, context
+from . import __version__, context, isolation
 from .capture import run_agent_capture, run_auto_capture
-from .dry_run import build_dry_run_payload
+from .dry_run import build_dry_run_payload, build_engineer_dry_run_payload, build_isolated_dry_run_payload
 from .engineering import engineer_from_prompt, run_engineer
 from .json_output import (
     AGENT_JSON_SCHEMA_VERSION,
@@ -79,6 +79,44 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
         open_session()
 
 
+def _isolation_policy(flag: bool) -> isolation.Policy | isolation.IsolationError | None:
+    """The isolation policy when it is on, or why it cannot be known; None for an ordinary run."""
+    try:
+        policy = isolation.current(flag)
+    except isolation.IsolationError as e:
+        return e
+    return policy if policy.enabled else None
+
+
+def _emit_dry_run(payload: dict[str, Any]) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+    sys.exit(0 if payload["status"] == "ok" else 1)
+
+
+def _refuse_isolated(
+    kind: str,
+    policy: isolation.Policy | isolation.IsolationError,
+    *,
+    as_json: bool,
+    json_stream: bool,
+    build: Callable[[BaseException], dict[str, Any]],
+) -> None:
+    """Stops an isolated run that the policy refuses, before any browser, model or history entry. ``build`` makes its
+    JSON payload, which echoes neither its prompt nor its URL."""
+    try:
+        if isinstance(policy, isolation.IsolationError):
+            raise policy
+        isolation.require(kind)
+    except isolation.IsolationError as e:
+        if as_json or json_stream:
+            payload = build(e)
+            click.echo(json.dumps({"event": "result", **payload} if json_stream else payload))
+        else:
+            click.echo(f"error: {e}", err=True)
+        sys.exit(1)
+
+
 def _in_session() -> bool:
     from .repl.bridge import active
 
@@ -103,6 +141,11 @@ def open_session(
     which starts later prompts in that mode with the options that still apply, such as --headless.
     In engineer mode, ``target`` is the run it works on, and the runner also takes it.
     """
+    try:
+        isolation.require("session")
+    except isolation.IsolationError as e:
+        click.echo(f"error: {e}", err=True)
+        sys.exit(1)
     from .repl.app import run_session
 
     run_session(mode=mode, model=model, first=(prompt, run) if prompt and run else None, runner=runner, target=target)
@@ -189,6 +232,12 @@ Exit codes:
         "Implies --json. Exits 0 if all checks pass, 1 if any error."
     ),
 )
+@click.option(
+    "--isolated",
+    is_flag=True,
+    is_eager=True,
+    help="Run isolated: a local model only, nothing executed, no raw capture kept. Same as the isolated setting or RAE_ISOLATED=1.",
+)
 def agent(
     prompt: str | None,
     url: str | None,
@@ -199,6 +248,7 @@ def agent(
     json_stream: bool,
     headless: bool,
     dry_run: bool,
+    isolated: bool,
 ) -> None:
     """Run autonomous agent browser session.
 
@@ -206,6 +256,18 @@ def agent(
     """
     if url:
         url = normalize_url(url)
+
+    policy = _isolation_policy(isolated)
+    if dry_run and policy is not None:
+        _emit_dry_run(build_isolated_dry_run_payload("agent", policy, url=url, output_dir=output_dir))
+    if policy is not None:
+        _refuse_isolated(
+            "agent",
+            policy,
+            as_json=as_json,
+            json_stream=json_stream,
+            build=lambda e: _build_agent_payload({}, prompt=None, url=None, output_dir=output_dir, error=e),
+        )
 
     if dry_run:
         # --dry-run is fundamentally about emitting machine-parseable validation
@@ -386,6 +448,20 @@ Exit codes:
     is_flag=True,
     help="Emit NDJSON progress events on stdout during the run, then a final {\"event\":\"result\",...} line. Implies --no-interactive.",
 )
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help=(
+        "Check that the run can be engineered with this configuration, without starting a model. "
+        "Implies --json. Exits 0 if all checks pass, 1 if any error."
+    ),
+)
+@click.option(
+    "--isolated",
+    is_flag=True,
+    is_eager=True,
+    help="Run isolated: a local model only, nothing executed, no raw capture kept. Same as the isolated setting or RAE_ISOLATED=1.",
+)
 def engineer(
     run_id: str | None,
     prompt: str | None,
@@ -395,8 +471,23 @@ def engineer(
     no_interactive: bool,
     as_json: bool,
     json_stream: bool,
+    dry_run: bool,
+    isolated: bool,
 ) -> None:
     """Run reverse engineering on a previous run."""
+    policy = _isolation_policy(isolated)
+    if dry_run:
+        if policy is not None:
+            _emit_dry_run(build_isolated_dry_run_payload("engineer", policy, run_id=run_id, output_dir=output_dir))
+        _emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir))
+    if policy is not None:
+        _refuse_isolated(
+            "engineer",
+            policy,
+            as_json=as_json,
+            json_stream=json_stream,
+            build=lambda e: _build_engineer_payload(None, run_id=run_id or "", prompt=None, fresh=fresh, error=e),
+        )
     # `run_id` is declared optional at the click level so that wrappers using
     # --json get a JSON misuse payload instead of Click's plain-text "missing
     # argument" error. We re-validate inline to preserve the same exit-2 UX
@@ -503,6 +594,7 @@ def engineer(
 
 def resume_run(run_id: str) -> dict[str, Any] | None:
     """Reopen a past run's SDK session with the SDK it ran on; the user's next message continues that conversation."""
+    isolation.require("resume")
     run = context.session_manager.get_run(run_id)
     if run is None or not resumable(run):
         console.print(f" [dim]run {escape(run_id)} has no saved session to resume[/dim]")

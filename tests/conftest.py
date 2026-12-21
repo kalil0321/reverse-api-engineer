@@ -32,6 +32,9 @@ def app_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setattr("reverse_api.script_runner._find_uv", lambda: None)
     # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", _NoClaude)
+    # Each test starts unisolated, whatever the shell running them says; a policy turned on stays in its test.
+    monkeypatch.delenv("RAE_ISOLATED", raising=False)
+    monkeypatch.setattr("reverse_api.isolation._active", None)
     if (context := sys.modules.get("reverse_api.context")) is not None:
         from reverse_api.config import ConfigManager
         from reverse_api.session import SessionManager

@@ -54,6 +54,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
+    # Isolated runs (see isolation.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
+    # --isolated turn it on too; nothing turns it off.
+    "isolated": False,
+    "allowed_origins": [],  # the origins an isolated capture may reach; [] means the start URL's alone
+    "isolated_model": None,  # the local Ollama model that analyzes an isolated run's traffic
     "hermes_model": None,  # None keeps whatever model the user's own Hermes config selects
     "hermes_provider": None,  # None keeps the provider the user's own Hermes config selects
     "hermes_max_turns": None,  # None keeps the cap from the user's own Hermes config
@@ -77,21 +82,31 @@ class ConfigManager:
     def __init__(self, config_path: Path) -> None:
         self.config_path = config_path
         self.config = copy.deepcopy(DEFAULT_CONFIG)  # list defaults must not be shared between instances
+        self.isolation_unknown: str | None = None
+        """Set when the file cannot say whether runs must be isolated: every run is refused, none runs unisolated."""
         self.load()
 
     def load(self) -> None:
         """Load configuration from disk."""
+        self.isolation_unknown = None
         if self.config_path.exists():
             try:
-                with open(self.config_path, encoding="utf-8-sig") as f:
-                    user_config = json.load(f)
-            except (json.JSONDecodeError, UnicodeError, OSError) as e:
+                raw = self.config_path.read_bytes()
+            except OSError as e:
+                self._warn(f"could not read {self.config_path} ({e}); using default settings")
+                self.isolation_unknown = f"isolated: {self.config_path} cannot be read ({e}), so rae cannot tell whether runs must be isolated"
+                return
+            try:
+                user_config = json.loads(raw.decode("utf-8-sig"))
+            except (json.JSONDecodeError, UnicodeError) as e:
                 # Fall back to defaults, but say so: otherwise the user's settings
                 # vanish without a trace.
                 self._warn(f"could not read {self.config_path} ({e}); using default settings")
+                self._isolation_unreadable(raw, str(e))
                 return
             if not isinstance(user_config, dict):
                 self._warn(f"{self.config_path} must contain a JSON object, not {type(user_config).__name__}; using default settings")
+                self._isolation_unreadable(raw, f"it holds a {type(user_config).__name__}, not an object")
                 return
 
             # Backward compatibility: migrate old config keys
@@ -110,6 +125,13 @@ class ConfigManager:
             # Only keep valid keys
             valid_config = {k: v for k, v in user_config.items() if k in self.config}
             self.config.update(valid_config)
+
+    def _isolation_unreadable(self, raw: bytes, why: str) -> None:
+        if b"isolated" in raw:
+            self.isolation_unknown = (
+                f"isolated: {self.config_path} mentions isolated but cannot be read ({why}), "
+                "so rae cannot tell whether runs must be isolated: fix the file first"
+            )
 
     @staticmethod
     def _warn(message: str) -> None:
