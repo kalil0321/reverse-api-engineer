@@ -373,7 +373,7 @@ class HermesEngineer(BaseEngineer):
                         return None
                     follow = await self._prompt_follow_up()
                     if not follow:
-                        return last_result
+                        return {**last_result, "usage": dict(self.usage_metadata)}  # the failed turns spent too
                     turn_prompt = follow
                     self.message_store.save_prompt(turn_prompt)
                     continue

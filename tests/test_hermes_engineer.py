@@ -381,3 +381,28 @@ def test_install_command_follows_the_os() -> None:
     for platform in ("darwin", "linux"):
         with patch("reverse_api.hermes_engineer.sys.platform", platform):
             assert install_command() == "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_follow_up_returns_the_finished_client_with_the_usage_of_every_turn(har_path: Path, tmp_path: Path) -> None:
+    eng = make_engineer(har_path, tmp_path)
+    eng.interactive = True
+    client = eng.scripts_dir / eng._get_client_filename()
+    client.parent.mkdir(parents=True, exist_ok=True)
+    client.write_text("# client\n")
+    turns = [
+        FakeProc(events({"type": "result", "session_id": "s", "exit_code": 0, "tokens": {"input": 1000, "output": 100}})),
+        FakeProc(
+            events({"type": "result", "session_id": "s", "exit_code": 1, "error": "provider refused", "tokens": {"input": 500, "output": 50}}),
+            returncode=1,
+        ),
+    ]
+    with (
+        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=turns)),
+        patch.object(eng, "_prompt_follow_up", AsyncMock(side_effect=["add auth", None])),
+    ):
+        out = await eng.analyze_and_generate()
+
+    assert out is not None and out["script_path"] == str(client)
+    assert (out["usage"]["input_tokens"], out["usage"]["output_tokens"]) == (1500, 150)
