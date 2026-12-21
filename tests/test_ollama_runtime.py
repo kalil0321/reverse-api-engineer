@@ -139,6 +139,80 @@ async def test_prepare_model_rejects_incompatible_models(model_name: str, messag
             await ollama_runtime.prepare_ollama_model(model_name)
 
 
+def ollama_answers(monkeypatch: pytest.MonkeyPatch, generate: httpx.Response, ps: httpx.Response) -> list[str]:
+    """Route the running Ollama's load and /api/ps answers; returns the paths asked."""
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return {"/api/generate": generate, "/api/ps": ps}[request.url.path]
+
+    real = httpx.AsyncClient
+
+    class Client(real):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(ollama_runtime.httpx, "AsyncClient", Client)
+    return asked
+
+
+def loaded(context: int | None) -> httpx.Response:
+    model = {"name": "qwen3:4b", "model": "qwen3:4b", **({"context_length": context} if context is not None else {})}
+    return httpx.Response(200, json={"models": [model]})
+
+
+@pytest.mark.asyncio
+async def test_a_running_ollama_with_a_small_context_is_refused_with_what_to_change(monkeypatch: pytest.MonkeyPatch):
+    ollama_answers(monkeypatch, httpx.Response(200, json={"done_reason": "load"}), loaded(4096))
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        with pytest.raises(ollama_runtime.OllamaSetupError) as refused:
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert str(refused.value) == (
+        "Ollama at http://127.0.0.1:11434 runs 'qwen3:4b' with a 4,096-token context; OpenCode requires at least 65,536. "
+        "Set Context length to 64k or more in the Ollama app's settings, or start Ollama with OLLAMA_CONTEXT_LENGTH=65536."
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context", [65_536, None])
+async def test_a_running_ollama_with_enough_context_or_none_reported_is_used(monkeypatch: pytest.MonkeyPatch, context: int | None):
+    asked = ollama_answers(monkeypatch, httpx.Response(200, json={"done_reason": "load"}), loaded(context))
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        setup = await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert setup.model.name == "qwen3:4b"
+    assert asked == ["/api/generate", "/api/ps"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_ollama_cannot_load_says_why_before_the_run(monkeypatch: pytest.MonkeyPatch):
+    refusal = httpx.Response(500, json={"error": "model requires more system memory (9.1 GiB) than is available (4.2 GiB)"})
+    ollama_answers(monkeypatch, refusal, loaded(None))
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        with pytest.raises(ollama_runtime.OllamaSetupError, match=r"could not load 'qwen3:4b': model requires more system memory"):
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+
+@pytest.mark.asyncio
+async def test_the_ollama_rae_started_is_not_probed(monkeypatch: pytest.MonkeyPatch):
+    asked = ollama_answers(monkeypatch, httpx.Response(500), loaded(4096))
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models(), started=True, allocated_context_length=65_536)
+
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert asked == []
+
+
 def setup_for(base_url: str = "http://127.0.0.1:11434", allocated: int | None = None) -> ollama_runtime.OllamaProviderSetup:
     status = ollama_runtime.OllamaStatus(base_url=base_url, models=_models(), started=allocated is not None, allocated_context_length=allocated)
     return ollama_runtime.OllamaProviderSetup(status=status, model=status.models[0])

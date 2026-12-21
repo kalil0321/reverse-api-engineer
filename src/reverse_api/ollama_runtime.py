@@ -21,6 +21,7 @@ from .utils import get_config_path
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 MIN_OPENCODE_CONTEXT = 65_536
 _START_TIMEOUT_SECONDS = 30.0
+_LOAD_TIMEOUT_SECONDS = 180.0
 
 _PROCESS: subprocess.Popen[bytes] | None = None
 _PROCESS_URL: str | None = None
@@ -281,7 +282,41 @@ async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
         raise OllamaSetupError(f"Ollama model {model_name!r} does not advertise tool calling, which RAE requires.")
     if selected.context_length < MIN_OPENCODE_CONTEXT:
         raise OllamaSetupError(f"Ollama model {model_name!r} has a {selected.context_length:,}-token context; OpenCode requires at least 65,536.")
+    if status.allocated_context_length is None:
+        # The model's own limit says nothing of the context this Ollama runs it with: the app defaults to 4,096,
+        # which silently cuts rae's prompt.
+        runtime = await _runtime_context_length(status.base_url, model_name)
+        if runtime is not None and runtime < MIN_OPENCODE_CONTEXT:
+            raise OllamaSetupError(
+                f"Ollama at {status.base_url} runs {model_name!r} with a {runtime:,}-token context; OpenCode requires at least 65,536. "
+                "Set Context length to 64k or more in the Ollama app's settings, or start Ollama with OLLAMA_CONTEXT_LENGTH=65536."
+            )
     return OllamaProviderSetup(status=status, model=selected)
+
+
+async def _runtime_context_length(base_url: str, model_name: str) -> int | None:
+    """The context Ollama loads the model with for requests that set none, as OpenCode's; None when it does not say."""
+
+    async with httpx.AsyncClient(base_url=base_url, timeout=_LOAD_TIMEOUT_SECONDS) as client:
+        try:
+            # An empty prompt only loads the model.
+            loading = await client.post("/api/generate", json={"model": model_name, "prompt": ""})
+            if loading.status_code >= 400:
+                try:
+                    reason = str(loading.json().get("error") or "")
+                except ValueError:
+                    reason = ""
+                raise OllamaSetupError(f"Ollama could not load {model_name!r}: {reason or f'HTTP {loading.status_code}'}.")
+            loaded = (await client.get("/api/ps")).json().get("models")
+        except (httpx.RequestError, ValueError, AttributeError):
+            return None
+    for entry in loaded if isinstance(loaded, list) else []:
+        if isinstance(entry, dict) and model_name in (entry.get("name"), entry.get("model")):
+            try:
+                return int(entry["context_length"])
+            except (KeyError, TypeError, ValueError):
+                return None
+    return None
 
 
 def opencode_ollama_env(setup: OllamaProviderSetup) -> dict[str, str]:
