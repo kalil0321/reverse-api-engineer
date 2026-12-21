@@ -271,12 +271,18 @@ def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: boo
         quiet = active() or not show_progress
         spinner = nullcontext() if quiet else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
         with spinner:
-            return asyncio.run(asyncio.wait_for(_generate_folder_name_async(prompt), FOLDER_NAME_WAIT))
+            return asyncio.run(_generate_folder_name_in_time(prompt))
     except Exception:
         pass
 
     # Fallback: simple slugify
     return _slugify(prompt)
+
+
+async def _generate_folder_name_in_time(prompt: str) -> str:
+    import asyncio
+
+    return await asyncio.wait_for(_generate_folder_name_async(prompt), FOLDER_NAME_WAIT)
 
 
 async def _generate_folder_name_async(prompt: str) -> str:

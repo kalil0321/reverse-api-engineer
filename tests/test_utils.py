@@ -345,6 +345,18 @@ class TestCheckForUpdates:
             assert check_for_updates() is None
 
 
+def _closes_then(outcome):
+    """A stand-in for asyncio.run that closes the coroutine it is given, so none is left never awaited."""
+
+    def run(coroutine):
+        coroutine.close()
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return run
+
+
 class TestGenerateFolderName:
     """Test generate_folder_name function."""
 
@@ -363,7 +375,7 @@ class TestGenerateFolderName:
     def test_falls_back_on_exception(self):
         """Falls back to _slugify on exception."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("fail")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
                 result = generate_folder_name("test api", sdk="claude")
                 assert isinstance(result, str)
                 assert len(result) > 0
@@ -371,21 +383,21 @@ class TestGenerateFolderName:
     def test_sdk_opencode_falls_back(self):
         """OpenCode SDK falls back to slugify when API unavailable."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("no server")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("no server"))):
                 result = generate_folder_name("apple jobs api", sdk="opencode")
                 assert isinstance(result, str)
 
     def test_sdk_default_from_config(self):
         """SDK defaults from config when not provided."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("fail")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
                 result = generate_folder_name("test prompt")
                 assert isinstance(result, str)
 
     def test_config_exception_defaults_to_claude(self):
         """Config exception defaults SDK to claude."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", side_effect=Exception("fail")):
+            with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
                 with patch("reverse_api.utils.get_config_path", side_effect=Exception("no config")):
                     result = generate_folder_name("test prompt")
                     assert isinstance(result, str)
@@ -399,7 +411,7 @@ class TestGenerateFolderName:
     def test_claude_calls_claude_async(self):
         """Claude SDK calls _generate_folder_name_async."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
-            with patch("asyncio.run", return_value="claude_result"):
+            with patch("asyncio.run", side_effect=_closes_then("claude_result")):
                 result = generate_folder_name("test prompt", sdk="claude")
                 assert result == "claude_result"
 
@@ -652,7 +664,7 @@ class TestBuildSdkSettings:
     @pytest.mark.parametrize("value", [[], None])
     def test_empty_values_stay_isolated_quietly(self, tmp_path, value, recwarn):
         self._assert_isolated(self._settings(tmp_path, {"claude_setting_sources": value}))
-        assert len(recwarn) == 0
+        assert [w for w in recwarn if issubclass(w.category, UserWarning)] == []
 
     @pytest.mark.parametrize("value", ["user", ["all"], ["User"], ["user", 1]])
     def test_invalid_values_warn_and_stay_isolated(self, tmp_path, value):
