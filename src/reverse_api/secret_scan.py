@@ -51,28 +51,32 @@ _PLACEHOLDER_MARKERS = (
     "sample",
     "redacted",
 )
-_ALL_CAPS_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]+$")
-_INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]*\}|\$[A-Za-z_{(]|\$\(|#\{|%(?:[sdvq]|(?:\(\w+\)[sdvq]))")
+# Every quantifier is bounded and every token pattern starts at a token boundary, so a line scans in linear time.
+_MAX_TOKEN = 8192
+_ALL_CAPS_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,4096}$")
+_INTERPOLATION_RE = re.compile(r"\{[A-Za-z0-9_.:-]{0,128}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
 _SECRET_QUERY_PARAMS = frozenset(
     {"token", "key", "secret", "sig", "signature", "auth", "password", "access_token", "api_key"}
 )
-_BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]*$")
-_MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]+$")
+_BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]{0,4096}$")
+_MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]{1,128}$")
 
-_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")
-_BEARER_RE = re.compile(r"\bBearer\s+([A-Za-z0-9._~+/=-]{16,})", re.IGNORECASE)
+_JWT_RE = re.compile(
+    rf"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.eyJ[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}\.[A-Za-z0-9_-]{{10,{_MAX_TOKEN}}}"
+)
+_BEARER_RE = re.compile(rf"\bBearer\s{{1,16}}([A-Za-z0-9._~+/=-]{{16,{_MAX_TOKEN}}})", re.IGNORECASE)
 _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
-    ("GitHub token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}\b")),
-    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
-    ("API key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b")),
+    ("GitHub token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,1024}\b")),
+    ("GitHub token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,1024}\b")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,1024}\b")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,1024}\b")),
+    ("API key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,1024}\b")),
 )
 _SECRET_ASSIGN_RE = re.compile(
     r"""(?i)\b(?:api_?key|access_?token|refresh_?token|auth_?token|session_?token|session_?id|"""
     r"""session_?cookie|client_?secret|password|authorization|cookie|secret_?key|private_?key)"""
-    r"""["']?\s*[:=]\s*(['"])([^'"\n]{20,})\1"""
+    r"""["']?\s{0,16}[:=]\s{0,16}(['"])([^'"\n]{20,4096})\1"""
 )
 
 

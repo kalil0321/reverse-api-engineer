@@ -1,6 +1,7 @@
 """Tests for post-generation secret scanning in generated client directories."""
 
 import base64
+import time
 from pathlib import Path
 
 from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
@@ -210,3 +211,11 @@ def test_env_non_secret_urls_paths_and_mime_types_are_ignored_while_inline_comme
     assert len(findings) == 1
     assert findings[0].path == leaked
     assert findings[0].line == 1
+
+
+def test_a_long_line_of_jwt_prefixes_scans_in_linear_time(tmp_path: Path) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text("eyJ" * (2 * 1024 * 1024 // 3), encoding="utf-8")
+    started = time.perf_counter()
+    assert scan_output_dir(client) == []
+    assert time.perf_counter() - started < 1
