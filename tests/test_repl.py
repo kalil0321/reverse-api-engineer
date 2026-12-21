@@ -15,7 +15,7 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
-from reverse_api import context, engineering, model_choices
+from reverse_api import capture, context, engineering, model_choices
 from reverse_api.codex_engineer import CodexModel
 from reverse_api.repl import bridge as bridge_mod
 from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
@@ -1999,7 +1999,7 @@ class TestEngineerTarget:
         runs.run_command("/engineer nba1")
         with patch.object(runs, "work") as work:
             runs.start("add pagination")
-        with patch.object(runs.cli, "engineer_from_prompt") as engineer:
+        with patch.object(engineering, "engineer_from_prompt") as engineer:
             work.call_args.args[0]()
         assert engineer.call_args == call("add pagination", runs.st.model, run_id="nba1")
 
@@ -2386,7 +2386,7 @@ class TestReviewedAgain:
         context.config_manager.set.assert_called_with("claude_code_model", "claude-opus-5-5")
         with patch.object(session, "work") as work:
             session.start("jobs on example.com")
-        with patch.object(session.cli, engine) as run:
+        with patch.object(engineering if engine == "engineer_from_prompt" else capture, engine) as run:
             work.call_args.args[0]()
         call_ = run.call_args
         assert (call_.kwargs["model"] if "model" in call_.kwargs else call_.args[1]) == "claude-opus-5-5"
@@ -2448,7 +2448,7 @@ class TestPortedScreens:
 
         monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
         with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(cli, "run_engineer") as engineer:
-            result = cli.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
+            result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
 

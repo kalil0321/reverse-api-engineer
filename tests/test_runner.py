@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from reverse_api import context
+from reverse_api import capture, context
 from reverse_api.runner import RunOutcome, run_engine
 
 
@@ -100,7 +100,6 @@ def test_an_engine_crash_still_stops_the_sync():
 
 
 def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, capsys):
-    from reverse_api import cli
     from reverse_api.config import ConfigManager
     from reverse_api.session import SessionManager
 
@@ -110,7 +109,7 @@ def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, caps
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = Engine(raised_ctrl_c)
     monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: engine)
-    result = cli.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
+    result = capture.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
     assert result is not None and result["error"] == "interrupted" and result["script_path"] == PARTIAL["script_path"]
     printed = [call.args[0] for call in engine.ui.console.print.call_args_list]
     assert sum("run aborted" in line for line in printed) == 1
@@ -208,7 +207,6 @@ def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypat
 def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monkeypatch):
     pytest.importorskip("playwright")
     pytest.importorskip("playwright_stealth")
-    from reverse_api import cli
     from reverse_api.config import ConfigManager
     from reverse_api.session import SessionManager
 
@@ -217,9 +215,9 @@ def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monk
     browser = MagicMock(stopped=False)
     browser.start.return_value = tmp_path / "recording.har"
     monkeypatch.setattr("reverse_api.browser.ManualBrowser", lambda **_: browser)
-    monkeypatch.setattr(cli, "run_engineer", lambda **_: {"error": "interrupted", "script_path": None})
+    monkeypatch.setattr(capture, "run_engineer", lambda **_: {"error": "interrupted", "script_path": None})
 
-    assert cli.run_manual_capture(prompt="p", url=None, reverse_engineer=True, output_dir=str(tmp_path)) == {
+    assert capture.run_manual_capture(prompt="p", url=None, reverse_engineer=True, output_dir=str(tmp_path)) == {
         "error": "interrupted",
         "script_path": None,
     }

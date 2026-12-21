@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api import cli, context, run_records
+from reverse_api import cli, context, model_choices, run_records
 
 
 @pytest.fixture
@@ -318,7 +318,7 @@ def test_opencode_resume_runs_in_the_session(monkeypatch):
     history.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "sdk_session": {"id": "ses_1", "mode": "agent", "sdk": "opencode"}}
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(context, "session_manager", history)
-    monkeypatch.setattr(cli, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
+    monkeypatch.setattr(model_choices, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
     session = Session()
     session.app = MagicMock()
     with patch.object(session, "work") as work:

@@ -15,7 +15,7 @@ import pytest
 from rich.console import Console
 from rich.markup import escape
 
-from reverse_api.cli import run_manual_capture
+from reverse_api.capture import run_manual_capture
 
 
 class TestManualModeMissingExtra:

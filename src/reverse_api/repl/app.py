@@ -43,7 +43,7 @@ from prompt_toolkit.styles import Style
 from rich.console import Console, RenderableType
 from rich.text import Text
 
-from .. import context, engineering, model_choices, run_records
+from .. import capture, context, engineering, model_choices, run_records
 from ..messages import MessageStore
 from ..session import run_output_dir, run_sdk
 from ..utils import recorded_cost, usage_tokens
@@ -495,7 +495,7 @@ class Session:
             if arg:
                 self.resume(arg)
             else:
-                self.pick_run(cmd, "resume a run", self.resume, keep=self.cli.resumable, empty="no run can be resumed yet · runs from now on can")
+                self.pick_run(cmd, "resume a run", self.resume, keep=run_records.resumable, empty="no run can be resumed yet · runs from now on can")
         else:
             view.notice(f"unknown command {cmd} · / lists them")
         self.invalidate()
@@ -937,7 +937,6 @@ class Session:
         self.invalidate()
 
     def start(self, prompt: str, mode: str | None = None, echo: bool = True) -> None:
-        cli = self.cli
         mode = mode or self.st.mode
         model = self.st.model if self.st.sdk == "claude" else None
         run: Callable[[], Any]
@@ -946,11 +945,11 @@ class Session:
         if runner is not None:
             run = (lambda: runner(prompt, model, target)) if mode == "engineer" else (lambda: runner(prompt, model))
         elif mode == "manual":
-            run = lambda: cli.run_manual_capture(prompt=prompt, url=None, reverse_engineer=True, model=model)  # noqa: E731
+            run = lambda: capture.run_manual_capture(prompt=prompt, url=None, reverse_engineer=True, model=model)  # noqa: E731
         elif mode == "engineer":
-            run = lambda: cli.engineer_from_prompt(prompt, model, run_id=target)  # noqa: E731
+            run = lambda: engineering.engineer_from_prompt(prompt, model, run_id=target)  # noqa: E731
         else:
-            run = lambda: cli.run_agent_capture(prompt=prompt, model=model)  # noqa: E731
+            run = lambda: capture.run_agent_capture(prompt=prompt, model=model)  # noqa: E731
         self.launch(prompt, run, mode, echo)
 
     def launch(self, prompt: str, run: Callable[[], Any], mode: str | None = None, echo: bool = True) -> None:

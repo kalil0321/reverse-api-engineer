@@ -145,7 +145,7 @@ def test_unreadable_port_file_is_not_reported_as_disabled(tmp_path):
 
 
 def test_interactive_run_prints_setup_once(tmp_path, capsys):
-    from reverse_api.cli import run_auto_capture
+    from reverse_api.capture import run_auto_capture
 
     with patch("reverse_api.context.config_manager") as cm, \
          patch("reverse_api.chrome_mcp.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
