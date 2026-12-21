@@ -647,14 +647,18 @@ def test_a_copy_never_writes_through_a_link_out_of_the_destination(tmp_path):
     assert not (elsewhere / "new.py").exists()
 
 
-def test_a_source_that_is_a_link_is_not_copied(tmp_path):
+def test_a_source_that_is_a_link_or_is_reached_through_one_is_not_copied(tmp_path):
     source, dest = _folders(tmp_path)
-    (tmp_path / "secret.txt").write_text("not the run's")
-    _symlink(source / "alias.py", tmp_path / "secret.txt")
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "secret.txt").write_text("not the run's")
+    _symlink(source / "alias.py", tmp_path / "elsewhere" / "secret.txt")
+    _symlink(source / "linked", tmp_path / "elsewhere", target_is_directory=True)
     watcher = FileSyncWatcher(source, dest, debounce_ms=0)
     watcher.handler._queue_sync(str(source / "alias.py"))
+    watcher.handler._queue_sync(str(source / "linked" / "secret.txt"))
     watcher.flush()
     assert not os.path.lexists(dest / "alias.py")
+    assert not os.path.lexists(dest / "linked")
 
 
 def test_file_count_counts_each_copy_once(tmp_path):

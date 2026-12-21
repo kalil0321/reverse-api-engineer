@@ -156,11 +156,12 @@ class SyncHandler(FileSystemEventHandler):
         return stat.S_ISREG(dest.lstat().st_mode) and _fingerprint(dest) == recorded
 
     def make_copy(self, relative: Path) -> bool:
-        """Copies the source file at ``relative``, unless it is a link, or the copy would replace a file that is not
-        this handler's unchanged copy or go through a link out of the destination. True once copied."""
+        """Copies the source file at ``relative``, unless it is a link or reached through one out of the watched
+        folder, or the copy would replace a file that is not this handler's unchanged copy or go through a link out of
+        the destination. True once copied."""
         source, dest = self.source_dir / relative, self.dest_dir / relative
         try:
-            if not stat.S_ISREG(source.lstat().st_mode):
+            if not stat.S_ISREG(source.lstat().st_mode) or not source.parent.resolve().is_relative_to(self.source_dir.resolve()):
                 return False
             if not dest.parent.resolve().is_relative_to(self.dest_dir.resolve()):
                 return False
@@ -168,10 +169,10 @@ class SyncHandler(FileSystemEventHandler):
                 return False
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
+            self.keep(relative)
         except FileNotFoundError:
             # Deleted while being copied
             return False
-        self.keep(relative)
         return True
 
     def remove_copy(self, relative: Path) -> bool:
