@@ -84,9 +84,10 @@ def run_engineer(
                 prompt = "Reverse engineer captured APIs" if output_mode == "client" else "Generate OpenAPI documentation"
         else:
             if not prompt:
-                prompt = run_data["prompt"]
+                prompt = run_data.get("prompt") or "Reverse engineer captured APIs"
             # Detect where it was saved
-            paths = run_data.get("paths", {})
+            paths = run_data.get("paths")
+            paths = paths if isinstance(paths, dict) else {}
             har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, None))
             har_path = har_dir / "recording.har"
             if not har_path.exists() and not resume:
@@ -105,7 +106,8 @@ def run_engineer(
     output_language = context.config_manager.get("output_language", "python")
     resume_session, cost_before = resume_point(resume) if resume else (None, 0.0)
     # The run keeps what it spent before, its capture included: a re-engineer adds to it.
-    spent_before = dict((resume or context.session_manager.get_run(run_id) or {}).get("usage") or {})
+    recorded_usage = (resume or context.session_manager.get_run(run_id) or {}).get("usage")
+    spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(context.config_manager, model, resume)
     on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)

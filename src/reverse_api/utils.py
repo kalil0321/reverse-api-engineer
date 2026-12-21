@@ -91,8 +91,13 @@ _CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 def recorded_cost(usage: dict[str, Any] | None) -> float | None:
     """A run's cost from its history usage: estimated_cost_usd, or cost / total_cost on OpenCode and older entries."""
-    usage = usage or {}
-    return next((usage[key] for key in ("estimated_cost_usd", "total_cost", "cost") if usage.get(key) is not None), None)
+    if not isinstance(usage, dict):
+        return None
+    for key in ("estimated_cost_usd", "total_cost", "cost"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    return None
 
 
 def usage_tokens(usage: dict[str, Any] | None) -> int:
@@ -111,7 +116,15 @@ def usage_tokens(usage: dict[str, Any] | None) -> int:
         "cache_write_tokens",
         "cache_creation_tokens",
     )
-    return sum(int((usage or {}).get(key, 0) or 0) for key in keys)
+    if not isinstance(usage, dict):
+        return 0
+    total = 0
+    for key in keys:
+        try:
+            total += int(usage.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
 
 
 def predates_effort(model: str | None) -> bool:

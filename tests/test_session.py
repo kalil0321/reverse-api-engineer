@@ -237,8 +237,10 @@ def test_interrupted_save_preserves_previous_history(tmp_path, monkeypatch):
         ({"sdk": "claude", "sdk_session": {"sdk": "codex"}}, "claude"),
         ({"sdk": None, "sdk_session": {"sdk": "codex"}}, "codex"),
         ({"sdk": None}, None),
+        ({"sdk": 7, "sdk_session": {"sdk": "codex"}}, "codex"),
+        ({"sdk": None, "sdk_session": "codex"}, None),
     ],
-    ids=["its own", "from its SDK session", "unknown"],
+    ids=["its own", "from its SDK session", "unknown", "sdk not text", "session not an object"],
 )
 def test_a_runs_sdk(run, sdk):
     assert run_sdk(run) == sdk
@@ -337,3 +339,46 @@ def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
     path.write_text(json.dumps([{"run_id": "r", "prompt": "new", "usage": {}}, {"run_id": "r", "prompt": "old", "usage": {}}]))
     SessionManager(path).update_run("r", usage={"input_tokens": 5})
     assert [(r["prompt"], r["usage"]) for r in json.loads(path.read_text())] == [("new", {"input_tokens": 5})]
+
+
+def test_a_run_keeps_its_good_fields_when_another_has_the_wrong_type(tmp_path, capsys):
+    """A malformed field costs only that field: the run keeps its run_id and its readable fields."""
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{
+        "run_id": "r1",
+        "prompt": 42,
+        "model": ["claude"],
+        "timestamp": "2026-12-21T10:00:00",
+        "usage": "oops",
+        "paths": ["scripts"],
+        "sdk_session": "none",
+    }]))
+
+    sm = SessionManager(path)
+
+    assert sm.history == [{"run_id": "r1", "timestamp": "2026-12-21T10:00:00"}]
+    assert capsys.readouterr().err == ""
+
+
+def test_update_run_fills_usage_and_paths_a_minimal_entry_lacks(tmp_path):
+    """A run that has only a run_id can still record what engineer and resume add to it."""
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "r1", "prompt": "jobs"}]))
+
+    SessionManager(path).update_run("r1", usage={"input_tokens": 5}, paths={"script_path": "client.py"})
+
+    (saved,) = json.loads(path.read_text())
+    assert saved["usage"] == {"input_tokens": 5}
+    assert saved["paths"] == {"script_path": "client.py"}
+
+
+def test_update_run_replaces_a_malformed_usage_with_the_new_one(tmp_path):
+    """An entry whose usage and paths are not objects is updated like one without them."""
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "r1", "prompt": "jobs", "usage": "oops", "paths": "nope"}]))
+
+    SessionManager(path).update_run("r1", usage={"input_tokens": 5}, paths={"script_path": "client.py"})
+
+    (saved,) = json.loads(path.read_text())
+    assert saved["usage"] == {"input_tokens": 5}
+    assert saved["paths"] == {"script_path": "client.py"}

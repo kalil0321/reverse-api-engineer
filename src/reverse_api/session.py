@@ -11,16 +11,22 @@ from typing import Any
 
 def run_sdk(run: dict[str, Any]) -> str | None:
     """The SDK a run ran on; some agent runs in history keep it only in their SDK session."""
-    return run.get("sdk") or (run.get("sdk_session") or {}).get("sdk")
+    sdk = run.get("sdk")
+    if not (isinstance(sdk, str) and sdk):
+        session = run.get("sdk_session")
+        sdk = session.get("sdk") if isinstance(session, dict) else None
+    return sdk if isinstance(sdk, str) and sdk else None
 
 
 def run_output_dir(run: dict[str, Any] | None) -> str | None:
     """The folder a run saved its files under, when it is not the default: its session's, else its HAR folder's base."""
     run = run or {}
-    saved = (run.get("sdk_session") or {}).get("output_dir")
+    session = run.get("sdk_session")
+    saved = session.get("output_dir") if isinstance(session, dict) else None
     if saved:
         return str(saved)
-    har_dir = (run.get("paths") or {}).get("har_dir")  # <base>/har/<run_id>
+    paths = run.get("paths")
+    har_dir = paths.get("har_dir") if isinstance(paths, dict) else None  # <base>/har/<run_id>
     return str(Path(har_dir).parent.parent) if har_dir else None
 
 
@@ -74,7 +80,11 @@ class SessionManager:
         return True
 
     def _valid_entries(self, data: list[Any]) -> list[dict[str, Any]]:
-        """The entries that have a usable run_id, the first of each run_id; the others are reported and left out."""
+        """The entries that have a usable run_id, the first of each run_id; the others are reported and left out.
+
+        A field holding another JSON type than the CLI reads is left out as if absent, so one malformed field
+        costs only that field, not the run.
+        """
         valid, seen, repeated = [], set(), 0
         for entry in data:
             run_id = entry.get("run_id") if isinstance(entry, dict) else None
@@ -86,12 +96,26 @@ class SessionManager:
                 repeated += 1  # get_run and update_run go by the first
                 continue
             seen.add(run_id)
+            self._normalize_fields(entry)
             valid.append(entry)
         if dropped := len(data) - len(valid) - repeated:
             print(f"warning: ignored {dropped} malformed history entries in {self.history_path}", file=sys.stderr)
         if repeated:
             print(f"warning: ignored {repeated} repeated history entries in {self.history_path}, keeping the first of each run", file=sys.stderr)
         return valid
+
+    @staticmethod
+    def _normalize_fields(entry: dict[str, Any]) -> None:
+        """Leaves out fields whose JSON type the CLI cannot read: usage, paths and sdk_session are objects,
+        and the prompt and labels are text."""
+        for key in ("usage", "paths", "sdk_session"):
+            if key in entry and not isinstance(entry[key], dict):
+                del entry[key]
+        for key in ("prompt", "timestamp", "model", "mode", "sdk", "output_mode"):
+            if entry.get(key) is not None and not isinstance(entry[key], str):
+                del entry[key]
+        if entry.get("prompt") is None:
+            entry.pop("prompt", None)
 
     def save(self) -> None:
         """Save history to disk, with what other rae processes saved since this one read it."""
@@ -150,10 +174,11 @@ class SessionManager:
         self._changed.add(run_id)
         for run in self.history:
             if run["run_id"] == run_id:
-                if "usage" in kwargs:
-                    run["usage"].update(kwargs["usage"])
-                if "paths" in kwargs:
-                    run["paths"].update(kwargs["paths"])
+                for key in ("usage", "paths"):
+                    if key in kwargs:
+                        merged = dict(run[key]) if isinstance(run.get(key), dict) else {}
+                        merged.update(kwargs[key] or {})
+                        run[key] = merged
                 for key, value in kwargs.items():
                     if key not in ("usage", "paths"):
                         run[key] = value
