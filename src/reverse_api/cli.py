@@ -969,6 +969,7 @@ Examples:
   reverse-api-engineer engineer abc123def456 -p "add pagination support"
   reverse-api-engineer engineer abc123def456 --fresh -p "extract auth flow only"
   reverse-api-engineer engineer abc123def456 --json | jq
+  reverse-api-engineer engineer --har capture.har -p "client for the search endpoint"
 
 \b
 JSON output schema (--json):
@@ -1021,6 +1022,16 @@ Exit codes:
 )
 @click.option("--output-dir", "-o", default=None, help="Custom output directory.")
 @click.option(
+    "--har",
+    "har_file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "Engineer a HAR captured elsewhere (mitmproxy, DevTools, a phone). It is copied into a new run "
+        "(or into RUN_ID if given), so `engineer <run_id>` works on it afterwards."
+    ),
+)
+@click.option(
     "--no-interactive",
     is_flag=True,
     help="Reserved for symmetry with `agent`/`run`; engineer mode is non-interactive by design.",
@@ -1043,11 +1054,18 @@ def engineer(
     fresh: bool,
     model: str | None,
     output_dir: str | None,
+    har_file: Path | None,
     no_interactive: bool,
     as_json: bool,
     json_stream: bool,
 ) -> None:
-    """Run reverse engineering on a previous run."""
+    """Run reverse engineering on a previous run, or on a HAR file with --har."""
+    if har_file is not None:
+        run_id = import_har(har_file, run_id, output_dir, prompt=prompt)
+        if not (as_json or json_stream):
+            console.print(f" [dim]imported {har_file.name} as run[/dim] {run_id}")
+        # An imported HAR has no captured goal, so the prompt (or the default) is the goal.
+        fresh = True
     # `run_id` is declared optional at the click level so that wrappers using
     # --json get a JSON misuse payload instead of Click's plain-text "missing
     # argument" error. We re-validate inline to preserve the same exit-2 UX
@@ -1144,6 +1162,116 @@ def engineer(
     if isinstance(result, dict) and result.get("error_kind") == "misuse":
         sys.exit(2)
     sys.exit(0 if payload["status"] == "ok" else 1)
+
+
+@main.command(
+    epilog="""\b
+Examples:
+  reverse-api-engineer android --url https://store.steampowered.com/charts/mostplayed \\
+      --package org.chromium.webview_shell --duration 45 -p "client for the Steam charts"
+  reverse-api-engineer android --package com.example.app -p "client for the feed"
+
+\b
+Needs adb and mitmdump on PATH and PHONE_HARNESS_API_KEY (a Phone Harness Cloud
+account key). The cloud phone bills per minute until the capture ends.
+"""
+)
+@click.option("--url", default=None, help="URL to open on the phone (in --package if given).")
+@click.option("--package", default=None, help="Android package to launch or to open --url with.")
+@click.option(
+    "--duration",
+    type=click.IntRange(5, 3600),
+    default=None,
+    help="Capture for this many seconds. Without it, capture until you press Enter.",
+)
+@click.option(
+    "--minutes",
+    type=click.IntRange(2, 120),
+    default=10,
+    show_default=True,
+    help="Hard limit on the phone session, startup included (it ends by itself).",
+)
+@click.option("--prompt", "-p", default=None, help="What the client should do.")
+@click.option("--model", "-m", type=ModelChoice(), default=None)
+@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--no-engineer", is_flag=True, help="Only capture; engineer later with `engineer <run_id>`.")
+def android(
+    url: str | None,
+    package: str | None,
+    duration: int | None,
+    minutes: int,
+    prompt: str | None,
+    model: str | None,
+    output_dir: str | None,
+    no_engineer: bool,
+) -> None:
+    """Capture an Android app's traffic on a Phone Harness Cloud phone, then engineer it."""
+    from .android_capture import AndroidCaptureError, capture
+
+    if not url and not package:
+        raise click.UsageError("give --url, --package, or both")
+    run_id = generate_run_id()
+    har_path = get_har_dir(run_id, output_dir) / "recording.har"
+
+    def wait_for_enter() -> None:
+        click.prompt(" use the app in the live view, then press Enter to stop", default="", show_default=False)
+
+    try:
+        result = capture(
+            har_path,
+            url=url,
+            package=package,
+            duration=duration,
+            session_minutes=minutes,
+            log=lambda msg: console.print(f" [dim]{escape(msg)}[/dim]"),
+            wait_for_user=wait_for_enter,
+        )
+    except AndroidCaptureError as exc:
+        console.print(f" [red]android capture failed:[/red] {escape(str(exc))}")
+        sys.exit(1)
+    import_har(result.har_path, run_id, output_dir, prompt=prompt, mode="android", url=url)
+    console.print(f" captured {result.entries} requests · run {run_id}")
+    if no_engineer:
+        console.print(f" engineer it with: reverse-api-engineer engineer {run_id}")
+        return
+    run_engineer(run_id, har_path=result.har_path, prompt=prompt or DEFAULT_IMPORT_PROMPT, model=model,
+                 output_dir=output_dir, is_fresh=True, interactive=False)
+
+
+DEFAULT_IMPORT_PROMPT = "Reverse engineer the APIs in this capture"
+
+
+def import_har(
+    har_file: Path,
+    run_id: str | None = None,
+    output_dir: str | None = None,
+    *,
+    prompt: str | None = None,
+    mode: str = "import",
+    url: str | None = None,
+) -> str:
+    """Copies a HAR captured outside rae into a run, records the run, and returns its id."""
+    import shutil
+
+    try:
+        json.loads(Path(har_file).read_text(encoding="utf-8", errors="replace"))["log"]["entries"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise click.BadParameter(f"{har_file} is not a HAR file ({exc})", param_hint="--har") from exc
+    run_id = run_id or generate_run_id()
+    har_dir = get_har_dir(run_id, output_dir)
+    target = har_dir / "recording.har"
+    if Path(har_file).resolve() != target.resolve():
+        shutil.copyfile(har_file, target)
+    session_manager.add_run(
+        run_id=run_id,
+        prompt=prompt or DEFAULT_IMPORT_PROMPT,
+        timestamp=get_timestamp(),
+        url=url,
+        mode=mode,
+        sdk=config_manager.get("sdk", "claude"),
+        paths={"har_dir": str(har_dir)},
+    )
+    return run_id
 
 
 NO_CAPTURE = "no run has a HAR to engineer yet · manual mode records one, as does agent mode with agent_provider auto"
