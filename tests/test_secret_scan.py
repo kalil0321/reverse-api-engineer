@@ -1,11 +1,16 @@
 """Tests for post-generation secret scanning in generated client directories."""
 
 import base64
+import os
 import time
 from pathlib import Path
 
+import pytest
+
 from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 from reverse_api.secret_scan import scan_output_dir
+
+from .fake_secrets import fake_secret
 
 
 def _b64url(text: str) -> str:
@@ -219,3 +224,63 @@ def test_a_long_line_of_jwt_prefixes_scans_in_linear_time(tmp_path: Path) -> Non
     started = time.perf_counter()
     assert scan_output_dir(client) == []
     assert time.perf_counter() - started < 1
+
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks needs a privilege here")
+
+
+def test_links_out_of_the_client_folder_are_never_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.py").write_text(f'GH = "{FAKE_GH_TOKEN}"\n', encoding="utf-8")
+    (outside / "dotenv").write_text(f"ACME_API_KEY={FAKE_SESSION}\n", encoding="utf-8")
+    scripts_dir = tmp_path / "scripts" / "r1"
+    scripts_dir.mkdir(parents=True)
+    client = scripts_dir / "api_client.py"
+    client.write_text(f'TOKEN = "{FAKE_SESSION}"\n', encoding="utf-8")
+    _symlink_or_skip(scripts_dir / "linked.py", outside / "notes.py")
+    _symlink_or_skip(scripts_dir / "linked_dir", outside)
+    _symlink_or_skip(scripts_dir / ".env", outside / "dotenv")
+
+    assert scan_output_dir(client) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs are POSIX")
+def test_a_fifo_is_never_opened(tmp_path: Path) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    os.mkfifo(client.parent / "pipe.py")
+
+    assert scan_output_dir(client) == []
+
+
+def test_dotenv_is_read_only_up_to_the_size_limit(tmp_path: Path) -> None:
+    scripts_dir = tmp_path / "scripts" / "r1"
+    client = _write_clean_client(scripts_dir)
+    late = fake_secret("late")
+    padding = "# " + "-" * 1021 + "\n"
+    (scripts_dir / ".env").write_text(f"ACME_API_KEY={FAKE_SESSION}\n" + padding * 2048 + f"ACME_LATE_TOKEN={late}\n", encoding="utf-8")
+    client.write_text(f'A = "{FAKE_SESSION}"\nB = "{late}"\n', encoding="utf-8")
+
+    assert [f.line for f in scan_output_dir(client)] == [1]
+
+
+def test_dependency_folders_are_pruned_before_the_walk_enters_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    (client.parent / "node_modules" / "pkg").mkdir(parents=True)
+    (client.parent / ".venv" / "lib").mkdir(parents=True)
+    listed: list[Path] = []
+    real_scandir = os.scandir
+
+    def spy(path="."):
+        listed.append(Path(os.fspath(path)))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", spy)
+
+    assert scan_output_dir(client) == []
+    assert client.parent in listed
+    assert not [p for p in listed if {"node_modules", ".venv"} & set(p.parts)]

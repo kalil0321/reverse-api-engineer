@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import stat
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -132,14 +135,44 @@ def _is_nontrivial_env_value(value: str) -> bool:
     return True
 
 
+class _Unscannable(Exception):
+    """A file the scan does not read. The message says why and never holds the file's content."""
+
+
+def _is_link(st: os.stat_result) -> bool:
+    """A symlink, or on Windows any reparse point, a junction included."""
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_real_dir(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
+
+
+def _read_bounded(path: str) -> bytes:
+    """Up to one byte past the size limit of a regular file, never through a link: a FIFO or a device is not opened."""
+    try:
+        st = os.lstat(path)
+        if _is_link(st) or not stat.S_ISREG(st.st_mode):
+            raise _Unscannable("not a regular file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as f:
+            # The file may have been swapped since lstat.
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise _Unscannable("not a regular file")
+            return f.read(_MAX_FILE_BYTES + 1)
+    except OSError:
+        raise _Unscannable("unreadable") from None
+
+
 def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     """Return ``(var_name, value)`` pairs from ``scripts_dir/.env`` worth scanning for."""
-    env_file = scripts_dir / ".env"
-    if not env_file.is_file():
-        return []
     try:
-        content = env_file.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
+        content = _read_bounded(str(scripts_dir / ".env"))[:_MAX_FILE_BYTES].decode("utf-8", errors="replace")
+    except _Unscannable:
         return []
 
     secrets: list[tuple[str, str]] = []
@@ -165,39 +198,25 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     return secrets
 
 
-def _iter_scannable_files(scripts_dir: Path) -> list[Path]:
-    files: list[Path] = []
-    for path in sorted(scripts_dir.rglob("*")):
-        if not path.is_file():
-            continue
-        rel_parts = path.relative_to(scripts_dir).parts
-        if any(part in _EXCLUDED_DIRS for part in rel_parts[:-1]):
-            continue
-        if path.name in _EXCLUDED_FILENAMES:
-            continue
-        if path.suffix.lower() in _BINARY_EXTENSIONS:
-            continue
-        try:
-            if path.stat().st_size > _MAX_FILE_BYTES:
-                continue
-        except OSError:
-            continue
-        files.append(path)
-    return files
+def _iter_scannable_files(scripts_dir: Path) -> Iterator[Path]:
+    """Files under ``scripts_dir``, in order. Dependency folders and links are pruned before the walk enters them."""
+    for dirpath, dirnames, filenames in os.walk(scripts_dir):
+        dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and _is_real_dir(os.path.join(dirpath, d)))
+        for name in sorted(filenames):
+            if name not in _EXCLUDED_FILENAMES and os.path.splitext(name)[1].lower() not in _BINARY_EXTENSIONS:
+                yield Path(dirpath, name)
 
 
-def _read_text_lines(path: Path) -> list[str] | None:
-    try:
-        raw = path.read_bytes()
-    except OSError:
-        return None
+def _read_text_lines(path: Path) -> list[str]:
+    raw = _read_bounded(str(path))
+    if len(raw) > _MAX_FILE_BYTES:
+        raise _Unscannable("over 2 MiB")
     if b"\x00" in raw:
-        return None
+        raise _Unscannable("binary")
     try:
-        text = raw.decode("utf-8")
+        return raw.decode("utf-8").splitlines()
     except UnicodeDecodeError:
-        return None
-    return text.splitlines()
+        raise _Unscannable("not UTF-8") from None
 
 
 def _match_line_pattern(line: str) -> str | None:
@@ -239,12 +258,16 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
         scripts_dir = target.parent
     else:
         return []
+    # A folder that is a link leads outside the run.
+    if not _is_real_dir(str(scripts_dir)):
+        return []
 
     env_secrets = _load_env_secrets(scripts_dir)
     findings: list[SecretFinding] = []
     for path in _iter_scannable_files(scripts_dir):
-        lines = _read_text_lines(path)
-        if lines is None:
+        try:
+            lines = _read_text_lines(path)
+        except _Unscannable:
             continue
         for lineno, line in enumerate(lines, start=1):
             reason: str | None = None
