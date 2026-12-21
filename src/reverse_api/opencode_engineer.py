@@ -166,9 +166,6 @@ class OpenCodeEngineer(BaseEngineer):
 
     BASE_URL = "http://127.0.0.1:4096"
 
-    # Naming the run's folder starts the OpenCode server the run then uses.
-    names_folder_first = True
-
     # Map short model names to full Anthropic model IDs
     MODEL_MAP = {
         "sonnet": "claude-sonnet-4-6",
@@ -240,14 +237,6 @@ class OpenCodeEngineer(BaseEngineer):
         if self._directory:
             return {"location[directory]": self._directory}
         return opencode_location(self.BASE_URL)
-
-    def _folder_name(self, show_progress: bool) -> str:
-        """Named by the model the run uses, not the configured one: the prompt goes nowhere else."""
-        from .utils import generate_folder_name
-
-        return generate_folder_name(
-            self.prompt, sdk=self.sdk, opencode_model=(self.opencode_provider, self.opencode_model), show_progress=show_progress
-        )
 
     def _model_ref(self) -> dict[str, str]:
         return {"providerID": self.opencode_provider, "id": self.opencode_model}

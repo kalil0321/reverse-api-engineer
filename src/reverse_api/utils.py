@@ -222,23 +222,15 @@ def version_key(version: str) -> tuple[int, ...]:
     return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), int(post or 0))
 
 
-def generate_folder_name(
-    prompt: str,
-    sdk: str | None = None,
-    session_id: str | None = None,
-    opencode_model: tuple[str, str] | None = None,
-    show_progress: bool = True,
-) -> str:
+def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: bool = True) -> str:
     """Generate a clean folder name from a prompt.
 
-    A Claude run asks Haiku and an OpenCode run asks the model it runs on, so the prompt only goes where the run
-    sends it anyway. The other SDKs, and any failure, slugify the prompt.
+    A Claude run asks Haiku, on the provider the run already sends its prompt to. Every other SDK, and any
+    failure, slugifies the prompt, so naming never sends it anywhere else.
 
     Args:
         prompt: The task prompt to generate a folder name for
         sdk: The SDK to use ("opencode", "claude", "copilot", "cursor", "codex", or "hermes"). If None, checks config.
-        session_id: Optional OpenCode session ID to reuse. Only used when sdk="opencode".
-        opencode_model: The run's (provider, model) on OpenCode; the configured pair when None.
         show_progress: A spinner while the model answers, for a caller that waits for it.
     """
     from rich.console import Console
@@ -267,7 +259,7 @@ def generate_folder_name(
             # Already in async context, use fallback to avoid nested asyncio.run
             return _slugify(prompt)
 
-        if sdk not in ("claude", "opencode"):
+        if sdk != "claude":
             return _slugify(prompt)
 
         from contextlib import nullcontext
@@ -279,8 +271,6 @@ def generate_folder_name(
         quiet = active() or not show_progress
         spinner = nullcontext() if quiet else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
         with spinner:
-            if sdk == "opencode":
-                return asyncio.run(_generate_folder_name_opencode_async(prompt, session_id, opencode_model))
             return asyncio.run(asyncio.wait_for(_generate_folder_name_async(prompt), FOLDER_NAME_WAIT))
     except Exception:
         pass
@@ -336,94 +326,6 @@ async def _generate_folder_name_async(prompt: str) -> str:
 
 
 FOLDER_NAME_WAIT = 15.0  # seconds a model gets to name a folder
-
-
-async def _generate_folder_name_opencode_async(
-    prompt: str, session_id: str | None = None, run_model: tuple[str, str] | None = None
-) -> str:
-    """Asks OpenCode for a folder name, in the given session or in a short-lived one of its own."""
-    import asyncio
-    import time
-
-    import httpx2 as httpx
-
-    from .config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER, ConfigManager
-    from .ollama_runtime import opencode_ollama_env, prepare_ollama_model, validate_opencode_ollama_provider
-    from .opencode_runtime import (
-        ensure_opencode_server,
-        opencode_auth,
-        opencode_base_url,
-        opencode_data,
-        opencode_location,
-        opencode_model_reference,
-        validate_opencode_model,
-    )
-    from .prompts import FOLDER_NAME_PROMPT
-
-    base_url = opencode_base_url()
-    location = opencode_location(base_url)
-    config_manager = ConfigManager(get_config_path())
-    provider, model = run_model or (
-        config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER),
-        config_manager.get("opencode_model", DEFAULT_OPENCODE_MODEL),
-    )
-    provider, model = opencode_model_reference(provider, model)
-
-    async with httpx.AsyncClient(base_url=base_url, timeout=15.0, auth=opencode_auth(base_url)) as client:
-        try:
-            env_overrides: dict[str, str] = {}
-            if provider == "ollama":
-                env_overrides = opencode_ollama_env(await prepare_ollama_model(model))
-            await ensure_opencode_server(client, base_url=base_url, env_overrides=env_overrides)
-            if provider == "ollama":
-                await validate_opencode_ollama_provider(client, model, location)
-            provider, model = await validate_opencode_model(client, provider, model, location)
-        except Exception as e:
-            raise Exception(f"OpenCode server not responding: {e}") from e
-
-        created = session_id is None
-        if created:
-            # Naming a folder needs no tool.
-            body: dict[str, Any] = {
-                "model": {"providerID": provider, "id": model},
-                "permissions": [{"action": "*", "resource": "*", "effect": "deny"}],
-            }
-            if location:
-                body["location"] = {"directory": location["location[directory]"]}
-            session_id = str(opencode_data(await client.post("/api/session", json=body))["id"])
-        try:
-            asked = opencode_data(
-                await client.post(f"/api/session/{session_id}/prompt", json={"text": FOLDER_NAME_PROMPT.format(prompt=prompt)})
-            )
-            asked_id = str(asked.get("id") or "") if isinstance(asked, dict) else ""
-            deadline = time.monotonic() + FOLDER_NAME_WAIT
-            while time.monotonic() < deadline:
-                await asyncio.sleep(0.25)
-                messages = opencode_data(await client.get(f"/api/session/{session_id}/message"))
-                # Newest first. Message ids grow with time: only an answer after this prompt counts, as a reused
-                # session also holds the answers to earlier ones.
-                answer = next(
-                    (
-                        m
-                        for m in (messages if isinstance(messages, list) else [])
-                        if isinstance(m, dict) and m.get("type") == "assistant" and str(m.get("id") or "") > asked_id
-                    ),
-                    None,
-                )
-                if answer is None or not (answer.get("time") or {}).get("completed"):
-                    continue
-                texts = [c.get("text", "") for c in answer.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
-                folder_name = " ".join(texts).strip().lower()
-                name = re.sub(r"_+", "_", re.sub(r"[^a-z0-9_]", "_", folder_name)).strip("_")[:50]
-                return name or _slugify(prompt)
-        finally:
-            if created:
-                try:
-                    await client.delete(f"/api/session/{session_id}")
-                except httpx.HTTPError:
-                    pass
-
-    return _slugify(prompt)
 
 
 def _slugify(text: str) -> str:

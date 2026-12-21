@@ -751,7 +751,7 @@ class TestBaseEngineerSync:
                     mock_watcher_cls.return_value = mock_watcher
 
                     eng.start_sync()
-                    eng._sync_named()
+                    eng._naming.join()
 
                     assert eng.sync_watcher is mock_watcher
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
@@ -782,7 +782,7 @@ class TestBaseEngineerSync:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
                     eng.start_sync()
-                    eng._sync_named()
+                    eng._naming.join()
                     assert eng.sync_watcher is not None
 
 
@@ -824,7 +824,39 @@ class TestSyncFolderNaming:
         assert eng.sync_watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
 
-    def test_opencode_names_the_folder_first_with_the_model_the_run_uses(self, tmp_path, monkeypatch):
+    def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
+        import threading
+
+        named = threading.Event()
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
+        monkeypatch.setattr("reverse_api.base_engineer.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+
+        eng.start_sync()
+        naming = eng._naming
+        eng.stop_sync()
+        named.set()
+        naming.join(5)
+
+        assert eng.sync_watcher is None and not (tmp_path / "scripts").exists()
+
+    def test_a_turn_ending_while_the_folder_is_named_does_not_wait_for_it(self, tmp_path, monkeypatch):
+        import threading
+        import time
+
+        named = threading.Event()
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
+
+        eng.start_sync()
+        started = time.monotonic()
+        eng.flush_sync()  # what the follow-up prompt does, on the run's event loop
+        assert time.monotonic() - started < 0.5
+        named.set()
+        eng.stop_sync()
+        assert eng.local_scripts_dir == tmp_path / "scripts" / "jobs_api"
+
+    def test_opencode_names_its_folder_from_the_prompt_at_once(self, tmp_path, monkeypatch):
         from reverse_api.opencode_engineer import OpenCodeEngineer
 
         har_path = tmp_path / "test.har"
@@ -836,12 +868,14 @@ class TestSyncFolderNaming:
                 sdk="opencode", opencode_provider="opencode", opencode_model="ollama/qwen3:4b",
             )
         eng.ui = MagicMock()
-        asked: list[dict] = []
-        monkeypatch.setattr("reverse_api.utils.generate_folder_name", lambda prompt, **kw: asked.append(kw) or "jobs_api")
+
+        async def no_model(prompt):
+            raise AssertionError("the prompt went to a model")
+
+        monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", no_model)
 
         eng.start_sync()
         try:
-            assert eng.sync_watcher is not None
-            assert asked == [{"sdk": "opencode", "opencode_model": ("ollama", "qwen3:4b"), "show_progress": True}]
+            assert eng.local_scripts_dir == tmp_path / "scripts" / "the_jobs_api"
         finally:
             eng.stop_sync()

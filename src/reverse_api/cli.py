@@ -1303,8 +1303,7 @@ def run_engineer(
         if not enable_sync:
             # Automatically copy to current directory with a readable name
             output_dir_path = Path(result["script_path"]).parent
-            run_model = (options["opencode_provider"], options["opencode_model"]) if sdk == "opencode" else None
-            base_name = generate_folder_name(prompt, sdk=sdk, opencode_model=run_model)
+            base_name = generate_folder_name(prompt, sdk=sdk)
 
             # Choose base path based on output mode
             if output_mode == "docs":

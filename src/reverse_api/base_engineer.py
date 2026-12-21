@@ -20,6 +20,7 @@ from .session import SessionManager
 from .sync import FileSyncWatcher, get_available_directory
 from .tui import THEME_PRIMARY, THEME_SECONDARY, ClaudeUI
 from .utils import (
+    FOLDER_NAME_WAIT,
     OUTPUT_LANGUAGE_EXTENSIONS,
     generate_folder_name,
     get_docs_dir,
@@ -197,6 +198,8 @@ class BaseEngineer(ABC):
         self.sync_watcher: FileSyncWatcher | None = None
         self.local_scripts_dir: Path | None = None
         self._naming: threading.Thread | None = None
+        self._sync_lock = threading.Lock()
+        self._sync_closed = False
         self._stderr_error_shown = False
         # When False, _prompt_follow_up() returns None immediately so the
         # conversation loop in subclasses ends after the first generation.
@@ -233,38 +236,41 @@ class BaseEngineer(ABC):
         if line.startswith("      at ") or "| " in line[:20]:
             return
 
-    # The run waits for its folder's name when naming starts what the run then uses.
-    names_folder_first = False
-
-    def _folder_name(self, show_progress: bool) -> str:
+    def _folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
-        return generate_folder_name(self.prompt, sdk=self.sdk, show_progress=show_progress)
+        return generate_folder_name(self.prompt, sdk=self.sdk, show_progress=False)
 
     def start_sync(self) -> None:
-        """Start real-time file sync if enabled. A model names the folder, which takes seconds: the run starts meanwhile."""
+        """Start real-time file sync if enabled.
+
+        On Claude a model names the folder, which takes seconds: the run starts meanwhile, and what it writes first
+        is copied once the folder opens.
+        """
         if not self.enable_sync:
             return
-        if self.names_folder_first:
-            self._open_sync(self._folder_name(show_progress=True))
+        if self.sdk != "claude":
+            self._open_sync(self._folder_name())
             return
 
         def name_then_open() -> None:
             try:
-                self._open_sync(self._folder_name(show_progress=False))
+                name = self._folder_name()
+                with self._sync_lock:
+                    if not self._sync_closed:
+                        self._open_sync(name)
             except Exception as e:
-                self.ui.sync_error(f"Failed to start sync: {e}")
+                self.ui.sync_error(f"The run could not be copied to ./{self._local_root().name}: {e}")
 
         self._naming = threading.Thread(target=name_then_open, daemon=True)
         self._naming.start()
 
+    def _local_root(self) -> Path:
+        return Path.cwd() / ("docs" if self.output_mode == "docs" else "scripts")
+
     def _open_sync(self, base_name: str) -> None:
-        base_path = Path.cwd() / ("docs" if self.output_mode == "docs" else "scripts")
         # Get available directory (won't overwrite existing non-empty dirs)
-        local_dir = get_available_directory(base_path, base_name)
+        local_dir = get_available_directory(self._local_root(), base_name)
 
-        self.local_scripts_dir = local_dir
-
-        # Create sync watcher
         def on_sync(message: str) -> None:
             self.ui.sync_flash(message)
 
@@ -279,20 +285,22 @@ class BaseEngineer(ABC):
             debounce_ms=500,
         )
         watcher.start()
-        # The agent may already have written files while the folder was being named.
-        watcher.flush()
-        self.sync_watcher = watcher
+        try:
+            # The agent may already have written files while the folder was being named.
+            watcher.flush()
+        except BaseException:
+            watcher.stop()
+            raise
+        self.sync_watcher, self.local_scripts_dir = watcher, local_dir
         self.ui.sync_started(str(local_dir))
 
-    def _sync_named(self) -> None:
-        """Waits for the folder's name, so the sync it opens is the one stopped or flushed."""
-        if self._naming is not None:
-            self._naming.join()
-            self._naming = None
-
     def stop_sync(self) -> None:
-        """Stop real-time file sync."""
-        self._sync_named()
+        """Stop real-time file sync, once the folder it copies to has its name."""
+        if self._naming is not None:
+            self._naming.join(timeout=FOLDER_NAME_WAIT + 15)
+            self._naming = None
+        with self._sync_lock:
+            self._sync_closed = True  # a name that comes later opens nothing
         if self.sync_watcher:
             try:
                 self.sync_watcher.stop()
@@ -302,8 +310,8 @@ class BaseEngineer(ABC):
                 self.sync_watcher = None
 
     def flush_sync(self) -> None:
-        """Flush pending sync events and ensure all files are synced locally."""
-        self._sync_named()
+        """Flush pending sync events and ensure all files are synced locally. A folder still being named copies
+        everything when it opens."""
         if self.sync_watcher:
             self.sync_watcher.flush()
 
