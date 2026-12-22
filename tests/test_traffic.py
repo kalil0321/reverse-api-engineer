@@ -20,8 +20,12 @@ from tests.fake_secrets import fake_secret
 
 
 def word() -> str:
-    """A made-up name: letters only, so no rule for ids, hex or digits catches it."""
-    return "".join(secrets.choice(string.ascii_lowercase) for _ in range(9))
+    """A made-up name: letters only, so no rule for ids, hex or digits catches it. One that holds a secret's name, such
+    as "key" or "sig", is drawn again: as an email's part it would make the email a secret's name, and hide what it holds."""
+    while True:
+        name = "".join(secrets.choice(string.ascii_lowercase) for _ in range(9))
+        if not traffic._SECRET_NAME.search(name):
+            return name
 
 
 def alpha_secret() -> str:
@@ -788,17 +792,14 @@ def test_many_distinct_credentials_keep_the_time_linear():
             entry("GET", f"https://a.example/r{i % 7}", response_headers={"Set-Cookie": f"AWSALB={fake_secret() * 3}"}, body="{}") for i in range(n)
         ]
 
-    def timed(n: int) -> float:
-        entries = capture(n)
-        best = float("inf")
-        for _ in range(3):
+    captures = {n: capture(n) for n in (500, 2_000)}  # four times the entries
+    best = dict.fromkeys(captures, float("inf"))
+    for _ in range(3):  # alternated, so a busy machine slows both sizes alike
+        for n, entries in captures.items():
             start = time.perf_counter()
             observe(entries)
-            best = min(best, time.perf_counter() - start)
-        return best
-
-    small, large = timed(500), timed(2_000)
-    assert large < max(small * 8, 0.05)  # four times the entries
+            best[n] = min(best[n], time.perf_counter() - start)
+    assert best[2_000] < max(best[500] * 8, 0.05)
 
 
 def test_a_lone_surrogate_does_not_raise():
