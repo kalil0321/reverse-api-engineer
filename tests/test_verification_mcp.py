@@ -7,6 +7,8 @@ import json
 import subprocess
 from typing import Any
 
+import pytest
+
 from reverse_api import verification_mcp
 from reverse_api.verification_mcp import ALREADY_RECORDED, DESCRIPTION, RECORDED, TOOL, serve, server_config
 
@@ -47,6 +49,19 @@ def test_notifications_get_no_reply_and_unknown_requests_an_error():
     )
     assert replies[0]["id"] == 7 and replies[0]["error"]["code"] == -32601
     assert replies[1] == {"jsonrpc": "2.0", "id": 8, "result": {}}
+
+
+@pytest.mark.parametrize("params", [[], ["x"], "text", 42, True])
+def test_non_object_params_are_ignored_instead_of_crashing_the_server(params: Any):
+    replies = ask(
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": params},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params},
+        call(4),
+    )
+    assert [reply["id"] for reply in replies] == [1, 2, 3, 4]
+    assert replies[0]["result"]["protocolVersion"] == "2025-06-18"
+    assert replies[3]["result"]["content"][0]["text"] == RECORDED
 
 
 def test_codex_can_start_it_from_its_config():

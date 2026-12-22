@@ -42,7 +42,10 @@ def serve(stdin: TextIO, stdout: TextIO) -> None:
             continue
         if not isinstance(msg, dict) or msg.get("id") is None:
             continue  # notifications need no answer
-        method, params = msg.get("method"), msg.get("params") or {}
+        method = msg.get("method")
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
         if method == "initialize":
             result: dict[str, Any] = {
                 "protocolVersion": params.get("protocolVersion", "2025-06-18"),
