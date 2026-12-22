@@ -737,3 +737,66 @@ def test_the_secrets_rae_knows_are_redacted_wherever_they_appear(monkeypatch: py
     shown = opencode_runtime.redact_urls(" ".join([*known.values(), f"opencode:{known['address']}"]))
 
     assert not any(value in shown for value in known.values())
+
+
+def test_retry_after_parses_seconds_http_dates_and_caps_long_waits():
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": "2.5"}), max_delay=10.0) == 2.5
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": "-1"}), max_delay=10.0) == 0.0
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": "999"}), max_delay=10.0) == 10.0
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": "nan"}), max_delay=10.0) is None
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": "inf"}), max_delay=10.0) is None
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": "not-a-date"}), max_delay=10.0) is None
+    assert opencode_runtime.retry_after_delay(httpx.Response(429), max_delay=10.0) is None
+
+    future = format_datetime(datetime.now(UTC) + timedelta(seconds=5), usegmt=True)
+    parsed = opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": future}), max_delay=10.0)
+    assert parsed is not None and 0.0 < parsed <= 5.5
+
+    far_future = format_datetime(datetime.now(UTC) + timedelta(seconds=120), usegmt=True)
+    assert opencode_runtime.retry_after_delay(httpx.Response(429, headers={"Retry-After": far_future}), max_delay=10.0) == 10.0
+
+
+async def test_server_info_and_catalog_recover_from_429_with_retry_after(monkeypatch: pytest.MonkeyPatch):
+    sleeps: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(opencode_runtime.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(opencode_runtime, "HTTP_RETRY_MAX_DELAY", 30.0)
+
+    info_answers = [httpx.Response(429, headers={"Retry-After": "1.5"}), info()]
+    model_answers = [httpx.Response(429, headers={"Retry-After": "2.0"}), data(MODELS)]
+    routes = {
+        **catalog_routes(),
+        "/api/info": lambda request: info_answers.pop(0),
+        "/api/model": lambda request: model_answers.pop(0),
+    }
+    async with opencode(routes) as client:
+        status = await opencode_runtime.ensure_opencode_server(client, base_url="http://127.0.0.1:4096")
+        catalog = await opencode_runtime.get_opencode_model_catalog(client)
+
+    assert status.health["version"] == "2.6.6"
+    assert [p["id"] for p in catalog["providers"]] == ["openai", "opencode"]
+    assert sleeps == [1.5, 2.0]
+
+
+async def test_exhausted_catalog_retries_report_attempt_count_and_elapsed_time(monkeypatch: pytest.MonkeyPatch):
+    sleeps: list[float] = []
+
+    async def record_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(opencode_runtime.asyncio, "sleep", record_sleep)
+    routes = {**catalog_routes(), "/api/model": httpx.Response(429)}
+    async with opencode(routes) as client:
+        with pytest.raises(
+            opencode_runtime.OpenCodeSetupError,
+            match=r"could not list its models \(HTTP 429 from /api/model\) after 3 attempts \(\d+\.\d+s\)\.",
+        ):
+            await opencode_runtime.get_opencode_model_catalog(client)
+
+    assert len(sleeps) == 2
