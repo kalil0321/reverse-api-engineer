@@ -68,3 +68,16 @@ class TestRealChromeTab:
             browser._start_with_real_chrome(None)
 
         browse.assert_called_once_with(context.new_page.return_value, "https://www.google.com")
+
+    def test_a_chrome_launch_failure_falls_back_to_stealth_chromium(self, tmp_path):
+        browser = _browser(tmp_path)
+        browser._playwright = MagicMock()
+        browser._playwright.chromium.launch_persistent_context.side_effect = RuntimeError("channel chrome not installed")
+
+        with patch("reverse_api.browser.get_chrome_profile_dir", return_value=tmp_path), patch.object(
+            browser, "_start_with_stealth_chromium", return_value=browser.har_path
+        ) as stealth:
+            assert browser._start_with_real_chrome("https://example.com") == browser.har_path
+
+        stealth.assert_called_once_with("https://example.com")
+        assert browser._using_persistent is False
