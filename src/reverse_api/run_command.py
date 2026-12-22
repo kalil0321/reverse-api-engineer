@@ -268,6 +268,15 @@ def _run_script_machine_payload(
             error=e,
             error_kind=e.error_kind,
         )
+    except KeyboardInterrupt as e:
+        return _build_run_payload(
+            identifier=identifier,
+            run_id=run_id,
+            script_path=str(script) if script else None,
+            script_args=script_args,
+            scripts=scripts,
+            error=e,
+        )
     except Exception as e:
         return _build_run_payload(
             identifier=identifier,

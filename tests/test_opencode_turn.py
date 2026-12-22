@@ -720,6 +720,16 @@ async def test_a_finished_turn_stays_finished_when_its_details_cannot_be_read(tm
     assert errors(eng) == []
 
 
+@pytest.mark.parametrize("details", [None, [], "not-an-object"])
+async def test_a_finished_turn_stays_finished_when_its_details_are_not_an_object(tmp_path, monkeypatch, details):
+    route = ("GET", f"/api/session/{SESSION}")
+    FakeOpenCode(routes={route: httpx.Response(200, json={"data": details})}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is not None
+    assert errors(eng) == []
+
+
 async def test_a_reopened_session_works_in_its_own_directory(tmp_path, monkeypatch):
     info = {"id": SESSION, "location": {"directory": "/projects/elsewhere"}, **zero()}
     fake = FakeOpenCode(session_info=info).install(monkeypatch)
@@ -1102,6 +1112,22 @@ async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeyp
     assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
 
     assert errors(eng) == ["OpenCode could not say for 0s whether the run still works (HTTP 503 from GET /api/session/active)."]
+
+
+@pytest.mark.parametrize("active", [None, [], "ses_other", 5])
+async def test_an_active_sessions_answer_that_is_not_an_object_is_not_taken_as_idle(tmp_path, monkeypatch, active):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    routes = {("GET", "/api/session/active"): httpx.Response(200, json={"data": active})}
+    FakeOpenCode(turn=[started(), succeeded()], routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert errors(eng) == [
+        "OpenCode could not say for 0s whether the run still works "
+        "(OpenCode answered GET /api/session/active without a list of active sessions)."
+    ]
 
 
 @pytest.mark.parametrize("prompt_delay,hold", [(0.0, True), (0.2, True), (0.2, False)])
