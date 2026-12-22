@@ -179,6 +179,22 @@ class TestMessageStoreLoad:
             messages = store.load()
             assert len(messages) == 2
 
+    def test_load_skips_valid_json_that_is_not_a_message(self, tmp_path):
+        """A line that decodes to something other than an object is not a message."""
+        msg_path = tmp_path / "test.jsonl"
+        msg_path.write_text(
+            '{"type": "valid", "content": "ok", "timestamp": "now"}\n'
+            "123\n"
+            '"text"\n'
+            "[1, 2]\n"
+            "null\n"
+            '{"type": "valid2", "content": "ok2", "timestamp": "now"}\n',
+            encoding="utf-8",
+        )
+        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+            messages = MessageStore("test123").load()
+        assert [m["type"] for m in messages] == ["valid", "valid2"]
+
     def test_load_skips_empty_lines(self, tmp_path):
         """Load skips empty lines."""
         msg_path = tmp_path / "test.jsonl"
