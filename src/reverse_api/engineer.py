@@ -394,7 +394,7 @@ class ClaudeEngineer(BaseEngineer):
             raise
         except Exception as e:
             self._failure_hint(self._report_failure(e))
-            return None
+            return last_result  # a failed follow-up keeps the client a finished turn wrote
         return last_result  # the client's exit swallowed an error
 
 

@@ -810,6 +810,26 @@ class TestClaudeEngineerAnalyzeAndGenerate:
                 assert mock_client.query.call_count == 2
 
     @pytest.mark.asyncio
+    async def test_a_failed_follow_up_keeps_the_finished_turn(self, tmp_path):
+        eng = self._make_engineer(tmp_path)
+
+        mock_client = AsyncMock()
+        mock_client.query = AsyncMock(side_effect=[None, RuntimeError("CLI exited with code 1")])
+
+        async def mock_receive():
+            yield self._make_result_message(is_error=False)
+
+        mock_client.receive_response = mock_receive
+
+        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
+            mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
+
+            with patch.object(eng, "_prompt_follow_up", new_callable=AsyncMock, return_value="refine the auth handling"):
+                result = await eng.analyze_and_generate()
+                assert result is not None and result["script_path"].endswith(eng._get_client_filename())
+
+    @pytest.mark.asyncio
     async def test_result_with_usage_metadata(self, tmp_path):
         """Result with usage metadata calculates cost."""
         eng = self._make_engineer(tmp_path)
