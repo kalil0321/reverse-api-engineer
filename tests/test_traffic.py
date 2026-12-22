@@ -724,7 +724,8 @@ class TestPlainWords:
         "name",
         ["key", "apikey", "accessToken", "session_id", "X-Sig", "signature", "authuser", "authorization", "authority", "nonce", "otp", "pin"]
         # A plain word beside a secret's name, or run into other letters, exempts nothing.
-        + ["authorToken", "author_key", "keyword_auth", "authorkey", "AUTHORTOKEN"],
+        + ["authorToken", "author_key", "keyword_auth", "authorkey", "AUTHORTOKEN"]
+        + ["authorIzation", "AuthorIZATION", "author_ization", "Author-Isation"],
     )
     def test_a_secret_name_stays_one(self, name):
         assert traffic._secret_name(name)
