@@ -187,6 +187,7 @@ class TestDefaultConfig:
             "opencode_base_url",
             "opencode_npx_package",
             "opencode_silence_limit",
+            "copilot_silence_limit",
             "ollama_auto_start",
             "ollama_base_url",
             "output_dir",
@@ -213,6 +214,7 @@ class TestDefaultConfig:
         assert DEFAULT_CONFIG["opencode_auto_start"] is True
         assert DEFAULT_CONFIG["opencode_npx_package"] == "@opencode/cli@2.6.6"
         assert DEFAULT_CONFIG["opencode_silence_limit"] is None
+        assert DEFAULT_CONFIG["copilot_silence_limit"] is None
         assert DEFAULT_CONFIG["ollama_auto_start"] is True
         assert DEFAULT_CONFIG["ollama_base_url"] == "http://127.0.0.1:11434"
 

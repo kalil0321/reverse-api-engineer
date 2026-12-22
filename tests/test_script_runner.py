@@ -547,7 +547,8 @@ def test_rae_run_hands_the_client_the_filtered_environment(tmp_path, monkeypatch
 
 @pytest.mark.parametrize(
     ("module", "package"),
-    [("jwt", "PyJWT"), ("Crypto.Cipher", "pycryptodome"), ("yaml", "PyYAML"), ("websocket", "websocket-client"), ("httpx", "httpx")],
+    [("jwt", "PyJWT"), ("Crypto.Cipher", "pycryptodome"), ("yaml", "PyYAML"), ("websocket", "websocket-client"), ("httpx", "httpx")]
+    + [("fitz", "PyMuPDF"), ("serial", "pyserial"), ("socketio", "python-socketio")],
 )
 @pytest.mark.parametrize("flags", [["--json-stream"], ["--no-interactive"]], ids=["json", "terminal"])
 def test_auto_install_installs_the_package_that_provides_the_module(tmp_path, monkeypatch, flags, module, package):
