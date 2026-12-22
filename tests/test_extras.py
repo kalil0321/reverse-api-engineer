@@ -60,9 +60,8 @@ def test_the_settings_turn_them_on(settings, extras):
 
 @pytest.mark.parametrize("mode", ["engineer", "agent"])
 def test_the_settings_reach_the_engine(tmp_path, monkeypatch, mode):
-    from tests.test_cli_engines import ENGINES, har, run_engine
-
     from reverse_api import cli
+    from tests.test_cli_engines import ENGINES, har, run_engine
 
     engine = run_engine(tmp_path, monkeypatch, "claude", ENGINES[(mode, "claude")], generate_mcp=True, generate_cli=True)
     if mode == "engineer":
