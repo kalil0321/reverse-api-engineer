@@ -29,7 +29,7 @@ from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 import httpx2 as httpx
 
-from .config import DEFAULT_OPENCODE_PROVIDER
+from .config import DEFAULT_OPENCODE_PROVIDER, seconds_setting
 from .runtime_commands import resolve_windows_command
 from .utils import get_config_path
 
@@ -517,18 +517,7 @@ def opencode_auto_start() -> bool:
 def opencode_silence_limit(default: float = 600.0) -> float:
     """Return how long OpenCode may send nothing before the turn stops, in seconds."""
 
-    env = os.environ.get("RAE_OPENCODE_SILENCE_LIMIT", "").strip()
-    if env:
-        try:
-            value = float(env)
-        except ValueError:
-            value = 0.0
-        if math.isfinite(value) and value > 0:
-            return value
-    configured = _config_manager_snapshot().get("opencode_silence_limit")
-    if isinstance(configured, (int, float)) and not isinstance(configured, bool) and math.isfinite(configured) and configured > 0:
-        return float(configured)
-    return default
+    return seconds_setting("RAE_OPENCODE_SILENCE_LIMIT", lambda: _config_manager_snapshot().get("opencode_silence_limit"), default)
 
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}

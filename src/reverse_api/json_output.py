@@ -306,18 +306,19 @@ def _build_run_payload(
         "returncode": returncode,
         "stdout": stdout,
         "stderr": stderr,
-        "scripts": [
-            {
-                "name": p.name,
-                "path": str(p),
-                "size": p.stat().st_size if p.exists() else None,
-                "modified": p.stat().st_mtime if p.exists() else None,
-            }
-            for p in (scripts or [])
-        ],
+        "scripts": [_script_metadata(p) for p in (scripts or [])],
         "error": error_str,
         "error_kind": error_kind,
     }
+
+
+def _script_metadata(path: Path) -> dict[str, Any]:
+    """A script's entry in a run payload; one deleted while the payload is built keeps its name without stats."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return {"name": path.name, "path": str(path), "size": None, "modified": None}
+    return {"name": path.name, "path": str(path), "size": stat.st_size, "modified": stat.st_mtime}
 
 
 def _write_json_event(real_stdout: TextIO, payload: dict) -> None:

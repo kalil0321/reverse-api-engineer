@@ -1,6 +1,7 @@
 """GitHub Copilot SDK implementation for reverse engineering."""
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -15,9 +16,23 @@ if TYPE_CHECKING:
     )
 
 from .base_engineer import BaseEngineer
+from .config import ConfigManager, seconds_setting
+from .utils import get_config_path
 
-# Timeout for waiting on Copilot session completion (10 minutes)
-_SESSION_TIMEOUT = 600
+# A session has no time limit, only a limit on silence: Copilot sends events while the agent works.
+SILENCE_LIMIT = 600.0
+
+
+def copilot_silence_limit() -> float:
+    """How long Copilot may send nothing before the session stops, in seconds."""
+
+    def configured() -> object:
+        try:
+            return ConfigManager(get_config_path(), warn=False).get("copilot_silence_limit")
+        except Exception:
+            return None
+
+    return seconds_setting("RAE_COPILOT_SILENCE_LIMIT", configured, SILENCE_LIMIT)
 
 
 def tool_output_text(result: Any) -> str | None:
@@ -44,6 +59,9 @@ class CopilotEngineer(BaseEngineer):
     ) -> None:
         super().__init__(run_id=run_id, har_path=har_path, prompt=prompt, **kwargs)
         self.copilot_model = copilot_model or "gpt-5"
+        self._last_event = 0.0  # monotonic time of Copilot's last event, set on the event loop
+        self._asking = 0  # questions waiting for the user, who may take longer than the silence limit
+        self._question_lock = asyncio.Lock()
 
     def _build_ask_user_tool(self) -> Any:
         """Build the ask_user_question custom tool for Copilot sessions."""
@@ -76,7 +94,13 @@ class CopilotEngineer(BaseEngineer):
         async def ask_user_question(params: AskUserParams) -> str:
             # Convert pydantic models to dicts for the shared method
             question_dicts = [q.model_dump() for q in params.questions]
-            answers = await engineer._ask_user_questions(question_dicts)
+            engineer._asking += 1
+            try:
+                async with engineer._question_lock:  # the UI shows one question at a time
+                    answers = await engineer._ask_user_questions(question_dicts)
+            finally:
+                engineer._asking -= 1
+                engineer._last_event = time.monotonic()
             return "\n".join(f"{k}: {v}" for k, v in answers.items())
 
         return ask_user_question
@@ -90,6 +114,23 @@ class CopilotEngineer(BaseEngineer):
         self._record_session(session.session_id)
         return session
 
+    async def _wait_until_done(self, done: asyncio.Event, started: float) -> bool:
+        """Wait for the session to finish; False once Copilot has sent nothing for the silence limit."""
+        limit = copilot_silence_limit()
+        while not done.is_set():
+            remaining = limit if self._asking else self._last_event + limit - time.monotonic()
+            if remaining <= 0:
+                elapsed = time.monotonic() - started
+                message = f"Copilot sent nothing for {limit:.0f} s, {elapsed:.0f} s into the session"
+                self.ui.error(message)
+                self.message_store.save_error(message)
+                return False
+            try:
+                await asyncio.wait_for(done.wait(), timeout=remaining)
+            except TimeoutError:
+                pass
+        return True
+
     def _event_handler(self, done: asyncio.Event, errors: list[str]) -> Callable[[Any], None]:
         """Streams a session's text, reasoning and usage into the UI; ``done`` is set once the session is idle.
 
@@ -97,7 +138,18 @@ class CopilotEngineer(BaseEngineer):
         """
         loop = asyncio.get_running_loop()
 
+        def mark() -> None:
+            self._last_event = time.monotonic()
+
         def on_event(event: Any) -> None:
+            try:
+                on_loop = asyncio.get_running_loop() is loop
+            except RuntimeError:
+                on_loop = False
+            if on_loop:
+                mark()
+            else:  # set on the loop, so the wait never reads a time an event is about to replace
+                loop.call_soon_threadsafe(mark)
             kind = getattr(event.type, "value", str(event.type))
             data = getattr(event, "data", None)
             if kind == "assistant.message_delta":
@@ -180,14 +232,10 @@ class CopilotEngineer(BaseEngineer):
 
             session.on(self._event_handler(done_event, errors))
 
+            started = self._last_event = time.monotonic()
             await session.send(prompt)
 
-            # Wait for session to complete with timeout protection
-            try:
-                await asyncio.wait_for(done_event.wait(), timeout=_SESSION_TIMEOUT)
-            except TimeoutError:
-                self.ui.error(f"Session timed out after {_SESSION_TIMEOUT // 60} minutes")
-                self.message_store.save_error("Session timed out")
+            if not await self._wait_until_done(done_event, started):
                 return None
 
             if errors:
