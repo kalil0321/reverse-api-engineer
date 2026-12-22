@@ -236,6 +236,7 @@ def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tm
     class Browser:
         def __init__(self, **kwargs):
             self.stopped = False
+            self.har_path = tmp_path / "never-written.har"
 
         def start(self, start_url=None):
             raise RuntimeError("launch failed")
