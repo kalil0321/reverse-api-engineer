@@ -594,15 +594,24 @@ def test_a_literal_found_in_a_file_is_masked_in_its_name(tmp_path: Path) -> None
 
 
 def test_names_are_masked_once_per_scan_when_every_line_matches(tmp_path: Path) -> None:
-    first = fake_secret("first") + fake_secret("_")
-    others = "".join(f"ACME_K{i}_TOKEN={fake_secret('k')}\n" for i in range(8000))
-    (tmp_path / ".env").write_text(f"ACME_FIRST_TOKEN={first}\n{others}", encoding="utf-8")
-    client = tmp_path / "api_client.py"
-    client.write_text(f"{first}\n" * 8000, encoding="utf-8")
-    started = time.perf_counter()
+    def timed(lines: int) -> float:
+        folder = tmp_path / str(lines)
+        folder.mkdir()
+        first = fake_secret("first") + fake_secret("_")
+        others = "".join(f"ACME_K{i}_TOKEN={fake_secret('k')}\n" for i in range(lines))
+        (folder / ".env").write_text(f"ACME_FIRST_TOKEN={first}\n{others}", encoding="utf-8")
+        client = folder / "api_client.py"
+        client.write_text(f"{first}\n" * lines, encoding="utf-8")
+        # The best of three: a busy runner slows one scan, not the shape of the curve.
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            assert len(scan_output_dir(client)) == lines
+            best = min(best, time.perf_counter() - started)
+        return best
 
-    assert len(scan_output_dir(client)) == 8000
-    assert time.perf_counter() - started < 0.5
+    small, large = timed(2000), timed(8000)
+    assert large < max(small * 8, 0.05)  # four times the lines; masking each line anew would take sixteen times as long
 
 
 @pytest.mark.parametrize(

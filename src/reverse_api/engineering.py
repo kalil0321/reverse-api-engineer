@@ -10,7 +10,7 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
-from . import context
+from . import context, isolation
 from .json_output import _missing_client_error
 from .run_records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
 from .sdks import sdk_for
@@ -46,6 +46,7 @@ def engineer_from_prompt(
 ) -> dict[str, Any] | None:
     """A prompt in engineer mode: a known run id re-engineers that run; anything else is an instruction for
     ``run_id``, else for the latest run with a HAR."""
+    isolation.require("engineer")
     if context.session_manager.get_run(text):
         return run_engineer(text, model=model, output_dir=output_dir)
     target = run_id or (latest_capture() or {}).get("run_id")
@@ -68,6 +69,23 @@ def run_engineer(
     resume: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session."""
+    policy = isolation.require("engineer")
+    if policy.enabled:
+        from .isolated_engineer import run as run_isolated
+
+        if resume:
+            isolation.require("resume")
+        return run_isolated(
+            run_id,
+            policy,
+            har_path=har_path,
+            json_event_sink=json_event_sink,
+            prompt=prompt,
+            additional_instructions=additional_instructions,
+            model=model,
+            output_dir=output_dir,
+            output_mode=output_mode,
+        )
     from .engineer import run_reverse_engineering
 
     if not har_path or not prompt:

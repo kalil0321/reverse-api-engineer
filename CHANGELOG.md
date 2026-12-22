@@ -8,7 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Isolated runs** (#223): with `"isolated": true`, `RAE_ISOLATED=1` or `--isolated`, `engineer` works on this machine alone. It reduces the run's traffic to its structure, with every credential and personal value replaced. A local Ollama model (`isolated_model`, or `--model`) then writes the client in one request, with no agent and no tools, and the client is written once the secret scan passes. Nothing is run or copied, and the history is left as it is. `allowed_origins` limits the sites the model sees. Ollama cloud models and an Ollama on another machine are refused. Agent and manual capture, resume, the session and `rae run` are refused under isolation for now, before they start. `engineer --dry-run` is new, for isolated and ordinary runs.
 - **`--json` runs fail on a leaked credential**: `agent` and `engineer` with `--json` or `--json-stream` report `error_kind: secret_in_output` when a generated file holds a credential outside the client's `.env`, naming the file and line but never the value (#191).
+
+### Changed
+- A `config.json` that exists but cannot be read now refuses every run, instead of running on the defaults: rae cannot tell whether it asked for isolation. `list` and `show` still work.
 
 ### Fixed
 - **Run history is no longer lost**: a `history.json` that does not parse is kept as `history.json.corrupt-<time>` instead of being replaced by the next run alone, and one that cannot be read is left as it is. Each save also takes in what another rae process, such as a scripted `agent` next to a session, saved since; there is no lock, so two saves at the very same moment can still race.

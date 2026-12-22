@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
-from . import context
+from . import context, isolation
 from .json_output import AGENT_JSON_SCHEMA_VERSION
 from .model_choices import default_model_for_configured_sdk
 from .sdks import SDKS
-from .utils import get_base_output_dir
+from .utils import _validate_path_component, get_base_output_dir
 
 
 def build_dry_run_payload(
@@ -69,26 +70,8 @@ def build_dry_run_payload(
         })
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
-    # Codex and Hermes authenticate through their own setup, so their checks are their own, not a key.
     sdk = context.config_manager.get("sdk", "claude")
-    spec = SDKS.get(sdk)
-    sdk_env_var = spec.key_env if spec else None
-    if spec is not None and spec.check is not None:
-        checks.append(spec.check(context.config_manager))
-    elif sdk_env_var is None:
-        checks.append({
-            "name": "sdk",
-            "status": "error",
-            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', or 'hermes'",
-        })
-    elif not os.environ.get(sdk_env_var):
-        checks.append({
-            "name": f"sdk:{sdk}",
-            "status": "warn",
-            "message": f"{sdk_env_var} not set in env (the SDK may still resolve auth via a config file)",
-        })
-    else:
-        checks.append({"name": f"sdk:{sdk}", "status": "ok", "message": f"{sdk_env_var} present"})
+    checks.append(_sdk_check(sdk))
 
     # 5. Node.js + npx — MCP providers need both; agent-browser with a global binary does not.
     node = shutil.which("node")
@@ -225,3 +208,148 @@ def build_dry_run_payload(
         },
         "checks": checks,
     }
+
+
+def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
+    """Whether the configured SDK can sign in for a run of ``kind``. Codex and Hermes authenticate through their own
+    setup, so their checks are their own, not a key."""
+    spec = SDKS.get(sdk) if isinstance(sdk, str) else None
+    if spec is not None and spec.name == "hermes" and kind == "engineer":
+        from .hermes_engineer import HERMES_BIN_ENV, hermes_binary, install_command
+
+        if hermes_binary() is None:
+            return {"name": "sdk:hermes", "status": "error", "message": f"install Hermes Agent with `{install_command()}` or set {HERMES_BIN_ENV}"}
+        return {"name": "sdk:hermes", "status": "ok", "message": "hermes found"}
+    sdk_env_var = spec.key_env if spec else None
+    if spec is not None and spec.check is not None:
+        return spec.check(context.config_manager)
+    if sdk_env_var is None:
+        return {
+            "name": "sdk",
+            "status": "error",
+            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', or 'hermes'",
+        }
+    if not os.environ.get(sdk_env_var):
+        return {
+            "name": f"sdk:{sdk}",
+            "status": "warn",
+            "message": f"{sdk_env_var} not set in env (the SDK may still resolve auth via a config file)",
+        }
+    return {"name": f"sdk:{sdk}", "status": "ok", "message": f"{sdk_env_var} present"}
+
+
+def _is_run_id(value: str) -> bool:
+    try:
+        _validate_path_component(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _capture_checks(run_id: str | None, output_dir: str | None) -> list[dict[str, str]]:
+    """Whether ``run_id`` names a run whose HAR engineer can read, looked up as engineer does. Creates nothing."""
+    if not run_id:
+        return [{"name": "run", "status": "error", "message": "RUN_ID is required"}]
+    if not _is_run_id(run_id):
+        return [{"name": "run", "status": "error", "message": "RUN_ID is not a run id"}]
+    run = context.session_manager.get_run(run_id)
+    if run is None:
+        if (get_base_output_dir(output_dir) / "har" / run_id / "recording.har").is_file():
+            return [
+                {"name": "run", "status": "ok", "message": f"{run_id} (not in history)"},
+                {"name": "har", "status": "ok", "message": "recording.har"},
+            ]
+        return [{"name": "run", "status": "error", "message": f"no run {run_id}"}]
+    found = [{"name": "run", "status": "ok", "message": run_id}]
+    paths = run.get("paths") if isinstance(run, dict) else None
+    har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
+    har = Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id
+    if (har / "recording.har").is_file():
+        found.append({"name": "har", "status": "ok", "message": "recording.har"})
+    else:
+        found.append({"name": "har", "status": "error", "message": f"run {run_id} has no HAR to engineer"})
+    return found
+
+
+def _outcome(checks: list[dict[str, str]], misuse: tuple[str, ...]) -> tuple[str | None, str | None]:
+    first = next((c for c in checks if c["status"] == "error"), None)
+    if first is None:
+        return None, None
+    return f"{first['name']}: {first['message']}", "misuse" if first["name"] in misuse else "config_invalid"
+
+
+def build_engineer_dry_run_payload(
+    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False
+) -> dict[str, Any]:
+    """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
+    sdk = context.config_manager.get("sdk", "claude")
+    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
+    error, error_kind = _outcome(checks, ("run", "har"))
+    spec = SDKS.get(sdk) if isinstance(sdk, str) else None
+    return {
+        "schema_version": AGENT_JSON_SCHEMA_VERSION,
+        "status": "error" if error else "ok",
+        "run_id": run_id or None,
+        "prompt": None,
+        "fresh": fresh,
+        "mode": "dry-run",
+        "script_path": None,
+        "usage": {},
+        "error": error,
+        "error_kind": error_kind,
+        "would_run": {
+            "sdk": sdk,
+            "model": (spec.model_for_engineer(context.config_manager, model, None) if spec else model) or None,
+            "output_dir": output_dir,
+        },
+        "checks": checks,
+    }
+
+
+def build_isolated_dry_run_payload(
+    kind: str,
+    policy: isolation.Policy | isolation.IsolationError,
+    *,
+    url: str | None = None,
+    run_id: str | None = None,
+    model: str | None = None,
+    output_dir: str | None = None,
+    fresh: bool = False,
+) -> dict[str, Any]:
+    """--dry-run of an isolated run: the policy's checks only. Nothing is probed, started or written, and the prompt
+    and URL are not echoed back."""
+    if isinstance(policy, isolation.IsolationError):
+        checks = [{"name": "isolated", "status": "error", "message": str(policy)}]
+        would_run: dict[str, Any] = {"isolation": None, "output_dir": output_dir}
+    else:
+        checks = isolation.checks(policy, kind, url=url, model=model)
+        if kind == "engineer":
+            checks[1:1] = _capture_checks(run_id, output_dir)
+        summary = policy.summary(model)
+        if kind == "agent":
+            try:
+                summary["allowed_origins"] = list(isolation.allowed_origins(policy, url))
+            except isolation.IsolationError:
+                pass
+        would_run = {"isolation": summary, "output_dir": output_dir}
+    error, error_kind = _outcome(checks, ("run", "har"))
+    payload: dict[str, Any] = {
+        "schema_version": AGENT_JSON_SCHEMA_VERSION,
+        "status": "error" if error else "ok",
+        "run_id": run_id if run_id and _is_run_id(run_id) else None,
+        "prompt": None,
+    }
+    if kind == "agent":
+        payload.update({"url": None, "har_path": None})
+    else:
+        payload["fresh"] = fresh
+    payload.update({
+        "mode": "dry-run",
+        "script_path": None,
+        "usage": {},
+        "error": error,
+        "error_kind": error_kind,
+        "would_run": would_run,
+        "checks": checks,
+    })
+    return payload
