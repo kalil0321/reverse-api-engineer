@@ -14,6 +14,16 @@ os.environ["RAE_HOME"] = _SESSION_HOME
 atexit.register(shutil.rmtree, _SESSION_HOME, True)
 
 
+def pytest_configure(config):
+    # A Windows console encodes in cp1252: a failure report holding any other character must still print, not end
+    # the run halfway through.
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 class _NoClaude:
     def __init__(self, *args, **kwargs):
         raise RuntimeError("tests never reach Claude")
@@ -32,6 +42,10 @@ def app_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setattr("reverse_api.script_runner._find_uv", lambda: None)
     # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", _NoClaude)
+    # Each test starts unisolated, whatever the shell running them says; a policy turned on stays in its test.
+    monkeypatch.delenv("RAE_ISOLATED", raising=False)
+    monkeypatch.setattr("reverse_api.isolation._active", None)
+    monkeypatch.setattr("reverse_api.isolation._flagged", False)
     if (context := sys.modules.get("reverse_api.context")) is not None:
         from reverse_api.config import ConfigManager
         from reverse_api.session import SessionManager
@@ -115,3 +129,5 @@ def quick_opencode_turns(monkeypatch):
     monkeypatch.setattr("reverse_api.opencode_engineer.SETTLE", 0.01)
     monkeypatch.setattr("reverse_api.opencode_engineer.SILENCE_LIMIT", 5.0)  # a turn that never ends fails fast
     monkeypatch.setattr("reverse_api.opencode_engineer.MODEL_WAIT", 0.05)
+    monkeypatch.setattr("reverse_api.opencode_runtime.HTTP_RETRY_BASE_DELAY", 0.0)
+    monkeypatch.setattr("reverse_api.opencode_runtime.HTTP_RETRY_MAX_DELAY", 0.05)

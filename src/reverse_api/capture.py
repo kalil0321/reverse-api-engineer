@@ -15,7 +15,7 @@ from typing import Any
 import click
 from rich.console import Console
 
-from . import context
+from . import context, isolation
 from .engineering import run_engineer
 from .json_output import _missing_client_error
 from .model_choices import default_model_for_configured_sdk
@@ -35,6 +35,7 @@ def run_manual_capture(
     output_dir: str | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for manual capture."""
+    isolation.require("manual")
     output_dir = output_dir or context.config_manager.get("output_dir")
 
     # Manual mode drives a local Playwright browser, which ships in the optional
@@ -58,29 +59,32 @@ def run_manual_capture(
     timestamp = get_timestamp()
     sdk = context.config_manager.get("sdk", "claude")
 
-    # Record initial session
-    context.session_manager.add_run(
-        run_id=run_id,
-        prompt=prompt,
-        timestamp=timestamp,
-        url=url,
-        model=model,
-        mode="manual",  # Track mode in history
-        sdk=sdk,
-        paths={"har_dir": str(get_har_dir(run_id, output_dir))},
-    )
-
     from .repl.bridge import active
 
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir)
     session = active()
     if session is not None:
         session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
+    started = False
     try:
         har_path = browser.start(start_url=url)
+        started = True
     finally:
         if session is not None:
             session.on_stop = None
+        # A browser that never launched writes no HAR and leaves no run; a capture that failed later keeps its run.
+        if started or browser.har_path.exists():
+            context.session_manager.add_run(
+                run_id=run_id,
+                prompt=prompt,
+                timestamp=timestamp,
+                url=url,
+                model=model,
+                mode="manual",  # Track mode in history
+                sdk=sdk,
+                paths={"har_dir": str(get_har_dir(run_id, output_dir))},
+            )
+
     if browser.stopped:
         # Stopped rather than finished: the capture is saved, and /history can engineer it later.
         return {"run_id": run_id, "error": "interrupted"}
@@ -111,6 +115,7 @@ def run_agent_capture(
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for agent capture mode."""
+    isolation.require("agent")
     output_dir = output_dir or context.config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")
@@ -193,6 +198,7 @@ def run_auto_capture(
 
     ``resume`` is a past run's history entry: the run reopens its SDK session instead of starting one.
     """
+    isolation.require("agent")
     output_dir = output_dir or context.config_manager.get("output_dir")
     if not prompt:
         raise click.UsageError("a prompt is required")

@@ -13,12 +13,15 @@ from .utils import build_sdk_effort, get_base_output_dir, predates_effort
 
 def has_client(run_id: str) -> bool:
     """Whether the run's recorded client exists, which a later attempt that wrote none must not replace."""
-    recorded = ((context.session_manager.get_run(run_id) or {}).get("paths") or {}).get("script_path")
+    run = context.session_manager.get_run(run_id) or {}
+    paths = run.get("paths")
+    recorded = paths.get("script_path") if isinstance(paths, dict) else None
     return isinstance(recorded, str) and Path(recorded).is_file()
 
 
 def resumable(run: dict[str, Any] | None) -> bool:
-    return bool(((run or {}).get("sdk_session") or {}).get("id"))
+    session = (run or {}).get("sdk_session")
+    return isinstance(session, dict) and bool(session.get("id"))
 
 
 
@@ -69,7 +72,7 @@ def session_recorder(
 def keep_session_cost(run_id: str, cost_before: float, usage: dict[str, Any]) -> None:
     """Stores the session's own running cost: what a later resume takes off the SDK's whole-session total."""
     session = (context.session_manager.get_run(run_id) or {}).get("sdk_session")
-    if session:
+    if isinstance(session, dict) and session:
         cost = cost_before + float(usage.get("estimated_cost_usd") or 0)
         context.session_manager.update_run(run_id=run_id, sdk_session={**session, "cost": cost})
 

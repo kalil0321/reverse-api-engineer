@@ -20,7 +20,7 @@ console = Console()
 def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
     """The interactive `run`'s venv and per-run requirements: installers write to the terminal, a failure is a clean error."""
     try:
-        if not venv.dir.exists():
+        if not venv.is_ready:
             console.print("Setting up shared venv...", style="dim")
             venv.create(capture=False)
             console.print("Shared venv ready.", style="dim")
@@ -172,7 +172,7 @@ def _run_script_machine_payload(
             )
 
         venv = SharedVenv.under(output_dir)
-        if not venv.dir.exists():
+        if not venv.is_ready:
             emit_event("venv_setup_started", run_id=run_id, path=str(venv.dir))
             venv.create()
             emit_event("venv_setup_completed", run_id=run_id, path=str(venv.dir))
@@ -187,7 +187,7 @@ def _run_script_machine_payload(
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
             captured = subprocess.run(
-                cmd, capture_output=True,
+                cmd, capture_output=True, cwd=str(script.parent),
                 env=client_env(),
             )
             return subprocess.CompletedProcess(
@@ -267,6 +267,15 @@ def _run_script_machine_payload(
             scripts=scripts,
             error=e,
             error_kind=e.error_kind,
+        )
+    except KeyboardInterrupt as e:
+        return _build_run_payload(
+            identifier=identifier,
+            run_id=run_id,
+            script_path=str(script) if script else None,
+            script_args=script_args,
+            scripts=scripts,
+            error=e,
         )
     except Exception as e:
         return _build_run_payload(
@@ -389,7 +398,7 @@ def run(
     launch_env = client_env()
     result = subprocess.run(
         cmd, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        env=launch_env,
+        cwd=str(script.parent), env=launch_env,
     )
 
     # Print stderr so the user sees it, then check for missing imports
@@ -425,7 +434,7 @@ def run(
                             f"Install it yourself with: {venv.pip} install <package>"
                         ) from None
                     console.print(f"Installed [green]{missing}[/green]. Retrying...")
-                    retry_result = subprocess.run(cmd, env=launch_env)
+                    retry_result = subprocess.run(cmd, cwd=str(script.parent), env=launch_env)
                     raise SystemExit(retry_result.returncode)
 
     raise SystemExit(result.returncode)

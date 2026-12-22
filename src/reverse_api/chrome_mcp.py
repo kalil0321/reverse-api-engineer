@@ -71,11 +71,18 @@ def check_auto_connect(user_data_dir: Path | None = None, timeout: float = 1.0) 
         return AutoConnectStatus(False, "could not locate the Chrome profile directory")
     port_file = data_dir / "DevToolsActivePort"
     try:
-        port = int(port_file.read_text(encoding="utf-8").splitlines()[0].strip())
+        lines = port_file.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return AutoConnectStatus(False, "Chrome remote debugging is not enabled")
-    except (OSError, ValueError, IndexError) as e:
+    except (OSError, UnicodeError) as e:
         return AutoConnectStatus(False, f"could not read {port_file}: {e}")
+    first = lines[0].strip() if lines else ""
+    if not first:
+        return AutoConnectStatus(False, f"could not read {port_file}: the file is empty")
+    try:
+        port = int(first)
+    except ValueError:
+        return AutoConnectStatus(False, f"could not read {port_file}: invalid port {first!r}")
     if not 0 < port < 65536:
         return AutoConnectStatus(False, f"could not read {port_file}: invalid port {port}")
     try:

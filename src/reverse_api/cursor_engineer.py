@@ -171,7 +171,7 @@ class CursorEngineer(BaseEngineer):
         return str(self.scripts_dir.parent.parent)
 
     def _merge_usage_from_bridge(self, usage: dict[str, Any] | None) -> None:
-        if not usage:
+        if not isinstance(usage, dict) or not usage:
             return
         for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
             if key in usage and isinstance(usage[key], (int, float)):
@@ -316,9 +316,13 @@ class CursorEngineer(BaseEngineer):
                 return
 
         if proc.stdin:
-            proc.stdin.write(json.dumps(req).encode("utf-8"))
-            await proc.stdin.drain()
-            proc.stdin.close()
+            try:
+                proc.stdin.write(json.dumps(req).encode("utf-8"))
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the bridge exited before reading the request; its stderr or exit code says why
+            finally:
+                proc.stdin.close()
 
         assert proc.stdout is not None
         stderr_task = asyncio.create_task(_pump_stderr())
@@ -338,6 +342,7 @@ class CursorEngineer(BaseEngineer):
                     break
                 if not line_b:
                     if ret is None:
+                        await asyncio.wait({stderr_task}, timeout=5.0)  # the bridge's stderr can trail its stdout
                         err_t = stderr_acc.decode("utf-8", errors="replace").strip()
                         rc = proc.returncode
                         if rc is None:
@@ -355,6 +360,8 @@ class CursorEngineer(BaseEngineer):
                     obj = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(obj, dict):
+                    continue
                 t = obj.get("type")
                 if t == "stream" and isinstance(obj.get("event"), dict):
                     await self._dispatch_stream_event(obj["event"])
@@ -362,6 +369,8 @@ class CursorEngineer(BaseEngineer):
                     self._record_session(obj.get("agentId"))
                 elif t == "done":
                     run_result = obj.get("runResult") or {}
+                    if not isinstance(run_result, dict):
+                        continue
                     if run_result.get("status") == "error":
                         ret = {"error": str(run_result.get("result") or "run error")}
                         break

@@ -27,6 +27,14 @@ class ModelChoice(click.Choice):
     def convert(self, value: Any, param: Any, ctx: Any) -> Any:
         if str(context.config_manager.get("sdk", "claude") or "claude").lower() != "claude":
             return value
+        # --isolated is eager, so it is known here: an isolated run's model is a local one, which its policy checks.
+        from . import isolation
+
+        try:
+            if isolation.current(bool(ctx is not None and ctx.params.get("isolated"))).enabled:
+                return value
+        except isolation.IsolationError:
+            return value  # the command refuses the run, with the reason
         return super().convert(value, param, ctx)
 
 

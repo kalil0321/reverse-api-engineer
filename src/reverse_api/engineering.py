@@ -10,7 +10,7 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
-from . import context
+from . import context, isolation
 from .json_output import _missing_client_error
 from .run_records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
 from .sdks import sdk_for
@@ -46,6 +46,7 @@ def engineer_from_prompt(
 ) -> dict[str, Any] | None:
     """A prompt in engineer mode: a known run id re-engineers that run; anything else is an instruction for
     ``run_id``, else for the latest run with a HAR."""
+    isolation.require("engineer")
     if context.session_manager.get_run(text):
         return run_engineer(text, model=model, output_dir=output_dir)
     target = run_id or (latest_capture() or {}).get("run_id")
@@ -68,6 +69,23 @@ def run_engineer(
     resume: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session."""
+    policy = isolation.require("engineer")
+    if policy.enabled:
+        from .isolated_engineer import run as run_isolated
+
+        if resume:
+            isolation.require("resume")
+        return run_isolated(
+            run_id,
+            policy,
+            har_path=har_path,
+            json_event_sink=json_event_sink,
+            prompt=prompt,
+            additional_instructions=additional_instructions,
+            model=model,
+            output_dir=output_dir,
+            output_mode=output_mode,
+        )
     from .engineer import run_reverse_engineering
 
     if not har_path or not prompt:
@@ -84,9 +102,10 @@ def run_engineer(
                 prompt = "Reverse engineer captured APIs" if output_mode == "client" else "Generate OpenAPI documentation"
         else:
             if not prompt:
-                prompt = run_data["prompt"]
+                prompt = run_data.get("prompt") or "Reverse engineer captured APIs"
             # Detect where it was saved
-            paths = run_data.get("paths", {})
+            paths = run_data.get("paths")
+            paths = paths if isinstance(paths, dict) else {}
             har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, None))
             har_path = har_dir / "recording.har"
             if not har_path.exists() and not resume:
@@ -105,7 +124,8 @@ def run_engineer(
     output_language = context.config_manager.get("output_language", "python")
     resume_session, cost_before = resume_point(resume) if resume else (None, 0.0)
     # The run keeps what it spent before, its capture included: a re-engineer adds to it.
-    spent_before = dict((resume or context.session_manager.get_run(run_id) or {}).get("usage") or {})
+    recorded_usage = (resume or context.session_manager.get_run(run_id) or {}).get("usage")
+    spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(context.config_manager, model, resume)
     on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)
@@ -162,17 +182,9 @@ def run_engineer(
             else:
                 base_path = Path.cwd() / "scripts"
 
-            from .sync import get_available_directory
+            from .sync import sync_directory_once
 
-            # Get available directory (won't overwrite existing non-empty dirs)
-            local_dir = get_available_directory(base_path, base_name)
-            local_dir.mkdir(parents=True, exist_ok=True)
-
-            import shutil
-
-            for item in output_dir_path.iterdir():
-                if item.is_file():
-                    shutil.copy2(item, local_dir / item.name)
+            local_dir = sync_directory_once(output_dir_path, base_path / base_name)
 
             from .repl.bridge import active
 

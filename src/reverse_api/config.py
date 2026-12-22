@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -99,6 +100,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
+    # Isolated runs (see isolation.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
+    # --isolated turn it on too; nothing turns it off.
+    "isolated": False,
+    "allowed_origins": [],  # the origins an isolated capture may reach; [] means the start URL's alone
+    "isolated_model": None,  # the local Ollama model that analyzes an isolated run's traffic
     "hermes_model": None,  # None keeps whatever model the user's own Hermes config selects
     "hermes_provider": None,  # None keeps the provider the user's own Hermes config selects
     "hermes_max_turns": None,  # None keeps the cap from the user's own Hermes config
@@ -116,27 +122,42 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model"})
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object; one that sets an isolation setting twice is refused, since JSON would keep the last silently."""
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in _POLICY_KEYS and key in seen:
+            raise ValueError(f"{key} is set twice")
+        seen.add(key)
+    return dict(pairs)
+
+
 class ConfigManager:
     """Handles user settings and persistence."""
 
-    def __init__(self, config_path: Path) -> None:
+    def __init__(self, config_path: Path, *, warn: bool = True) -> None:
         self.config_path = config_path
         self.config = copy.deepcopy(DEFAULT_CONFIG)  # list defaults must not be shared between instances
+        self.warn = warn
+        self.isolation_unknown: str | None = None
+        """Set when the file exists but cannot be read: rae cannot know whether runs must be isolated, so none starts."""
         self.load()
 
     def load(self) -> None:
         """Load configuration from disk."""
-        if self.config_path.exists():
+        self.isolation_unknown = None
+        path = self.config_path
+        if path.exists() or path.is_symlink():
             try:
-                with open(self.config_path, encoding="utf-8-sig") as f:
-                    user_config = json.load(f)
-            except (json.JSONDecodeError, UnicodeError, OSError) as e:
-                # Fall back to defaults, but say so: otherwise the user's settings
-                # vanish without a trace.
-                self._warn(f"could not read {self.config_path} ({e}); using default settings")
+                user_config = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
+            except (OSError, ValueError, UnicodeError, RecursionError) as e:
+                self._unreadable(f"could not read {path} ({e})")
                 return
             if not isinstance(user_config, dict):
-                self._warn(f"{self.config_path} must contain a JSON object, not {type(user_config).__name__}; using default settings")
+                self._unreadable(f"{path} must contain a JSON object, not {type(user_config).__name__}")
                 return
 
             # Backward compatibility: migrate old config keys
@@ -165,16 +186,41 @@ class ConfigManager:
             valid_config = {k: v for k, v in user_config.items() if k in self.config}
             self.config.update(valid_config)
 
-    @staticmethod
-    def _warn(message: str) -> None:
-        # stderr keeps --json output on stdout parseable.
-        print(f"warning: {message}", file=sys.stderr)
+    def _unreadable(self, why: str) -> None:
+        # Fall back to defaults, but say so: otherwise the user's settings vanish without a trace.
+        self._warn(f"{why}; using default settings")
+        self.isolation_unknown = (
+            f"isolated: {why}, so rae cannot tell whether runs must be isolated: fix the file, or move it away to start from the defaults"
+        )
 
-    def save(self) -> None:
-        """Save configuration to disk."""
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.config_path, "w", encoding="utf-8") as f:
-            json.dump(self.config, f, indent=4)
+    def _warn(self, message: str) -> None:
+        # stderr keeps --json output on stdout parseable.
+        if self.warn:
+            print(f"warning: {message}", file=sys.stderr)
+
+    def save(self, changed: dict[str, Any] | None = None) -> None:
+        """Save configuration to disk: the ``changed`` settings over the file as it is now, so a process that read the
+        file earlier never writes back what another one changed since. The isolation settings are written only when
+        changed here: nothing saved from an older copy turns isolation off."""
+        path = self.config_path
+        current: dict[str, Any] = {}
+        if path.exists() or path.is_symlink():
+            try:
+                found = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
+            except (OSError, ValueError, UnicodeError, RecursionError) as e:
+                self._warn(f"{path} cannot be read ({e}); the change is kept for this session only")
+                return
+            if not isinstance(found, dict):
+                self._warn(f"{path} must contain a JSON object; the change is kept for this session only")
+                return
+            current = found
+        if changed is None:
+            changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS}
+        current.update(changed)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(current, indent=4), encoding="utf-8")
+        os.replace(temporary, path)
 
     def get(self, key: str, default: Any = None) -> Any:
         """Get a configuration value."""
@@ -183,9 +229,9 @@ class ConfigManager:
     def set(self, key: str, value: Any) -> None:
         """Set a configuration value and save."""
         self.config[key] = value
-        self.save()
+        self.save({key: value})
 
     def update(self, settings: dict[str, Any]) -> None:
         """Update multiple settings and save."""
         self.config.update(settings)
-        self.save()
+        self.save(dict(settings))

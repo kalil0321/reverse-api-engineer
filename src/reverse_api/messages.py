@@ -72,16 +72,19 @@ class MessageStore:
         if not self.messages_path.exists():
             return []
         messages = []
-        # Decode each record independently: one corrupt/legacy-encoded line
-        # must not make all the surrounding valid history unreadable.
+        # Decode each record independently: one corrupt/legacy-encoded line,
+        # or a JSON value that is not a message object, must not make all the
+        # surrounding valid history unreadable.
         with open(self.messages_path, "rb") as f:
             for line in f:
                 line = line.strip()
                 if line:
                     try:
-                        messages.append(json.loads(line.decode("utf-8")))
+                        message = json.loads(line.decode("utf-8"))
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
+                    if isinstance(message, dict):
+                        messages.append(message)
         return messages
 
     @classmethod
