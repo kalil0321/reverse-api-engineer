@@ -52,7 +52,8 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "chrome_browser_url": (str, type(None)),
     "claude_effort": (str, type(None)),
     # claude_setting_sources is checked where it is read (build_sdk_settings warns and stays isolated),
-    # so a value of another type keeps its own warning there.
+    # so a value of another type keeps its own warning there. The isolation settings are left out too:
+    # isolation.resolve refuses every run on a wrong type, which a fallback to the default would turn off.
     "codex_effort": (str, type(None)),
     "codex_home": (str, type(None)),
     "codex_model": (str, type(None)),

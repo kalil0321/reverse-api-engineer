@@ -278,9 +278,23 @@ def test_an_opencode_1_package_gives_way_to_the_default(tmp_path, saved):
 
 
 def test_every_setting_read_without_a_check_has_a_declared_type():
-    from reverse_api.config import _CONFIG_TYPES, DEFAULT_CONFIG
+    from reverse_api.config import _CONFIG_TYPES, _POLICY_KEYS, DEFAULT_CONFIG
 
-    assert set(_CONFIG_TYPES) == set(DEFAULT_CONFIG) - {"claude_setting_sources"}
+    assert set(_CONFIG_TYPES) == set(DEFAULT_CONFIG) - {"claude_setting_sources"} - _POLICY_KEYS
+
+
+@pytest.mark.parametrize("saved", [{"isolated": "yes"}, {"allowed_origins": "https://app.example.com"}, {"isolated_model": 5}])
+def test_an_isolation_setting_of_another_type_reaches_the_policy_and_refuses_it(config_path, capsys, saved):
+    from reverse_api.isolation import IsolationError, resolve
+
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(json.dumps({"isolated": True, **saved}))
+    cm = ConfigManager(config_path)
+    (key,) = saved
+    assert cm.get(key) == saved[key]
+    assert "ignored" not in capsys.readouterr().err
+    with pytest.raises(IsolationError):
+        resolve(cm, environ={})
 
 
 class TestWrongTypes:
