@@ -513,7 +513,7 @@ def resume_run(run_id: str) -> dict[str, Any] | None:
     if session.get("mode") == "agent":
         provider = str(run["mode"]) if run.get("mode") in ("chrome-mcp", "agent-browser") else "auto"
         return run_auto_capture(
-            prompt=run["prompt"],
+            prompt=run.get("prompt") or "",
             url=run.get("url"),
             model=model,
             output_dir=output_dir,
