@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **A CLI and an MCP server for each site**: with `generate_cli` and `generate_mcp` on, a run also writes a CLI and an MCP server over the client, both reading its `.env`. The server only reads unless its write opt-in is set.
+- **A CLI and an MCP server for each site**: with `generate_cli` and `generate_mcp` on, a Python, JavaScript or TypeScript run also writes a CLI and an MCP server over the client, both reading its `.env`. The server only reads unless its write opt-in is set.
 - **Isolated runs** (#223): with `"isolated": true`, `RAE_ISOLATED=1` or `--isolated`, `engineer` works on this machine alone. It reduces the run's traffic to its structure, with every credential and personal value replaced. A local Ollama model (`isolated_model`, or `--model`) then writes the client in one request, with no agent and no tools, and the client is written once the secret scan passes. Nothing is run or copied, and the history is left as it is. `allowed_origins` limits the sites the model sees. Ollama cloud models and an Ollama on another machine are refused. Agent and manual capture, resume, the session and `rae run` are refused under isolation for now, before they start. `engineer --dry-run` is new, for isolated and ordinary runs.
 - **`--json` runs fail on a leaked credential**: `agent` and `engineer` with `--json` or `--json-stream` report `error_kind: secret_in_output` when a generated file holds a credential outside the client's `.env`, naming the file and line but never the value (#191).
 

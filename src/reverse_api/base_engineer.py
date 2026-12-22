@@ -34,6 +34,8 @@ DEBUG = os.environ.get("DEBUG", "0") == "1"
 
 # What a run can write beside its client, each named by its setting generate_<name>.
 EXTRAS = ("cli", "mcp")
+# The languages whose client can be imported by a second program: the others build one program from the client.
+EXTRAS_LANGUAGES = ("python", "javascript", "typescript")
 
 
 def configured_extras(config: Any) -> tuple[str, ...]:
@@ -188,7 +190,7 @@ class BaseEngineer(ABC):
         self.additional_instructions = additional_instructions
         self.output_mode = output_mode
         # What the run writes beside the client: a CLI, an MCP server. A docs run writes a spec only.
-        self.extras = tuple(e for e in EXTRAS if e in extras) if output_mode != "docs" else ()
+        self._wanted_extras = tuple(e for e in EXTRAS if e in extras) if output_mode != "docs" else ()
 
         # Select output directory based on mode
         if output_mode == "docs":
@@ -207,6 +209,7 @@ class BaseEngineer(ABC):
         self.sdk = sdk
         self.is_fresh = is_fresh
         self.output_language = self._resolve_output_language(output_language)
+        self.extras = self._wanted_extras if self.output_language in EXTRAS_LANGUAGES else ()
         self.existing_client_path = self._get_existing_client_path()
         self.sync_watcher: FileSyncWatcher | None = None
         self.local_scripts_dir: Path | None = None
