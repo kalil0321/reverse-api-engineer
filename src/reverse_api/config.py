@@ -61,6 +61,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "hermes_max_turns": (int, type(None)),
     "hermes_model": (str, type(None)),
     "hermes_provider": (str, type(None)),
+    "opencode_silence_limit": (int, type(None)),
     "output_dir": (str, type(None)),
 }
 
@@ -114,6 +115,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "opencode_auto_start": True,
     "opencode_base_url": "http://127.0.0.1:4096",
     "opencode_npx_package": "@opencode/cli@2.6.6",
+    # Seconds OpenCode may send nothing before the turn stops; None keeps the built-in 600.
+    "opencode_silence_limit": None,
     "ollama_auto_start": True,
     "ollama_base_url": "http://127.0.0.1:11434",
     "output_dir": None,  # None means use ~/.reverse-api/runs
