@@ -10,13 +10,20 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx2 as httpx
 
-from .opencode_runtime import display_url
+from .opencode_runtime import (
+    HTTP_RETRY_ATTEMPTS,
+    display_url,
+    is_transient_http_status,
+    retry_backoff_delay,
+    retry_stats,
+)
 from .utils import get_config_path
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
@@ -77,6 +84,65 @@ class OllamaProviderSetup:
     model: OllamaModel
     runtime_context_length: int | None = None
     """The context Ollama runs the model with, when it says."""
+
+
+def retry_suffix(attempts: int, elapsed: float) -> str:
+    """`` after N attempts (Xs)`` when more than one attempt was made, else empty."""
+
+    return f" after {attempts} attempts ({elapsed:.1f}s)" if attempts > 1 else ""
+
+
+def attempts_suffix(response: object) -> str:
+    """`` after N attempts (Xs)`` recorded on a response by a retry wrapper, else empty."""
+
+    attempts, elapsed = retry_stats(response)
+    return retry_suffix(attempts, elapsed)
+
+
+def _transient(response: httpx.Response) -> bool:
+    status = getattr(response, "status_code", None)
+    return isinstance(status, int) and is_transient_http_status(status)
+
+
+def _record_attempts(response: httpx.Response, attempts: int, started: float) -> None:
+    extensions = getattr(response, "extensions", None)
+    if isinstance(extensions, dict):
+        extensions["rae_attempts"] = attempts
+        extensions["rae_elapsed"] = time.monotonic() - started
+
+
+def request_with_retry(send: Callable[[], httpx.Response], *, attempts: int | None = None) -> httpx.Response:
+    """Send a synchronous request, retrying transient status codes up to ``attempts`` total attempts."""
+
+    limit = HTTP_RETRY_ATTEMPTS if attempts is None else attempts
+    started = time.monotonic()
+    attempt = 1
+    while True:
+        response = send()
+        if attempt >= limit or not _transient(response):
+            _record_attempts(response, attempt, started)
+            return response
+        delay = retry_backoff_delay(attempt - 1, response)
+        response.close()
+        time.sleep(delay)
+        attempt += 1
+
+
+async def request_with_retry_async(send: Callable[[], Awaitable[httpx.Response]], *, attempts: int | None = None) -> httpx.Response:
+    """Send an asynchronous request, retrying transient status codes up to ``attempts`` total attempts."""
+
+    limit = HTTP_RETRY_ATTEMPTS if attempts is None else attempts
+    started = time.monotonic()
+    attempt = 1
+    while True:
+        response = await send()
+        if attempt >= limit or not _transient(response):
+            _record_attempts(response, attempt, started)
+            return response
+        delay = retry_backoff_delay(attempt - 1, response)
+        await response.aclose()
+        await asyncio.sleep(delay)
+        attempt += 1
 
 
 def _config_manager_snapshot() -> dict[str, Any]:
@@ -149,11 +215,13 @@ async def _load_models(client: httpx.AsyncClient, base_url: str, payload: dict[s
 
     async def load(tag: dict[str, Any]) -> OllamaModel:
         name = str(tag.get("name") or tag.get("model")).strip()
-        response = await client.post("/api/show", json={"model": name})
+        response = await request_with_retry_async(lambda: client.post("/api/show", json={"model": name}))
         try:
             response.raise_for_status()
         except httpx.HTTPStatusError as e:
-            raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/show ({name}).") from e
+            raise OllamaSetupError(
+                f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/show ({name}){attempts_suffix(e.response)}."
+            ) from e
         try:
             show = response.json()
         except ValueError as e:
@@ -249,7 +317,7 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
     base_url = ollama_base_url()
     async with httpx.AsyncClient(base_url=base_url, timeout=2.0) as client:
         try:
-            response = await client.get("/api/tags")
+            response = await request_with_retry_async(lambda: client.get("/api/tags"))
             response.raise_for_status()
             return OllamaStatus(
                 base_url=base_url,
@@ -257,7 +325,9 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
                 allocated_context_length=_managed_context_length(base_url),
             )
         except httpx.HTTPStatusError as e:
-            raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags.") from e
+            raise OllamaSetupError(
+                f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags{attempts_suffix(e.response)}."
+            ) from e
         except httpx.RequestError as initial_error:
             if not ollama_auto_start():
                 raise OllamaSetupError(
@@ -273,7 +343,7 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
                 if process.poll() is not None:
                     raise OllamaSetupError(f"`ollama serve` exited with status {process.returncode} before becoming healthy.")
                 try:
-                    response = await client.get("/api/tags")
+                    response = await request_with_retry_async(lambda: client.get("/api/tags"))
                     response.raise_for_status()
                     status = OllamaStatus(
                         base_url=base_url,
@@ -285,7 +355,7 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
                     return status
                 except httpx.HTTPStatusError as e:
                     raise OllamaSetupError(
-                        f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags."
+                        f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags{attempts_suffix(e.response)}."
                     ) from e
                 except httpx.RequestError as e:
                     last_error = e
@@ -333,7 +403,7 @@ async def _runtime_context_length(base_url: str, model_name: str) -> int | None:
     async with httpx.AsyncClient(base_url=base_url, timeout=_LOAD_TIMEOUT_SECONDS) as client:
         try:
             # An empty prompt only loads the model.
-            loading = await client.post("/api/generate", json={"model": model_name, "prompt": ""})
+            loading = await request_with_retry_async(lambda: client.post("/api/generate", json={"model": model_name, "prompt": ""}))
         except httpx.TimeoutException as e:
             raise OllamaSetupError(
                 f"Ollama at {shown} did not load {model_name!r} within {_LOAD_TIMEOUT_SECONDS:.0f}s: "
@@ -347,7 +417,7 @@ async def _runtime_context_length(base_url: str, model_name: str) -> int | None:
             except ValueError:
                 body = None
             reason = str(body.get("error") or "") if isinstance(body, dict) else ""
-            raise OllamaSetupError(f"Ollama could not load {model_name!r}: {reason or f'HTTP {loading.status_code}'}.")
+            raise OllamaSetupError(f"Ollama could not load {model_name!r}: {reason or f'HTTP {loading.status_code}'}{attempts_suffix(loading)}.")
         running = await _running_models(client, shown, model_name)
     entry = next((e for e in running if isinstance(e, dict) and model_name in (e.get("name"), e.get("model"))), None)
     if entry is None:

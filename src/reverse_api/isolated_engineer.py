@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,15 @@ from rich.markup import escape
 
 from . import context, prompts, traffic
 from .isolation import IsolationError, Policy, is_cloud_model, local_endpoint
+from .ollama_runtime import (
+    HTTP_RETRY_ATTEMPTS,
+    attempts_suffix,
+    is_transient_http_status,
+    ollama_base_url,
+    request_with_retry,
+    retry_backoff_delay,
+    retry_suffix,
+)
 from .utils import OUTPUT_LANGUAGE_EXTENSIONS, _validate_path_component, get_base_output_dir
 
 console = Console()
@@ -108,9 +118,11 @@ def _check_model(client: httpx.Client, model: str) -> int | None:
     if is_cloud_model(model):
         raise _cloud()
     try:
-        tags = client.get("/api/tags")
+        tags = request_with_retry(lambda: client.get("/api/tags"))
         tags.raise_for_status()
         listed = tags.json().get("models")
+    except httpx.HTTPStatusError as e:
+        raise Refused(f"Ollama refused the request (HTTP {e.response.status_code}){attempts_suffix(e.response)}", "network") from e
     except (httpx.HTTPError, ValueError, AttributeError) as e:
         raise Refused(
             f"Ollama does not answer on this machine ({type(e).__name__}): start it with `OLLAMA_NO_CLOUD=1 ollama serve`", "network"
@@ -129,9 +141,11 @@ def _check_model(client: httpx.Client, model: str) -> int | None:
     if _remote(entry):
         raise _cloud()
     try:
-        shown = client.post("/api/show", json={"model": model})
+        shown = request_with_retry(lambda: client.post("/api/show", json={"model": model}))
         shown.raise_for_status()
         info = shown.json()
+    except httpx.HTTPStatusError as e:
+        raise Refused(f"Ollama could not describe {model} (HTTP {e.response.status_code}){attempts_suffix(e.response)}", "network") from e
     except (httpx.HTTPError, ValueError) as e:
         raise Refused(f"Ollama could not describe {model} ({type(e).__name__})", "network") from e
     if not isinstance(info, dict) or info.get("error") or not info:
@@ -225,25 +239,36 @@ def _ask(client: httpx.Client, model: str, messages: list[dict[str, str]], conte
     usage = {"input_tokens": 0, "output_tokens": 0}
     done = False
     done_reason = None
+    started = time.monotonic()
+    attempt = 1
     try:
-        with client.stream("POST", "/api/chat", json=body) as response:
-            if response.status_code != 200:
+        while True:
+            with client.stream("POST", "/api/chat", json=body) as response:
+                if response.status_code == 200:
+                    with console.status(f"[dim]{escape(model)} is writing the client[/dim]") as status:
+                        for line in response.iter_lines():
+                            if not line.strip():
+                                continue
+                            chunk = json.loads(line)
+                            if not isinstance(chunk, dict) or chunk.get("error"):
+                                raise Refused("Ollama stopped with an error", "engine_failure")
+                            message = chunk.get("message")
+                            parts.append(str(message.get("content") or "") if isinstance(message, dict) else "")
+                            status.update(f"[dim]{escape(model)} is writing the client · {sum(map(len, parts)):,} characters[/dim]")
+                            if chunk.get("done") is True:
+                                done, done_reason = True, chunk.get("done_reason")
+                                usage = {"input_tokens": _count(chunk.get("prompt_eval_count")), "output_tokens": _count(chunk.get("eval_count"))}
+                                break
+                    break
                 response.read()
-                raise Refused(f"Ollama refused the request (HTTP {response.status_code})", "engine_failure")
-            with console.status(f"[dim]{escape(model)} is writing the client[/dim]") as status:
-                for line in response.iter_lines():
-                    if not line.strip():
-                        continue
-                    chunk = json.loads(line)
-                    if not isinstance(chunk, dict) or chunk.get("error"):
-                        raise Refused("Ollama stopped with an error", "engine_failure")
-                    message = chunk.get("message")
-                    parts.append(str(message.get("content") or "") if isinstance(message, dict) else "")
-                    status.update(f"[dim]{escape(model)} is writing the client · {sum(map(len, parts)):,} characters[/dim]")
-                    if chunk.get("done") is True:
-                        done, done_reason = True, chunk.get("done_reason")
-                        usage = {"input_tokens": _count(chunk.get("prompt_eval_count")), "output_tokens": _count(chunk.get("eval_count"))}
-                        break
+                if attempt >= HTTP_RETRY_ATTEMPTS or not is_transient_http_status(response.status_code):
+                    raise Refused(
+                        f"Ollama refused the request (HTTP {response.status_code}){retry_suffix(attempt, time.monotonic() - started)}",
+                        "engine_failure",
+                    )
+                delay = retry_backoff_delay(attempt - 1, response)
+            time.sleep(delay)
+            attempt += 1
     except httpx.HTTPError as e:
         raise Refused(f"the connection to Ollama failed ({type(e).__name__})", "network") from e
     except ValueError as e:
@@ -388,8 +413,6 @@ def _run(
     har = _har(run_id, har_path, output_dir)
     if not model:
         raise Refused("set isolated_model to a model of your local Ollama, such as qwen3-coder:30b", "config_invalid")
-    from .ollama_runtime import ollama_base_url
-
     try:
         endpoint = local_endpoint(ollama_base_url())
     except ValueError as e:
