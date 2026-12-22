@@ -357,7 +357,11 @@ def run(
         table.add_column("Size", justify="right")
         table.add_column("Modified")
         for s in scripts:
-            stat = s.stat()
+            try:
+                stat = s.stat()
+            except OSError:
+                table.add_row(Text(s.name), "?", "?")
+                continue
             size = f"{stat.st_size:,} B"
             from datetime import datetime
 
