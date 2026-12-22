@@ -314,6 +314,7 @@ def build_isolated_dry_run_payload(
     run_id: str | None = None,
     model: str | None = None,
     output_dir: str | None = None,
+    fresh: bool = False,
 ) -> dict[str, Any]:
     """--dry-run of an isolated run: the policy's checks only. Nothing is probed, started or written, and the prompt
     and URL are not echoed back."""
@@ -341,7 +342,7 @@ def build_isolated_dry_run_payload(
     if kind == "agent":
         payload.update({"url": None, "har_path": None})
     else:
-        payload["fresh"] = False
+        payload["fresh"] = fresh
     payload.update({
         "mode": "dry-run",
         "script_path": None,

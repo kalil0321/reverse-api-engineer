@@ -157,7 +157,7 @@ For sites with accounts or personal data, `"isolated": true` in the settings (or
 Here is what an isolated `engineer RUN_ID` does:
 - It reads the run's HAR itself and reduces it to its structure: methods, routes, header, cookie and field names, and value types. Credentials, cookies, tokens and personal values are replaced before anything else sees them. A credential seen anywhere in the capture is also kept out of every name.
 - It sends that structure to `isolated_model` on your local Ollama in one request. There is no agent, no tool and no fallback to a hosted model. Ollama's cloud models are refused, and so is an `ollama_base_url` on another machine.
-- It writes the client, a `README.md`, a `.env.example` and the dependency file to the run's scripts folder. It writes them only once the secret scan passes. Nothing is run, nothing is copied to `./scripts`, and the run's history is left as it is.
+- It writes the client, a `README.md`, a `.env.example` and the dependency file to an `isolated` folder in the run's scripts folder, only once the secret scan passes. Each run replaces that folder as a whole, and a client written earlier without isolation is left alone. Nothing is run, nothing is copied to `./scripts`, and the run's history is left as it is.
 - It keeps only the requests to `allowed_origins`, and lists the other sites it left out, so you can allow the ones the client needs. With no list, every site of the capture is kept, its values replaced.
 
 Isolation also changes what else rae will do:

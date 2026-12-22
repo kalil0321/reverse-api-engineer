@@ -602,9 +602,13 @@ class TestHostileInput:
     )
     def test_time_grows_linearly(self, make):
         def timed(n: int) -> float:
-            start = time.perf_counter()
-            observe([make(n)])
-            return time.perf_counter() - start
+            # The best of three: a busy machine slows one run, not the shape of the curve.
+            best = float("inf")
+            for _ in range(3):
+                start = time.perf_counter()
+                observe([make(n)])
+                best = min(best, time.perf_counter() - start)
+            return best
 
         timed(500)
         small, large = timed(2_000), timed(8_000)

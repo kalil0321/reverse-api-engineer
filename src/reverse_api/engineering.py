@@ -78,6 +78,8 @@ def run_engineer(
         return run_isolated(
             run_id,
             policy,
+            har_path=har_path,
+            json_event_sink=json_event_sink,
             prompt=prompt,
             additional_instructions=additional_instructions,
             model=model,

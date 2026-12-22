@@ -12,7 +12,7 @@ from rich.markup import escape
 
 from . import __version__, context, isolation
 from .capture import run_agent_capture, run_auto_capture
-from .dry_run import build_dry_run_payload, build_engineer_dry_run_payload, build_isolated_dry_run_payload
+from .dry_run import _is_run_id, build_dry_run_payload, build_engineer_dry_run_payload, build_isolated_dry_run_payload
 from .engineering import engineer_from_prompt, run_engineer
 from .json_output import (
     AGENT_JSON_SCHEMA_VERSION,
@@ -483,9 +483,14 @@ def engineer(
     """Run reverse engineering on a previous run."""
     isolated = isolated or _swallowed(run_id, prompt, model, output_dir)
     policy = _isolation_policy(isolated)
+    # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
+    echoed = None if policy is not None else prompt
+    shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
     if dry_run:
         if policy is not None:
-            _emit_dry_run(build_isolated_dry_run_payload("engineer", policy, run_id=run_id, model=model, output_dir=output_dir))
+            _emit_dry_run(
+                build_isolated_dry_run_payload("engineer", policy, run_id=run_id, model=model, output_dir=output_dir, fresh=fresh)
+            )
         _emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir, fresh=fresh))
     if policy is not None:
         _refuse_isolated(
@@ -493,7 +498,7 @@ def engineer(
             policy,
             as_json=as_json,
             json_stream=json_stream,
-            build=lambda e: _build_engineer_payload(None, run_id=run_id or "", prompt=None, fresh=fresh, error=e),
+            build=lambda e: _build_engineer_payload(None, run_id=shown_id or "", prompt=None, fresh=fresh, error=e),
         )
     # `run_id` is declared optional at the click level so that wrappers using
     # --json get a JSON misuse payload instead of Click's plain-text "missing
@@ -505,7 +510,7 @@ def engineer(
             misuse = _build_engineer_payload(
                 None,
                 run_id="",
-                prompt=prompt,
+                prompt=echoed,
                 fresh=fresh,
                 error="RUN_ID is required",
                 error_kind_hint="misuse",
@@ -528,7 +533,6 @@ def engineer(
     # would otherwise block on stdin (`input("  > ")`) inside ClaudeEngineer.
     # An isolated run has no session: it runs once, and its prompt is not echoed back.
     no_interactive = no_interactive or as_json or json_stream or policy is not None
-    echoed = None if policy is not None else prompt
     interactive = not no_interactive
     machine_output = as_json or json_stream
 
@@ -584,15 +588,15 @@ def engineer(
                 interactive=interactive,
                 json_event_sink=sink,
             )
-            payload = _build_engineer_payload(result, run_id=run_id, prompt=echoed, fresh=fresh)
+            payload = _build_engineer_payload(result, run_id=shown_id, prompt=echoed, fresh=fresh)
         except KeyboardInterrupt as e:
             payload = _build_engineer_payload(
-                None, run_id=run_id, prompt=echoed, fresh=fresh, error=e
+                None, run_id=shown_id, prompt=echoed, fresh=fresh, error=e
             )
         except Exception as e:
             # Pass the exception object so _classify_error can use isinstance.
             payload = _build_engineer_payload(
-                None, run_id=run_id, prompt=echoed, fresh=fresh, error=e
+                None, run_id=shown_id, prompt=echoed, fresh=fresh, error=e
             )
 
         _write_json_stdout(real_stdout, payload, json_stream=json_stream)

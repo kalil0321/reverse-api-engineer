@@ -339,16 +339,16 @@ class TestRefusedRuns:
     def test_an_isolated_engineer_run_goes_to_the_local_engine_never_an_sdk(self):
         configure(isolated=True)
         result = invoke(cli.engineer, "abc123", "-p", "add paging", "--json")
-        assert result.exit_code == 2  # no HAR: the isolated engine says so, and no SDK engine was reached
+        assert result.exit_code == 1  # no such run: the isolated engine says so, and no SDK engine was reached
         payload = json.loads(result.stdout)
-        assert payload["error_kind"] == "misuse" and payload["error"] == "run abc123 has no HAR to engineer"
+        assert payload["error_kind"] == "engine_failure" and payload["error"] == "no run abc123"
         assert payload["prompt"] is None and payload["run_id"] == "abc123"
 
     def test_an_isolated_flag_taken_as_an_options_value_still_isolates(self):
         result = invoke(cli.agent, "-p", "the jobs", "-u", "--isolated", "--json")
         assert result.exit_code == 1 and "in isolation yet" in json.loads(result.stdout)["error"]
         result = invoke(cli.engineer, "abc123", "-p", "--isolated", "--json")
-        assert json.loads(result.stdout)["error"] == "run abc123 has no HAR to engineer"
+        assert json.loads(result.stdout)["error"] == "no run abc123"
 
     def test_settings_that_leave_the_policy_unknown_refuse_an_ordinary_run(self):
         write_config(b'{"sdk": "claude",')
@@ -376,7 +376,7 @@ class TestRefusedRuns:
         monkeypatch.setenv("RAE_ISOLATED", "1")
         monkeypatch.setattr(cli, "_in_terminal", lambda: True)
         result = invoke(cli.main, "engineer", "abc123")
-        assert result.exit_code == 2 and "has no HAR to engineer" in result.output + result.stderr
+        assert result.exit_code == 1 and "no run abc123" in result.output + result.stderr
 
     def test_the_session_entry_itself_refuses(self, monkeypatch):
         from reverse_api.repl import app

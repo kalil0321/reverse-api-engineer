@@ -4,15 +4,18 @@ There is no agent and there are no tools. rae reads the HAR itself and reduces i
 that and the goal to a model on this machine in one request, and checks the files the model answers with before it
 writes them. Nothing is run, and nothing is copied to ./scripts. The prompt, the observations and the answer stay in
 memory, and the run's history is left as it was.
+
+The client goes to an ``isolated`` folder of the run's scripts folder, replaced as a whole on each run, so a client
+written earlier without isolation is never touched or mixed with it.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +25,11 @@ from rich.markup import escape
 
 from . import context, prompts, traffic
 from .isolation import IsolationError, Policy, is_cloud_model, local_endpoint
-from .utils import OUTPUT_LANGUAGE_EXTENSIONS, _validate_path_component, get_base_output_dir, get_scripts_dir
+from .utils import OUTPUT_LANGUAGE_EXTENSIONS, _validate_path_component, get_base_output_dir
 
 console = Console()
 
+FOLDER = "isolated"
 MAX_HAR_BYTES = 256 * 1024 * 1024
 MAX_FILES = 6
 MAX_FILE_CHARS = 200_000
@@ -59,7 +63,11 @@ _ANSWER = {
     "properties": {
         "files": {
             "type": "array",
-            "items": {"type": "object", "properties": {"name": {"type": "string"}, "content": {"type": "string"}}, "required": ["name", "content"]},
+            "items": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "content": {"type": "string"}},
+                "required": ["name", "content"],
+            },
         },
         "summary": {"type": "string"},
     },
@@ -84,45 +92,80 @@ def _remote(info: object) -> bool:
     return isinstance(info, dict) and any(str(k).startswith("remote") and v for k, v in info.items())
 
 
+def _model_name(name: object) -> str:
+    """A model reference as Ollama resolves it: an untagged name is its ``latest`` tag."""
+    text = str(name or "").strip().lower()
+    last = text.rsplit("/", 1)[-1]
+    return text if ":" in last else f"{text}:latest"
+
+
+def _cloud() -> Refused:
+    return Refused("the model is an Ollama cloud model, which runs off this machine", "config_invalid")
+
+
 def _check_model(client: httpx.Client, model: str) -> int | None:
     """That ``model`` is stored on this machine, not one of Ollama's cloud models; its context length if it says."""
     if is_cloud_model(model):
-        raise Refused(f"{model} is an Ollama cloud model, which runs off this machine", "config_invalid")
+        raise _cloud()
     try:
         tags = client.get("/api/tags")
         tags.raise_for_status()
-        listed = tags.json().get("models") or []
+        listed = tags.json().get("models")
     except (httpx.HTTPError, ValueError, AttributeError) as e:
         raise Refused(
             f"Ollama does not answer on this machine ({type(e).__name__}): start it with `OLLAMA_NO_CLOUD=1 ollama serve`", "network"
         ) from e
-    names = {model, model if ":" in model else f"{model}:latest"}
-    entry = next((m for m in listed if isinstance(m, dict) and (m.get("name") in names or m.get("model") in names)), None)
+    wanted = _model_name(model)
+    entry = (
+        next(
+            (m for m in listed if isinstance(m, dict) and wanted in (_model_name(m.get("name")), _model_name(m.get("model")))),
+            None,
+        )
+        if isinstance(listed, list)
+        else None
+    )
     if entry is None:
         raise Refused(f"{model} is not in your Ollama: pull it first with `ollama pull {model}`", "config_invalid")
     if _remote(entry):
-        raise Refused(f"{model} is an Ollama cloud model, which runs off this machine", "config_invalid")
+        raise _cloud()
     try:
         shown = client.post("/api/show", json={"model": model})
         shown.raise_for_status()
         info = shown.json()
     except (httpx.HTTPError, ValueError) as e:
         raise Refused(f"Ollama could not describe {model} ({type(e).__name__})", "network") from e
+    if not isinstance(info, dict) or info.get("error") or not info:
+        raise Refused(f"Ollama could not describe {model}", "engine_failure")
     if _remote(info):
-        raise Refused(f"{model} is an Ollama cloud model, which runs off this machine", "config_invalid")
-    lengths = [v for k, v in (info.get("model_info") or {}).items() if str(k).endswith(".context_length") and isinstance(v, int)]
-    return max(lengths) if lengths else None
+        raise _cloud()
+    found = info.get("model_info")
+    model_info: dict[str, Any] = found if isinstance(found, dict) else {}
+    architecture = model_info.get("general.architecture")
+    exact = model_info.get(f"{architecture}.context_length") if isinstance(architecture, str) else None
+    if isinstance(exact, int) and not isinstance(exact, bool):
+        return exact
+    lengths = [v for k, v in model_info.items() if str(k).endswith(".context_length") and isinstance(v, int) and not isinstance(v, bool)]
+    return min(lengths) if lengths else None
 
 
-def _har(run_id: str, output_dir: str | None) -> Path:
-    try:
-        _validate_path_component(run_id)
-    except ValueError as e:
-        raise Refused("RUN_ID is not a run id", "misuse") from e
-    run = context.session_manager.get_run(run_id)
-    paths = run.get("paths") if isinstance(run, dict) else None
-    har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-    path = (Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(output_dir) / "har" / run_id) / "recording.har"
+def _har(run_id: str, har_path: Path | None, output_dir: str | None) -> Path:
+    """The run's HAR, found as the ordinary engineer finds it: from its history entry, else under ``output_dir``."""
+    if har_path is not None:
+        path = Path(har_path)
+    else:
+        try:
+            _validate_path_component(run_id)
+        except ValueError as e:
+            raise Refused("RUN_ID is not a run id", "misuse") from e
+        run = context.session_manager.get_run(run_id)
+        if run is None:
+            path = get_base_output_dir(output_dir) / "har" / run_id / "recording.har"
+            if not path.is_file():
+                raise Refused(f"no run {run_id}", "engine_failure")
+        else:
+            paths = run.get("paths") if isinstance(run, dict) else None
+            har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
+            path = (Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id) / "recording.har"
     if not path.is_file():
         raise Refused(f"run {run_id} has no HAR to engineer", "misuse")
     if path.stat().st_size > MAX_HAR_BYTES:
@@ -135,17 +178,17 @@ def _entries(path: Path) -> list[Any]:
         data = json.loads(path.read_bytes().decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as e:
         raise Refused(f"the run's HAR cannot be read ({type(e).__name__})", "engine_failure") from e
-    entries = (data.get("log") or {}).get("entries") if isinstance(data, dict) else None
+    log = data.get("log") if isinstance(data, dict) else None
+    entries = log.get("entries") if isinstance(log, dict) else None
     return entries if isinstance(entries, list) else []
 
 
 def _messages(goal: str, additional: str | None, observed: dict[str, Any], language: str) -> list[dict[str, str]]:
-    client_filename = f"api_client{OUTPUT_LANGUAGE_EXTENSIONS.get(language, '.py')}"
     dependency = _DEPENDENCY_FILES.get(language)
     system = prompts.load(
         "isolated/system",
         language=_LANGUAGE_NAMES.get(language, "Python"),
-        client_filename=client_filename,
+        client_filename=_client_filename(language),
         dependency_file_line=f"- `{dependency}`: the libraries the client needs." if dependency else "",
     )
     user = prompts.load(
@@ -156,6 +199,10 @@ def _messages(goal: str, additional: str | None, observed: dict[str, Any], langu
         observations=json.dumps(observed["observations"], indent=1),
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def _client_filename(language: str) -> str:
+    return f"api_client{OUTPUT_LANGUAGE_EXTENSIONS.get(language, '.py')}"
 
 
 def _ask(client: httpx.Client, model: str, messages: list[dict[str, str]], context_length: int | None) -> tuple[str, dict[str, int]]:
@@ -172,10 +219,11 @@ def _ask(client: httpx.Client, model: str, messages: list[dict[str, str]], conte
         "stream": True,
         "think": False,
         "format": _ANSWER,
-        "options": {"num_ctx": num_ctx, "temperature": 0.2},
+        "options": {"num_ctx": num_ctx, "num_predict": ANSWER_TOKENS, "temperature": 0.2},
     }
     parts: list[str] = []
     usage = {"input_tokens": 0, "output_tokens": 0}
+    done = False
     done_reason = None
     try:
         with client.stream("POST", "/api/chat", json=body) as response:
@@ -187,20 +235,30 @@ def _ask(client: httpx.Client, model: str, messages: list[dict[str, str]], conte
                     if not line.strip():
                         continue
                     chunk = json.loads(line)
-                    if chunk.get("error"):
+                    if not isinstance(chunk, dict) or chunk.get("error"):
                         raise Refused("Ollama stopped with an error", "engine_failure")
-                    parts.append(str((chunk.get("message") or {}).get("content") or ""))
+                    message = chunk.get("message")
+                    parts.append(str(message.get("content") or "") if isinstance(message, dict) else "")
                     status.update(f"[dim]{escape(model)} is writing the client · {sum(map(len, parts)):,} characters[/dim]")
-                    if chunk.get("done"):
-                        usage = {"input_tokens": int(chunk.get("prompt_eval_count") or 0), "output_tokens": int(chunk.get("eval_count") or 0)}
-                        done_reason = chunk.get("done_reason")
+                    if chunk.get("done") is True:
+                        done, done_reason = True, chunk.get("done_reason")
+                        usage = {"input_tokens": _count(chunk.get("prompt_eval_count")), "output_tokens": _count(chunk.get("eval_count"))}
+                        break
     except httpx.HTTPError as e:
         raise Refused(f"the connection to Ollama failed ({type(e).__name__})", "network") from e
     except ValueError as e:
         raise Refused("Ollama's answer could not be read", "engine_failure") from e
+    if not done:
+        raise Refused("Ollama's answer ended before it was complete", "engine_failure")
     if done_reason == "length":
         raise Refused(f"{model} ran out of room before it finished the client", "engine_failure")
+    if done_reason not in (None, "stop"):
+        raise Refused(f"Ollama stopped the answer ({done_reason})", "engine_failure")
     return "".join(parts), usage
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
 
 
 def _files(answer: str, language: str) -> dict[str, str]:
@@ -212,28 +270,43 @@ def _files(answer: str, language: str) -> dict[str, str]:
     files = parsed.get("files") if isinstance(parsed, dict) else None
     if not isinstance(files, list):
         raise Refused("the model's answer has no files", "engine_failure")
-    client_filename = f"api_client{OUTPUT_LANGUAGE_EXTENSIONS.get(language, '.py')}"
+    client_filename = _client_filename(language)
     allowed = {client_filename, "README.md", ".env.example"} | ({_DEPENDENCY_FILES[language]} if language in _DEPENDENCY_FILES else set())
     out: dict[str, str] = {}
     for item in files[: MAX_FILES * 2]:
         name = item.get("name") if isinstance(item, dict) else None
         content = item.get("content") if isinstance(item, dict) else None
-        if isinstance(name, str) and re.fullmatch(r"\.?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
-            name = Path(name).name
-        if name not in allowed or not isinstance(content, str) or len(content) > MAX_FILE_CHARS or name in out:
+        if not isinstance(name, str) or name not in allowed or not isinstance(content, str) or name in out:
             continue
+        if len(content) > MAX_FILE_CHARS or "\x00" in content:
+            raise Refused(f"the model's {name} is not a text file rae can check", "engine_failure")
         out[name] = content
     if client_filename not in out or not out[client_filename].strip():
         raise Refused(f"the model's answer has no {client_filename}", "engine_failure")
     return out
 
 
-def _write(files: dict[str, str], scripts_dir: Path) -> Path:
-    """Writes the files once all of them pass the secret scan: a staging folder beside the run's, scanned, then moved."""
+def _destination(run_id: str, output_dir: str | None) -> Path:
+    """The run's ``isolated`` folder, refused when it or the run's scripts folder is a link that could lead elsewhere."""
+    base = get_base_output_dir(output_dir) / "scripts"
+    scripts = base / run_id
+    for path in (base, scripts, scripts / FOLDER):
+        if path.is_symlink():
+            raise Refused(f"{path} is a link, so rae does not write through it", "permission_denied")
+    if (scripts / FOLDER).exists() and not (scripts / FOLDER).is_dir():
+        raise Refused(f"{scripts / FOLDER} is not a folder", "permission_denied")
+    return scripts / FOLDER
+
+
+def _write(files: dict[str, str], destination: Path) -> Path:
+    """The files in a staging folder beside ``destination``, scanned there alone, then swapped in for it as a whole."""
     from .secret_scan import format_findings, scan_output_dir
 
-    scripts_dir.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".isolated-", dir=scripts_dir.parent))
+    created = [d for d in (destination.parent.parent, destination.parent) if not d.exists()]
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".isolated-", dir=destination.parent))
+    previous = destination.parent / f".{FOLDER}-previous-{os.getpid()}"
+    written = False
     try:
         for name, content in files.items():
             (staging / name).write_text(content, encoding="utf-8")
@@ -241,41 +314,78 @@ def _write(files: dict[str, str], scripts_dir: Path) -> Path:
         findings = scan_output_dir(client)
         if findings:
             raise Refused(format_findings(findings), "secret_in_output")
-        for name in files:
-            os.replace(staging / name, scripts_dir / name)
+        if destination.exists():
+            os.replace(destination, previous)
+        try:
+            os.replace(staging, destination)
+        except OSError:
+            if previous.exists():
+                os.replace(previous, destination)
+            raise
+        shutil.rmtree(previous, ignore_errors=True)
+        written = True
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return scripts_dir / next(n for n in files if n.startswith("api_client"))
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+            if staging.exists():
+                console.print(f" [yellow]warning:[/yellow] could not remove {escape(str(staging))}; delete it yourself")
+        if not written:
+            for folder in reversed(created):  # the folders made for a client that was not written
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+    return destination / next(n for n in files if n.startswith("api_client"))
 
 
 def run(
     run_id: str,
     policy: Policy,
     *,
+    har_path: Path | None = None,
     prompt: str | None = None,
     additional_instructions: str | None = None,
     model: str | None = None,
     output_dir: str | None = None,
     output_mode: str = "client",
+    json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Engineers ``run_id`` under ``policy``. Returns the engineer's result, with an ``error`` and its kind when it
-    could not, and changes nothing but the run's scripts folder."""
+    could not, and changes nothing but the run's ``isolated`` folder.
+
+    Every run writes a whole new client from the capture: there is no earlier conversation to continue."""
+    emit = json_event_sink or (lambda event: None)
     try:
-        return _run(run_id, policy, prompt, additional_instructions, model or policy.model, output_dir, output_mode)
+        result = _run(run_id, policy, har_path, prompt, additional_instructions, model or policy.model, output_dir, output_mode, emit)
     except Refused as e:
-        console.print(f" [red]error:[/red] {escape(str(e))}")
-        return {"error": str(e), "error_kind": e.kind, "error_reported": True}
+        error, kind = str(e), e.kind
     except IsolationError as e:
-        console.print(f" [red]error:[/red] {escape(str(e))}")
-        return {"error": str(e), "error_kind": "config_invalid", "error_reported": True}
+        error, kind = str(e), "config_invalid"
+    except OSError as e:
+        error = f"rae could not write the client ({type(e).__name__})"
+        kind = "permission_denied" if isinstance(e, PermissionError) else "engine_failure"
+    else:
+        emit({"event": "success", "script_path": result["script_path"], "local_path": None})
+        return result
+    console.print(f" [red]error:[/red] {escape(error)}")
+    emit({"event": "error", "message": error})
+    return {"error": error, "error_kind": kind, "error_reported": True}
 
 
 def _run(
-    run_id: str, policy: Policy, prompt: str | None, additional: str | None, model: str | None, output_dir: str | None, output_mode: str
+    run_id: str,
+    policy: Policy,
+    har_path: Path | None,
+    prompt: str | None,
+    additional: str | None,
+    model: str | None,
+    output_dir: str | None,
+    output_mode: str,
+    emit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any]:
     if output_mode != "client":
         raise Refused("isolated runs write a client, not documentation", "misuse")
-    har = _har(run_id, output_dir)
+    har = _har(run_id, har_path, output_dir)
     if not model:
         raise Refused("set isolated_model to a model of your local Ollama, such as qwen3-coder:30b", "config_invalid")
     from .ollama_runtime import ollama_base_url
@@ -284,10 +394,16 @@ def _run(
         endpoint = local_endpoint(ollama_base_url())
     except ValueError as e:
         raise Refused(f"ollama_base_url must be an http address on this machine ({e})", "config_invalid") from e
+    destination = _destination(run_id, output_dir)
     run_data = context.session_manager.get_run(run_id) or {}
     goal = prompt or str(run_data.get("prompt") or "Reverse engineer the captured API")
     language = str(context.config_manager.get("output_language", "python") or "python")
     observed = traffic.observe(_entries(har), origins=policy.allowed_origins or None)
+    if observed.get("other_origins"):
+        console.print(
+            f" [dim]left out {observed['left_out']['other_origin']} requests to other sites, such as "
+            f"{escape(', '.join(observed['other_origins'][:4]))}: add those the client needs to allowed_origins[/dim]"
+        )
     if not observed["observations"]:
         raise Refused("the capture holds no API traffic to show the model", "engine_failure")
     origins = sorted({o["url"].split("/", 3)[0] + "//" + o["url"].split("/", 3)[2] for o in observed["observations"]})
@@ -295,16 +411,12 @@ def _run(
         f" [dim]isolated · {escape(model)} on {escape(endpoint)} · {len(observed['observations'])} endpoints of "
         f"{escape(', '.join(origins))} · values replaced · nothing run · nothing copied[/dim]"
     )
-    if observed.get("other_origins"):
-        console.print(
-            f" [dim]left out {observed['left_out']['other_origin']} requests to other sites, such as "
-            f"{escape(', '.join(observed['other_origins'][:4]))}: add those the client needs to allowed_origins[/dim]"
-        )
+    emit({"event": "progress", "message": "analysis_started"})
     with _client(endpoint) as client:
         context_length = _check_model(client, model)
         answer, usage = _ask(client, model, _messages(goal, additional, observed, language), context_length)
     files = _files(answer, language)
-    client_path = _write(files, get_scripts_dir(run_id, output_dir))
+    client_path = _write(files, destination)
     console.print(f" [green]wrote[/green] {escape(str(client_path))}")
     for name in sorted(files):
         if not name.startswith("api_client"):
