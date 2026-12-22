@@ -720,6 +720,16 @@ async def test_a_finished_turn_stays_finished_when_its_details_cannot_be_read(tm
     assert errors(eng) == []
 
 
+@pytest.mark.parametrize("details", [None, [], "not-an-object"])
+async def test_a_finished_turn_stays_finished_when_its_details_are_not_an_object(tmp_path, monkeypatch, details):
+    route = ("GET", f"/api/session/{SESSION}")
+    FakeOpenCode(routes={route: httpx.Response(200, json={"data": details})}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await eng.analyze_and_generate() is not None
+    assert errors(eng) == []
+
+
 async def test_a_reopened_session_works_in_its_own_directory(tmp_path, monkeypatch):
     info = {"id": SESSION, "location": {"directory": "/projects/elsewhere"}, **zero()}
     fake = FakeOpenCode(session_info=info).install(monkeypatch)

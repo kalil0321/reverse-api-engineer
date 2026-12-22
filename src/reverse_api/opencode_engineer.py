@@ -444,7 +444,8 @@ class OpenCodeEngineer(BaseEngineer):
 
                 await self._final_usage(client)
                 try:
-                    model = _dict(opencode_data(await client.get(f"/api/session/{self._session_id}")).get("model"))
+                    details = _dict(opencode_data(await client.get(f"/api/session/{self._session_id}")))
+                    model = _dict(details.get("model"))
                     if model.get("providerID") and model.get("id"):
                         self.opencode_ui.model_info(str(model["providerID"]), str(model["id"]))
                 except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
