@@ -312,19 +312,23 @@ class ManualBrowser:
 
         try:
             # Use launch_persistent_context with channel="chrome" to use real Chrome binary
-            self._context = self._require_playwright().chromium.launch_persistent_context(
-                user_data_dir=str(temp_profile_dir),
-                channel="chrome",  # Use real Chrome binary
-                headless=False,
-                record_har_path=str(self.har_path),
-                record_har_content="embed",
-                no_viewport=True,
-                args=[
-                    "--start-maximized",
-                    "--disable-blink-features=AutomationControlled",
-                ],
-                ignore_default_args=["--enable-automation", "--no-sandbox"],
-            )
+            try:
+                self._context = self._require_playwright().chromium.launch_persistent_context(
+                    user_data_dir=str(temp_profile_dir),
+                    channel="chrome",  # Use real Chrome binary
+                    headless=False,
+                    record_har_path=str(self.har_path),
+                    record_har_content="embed",
+                    no_viewport=True,
+                    args=[
+                        "--start-maximized",
+                        "--disable-blink-features=AutomationControlled",
+                    ],
+                    ignore_default_args=["--enable-automation", "--no-sandbox"],
+                )
+            except Exception as e:
+                console.print(f" [yellow]real chrome could not start, falling back to stealth mode ({escape(str(e))})[/yellow]")
+                return self._start_with_stealth_chromium(start_url)
             self._using_persistent = True
 
             # Browse in the tab Chrome opened. Closing it to open another can leave Chrome with no
