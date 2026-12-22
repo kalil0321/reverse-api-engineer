@@ -459,6 +459,24 @@ class TestRunCommandExecution:
         call_args = mock_sub.call_args[0][0]
         assert "api_client.py" in str(call_args[1])
 
+    def test_json_run_reports_an_interrupt_as_a_result_event(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+
+        def run(cmd, **kwargs):
+            if "api_client.py" in str(cmd):
+                raise KeyboardInterrupt
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=run):
+            result = cli_runner.invoke(main, ["run", "def789ghi012", "--json-stream"])
+
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        assert events[-1]["event"] == "result"
+        assert events[-1]["status"] == "error"
+        assert events[-1]["error"] == "interrupted"
+        assert events[-1]["error_kind"] == "interrupted"
+        assert result.exit_code == 1
+
     def test_args_passthrough(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main
         with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_sub:
