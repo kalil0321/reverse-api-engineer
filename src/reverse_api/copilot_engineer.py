@@ -61,6 +61,7 @@ class CopilotEngineer(BaseEngineer):
         self.copilot_model = copilot_model or "gpt-5"
         self._last_event = 0.0  # monotonic time of Copilot's last event, set on the event loop
         self._asking = 0  # questions waiting for the user, who may take longer than the silence limit
+        self._question_lock = asyncio.Lock()
 
     def _build_ask_user_tool(self) -> Any:
         """Build the ask_user_question custom tool for Copilot sessions."""
@@ -95,7 +96,8 @@ class CopilotEngineer(BaseEngineer):
             question_dicts = [q.model_dump() for q in params.questions]
             engineer._asking += 1
             try:
-                answers = await engineer._ask_user_questions(question_dicts)
+                async with engineer._question_lock:  # the UI shows one question at a time
+                    answers = await engineer._ask_user_questions(question_dicts)
             finally:
                 engineer._asking -= 1
                 engineer._last_event = time.monotonic()
@@ -140,7 +142,14 @@ class CopilotEngineer(BaseEngineer):
             self._last_event = time.monotonic()
 
         def on_event(event: Any) -> None:
-            loop.call_soon_threadsafe(mark)  # on the loop, so the wait never reads a time an event is about to replace
+            try:
+                on_loop = asyncio.get_running_loop() is loop
+            except RuntimeError:
+                on_loop = False
+            if on_loop:
+                mark()
+            else:  # set on the loop, so the wait never reads a time an event is about to replace
+                loop.call_soon_threadsafe(mark)
             kind = getattr(event.type, "value", str(event.type))
             data = getattr(event, "data", None)
             if kind == "assistant.message_delta":
@@ -224,13 +233,7 @@ class CopilotEngineer(BaseEngineer):
             session.on(self._event_handler(done_event, errors))
 
             started = self._last_event = time.monotonic()
-            try:
-                await asyncio.wait_for(session.send(prompt), timeout=copilot_silence_limit())
-            except TimeoutError:
-                message = f"Copilot did not take the prompt within {copilot_silence_limit():.0f} s"
-                self.ui.error(message)
-                self.message_store.save_error(message)
-                return None
+            await session.send(prompt)
 
             if not await self._wait_until_done(done_event, started):
                 return None
