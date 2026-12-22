@@ -275,9 +275,13 @@ class HermesEngineer(BaseEngineer):
                 return
 
         if proc.stdin is not None:
-            proc.stdin.write(prompt.encode("utf-8"))
-            await proc.stdin.drain()
-            proc.stdin.close()
+            try:
+                proc.stdin.write(prompt.encode("utf-8"))
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the CLI exited before reading the prompt; its stderr or exit code says why
+            finally:
+                proc.stdin.close()
 
         assert proc.stdout is not None
         stderr_task = asyncio.create_task(_pump_stderr())
