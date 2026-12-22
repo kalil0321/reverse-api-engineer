@@ -223,6 +223,31 @@ def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monk
     }
 
 
+def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tmp_path, monkeypatch):
+    pytest.importorskip("playwright")
+    pytest.importorskip("playwright_stealth")
+    from reverse_api.config import ConfigManager
+    from reverse_api.session import SessionManager
+
+    monkeypatch.setattr(context, "config_manager", ConfigManager(tmp_path / "config.json"))
+    history = SessionManager(tmp_path / "history.json")
+    monkeypatch.setattr(context, "session_manager", history)
+
+    class Browser:
+        def __init__(self, **kwargs):
+            self.stopped = False
+            self.har_path = tmp_path / "never-written.har"
+
+        def start(self, start_url=None):
+            raise RuntimeError("launch failed")
+
+    monkeypatch.setattr("reverse_api.browser.ManualBrowser", Browser)
+
+    with pytest.raises(RuntimeError, match="launch failed"):
+        capture.run_manual_capture(prompt="p", url=None, reverse_engineer=True, output_dir=str(tmp_path))
+    assert history.history == []
+
+
 async def test_ctrl_c_at_the_terminal_follow_up_prompt_finishes_the_run(tmp_path, monkeypatch):
     from reverse_api.engineer import ClaudeEngineer
 
