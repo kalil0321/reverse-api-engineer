@@ -18,6 +18,11 @@ from .utils import get_base_output_dir, get_messages_path, recorded_cost
 console = Console()
 
 
+def _text(value: object) -> str:
+    """A history field shown as text: one holding another JSON type shows as empty, like an absent one."""
+    return value if isinstance(value, str) else ""
+
+
 def _local_copies() -> dict[frozenset[str], str]:
     """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
     copies: dict[frozenset[str], str] = {}
@@ -44,7 +49,10 @@ def _get_run_details(
     if base_dir is None:
         base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
     # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
-    script_path = (run.get("paths") or {}).get("script_path")
+    paths = run.get("paths")
+    script_path = paths.get("script_path") if isinstance(paths, dict) else None
+    if not isinstance(script_path, str):
+        script_path = None
     run_base = Path(run_output_dir(run) or base_dir)
     folder = "docs" if run.get("output_mode") == "docs" else "scripts"
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
@@ -61,10 +69,10 @@ def _get_run_details(
 
     return {
         "run_id": run_id,
-        "prompt": run.get("prompt", ""),
-        "timestamp": run.get("timestamp", ""),
-        "model": run.get("model", ""),
-        "mode": run.get("mode", ""),
+        "prompt": _text(run.get("prompt")),
+        "timestamp": _text(run.get("timestamp")),
+        "model": _text(run.get("model")),
+        "mode": _text(run.get("mode")),
         "sdk": run_sdk(run) or "",
         "cost": cost,
         "script_dir": str(script_dir),
@@ -91,9 +99,9 @@ def list_runs(
     if mode:
         runs = [r for r in runs if r.get("mode", "") == mode]
     if model:
-        runs = [r for r in runs if model.lower() in (r.get("model") or "").lower()]
+        runs = [r for r in runs if model.lower() in _text(r.get("model")).lower()]
     if search:
-        runs = [r for r in runs if search.lower() in (r.get("prompt") or "").lower()]
+        runs = [r for r in runs if search.lower() in _text(r.get("prompt")).lower()]
 
     if not runs:
         if as_json:
@@ -207,7 +215,10 @@ def show_run(
     details["cache_read_input_tokens"] = usage.get("cache_read_tokens", 0)
 
     # Artifact paths with existence
-    recorded_har = (run.get("paths") or {}).get("har_dir")
+    paths = run.get("paths")
+    recorded_har = paths.get("har_dir") if isinstance(paths, dict) else None
+    if not isinstance(recorded_har, str):
+        recorded_har = None
     har_dir = _run_dir(Path(recorded_har) if recorded_har else None, base_dir / "har" / rid)
     messages_path = _run_dir(get_messages_path(rid, run_output_dir(run) or output_dir), get_messages_path(rid, output_dir))
     script_dir = Path(details["script_dir"])

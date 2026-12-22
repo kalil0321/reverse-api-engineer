@@ -90,6 +90,18 @@ class TestSlugify:
         result = _slugify("!@#$%")
         assert result == ""
 
+    def test_surrounding_whitespace_does_not_become_underscores_or_drop_words(self):
+        """Leading or trailing whitespace is not a word or an underscore in the name."""
+        assert _slugify("  fetch jobs  ") == "fetch_jobs"
+        assert _slugify("\nfetch jobs\n") == "fetch_jobs"
+        assert _slugify("  one two three four") == "one_two_three"
+        assert _slugify("   ") == ""
+
+    def test_punctuation_beside_whitespace_is_trimmed_too(self):
+        """Punctuation removed at an edge leaves no dangling underscore."""
+        assert _slugify(" - fetch jobs") == "fetch_jobs"
+        assert _slugify("fetch jobs -") == "fetch_jobs"
+
 
 class TestGenerateRunId:
     """Test generate_run_id function."""
@@ -694,3 +706,21 @@ class TestBuildSdkSettings:
         assert options.setting_sources == []
         assert options.strict_mcp_config is True
         assert json.loads(options.settings) == {"autoCompactEnabled": True}
+
+
+class TestUsageOfTheWrongType:
+    """A recorded usage that is not an object counts as no usage, not a crash."""
+
+    @pytest.mark.parametrize("usage", ["oops", ["input_tokens"], 42])
+    def test_cost_and_tokens_of_a_malformed_usage(self, usage):
+        from reverse_api.utils import recorded_cost, usage_tokens
+
+        assert recorded_cost(usage) is None
+        assert usage_tokens(usage) == 0
+
+    def test_a_malformed_counter_is_skipped(self):
+        from reverse_api.utils import recorded_cost, usage_tokens
+
+        usage = {"input_tokens": "many", "output_tokens": 7, "estimated_cost_usd": "cheap"}
+        assert usage_tokens(usage) == 7
+        assert recorded_cost(usage) is None
