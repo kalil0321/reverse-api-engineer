@@ -334,6 +334,27 @@ def test_a_run_added_again_is_the_latest_again(tmp_path):
     assert [r["run_id"] for r in SessionManager(path).get_history()] == ["a", "b"]
 
 
+def test_a_save_keeps_what_the_cli_cannot_read(tmp_path):
+    """Entries and fields the CLI leaves out when it reads the history stay in the file when another run is saved."""
+    path = tmp_path / "history.json"
+    entries = [
+        {"run_id": "a", "prompt": "a", "usage": {}},
+        {"run_id": "b", "prompt": "b", "usage": [1, 2], "paths": {"script_path": 7}},
+        {"run_id": "b", "prompt": "b again", "usage": {"estimated_cost_usd": 2.5}},
+        {"prompt": "no run id"},
+    ]
+    path.write_text(json.dumps(entries))
+    SessionManager(path).update_run("a", model="m")
+    assert json.loads(path.read_text()) == [{"run_id": "a", "prompt": "a", "usage": {}, "model": "m"}, *entries[1:]]
+
+
+def test_an_update_keeps_the_fields_the_cli_cannot_read(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "a", "prompt": "a", "usage": [1, 2], "labels": {"x": 1}}]))
+    SessionManager(path).update_run("a", model="m")
+    assert json.loads(path.read_text()) == [{"run_id": "a", "prompt": "a", "usage": [1, 2], "labels": {"x": 1}, "model": "m"}]
+
+
 def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
     path = tmp_path / "history.json"
     path.write_text(json.dumps([{"run_id": "r", "prompt": "new", "usage": {}}, {"run_id": "r", "prompt": "old", "usage": {}}]))
