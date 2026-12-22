@@ -2516,6 +2516,9 @@ def test_an_update_is_only_a_newer_release():
         assert "0.15.0 → 0.15.1" in (utils.check_for_updates() or "")
     assert utils.version_key("0.10.0") > utils.version_key("0.9.3")
     assert utils.version_key("0.15.0") > utils.version_key("0.15.0rc1") > utils.version_key("0.15.0.dev1")
+    assert utils.version_key("0.15.0.dev2") > utils.version_key("0.15.0.dev1")
+    assert utils.version_key("0.15.0rc1") > utils.version_key("0.15.0rc1.dev1")
+    assert utils.version_key("0.15.0.post1") > utils.version_key("0.15.0.post1.dev1") > utils.version_key("0.15.0")
 
 
 def test_a_kill_quits_the_session_like_ctrl_d(app_session):

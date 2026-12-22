@@ -91,8 +91,13 @@ _CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 def recorded_cost(usage: dict[str, Any] | None) -> float | None:
     """A run's cost from its history usage: estimated_cost_usd, or cost / total_cost on OpenCode and older entries."""
-    usage = usage or {}
-    return next((usage[key] for key in ("estimated_cost_usd", "total_cost", "cost") if usage.get(key) is not None), None)
+    if not isinstance(usage, dict):
+        return None
+    for key in ("estimated_cost_usd", "total_cost", "cost"):
+        value = usage.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    return None
 
 
 def usage_tokens(usage: dict[str, Any] | None) -> int:
@@ -111,7 +116,15 @@ def usage_tokens(usage: dict[str, Any] | None) -> int:
         "cache_write_tokens",
         "cache_creation_tokens",
     )
-    return sum(int((usage or {}).get(key, 0) or 0) for key in keys)
+    if not isinstance(usage, dict):
+        return 0
+    total = 0
+    for key in keys:
+        try:
+            total += int(usage.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            continue
+    return total
 
 
 def predates_effort(model: str | None) -> bool:
@@ -218,8 +231,9 @@ def version_key(version: str) -> tuple[int, ...]:
         return (0,)
     major, minor, micro, stage, stage_n, post, dev = found.groups()
     # dev, then a, b and rc pre-releases, then the release itself and its post-releases
-    rank = {"a": 1, "b": 2, "rc": 3}.get(stage or "", 0 if dev is not None else 4)
-    return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), int(post or 0))
+    rank = {"a": 1, "b": 2, "rc": 3}.get(stage or "", 0 if (dev is not None and post is None) else 4)
+    dev_rank = (0, int(dev)) if dev is not None else (1, 0)
+    return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), int(post or 0), *dev_rank)
 
 
 def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: bool = True) -> str:
@@ -361,7 +375,9 @@ def safe_folder_name(name: str, run_id: str) -> str:
 def _slugify(text: str) -> str:
     """Simple slugify fallback - converts text to a filesystem-safe name."""
     text = text.lower()
-    text = re.sub(r"[^a-z0-9\s]", "", text)
+    # Trim before collapsing whitespace: an edge space or stripped punctuation would otherwise become an
+    # underscore that both shows up in the folder name and takes one of the three word slots.
+    text = re.sub(r"[^a-z0-9\s]", "", text).strip()
     text = re.sub(r"\s+", "_", text)
     words = text.split("_")[:3]  # Take first 3 words
     return "_".join(words)[:50]
