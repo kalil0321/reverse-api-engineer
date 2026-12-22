@@ -518,8 +518,9 @@ class Session:
 
         def picked(value: str | None) -> None:
             if value is not None:
-                # "" clears the setting, not sets it: the default folder, the Hermes config's own model, auto-connect.
-                self.save_setting(key, None if key in ("output_dir", "hermes_model", "chrome_browser_url") and not value else value)
+                # "" clears the setting, not sets it: the default folder, the Hermes or agy default model, auto-connect.
+                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url")
+                self.save_setting(key, None if key in cleared and not value else value)
             self.open_settings(key)
 
         if kind == "toggle":

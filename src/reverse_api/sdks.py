@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .base_engineer import BaseEngineer
 
 HERMES_DEFAULT_MODEL = "hermes default"
+AGY_DEFAULT_MODEL = "agy default"
 
 
 class Settings(Protocol):
@@ -66,6 +67,10 @@ def _hermes(config: Settings, model: str | None, resume: Resume) -> dict[str, An
     }
 
 
+def _agy(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    return {"agy_model": None if model == AGY_DEFAULT_MODEL else model}  # None: the account's own default
+
+
 def _codex_check(config: Settings) -> dict[str, Any]:
     from .codex_engineer import codex_check
 
@@ -87,8 +92,17 @@ def _hermes_check(config: Settings) -> dict[str, Any]:
     return {"name": "sdk:hermes", "status": "error", "message": message}
 
 
+def _agy_check(config: Settings) -> dict[str, Any]:
+    from .agy_engineer import AGY_BIN_ENV, INSTALL_HINT, agy_binary
+
+    message = "the agy backend engineers a saved capture; it does not drive the browser, so agent capture needs another sdk"
+    if agy_binary() is None:
+        message += f". For engineer runs: {INSTALL_HINT}, or set {AGY_BIN_ENV}."
+    return {"name": "sdk:agy", "status": "error", "message": message}
+
+
 # The model an engineer run starts on, from the config, --model and the model of the session it
-# reopens. OpenCode, Copilot and Hermes take theirs from the settings, not from --model.
+# reopens. OpenCode, Copilot, Hermes and agy take theirs from the settings, not from --model.
 EngineerModel = Callable[[Settings, "str | None", "str | None"], "str | None"]
 
 
@@ -169,6 +183,12 @@ SDKS: dict[str, Sdk] = {
             "hermes_model", HERMES_DEFAULT_MODEL,
             lambda config, chosen, resumed: resumed or config.get("hermes_model") or HERMES_DEFAULT_MODEL,
             _hermes, check=_hermes_check,
+        ),
+        Sdk(
+            "agy", "the local Antigravity CLI, on your agy sign-in", "agy_engineer:AgyEngineer", None,
+            "agy_model", AGY_DEFAULT_MODEL,
+            lambda config, chosen, resumed: resumed or config.get("agy_model") or AGY_DEFAULT_MODEL,
+            _agy, check=_agy_check,
         ),
     )
 }
