@@ -215,7 +215,6 @@ class TestDefaultConfig:
         assert DEFAULT_CONFIG["ollama_base_url"] == "http://127.0.0.1:11434"
 
 
-
 def test_effort_defaults_to_each_models_own():
     from reverse_api.config import DEFAULT_CONFIG
 
@@ -237,7 +236,10 @@ def test_every_npx_package_rae_runs_is_an_exact_release():
     from reverse_api.config import DEFAULT_CONFIG, PLAYWRIGHT_MCP_PACKAGE
 
     packages = [
-        DEFAULT_CONFIG["opencode_npx_package"], DEFAULT_CONFIG["agent_browser_npx_package"], CHROME_DEVTOOLS_MCP_PACKAGE, PLAYWRIGHT_MCP_PACKAGE,
+        DEFAULT_CONFIG["opencode_npx_package"],
+        DEFAULT_CONFIG["agent_browser_npx_package"],
+        CHROME_DEVTOOLS_MCP_PACKAGE,
+        PLAYWRIGHT_MCP_PACKAGE,
     ]
     assert all(re.fullmatch(r"[a-z0-9@/._-]+@\d+\.\d+\.\d+", p) for p in packages), packages
 
@@ -273,3 +275,23 @@ def test_an_opencode_1_package_gives_way_to_the_default(tmp_path, saved):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"opencode_npx_package": saved}))
     assert ConfigManager(path).get("opencode_npx_package") == DEFAULT_CONFIG["opencode_npx_package"]
+
+
+class TestSavesAgainstTheFileAsItIs:
+    def test_a_copy_read_earlier_never_turns_isolation_off(self, tmp_path):
+        path = tmp_path / "config.json"
+        path.write_text("{}")
+        stale = ConfigManager(path)
+        path.write_text(json.dumps({"isolated": True, "isolated_model": "qwen3:8b", "sdk": "opencode"}))
+        stale.set("claude_effort", "high")
+        saved = json.loads(path.read_text())
+        assert saved["isolated"] is True and saved["isolated_model"] == "qwen3:8b" and saved["sdk"] == "opencode"
+        assert saved["claude_effort"] == "high"
+
+    def test_a_file_that_cannot_be_read_is_not_overwritten(self, tmp_path):
+        path = tmp_path / "config.json"
+        path.write_text("{}")
+        manager = ConfigManager(path)
+        path.write_text('{"isolated": true,')
+        manager.set("claude_effort", "high")
+        assert path.read_text() == '{"isolated": true,' and manager.get("claude_effort") == "high"

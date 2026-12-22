@@ -56,6 +56,16 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GRAPHQL_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 _OPERATIONS = ("query", "mutation", "subscription")
 _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
+# Registered subtypes, and the common unregistered ones; any other is left out, since a made-up subtype could carry a value.
+_SUBTYPES = {
+    "json", "xml", "html", "plain", "csv", "css", "javascript", "ecmascript", "x-www-form-urlencoded", "form-data",
+    "octet-stream", "pdf", "graphql", "graphql-response+json", "ld+json", "problem+json", "hal+json", "x-ndjson",
+    "ndjson", "event-stream", "protobuf", "x-protobuf", "grpc", "grpc-web+proto", "grpc-web", "msgpack", "x-msgpack",
+    "cbor", "zip", "gzip", "jpeg", "png", "gif", "webp", "avif", "svg+xml", "x-icon", "vnd.microsoft.icon", "mpeg",
+    "mp4", "webm", "ogg", "wav", "woff", "woff2", "ttf", "otf", "font-woff", "markdown", "yaml", "x-yaml", "rss+xml",
+    "atom+xml", "xhtml+xml", "wasm", "manifest+json", "json-patch+json", "merge-patch+json", "x-amz-json-1.1",
+    "jxl", "apng", "signed-exchange", "x-javascript", "text", "mixed", "related", "alternative", "byteranges",
+}
 _TOP_TYPES = {"application", "text", "image", "audio", "video", "font", "multipart", "message", "model"}
 _AUTH_SCHEMES = {"basic": "Basic", "bearer": "Bearer", "token": "Token", "digest": "Digest", "bot": "Bot", "dpop": "DPoP"}
 _SECRET_NAME = re.compile(r"token|key|secret|auth|session|csrf|xsrf|sig|pass|jwt|bearer|credential|nonce|cookie|otp|pin\b", re.I)
@@ -152,9 +162,30 @@ def _is_email(text: str) -> bool:
     return bool(local) and "." in domain and not domain.startswith(".") and not domain.endswith(".")
 
 
+_CAMEL_WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+_PART = re.compile(r"[_.$:\[\]-]+")
+
+
+def _random(part: str) -> bool:
+    """A generated id or token such as a nanoid, base32 or base62 string: digits and letters alternating, camelCase
+    words too short to be words, or 10 letters or more with too few vowels for a word. Names such as ``sha256Hash``
+    and ``getUserV2Profile`` are words."""
+    if len(part) < 8:
+        return False
+    if len(re.findall(r"(?<=[A-Za-z])\d|(?<=\d)[A-Za-z]", part)) >= 4:
+        return True
+    words = _CAMEL_WORD.findall(part)
+    if len(part) >= 10 and words and len(part) / len(words) < 3:
+        return True
+    letters = [c for c in part.lower() if c.isalpha()]
+    return len(letters) >= 10 and sum(c in "aeiouy" for c in letters) / len(letters) < 0.2
+
+
 def _datum(text: str) -> bool:
     """Whether a name reads as data rather than structure."""
-    return bool(_DIGIT_RUN.search(text)) or _hex_run(text) or sum(c.isdigit() for c in text) > 3 or _opaque(text)
+    if bool(_DIGIT_RUN.search(text)) or _hex_run(text) or sum(c.isdigit() for c in text) > 3 or _opaque(text):
+        return True
+    return any(_random(part) for part in _PART.split(text))
 
 
 def media(value: object) -> str | None:
@@ -172,7 +203,9 @@ def media(value: object) -> str | None:
         return found
     if not _SUBTYPE.fullmatch(sub) or _datum(raw.partition("/")[2]):  # its case tells a base64 token from a word
         return None
-    return found
+    if sub in _SUBTYPES or (sub.startswith("vnd.") and all(re.fullmatch(r"[a-z]+", w) for w in re.split(r"[.+-]", sub[4:]) if w)):
+        return found
+    return None
 
 
 def _media_list(value: str) -> list[str]:
@@ -516,13 +549,31 @@ class _Scripts(HTMLParser):
 
 class _Shaper:
     def __init__(self, blocked: set[str]) -> None:
-        self.blocked = sorted({b.lower() for b in blocked}, key=len)
+        self.blocked = {b.lower() for b in blocked}
         """Credential values seen in the capture, in the spellings a name could take, lowercased: no name that holds
         one comes out."""
+        self.lengths = sorted({len(b) for b in self.blocked})
 
     def holds_credential(self, text: str) -> bool:
+        """Whether ``text`` contains a credential: its slices of each length a credential has, looked up, so the cost
+        grows with the name's length, not with how many credentials the capture holds."""
         low = text.lower()
-        return any(b in low for b in self.blocked)
+        for length in self.lengths:
+            if length > len(low):
+                break
+            if any(low[i : i + length] in self.blocked for i in range(len(low) - length + 1)):
+                return True
+        return False
+
+    def origin(self, origin: str) -> str:
+        """An origin with each host label that reads as data, such as a hex id or a credential, made a ``{host}``
+        parameter. An IP address stays: the client needs it, and it names no one."""
+        scheme, _, rest = origin.partition("://")
+        host, colon, port = rest.rpartition(":") if not rest.endswith("]") and rest.count(":") == 1 else (rest, "", "")
+        if host.startswith("[") or re.fullmatch(r"[\d.]+", host):
+            return origin
+        labels = ["{host}" if _hex_run(label) or _datum(label) or self.holds_credential(label) else label for label in host.split(".")]
+        return f"{scheme}://{'.'.join(labels)}{colon}{port}"
 
     def safe(self, name: object, pattern: re.Pattern[str] = _NAME) -> bool:
         if not isinstance(name, str) or not pattern.fullmatch(name) or _datum(name):
@@ -823,8 +874,8 @@ def _persisted(value: dict[str, Any]) -> str | None:
 
 
 def _spellings(value: str) -> set[str]:
-    raw = value.encode()
-    spellings = {value, value.lower(), quote(value, safe=""), quote_plus(value)}
+    raw = value.encode("utf-8", "surrogatepass")  # a HAR may hold a lone surrogate, a valid JSON escape
+    spellings = {value, value.lower(), quote(raw, safe=""), quote_plus(raw)}
     for encode in (base64.b64encode, base64.urlsafe_b64encode):
         encoded = encode(raw).decode()
         spellings |= {encoded, encoded.rstrip("=")}
@@ -1054,7 +1105,14 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
             if len(shaped) >= MAX_ROUTES:
                 left_out["over_limit"] += 1
                 continue
-            shaped[key] = {"method": method, "origin": origin, "segments": segments, "status": status, "count": 0, "cookies": [set(), set()]}
+            shaped[key] = {
+                "method": method,
+                "origin": shaper.origin(origin),
+                "segments": segments,
+                "status": status,
+                "count": 0,
+                "cookies": [set(), set()],
+            }
         observation = shaped[key]
         observation["count"] += 1
         request_headers, request_cookies = shaper.headers(request.get("headers"))
@@ -1065,7 +1123,11 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
         query = parts.query
         if not query and isinstance(request.get("queryString"), list):
             pairs = [(q.get("name"), q.get("value")) for q in request["queryString"] if isinstance(q, dict)]
-            query = "&".join(f"{quote(n)}={quote(v)}" for n, v in pairs if isinstance(n, str) and isinstance(v, str))
+            query = "&".join(
+                f"{quote(n.encode('utf-8', 'surrogatepass'))}={quote(v.encode('utf-8', 'surrogatepass'))}"
+                for n, v in pairs
+                if isinstance(n, str) and isinstance(v, str)
+            )
         found: dict[str, Any] = {
             "query": shaper.query(query),
             "request_headers": request_headers,

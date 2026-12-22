@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -143,11 +144,29 @@ class ConfigManager:
         if self.warn:
             print(f"warning: {message}", file=sys.stderr)
 
-    def save(self) -> None:
-        """Save configuration to disk."""
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.config_path, "w", encoding="utf-8") as f:
-            json.dump(self.config, f, indent=4)
+    def save(self, changed: dict[str, Any] | None = None) -> None:
+        """Save configuration to disk: the ``changed`` settings over the file as it is now, so a process that read the
+        file earlier never writes back what another one changed since. The isolation settings are written only when
+        changed here: nothing saved from an older copy turns isolation off."""
+        path = self.config_path
+        current: dict[str, Any] = {}
+        if path.exists() or path.is_symlink():
+            try:
+                found = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
+            except (OSError, ValueError, UnicodeError, RecursionError) as e:
+                self._warn(f"{path} cannot be read ({e}); the change is kept for this session only")
+                return
+            if not isinstance(found, dict):
+                self._warn(f"{path} must contain a JSON object; the change is kept for this session only")
+                return
+            current = found
+        if changed is None:
+            changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS}
+        current.update(changed)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(current, indent=4), encoding="utf-8")
+        os.replace(temporary, path)
 
     def get(self, key: str, default: Any = None) -> Any:
         """Get a configuration value."""
@@ -156,9 +175,9 @@ class ConfigManager:
     def set(self, key: str, value: Any) -> None:
         """Set a configuration value and save."""
         self.config[key] = value
-        self.save()
+        self.save({key: value})
 
     def update(self, settings: dict[str, Any]) -> None:
         """Update multiple settings and save."""
         self.config.update(settings)
-        self.save()
+        self.save(dict(settings))

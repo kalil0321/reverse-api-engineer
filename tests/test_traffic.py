@@ -708,3 +708,72 @@ def test_a_carriage_return_ends_a_graphql_comment():
     text = 'query Q { id #\r f(x:"""\nBlueJay\n#""")\n}'
     rebuilt = document(text)
     assert rebuilt is None or "BlueJay" not in rebuilt
+
+
+class TestGeneratedIds:
+    @pytest.mark.parametrize(
+        "value", ["kXqTzRmWpLvBnYcHdGsJf", "x9k2m7qpwzrt", "mfrggzdfmztwq2lk", "jNQXAC9IVRw", "zqxwvutsrponmlk", "tz4a98xxat96iws9zmbrgj3a"]
+    )
+    def test_a_generated_id_is_not_kept_as_a_segment_or_a_name(self, value):
+        e = entry(
+            "GET",
+            f"https://a.example/share/{value}?filter_{value}=1",
+            response_headers={"Set-Cookie": f"seen_{value}=1"},
+            body=json.dumps({value: 1}),
+        )
+        assert value not in json.dumps(observe([e]))
+
+    @pytest.mark.parametrize("name", ["sha256Hash", "getUserV2Profile", "oauth2callback", "XMLHttpRequest", "operationName", "accessibility"])
+    def test_names_with_digits_or_capitals_that_are_words_stay(self, name):
+        assert only(observe([entry("GET", f"https://a.example/{name}", body=json.dumps({name: 1}))]))["response_body"]["schema"] == {name: "integer"}
+
+
+class TestHosts:
+    def test_a_host_label_that_reads_as_data_is_a_parameter(self):
+        out = observe([entry("GET", "https://5f2b9c1e8a7d4630.cdn.example.com/api/items", body='{"a": 1}')])
+        assert only(out)["url"] == "https://{host}.cdn.example.com/api/items"
+
+    def test_a_credential_as_a_host_label_is_a_parameter(self):
+        secret = word() + word()
+        entries = [
+            entry("GET", "https://a.example/me", headers={"Cookie": f"sid={secret}"}, body="{}"),
+            entry("GET", f"https://{secret}.files.example.com/api/blob", body='{"a": 1}'),
+        ]
+        assert secret not in json.dumps(observe(entries))
+
+    def test_an_ip_address_and_a_word_host_stay(self):
+        out = observe([entry("GET", "http://10.20.30.40:8080/api/items", body="{}"), entry("GET", "https://api.example.com/x", body="{}")])
+        assert sorted(o["url"] for o in out["observations"]) == ["http://10.20.30.40:8080/api/items", "https://api.example.com/x"]
+
+
+def test_many_distinct_credentials_keep_the_time_linear():
+    def capture(n: int) -> list[dict[str, Any]]:
+        return [
+            entry("GET", f"https://a.example/r{i % 7}", response_headers={"Set-Cookie": f"AWSALB={fake_secret() * 3}"}, body="{}") for i in range(n)
+        ]
+
+    def timed(n: int) -> float:
+        entries = capture(n)
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            observe(entries)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    small, large = timed(500), timed(2_000)
+    assert large < max(small * 8, 0.05)  # four times the entries
+
+
+def test_a_lone_surrogate_does_not_raise():
+    e = entry("GET", "https://a.example/x", headers={"Cookie": "sid=abcdef\ud800gh"}, body="{}")
+    e["request"]["queryString"] = [{"name": "q", "value": "x\udc80"}]
+    assert isinstance(observe([e]), dict)
+
+
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [("text/x-alicewonderland", None), ("application/vnd.api+json", "application/vnd.api+json"), ("application/json", "application/json")],
+)
+def test_media_types_are_a_fixed_vocabulary(value, kept):
+    assert traffic.media(value) == kept

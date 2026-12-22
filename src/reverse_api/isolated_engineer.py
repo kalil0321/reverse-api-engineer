@@ -398,7 +398,10 @@ def _run(
     run_data = context.session_manager.get_run(run_id) or {}
     goal = prompt or str(run_data.get("prompt") or "Reverse engineer the captured API")
     language = str(context.config_manager.get("output_language", "python") or "python")
-    observed = traffic.observe(_entries(har), origins=policy.allowed_origins or None)
+    try:
+        observed = traffic.observe(_entries(har), origins=policy.allowed_origins or None)
+    except (UnicodeError, ValueError, RecursionError) as e:
+        raise Refused(f"the run's HAR could not be reduced ({type(e).__name__})", "engine_failure") from e
     if observed.get("other_origins"):
         console.print(
             f" [dim]left out {observed['left_out']['other_origin']} requests to other sites, such as "
