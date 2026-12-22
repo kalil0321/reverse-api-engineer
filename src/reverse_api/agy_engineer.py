@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from .base_engineer import BaseEngineer
-from .runtime_commands import stop_process
+from .runtime_commands import NEW_PROCESS_GROUP, resolve_windows_command, stop_process_tree
 from .tui import ClaudeUI
 from .utils import SDK_MAX_BUFFER_SIZE
 
@@ -45,13 +45,12 @@ def agy_binary() -> str | None:
     override = os.environ.get(AGY_BIN_ENV)
     if override:
         resolved = shutil.which(override)
-        if resolved:
-            return resolved
-        if os.path.isfile(override) and os.access(override, os.X_OK):
-            # The run changes directory, so a relative override would stop resolving.
-            return str(Path(override).resolve())
-        return None
-    return shutil.which("agy")
+        if not resolved and os.path.isfile(override) and os.access(override, os.X_OK):
+            resolved = override
+    else:
+        resolved = shutil.which("agy")
+    # The run changes directory, so a relative path would stop resolving.
+    return os.path.abspath(resolved) if resolved else None
 
 
 def parse_event(line: str) -> dict[str, Any] | None:
@@ -87,6 +86,7 @@ class AgyEngineer(BaseEngineer):
         if self.local_scripts_dir is not None:
             self.local_scripts_dir = Path(self.local_scripts_dir).expanduser().resolve()
         self._narrative: list[str] = []
+        self._streamed = False  # whether this turn streamed any text, else its result carries the reply
         self._tools: dict[int, str] = {}  # step index -> tool name, for the step that finishes it
 
     def _argv(self, resume_session: str | None) -> list[str]:
@@ -109,7 +109,10 @@ class AgyEngineer(BaseEngineer):
         if resume_session:
             argv += ["--conversation", resume_session]
         # Print mode with its prompt on stdin: -p takes the next argument as the prompt, so it is given empty here.
-        return [*argv, "-p="]
+        try:
+            return resolve_windows_command([*argv, "-p="])
+        except ValueError as e:
+            raise RuntimeError(str(e)) from e
 
     def _apply_usage(self, usage: Any) -> None:
         """Token counts from the turn's result; a follow-up turn adds to the run's totals."""
@@ -151,6 +154,9 @@ class AgyEngineer(BaseEngineer):
             result = result if isinstance(result, dict) else {}
             self._record_session(result.get("conversation_id"))
             self._apply_usage(result.get("usage"))
+            response = result.get("response")
+            if not self._streamed and isinstance(response, str) and response.strip():
+                self._narrative = [response]  # the reply came whole, with no text step before it
             self._flush_narrative()
             if result.get("status") == "SUCCESS":
                 return True, None
@@ -164,6 +170,7 @@ class AgyEngineer(BaseEngineer):
             delta = step.get("text_delta")
             if isinstance(delta, str):
                 self._narrative.append(delta)
+                self._streamed = True
             return
         if step.get("step_type") != "tool":
             return
@@ -183,7 +190,7 @@ class AgyEngineer(BaseEngineer):
             return
         if state in ("ACTIVE", "PENDING", None):
             return
-        self._tools.pop(index if isinstance(index, int) else -1, None)
+        name = self._tools.pop(index if isinstance(index, int) else -1, "") or name  # a DONE step may omit the name
         output = info.get("output")
         text = output if isinstance(output, str) else None
         is_error = state != "DONE"
@@ -192,8 +199,7 @@ class AgyEngineer(BaseEngineer):
 
     async def _one_turn(self, prompt: str, resume_session: str | None) -> dict[str, Any]:
         """Run one CLI turn and stream its events. Returns {} on success or {"error": ...}."""
-        self._narrative = []
-        self._tools = {}
+        self._narrative, self._streamed, self._tools = [], False, {}
         try:
             argv = self._argv(resume_session)
         except RuntimeError as e:
@@ -208,6 +214,8 @@ class AgyEngineer(BaseEngineer):
             env=os.environ.copy(),
             # One event must fit in a single line, and a tool's output can be a whole HAR.
             limit=SDK_MAX_BUFFER_SIZE,
+            # Its own group, so stopping the turn also stops the tools agy started.
+            **NEW_PROCESS_GROUP,  # type: ignore[arg-type]
         )
         stderr_acc = bytearray()
 
@@ -220,54 +228,27 @@ class AgyEngineer(BaseEngineer):
             except Exception:
                 return
 
-        if proc.stdin is not None:
-            try:
-                proc.stdin.write(user_message(prompt))
-                await proc.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError):
-                pass  # the CLI exited before reading the prompt; its stderr or exit code says why
-            finally:
-                proc.stdin.close()
-
-        assert proc.stdout is not None
         stderr_task = asyncio.create_task(_pump_stderr())
         error: str | None = None
         saw_result = False
         try:
-            while True:
-                try:
-                    line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=STREAM_TIMEOUT_S)
-                except TimeoutError:
-                    error = f"agy produced no output for {int(STREAM_TIMEOUT_S)}s"
-                    break
-                except ValueError:
-                    error = f"a single agy event was larger than {SDK_MAX_BUFFER_SIZE} bytes"
-                    break
-                if not line_b:
-                    break
-                event = parse_event(line_b.decode("utf-8", errors="replace"))
-                if event is None:
-                    continue
-                done, failure = self._dispatch(event)
-                if done:
-                    saw_result, error = True, failure
-                    break
-        except asyncio.CancelledError:
-            await stop_process(proc)
-            raise
-        finally:
+            error = await self._send(proc, prompt)
+            if error is None:
+                saw_result, error = await self._read_events(proc)
             try:
                 await asyncio.wait_for(proc.wait(), timeout=120.0)
             except TimeoutError:
-                await stop_process(proc)
+                await stop_process_tree(proc)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            await asyncio.shield(stop_process_tree(proc))
+            raise
+        finally:
+            if proc.returncode is None:
+                await stop_process_tree(proc)
             try:
                 await asyncio.wait_for(stderr_task, timeout=10.0)
             except Exception:
                 stderr_task.cancel()
-                try:
-                    await stderr_task
-                except asyncio.CancelledError:
-                    pass
 
         extra = stderr_acc.decode("utf-8", errors="replace").strip()
         if error:
@@ -278,6 +259,45 @@ class AgyEngineer(BaseEngineer):
             # Without the closing event the turn stopped early; a client an earlier turn left would make it look done.
             return {"error": extra or "agy ended without a result event (the turn did not finish)"}
         return {}
+
+    async def _send(self, proc: asyncio.subprocess.Process, prompt: str) -> str | None:
+        """Write the turn's message and close stdin; an error when agy does not take it in time."""
+        if proc.stdin is None:
+            return None
+        try:
+            proc.stdin.write(user_message(prompt))
+            await asyncio.wait_for(proc.stdin.drain(), timeout=STREAM_TIMEOUT_S)
+        except TimeoutError:
+            return f"agy did not read its prompt within {int(STREAM_TIMEOUT_S)}s"
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the CLI exited before reading the prompt; its stderr or exit code says why
+        finally:
+            proc.stdin.close()
+        return None
+
+    async def _read_events(self, proc: asyncio.subprocess.Process) -> tuple[bool, str | None]:
+        """Stream the turn's events until its result. Returns (a result came, the error when it failed)."""
+        assert proc.stdout is not None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + STREAM_TIMEOUT_S
+        previous = b""
+        while True:
+            try:
+                line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=max(deadline - loop.time(), 0.0))
+            except TimeoutError:
+                return False, f"agy made no progress for {int(STREAM_TIMEOUT_S)}s"
+            except ValueError:
+                return False, f"a single agy event was larger than {SDK_MAX_BUFFER_SIZE} bytes"
+            if not line_b:
+                return False, None
+            if line_b != previous:  # the same update again is no progress: a stuck step must not hold the turn open
+                deadline, previous = loop.time() + STREAM_TIMEOUT_S, line_b
+            event = parse_event(line_b.decode("utf-8", errors="replace"))
+            if event is None:
+                continue
+            done, failure = self._dispatch(event)
+            if done:
+                return True, failure
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with the Antigravity CLI."""
@@ -298,6 +318,9 @@ class AgyEngineer(BaseEngineer):
         turn_prompt = self._first_message(system_prompt, opening)
         resume_session = self.resume_session
         last_result: dict[str, Any] | None = None
+        client_path = self.scripts_dir / self._get_client_filename()
+        # A fresh run must write its own client: one left by an earlier run does not count.
+        stale = client_path.stat().st_mtime_ns if self.is_fresh and client_path.exists() else None
 
         try:
             while True:
@@ -305,10 +328,11 @@ class AgyEngineer(BaseEngineer):
                 if self.sdk_session_id:
                     resume_session = self.sdk_session_id
 
-                client_path = self.scripts_dir / self._get_client_filename()
                 failure = str(res["error"]) if res.get("error") else None
                 if failure is None and not client_path.exists():
                     failure = f"agy finished without writing {client_path.name} in {self.scripts_dir}"
+                elif failure is None and last_result is None and stale is not None and client_path.stat().st_mtime_ns == stale:
+                    failure = f"agy finished without rewriting {client_path.name}; the one there is from an earlier run"
                 if failure is not None:
                     self.ui.error(failure)
                     self.message_store.save_error(failure)
@@ -344,6 +368,6 @@ class AgyEngineer(BaseEngineer):
                 turn_prompt = follow
                 self.message_store.save_prompt(turn_prompt)
         except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-            # The runner keeps what the run had finished.
-            exc.partial_result = last_result  # type: ignore[union-attr]
+            # The runner keeps what the run had finished, with what the turns after it spent.
+            exc.partial_result = {**last_result, "usage": dict(self.usage_metadata)} if last_result else None  # type: ignore[union-attr]
             raise

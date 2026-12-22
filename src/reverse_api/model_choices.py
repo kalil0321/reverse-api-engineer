@@ -40,7 +40,8 @@ class ModelChoice(click.Choice):
 
 def default_model_for_configured_sdk(sdk: str | None = None) -> str:
     """The configured model of ``sdk``, else of the configured SDK. Empty for Codex: it picks the account's default."""
-    return sdk_for(str(sdk or context.config_manager.get("sdk", "claude") or "claude").lower()).configured_model(context.config_manager)
+    # Exact names, as sdk_for reads them: "AGY" runs on Claude, so it must not take agy's model.
+    return sdk_for(str(sdk or context.config_manager.get("sdk", "claude") or "claude")).configured_model(context.config_manager)
 
 
 # A server that just started lists its slower providers' models over its first seconds.

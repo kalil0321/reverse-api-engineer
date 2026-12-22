@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -221,3 +222,99 @@ def test_agy_is_an_engineer_only_sdk_that_takes_its_model_from_the_settings():
     assert spec.options({}, "agy default", None) == {"agy_model": None}
     with patch("reverse_api.agy_engineer.agy_binary", return_value=None):
         assert "agy login" in spec.check({})["message"]
+
+
+class Endless:
+    """A stdout that repeats one line forever, or blocks forever with no line."""
+
+    def __init__(self, line: bytes | None) -> None:
+        self.line = line
+
+    async def readline(self) -> bytes:
+        await asyncio.sleep(0.01 if self.line is not None else 3600)
+        return self.line or b""
+
+    async def read(self, _size: int) -> bytes:
+        return b""
+
+
+async def test_the_same_update_over_and_over_is_no_progress(har_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("reverse_api.agy_engineer.STREAM_TIMEOUT_S", 0.3)
+    eng = make_engineer(har_path, tmp_path)
+    proc = FakeProc([])
+    proc.stdout = Endless(json.dumps(step(2, "tool", "ACTIVE", tool_name="run_command")).encode() + b"\n")  # type: ignore[assignment]
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert (await eng._one_turn("p", None))["error"].startswith("agy made no progress")
+
+
+async def test_a_cancelled_turn_stops_agy_and_what_it_started(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    proc = FakeProc([], returncode=None)  # type: ignore[arg-type]
+    proc.stdout = Endless(None)  # type: ignore[assignment]
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+        patch("reverse_api.agy_engineer.stop_process_tree", new=AsyncMock()) as stop,
+    ):
+        turn = asyncio.create_task(eng._one_turn("p", None))
+        await asyncio.sleep(0.05)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    stop.assert_awaited()
+
+
+async def test_a_fresh_run_does_not_pass_off_an_old_client_as_its_own(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path, is_fresh=True)
+    write_client(eng)  # an earlier run's, which this turn leaves as it is
+    proc = FakeProc(events({"event": "init", "conversation_id": "conv-1"}, result(response="Which endpoint do you want?")))
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await eng.analyze_and_generate() is None
+    saved = eng.message_store.load()
+    assert any(m["type"] == "error" and "without rewriting" in m["content"] for m in saved)
+    assert any(m["type"] == "thinking" and "Which endpoint" in m["content"] for m in saved)  # a reply sent whole still shows
+
+
+async def test_a_finished_tool_step_keeps_the_name_it_started_with(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    eng._step({"step_index": 4, "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {}}})
+    eng._step({"step_index": 4, "state": "DONE", "step_type": "tool", "tool_info": {"output": "ok"}})
+    assert [m["content"]["name"] for m in eng.message_store.load() if m["type"] == "tool_result"] == ["read_file"]
+
+
+async def test_an_interrupted_run_keeps_what_its_later_turns_spent(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    eng.interactive = True
+    write_client(eng)
+    turns = [FakeProc(events(result())), FakeProc(events(result("ERROR", error="busy")))]
+    follow_ups = iter(["again", "once more"])
+
+    async def follow_up() -> str:
+        reply = next(follow_ups)
+        if reply == "once more":
+            raise KeyboardInterrupt
+        return reply
+
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=turns)),
+        patch.object(eng, "_prompt_follow_up", new=follow_up),
+    ):
+        with pytest.raises(KeyboardInterrupt) as stopped:
+            await eng.analyze_and_generate()
+    assert stopped.value.partial_result["usage"]["input_tokens"] == 2 * 18357  # type: ignore[attr-defined]
+
+
+def test_an_sdk_name_in_another_case_does_not_take_agys_model(monkeypatch: pytest.MonkeyPatch):
+    from reverse_api import context
+    from reverse_api.model_choices import default_model_for_configured_sdk
+
+    monkeypatch.setattr(context.config_manager, "config", {**context.config_manager.config, "agy_model": "gemini-4-neon-high"})
+    # "AGY" is not an sdk name, so the run is Claude's, and so is its model.
+    assert default_model_for_configured_sdk("AGY") == SDKS["claude"].configured_model(context.config_manager)

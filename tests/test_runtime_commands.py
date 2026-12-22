@@ -92,3 +92,30 @@ def test_mixed_stream_preserves_utf8_and_legacy_segments(monkeypatch, encoding, 
 def test_native_gbk_stream_with_valid_utf8_byte_pair(monkeypatch):
     monkeypatch.setattr("locale.getencoding", lambda: "gbk")
     assert decode_process_output("中文隆".encode("gbk")) == "中文隆"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX; Windows uses taskkill /T")
+async def test_stopping_a_tree_also_stops_what_the_child_started(tmp_path):
+    import asyncio
+    import os
+
+    from reverse_api.runtime_commands import NEW_PROCESS_GROUP, stop_process_tree
+
+    pid_file = tmp_path / "grandchild.pid"
+    proc = await asyncio.create_subprocess_exec(
+        "/bin/sh", "-c", f"sleep 300 & echo $! > {pid_file}; wait", **NEW_PROCESS_GROUP  # type: ignore[arg-type]
+    )
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text().strip():
+            break
+        await asyncio.sleep(0.02)
+    grandchild = int(pid_file.read_text())
+    await stop_process_tree(proc)
+    assert proc.returncode is not None
+    for _ in range(100):
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            return
+        await asyncio.sleep(0.02)
+    pytest.fail("the grandchild outlived the tree")
