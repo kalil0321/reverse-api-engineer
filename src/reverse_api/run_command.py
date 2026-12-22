@@ -11,7 +11,7 @@ from rich.console import Console
 
 from . import context
 from .json_output import CliEventEmitter, _build_run_payload, _quiet_consoles_for_json, _write_json_event, _write_json_stdout
-from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module
+from .script_runner import InstallError, ScriptChoiceError, SharedVenv, choose_script, client_env, missing_module, package_name
 from .utils import discover_scripts, resolve_run
 
 console = Console()
@@ -202,11 +202,12 @@ def _run_script_machine_payload(
         if result.returncode != 0 and "ModuleNotFoundError: No module named" in stderr:
             missing = missing_module(stderr)
             if missing:
-                emit_event("dependency_missing", run_id=run_id, package=missing)
+                package = package_name(missing)
+                emit_event("dependency_missing", run_id=run_id, package=package)
                 if auto_install:
-                    emit_event("dependency_install_started", run_id=run_id, package=missing)
-                    venv.install(missing, step="dependency")
-                    emit_event("dependency_install_completed", run_id=run_id, package=missing)
+                    emit_event("dependency_install_started", run_id=run_id, package=package)
+                    venv.install(package, step="dependency")
+                    emit_event("dependency_install_completed", run_id=run_id, package=package)
                     emit_event("process_retried", run_id=run_id, script_path=str(script))
                     result = run_client()
                 else:
@@ -219,7 +220,7 @@ def _run_script_machine_payload(
                         stdout=result.stdout or "",
                         stderr=stderr,
                         scripts=scripts,
-                        error=f"missing dependency: {missing}",
+                        error=f"missing dependency: {package}",
                         error_kind_hint="engine_failure",
                     )
             elif auto_install:
@@ -409,7 +410,8 @@ def run(
         if "ModuleNotFoundError: No module named" in (result.stderr or ""):
             missing = missing_module(result.stderr)
             if missing:
-                console.print(f"[yellow]Missing dependency: {missing}[/yellow]")
+                package = package_name(missing)
+                console.print(f"[yellow]Missing dependency: {package}[/yellow]")
 
                 if auto_install:
                     install = True
@@ -419,21 +421,21 @@ def run(
                     import questionary
 
                     install = questionary.confirm(
-                        f"Install '{missing}' and retry?", default=True
+                        f"Install '{package}' and retry?", default=True
                     ).ask()
                 if install:
                     try:
-                        venv.install(missing, step="dependency", capture=False)
+                        venv.install(package, step="dependency", capture=False)
                     except TimeoutError as e:
                         raise click.ClickException(str(e)) from None
                     except InstallError as e:
                         if e.error_kind != "engine_failure":  # the installer could not start
-                            raise click.ClickException(f"could not install '{missing}': {e}") from None
+                            raise click.ClickException(f"could not install '{package}': {e}") from None
                         raise click.ClickException(
-                            f"could not install '{missing}': {e}. Its package may have another name than the module. "
+                            f"could not install '{package}': {e}. Its package may have another name than the module. "
                             f"Install it yourself with: {venv.pip} install <package>"
                         ) from None
-                    console.print(f"Installed [green]{missing}[/green]. Retrying...")
+                    console.print(f"Installed [green]{package}[/green]. Retrying...")
                     retry_result = subprocess.run(cmd, cwd=str(script.parent), env=launch_env)
                     raise SystemExit(retry_result.returncode)
 

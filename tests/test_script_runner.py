@@ -543,3 +543,40 @@ def test_rae_run_hands_the_client_the_filtered_environment(tmp_path, monkeypatch
     result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client)
     assert events[-1]["status"] == "ok", result.output
     assert seen and all("ANTHROPIC_API_KEY" not in env and "PATH" in env for env in seen)
+
+
+@pytest.mark.parametrize(
+    ("module", "package"),
+    [("jwt", "PyJWT"), ("Crypto.Cipher", "pycryptodome"), ("yaml", "PyYAML"), ("websocket", "websocket-client"), ("httpx", "httpx")],
+)
+@pytest.mark.parametrize("flags", [["--json-stream"], ["--no-interactive"]], ids=["json", "terminal"])
+def test_auto_install_installs_the_package_that_provides_the_module(tmp_path, monkeypatch, flags, module, package):
+    installs: list[str] = []
+
+    def run_client(cmd, **kwargs):
+        if "pip" in Path(cmd[0]).name:
+            installs.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if installs:
+            return subprocess.CompletedProcess(cmd, 0, b"jobs\n", b"")
+        stderr = f"ModuleNotFoundError: No module named '{module}'"
+        return subprocess.CompletedProcess(cmd, 1, b"", stderr if kwargs.get("text") else stderr.encode())
+
+    result, events = run_json(tmp_path, monkeypatch, [*flags, "--auto-install"], run_client=run_client)
+
+    assert result.exit_code == 0, result.output
+    assert installs == [package]
+    if events:
+        assert {e["package"] for e in events if e["event"].startswith("dependency_")} == {package}
+    else:
+        assert f"Installed {package}" in result.output
+
+
+def test_a_missing_dependency_is_reported_by_its_package(tmp_path, monkeypatch):
+    def run_client(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, b"", b"ModuleNotFoundError: No module named 'jwt'")
+
+    result, events = run_json(tmp_path, monkeypatch, ["--json"], run_client=run_client)
+
+    assert result.exit_code == 1
+    assert events[-1]["error"] == "missing dependency: PyJWT"

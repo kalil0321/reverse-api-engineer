@@ -237,3 +237,31 @@ def missing_module(stderr: str) -> str | None:
     if not re.fullmatch(r"[a-zA-Z0-9_]+", missing) or len(missing) > 64:
         return None
     return missing
+
+
+# Modules whose PyPI package has another name. Under the module's own name PyPI has nothing, or an unrelated project:
+# "jwt" is not PyJWT and "crypto" is not pycryptodome. Installed in the shared venv, that would stay for every client.
+_PACKAGE_NAMES = {
+    "Crypto": "pycryptodome",
+    "Cryptodome": "pycryptodomex",
+    "OpenSSL": "pyOpenSSL",
+    "PIL": "Pillow",
+    "attr": "attrs",
+    "cv2": "opencv-python",
+    "dateutil": "python-dateutil",
+    "dotenv": "python-dotenv",
+    "jose": "python-jose",
+    "jwt": "PyJWT",
+    "magic": "python-magic",
+    "nacl": "PyNaCl",
+    "sklearn": "scikit-learn",
+    "slugify": "python-slugify",
+    "socks": "PySocks",
+    "websocket": "websocket-client",
+    "yaml": "PyYAML",
+}
+
+
+def package_name(module: str) -> str:
+    """The PyPI package that provides a top-level module: the module's own name, unless it is known to have another."""
+    return _PACKAGE_NAMES.get(module, module)
