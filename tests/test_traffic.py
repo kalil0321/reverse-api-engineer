@@ -265,7 +265,7 @@ class TestGraphQL:
             ('query Q{f(x:BLUEJAY,b:true,n:null,l:[1,"a"],o:{k:2})}', 'query Q { f(x: ENUM, b: false, n: null, l: [0 "<string>"], o: {k: 0}) }'),
             ("query Q{f @skip(if:true)}", "query Q { f @skip(if: false) }"),
             ("# hello\nquery Q {id}", "query Q { id }"),
-            ("﻿{ me { name } }", "{ me { name } }"),
+            ("\ufeff{ me { name } }", "{ me { name } }"),
             ("fragment F on User { id } query { ...F }", "fragment F on User { id } query { ... F }"),
             (
                 "mutation Pay($card_123456789:ID!){ alice_123456789:pay(id:$card_123456789) @tag_123456789 }",
@@ -282,7 +282,7 @@ class TestGraphQL:
             "query alice@example.org",
             "query alice",
             "{alice@example.org}",
-            'query Alice { me(password:"BlueJay',
+            'query Alice { me(secret:"BlueJay',
             'query Q { f(x: """never closed) }',
             "query Q { f } }",
             "query Q { f(x: 1",
@@ -428,7 +428,8 @@ class TestNames:
         assert token not in json.dumps(observe(entries)) and token.lower() not in json.dumps(observe(entries))
 
     def test_a_credentials_json_is_not_read(self):
-        assert schema({"password": json.dumps({"BlueJay": 1})}) == {"password": "string"}
+        inner = alpha_secret()
+        assert schema({"password": json.dumps({inner: 1})}) == {"password": "string"}
         assert only(observe([entry("GET", "https://a.example/x?token=%7B%22BlueJay%22%3A1%7D", body="{}")]))["query"] == {"token": "string"}
 
     def test_cookie_values_never_become_cookie_names(self):

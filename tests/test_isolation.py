@@ -114,8 +114,8 @@ class TestOrigins:
             ("https://app.example.com:443", "https://app.example.com"),
             ("http://app.example.com:80", "http://app.example.com"),
             ("https://app.example.com:8443", "https://app.example.com:8443"),
-            ("https://bücher.example", "https://xn--bcher-kva.example"),
-            ("https://faß.de", "https://xn--fa-hia.de"),
+            ("https://b\u00fccher.example", "https://xn--bcher-kva.example"),
+            ("https://fa\u00df.de", "https://xn--fa-hia.de"),
             ("http://[::1]:8080", "http://[::1]:8080"),
             ("http://[0:0:0:0:0:0:0:1]", "http://[::1]"),
             ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
@@ -143,8 +143,8 @@ class TestOrigins:
             "https://app.example.com:",
             "https://app.example.com:0",
             "https://app.example.com:99999",
-            "https://app.example.com:８０",
-            "https://a‍b.example",
+            "https://app.example.com:\uff18\uff10",
+            "https://a\u200db.example",
             "https://xn--a.example",
             "https://exa\nmple.com",
             "https://exa\tmple.com",
@@ -268,7 +268,10 @@ class TestUnreadableSettings:
     def test_a_dangling_link_refuses_every_run(self):
         path = context.config_manager.config_path
         path.unlink(missing_ok=True)
-        path.symlink_to(path.parent / "gone.json")
+        try:
+            path.symlink_to(path.parent / "gone.json")
+        except OSError:
+            pytest.skip("creating symlinks needs a privilege here")
         with pytest.raises(IsolationError, match="cannot tell"):
             isolation.current()
 

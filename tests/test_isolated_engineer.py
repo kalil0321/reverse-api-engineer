@@ -159,7 +159,7 @@ def test_in_a_terminal_it_says_what_it_does_and_never_opens_the_session(ollama, 
     result = CliRunner().invoke(cli.main, ["engineer", run[0]])
     output = " ".join((result.output + result.stderr).split())
     assert result.exit_code == 0, output
-    assert "isolated · qwen3-coder:30b on http://127.0.0.1:11434 · 1 endpoints of https://app.example.com" in output
+    assert "isolated \u00b7 qwen3-coder:30b on http://127.0.0.1:11434 \u00b7 1 endpoints of https://app.example.com" in output
     assert "review the client before you run it" in output
 
 
@@ -257,7 +257,10 @@ def test_a_linked_scripts_folder_is_not_written_through(ollama, run, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     scripts(run[0]).parent.mkdir(parents=True)
-    scripts(run[0]).symlink_to(elsewhere)
+    try:
+        scripts(run[0]).symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating symlinks needs a privilege here")
     payload = json.loads(engineer(run[0], "--json").stdout)
     assert payload["error_kind"] == "permission_denied"
     assert list(elsewhere.iterdir()) == []
