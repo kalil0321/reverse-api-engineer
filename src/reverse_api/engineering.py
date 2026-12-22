@@ -162,17 +162,9 @@ def run_engineer(
             else:
                 base_path = Path.cwd() / "scripts"
 
-            from .sync import get_available_directory
+            from .sync import sync_directory_once
 
-            # Get available directory (won't overwrite existing non-empty dirs)
-            local_dir = get_available_directory(base_path, base_name)
-            local_dir.mkdir(parents=True, exist_ok=True)
-
-            import shutil
-
-            for item in output_dir_path.iterdir():
-                if item.is_file():
-                    shutil.copy2(item, local_dir / item.name)
+            local_dir = sync_directory_once(output_dir_path, base_path / base_name)
 
             from .repl.bridge import active
 
