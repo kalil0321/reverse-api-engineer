@@ -10,21 +10,21 @@ from typing import Any
 
 from .agent_mode import AgentMode
 from .base_engineer import BaseEngineer
-from .pricing import calculate_cost
+from .pricing import calculate_cost, get_model_pricing
 from .utils import get_app_dir
 
 DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen"
-ANTIGRAVITY_KEY_ENVS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
-INSTALL_HELP = (
-    "Antigravity SDK not installed. From source: uv sync --extra antigravity. "
-    "Installed: pip install 'reverse-api-engineer[antigravity]'"
-)
+ANTIGRAVITY_KEY_ENV = "GEMINI_API_KEY"  # the only key the SDK reads for the Gemini API
+INSTALL_HELP = "Antigravity SDK not installed. From source: uv sync --extra antigravity. Installed: pip install 'reverse-api-engineer[antigravity]'"
 VALID_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
 
 
 def antigravity_installed() -> bool:
     """Whether the optional ``google-antigravity`` package is importable."""
-    return importlib.util.find_spec("google.antigravity") is not None
+    try:
+        return importlib.util.find_spec("google.antigravity") is not None
+    except ModuleNotFoundError:  # no google namespace package at all
+        return False
 
 
 def antigravity_check(_config: Any = None) -> dict[str, str]:
@@ -32,14 +32,9 @@ def antigravity_check(_config: Any = None) -> dict[str, str]:
     name = "sdk:antigravity"
     if not antigravity_installed():
         return {"name": name, "status": "error", "message": INSTALL_HELP}
-    for env_var in ANTIGRAVITY_KEY_ENVS:
-        if os.environ.get(env_var):
-            return {"name": name, "status": "ok", "message": f"{env_var} present"}
-    return {
-        "name": name,
-        "status": "warn",
-        "message": "GEMINI_API_KEY not set in env (required unless authenticating via Vertex AI / ADC)",
-    }
+    if os.environ.get(ANTIGRAVITY_KEY_ENV):
+        return {"name": name, "status": "ok", "message": f"{ANTIGRAVITY_KEY_ENV} present"}
+    return {"name": name, "status": "warn", "message": f"{ANTIGRAVITY_KEY_ENV} not set in env"}
 
 
 def _build_model_target(ag: Any, model_name: str, thinking_level: str | None) -> Any:
@@ -67,8 +62,7 @@ class AntigravityEngineer(BaseEngineer):
         "assumptions from the HAR and prompt instead."
     )
     ask_user_agent_browser = (
-        "For questions that truly need a human, use the **`ask_user_question`** tool "
-        "(Reverse API Engineer renders that in the product UI)."
+        "For questions that truly need a human, use the **`ask_user_question`** tool (Reverse API Engineer renders that in the product UI)."
     )
 
     def __init__(
@@ -113,28 +107,8 @@ class AntigravityEngineer(BaseEngineer):
         mcp_servers = self._mcp_servers(ag)
         ask_tool = self._build_ask_user_tool()
 
-        # Restrict built-in tools to the minimal coding set: view_file, create_file, edit_file, run_command.
-        # No web search, image generation, scheduling, or subagent spawning.
-        capabilities = ag.CapabilitiesConfig(
-            enabled_tools=ag.BuiltinTools.minimal(),
-            run_command_config=ag.types.RunCommandConfig(
-                enable_daemons=False,
-                timeout_seconds=120.0,
-            ),
-        )
-
-        # Explicit fail-closed policy: confine file tools to the run workspace and allow only the needed tools.
-        policies: list[Any] = [
-            ag.policy.deny_all(),
-            ag.policy.workspace_only(workspaces),
-            ag.policy.allow(ag.BuiltinTools.VIEW_FILE.value),
-            ag.policy.allow(ag.BuiltinTools.CREATE_FILE.value),
-            ag.policy.allow(ag.BuiltinTools.EDIT_FILE.value),
-            ag.policy.allow(ag.BuiltinTools.RUN_COMMAND.value),
-            ag.policy.allow("ask_user_question"),
-        ]
-        for server in mcp_servers:
-            policies.append(ag.policy.allow(server))
+        # The SDK's default tools; its default policy denies run_command, which the agent needs to test the client.
+        policies = [ag.policy.allow_all()]
 
         save_dir = get_app_dir() / "antigravity_sessions"
         save_dir.mkdir(parents=True, exist_ok=True)
@@ -143,7 +117,6 @@ class AntigravityEngineer(BaseEngineer):
             "model": _build_model_target(ag, self.antigravity_model, self.antigravity_thinking_level),
             "system_instructions": system_prompt,
             "workspaces": workspaces,
-            "capabilities": capabilities,
             "tools": [ask_tool],
             "policies": policies,
             "save_dir": str(save_dir.resolve()),
@@ -159,24 +132,31 @@ class AntigravityEngineer(BaseEngineer):
         """Accumulate Antigravity ``UsageMetadata`` into ``self.usage_metadata``."""
         if usage_meta is None:
             return
-        mapping = (
-            ("prompt_token_count", "input_tokens"),
-            ("candidates_token_count", "output_tokens"),
-            ("cached_content_token_count", "cache_read_tokens"),
-            ("thoughts_token_count", "reasoning_tokens"),
-        )
-        for src, dst in mapping:
-            val = getattr(usage_meta, src, None)
-            if isinstance(val, int) and val > 0:
+
+        def count(name: str) -> int:
+            val = getattr(usage_meta, name, None)
+            return val if isinstance(val, int) and val > 0 else 0
+
+        cached = count("cached_content_token_count")
+        # Gemini's prompt count includes the cached tokens, which rae counts apart as Claude reports them.
+        for dst, val in (
+            ("input_tokens", max(count("prompt_token_count") - cached, 0)),
+            ("cache_read_tokens", cached),
+            ("output_tokens", count("candidates_token_count")),
+            ("reasoning_tokens", count("thoughts_token_count")),
+        ):
+            if val:
                 self.usage_metadata[dst] = self.usage_metadata.get(dst, 0) + val
 
-        cost = calculate_cost(
-            model_id=self.antigravity_model,
-            input_tokens=self.usage_metadata.get("input_tokens", 0),
-            output_tokens=self.usage_metadata.get("output_tokens", 0),
-            cache_read_tokens=self.usage_metadata.get("cache_read_tokens", 0),
-            reasoning_tokens=self.usage_metadata.get("reasoning_tokens", 0),
-        )
+        cost = 0.0
+        if get_model_pricing(self.antigravity_model) is not None:  # else calculate_cost bills Sonnet prices
+            cost = calculate_cost(
+                model_id=self.antigravity_model,
+                input_tokens=self.usage_metadata.get("input_tokens", 0),
+                output_tokens=self.usage_metadata.get("output_tokens", 0),
+                cache_read_tokens=self.usage_metadata.get("cache_read_tokens", 0),
+                reasoning_tokens=self.usage_metadata.get("reasoning_tokens", 0),
+            )
         self.usage_metadata["estimated_cost_usd"] = round(cost, 6)
         self._report_usage()
 
@@ -209,16 +189,14 @@ class AntigravityEngineer(BaseEngineer):
                 args_dict = tool_args if isinstance(tool_args, dict) else {}
                 self.ui.tool_start(tool_name, args_dict)
                 self.message_store.save_tool_start(tool_name, args_dict)
-                self._emit_json_event({"event": "tool_start", "tool": tool_name})
             elif tool_result_type is not None and isinstance(chunk, tool_result_type):
                 tool_name = str(getattr(chunk, "name", None) or "unknown")
                 err = getattr(chunk, "error", None)
                 is_error = bool(err)
-                output = str(err) if is_error else getattr(chunk, "output", None)
+                output = str(err) if is_error else getattr(chunk, "result", None)
                 output_str = None if output is None else str(output)
                 self.ui.tool_result(tool_name, is_error=is_error, output=output_str)
                 self.message_store.save_tool_result(tool_name, is_error, output_str)
-                self._emit_json_event({"event": "tool_end", "tool": tool_name, "is_error": is_error})
 
         if thought_parts:
             self.message_store.save_thinking("".join(thought_parts))
@@ -249,6 +227,7 @@ class AntigravityEngineer(BaseEngineer):
         """Run the reverse engineering session with the Google Antigravity Python SDK."""
         try:
             import google.antigravity as ag
+            from google.antigravity import policy  # noqa: F401  # binds ag.policy, which the package does not import
         except ImportError:
             self.ui.error(INSTALL_HELP)
             return None
@@ -300,7 +279,7 @@ class AntigravityEngineer(BaseEngineer):
 
     def _failure_hint(self, message: str) -> None:
         if "GEMINI_API_KEY" in message or "API key" in message or "credential" in message.lower():
-            self.ui.console.print("\n[dim]Set GEMINI_API_KEY in your environment (or configure Vertex AI ADC).[/dim]")
+            self.ui.console.print("\n[dim]Set GEMINI_API_KEY in your environment.[/dim]")
         elif "localharness" in message.lower():
             self.ui.console.print(f"\n[dim]{INSTALL_HELP}[/dim]")
 

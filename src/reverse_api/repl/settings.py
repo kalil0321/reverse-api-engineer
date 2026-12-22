@@ -42,9 +42,6 @@ SUGGESTIONS = {
     "antigravity_model": (
         ("gemini-4-hydrogen", "gemini-4-hydrogen", "default"),
         ("gemini-4-carbon", "gemini-4-carbon", ""),
-        ("gemini-4-neon", "gemini-4-neon", ""),
-        ("gemini-3-flash", "gemini-3-flash", ""),
-        ("gemini-3-pro", "gemini-3-pro", ""),
     ),
     "chrome_browser_url": (("", "auto-connect", "your own Chrome on this machine"),),
     "output_dir": (("", "default", "~/.reverse-api/runs"),),

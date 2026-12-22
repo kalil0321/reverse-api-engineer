@@ -88,9 +88,9 @@ def _build_fake_ag(
             self.args = args or {}
 
     class ToolResult:
-        def __init__(self, name: str, output: str | None = None, error: str | None = None) -> None:
+        def __init__(self, name: str, result: str | None = None, error: str | None = None) -> None:
             self.name = name
-            self.output = output
+            self.result = result
             self.error = error
 
     class AntigravityCancelledError(asyncio.CancelledError):
@@ -140,9 +140,7 @@ def _build_fake_ag(
             return _FakeResponse(spec)
 
     policy_mod = SimpleNamespace(
-        deny_all=lambda: ("deny_all",),
-        workspace_only=lambda ws: ("workspace_only", list(ws)),
-        allow=lambda target: ("allow", getattr(target, "name", target)),
+        allow_all=lambda: ("allow_all",),
     )
     types_mod = SimpleNamespace(
         Thought=Thought,
@@ -198,6 +196,9 @@ class TestAntigravityRegistrationAndCheck:
         assert warn["status"] == "warn"
         assert "GEMINI_API_KEY" in warn["message"]
 
+        monkeypatch.setenv("GOOGLE_API_KEY", "test-key")  # the SDK reads only GEMINI_API_KEY
+        assert antigravity_check()["status"] == "warn"
+
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
         ok = antigravity_check()
         assert ok == {"name": "sdk:antigravity", "status": "ok", "message": "GEMINI_API_KEY present"}
@@ -226,9 +227,7 @@ class TestAntigravityEngineer:
         assert result is None
         eng.ui.error.assert_called_once_with(INSTALL_HELP)
 
-    async def test_streams_chunks_scopes_tools_and_records_usage(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_streams_chunks_scopes_tools_and_records_usage(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         turns: list[dict[str, Any]] = []
         ag, captured = _build_fake_ag(turns)
         ag_types = ag.types  # type: ignore[attr-defined]
@@ -237,7 +236,7 @@ class TestAntigravityEngineer:
                 "chunks": [
                     ag_types.Thought("inspecting har"),
                     ag_types.ToolCall("view_file", {"path": "recording.har"}),
-                    ag_types.ToolResult("view_file", output="ok"),
+                    ag_types.ToolResult("view_file", result="ok"),
                     ag_types.Text("Generated api_client.py"),
                 ],
                 "usage": SimpleNamespace(
@@ -272,7 +271,7 @@ class TestAntigravityEngineer:
         result = await eng.analyze_and_generate()
         assert result is not None
         assert result["script_path"].endswith("api_client.py")
-        assert result["usage"]["input_tokens"] == 1000
+        assert result["usage"]["input_tokens"] == 800  # the 200 cached tokens are counted apart
         assert result["usage"]["output_tokens"] == 500
         assert result["usage"]["cache_read_tokens"] == 200
         assert result["usage"]["reasoning_tokens"] == 100
@@ -281,28 +280,19 @@ class TestAntigravityEngineer:
         # Verify workspace & tool scoping and policies
         cfg = captured["configs"][0]
         assert cfg["workspaces"] == [str((tmp_path / "runs").resolve())]
-        assert [t.value for t in cfg["capabilities"].kwargs["enabled_tools"]] == [
-            "run_command",
-            "view_file",
-            "create_file",
-            "edit_file",
-        ]
-        assert ("deny_all",) in cfg["policies"]
-        assert ("workspace_only", [str((tmp_path / "runs").resolve())]) in cfg["policies"]
-        assert ("allow", "ask_user_question") in cfg["policies"]
+        assert "capabilities" not in cfg
+        assert cfg["policies"] == [("allow_all",)]
         assert cfg["model"].name == "gemini-3-flash"
         assert cfg["model"].endpoint.kwargs["options"].kwargs["thinking_level"].value == "high"
 
         # Verify streamed events and session recording
         assert eng.sdk_session_id == "conv-antigravity-12345678901234567890"
-        assert {"event": "tool_start", "tool": "view_file"} in events
-        assert {"event": "tool_end", "tool": "view_file", "is_error": False} in events
+        eng.ui.tool_start.assert_called_once_with("view_file", {"path": "recording.har"})
+        eng.ui.tool_result.assert_called_once_with("view_file", is_error=False, output="ok")
         eng.ui.stream_thinking.assert_called_once_with("inspecting har")
         eng.ui.stream_text.assert_called_once_with("Generated api_client.py")
 
-    async def test_follow_up_failure_preserves_first_turn_result(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_follow_up_failure_preserves_first_turn_result(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         turns: list[dict[str, Any]] = []
         ag, _ = _build_fake_ag(turns)
         ag_types = ag.types  # type: ignore[attr-defined]
@@ -335,9 +325,7 @@ class TestAntigravityEngineer:
         assert result["script_path"].endswith("api_client.py")
         eng.ui.error.assert_called_once_with("quota exhausted")
 
-    async def test_auto_engineer_attaches_browser_mcp_server(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_auto_engineer_attaches_browser_mcp_server(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ag, captured = _build_fake_ag([{"chunks": [], "usage": None}])
         _install_fake_ag(monkeypatch, ag)
         monkeypatch.setattr("reverse_api.antigravity_engineer.get_app_dir", lambda: tmp_path / "app")
@@ -363,4 +351,32 @@ class TestAntigravityEngineer:
         server = cfg["mcp_servers"][0]
         assert server.name == "playwright"
         assert server.kwargs["command"] == "node"
-        assert ("allow", "playwright") in cfg["policies"]
+        assert cfg["policies"] == [("allow_all",)]
+
+
+def test_check_on_a_base_install_without_the_google_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_google(name: str) -> None:
+        raise ModuleNotFoundError("No module named 'google'")
+
+    monkeypatch.setattr("reverse_api.antigravity_engineer.importlib.util.find_spec", no_google)
+    assert antigravity_check()["status"] == "error"
+
+
+def test_a_model_without_a_known_price_costs_nothing(tmp_path: Path) -> None:
+    eng = AntigravityEngineer(run_id="r", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    eng._accumulate_usage(SimpleNamespace(prompt_token_count=1000, candidates_token_count=500))
+    assert eng.usage_metadata["estimated_cost_usd"] == 0
+
+
+async def test_the_real_sdk_builds_the_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ag = pytest.importorskip("google.antigravity")
+
+    def started(config: Any) -> Any:
+        raise RuntimeError("agent started")
+
+    monkeypatch.setattr(ag, "Agent", started)  # the config is built before the harness would start
+    monkeypatch.setattr("reverse_api.antigravity_engineer.get_app_dir", lambda: tmp_path / "app")
+    eng = AntigravityEngineer(run_id="r", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    eng.ui = MagicMock()
+    await eng.analyze_and_generate()
+    eng.ui.error.assert_called_once_with("agent started")

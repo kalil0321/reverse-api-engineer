@@ -18,7 +18,7 @@ rae calls a model through the SDK selected in its config:
 | `copilot` | GitHub Copilot credentials (`GITHUB_COPILOT_TOKEN`) |
 | `cursor` | `CURSOR_API_KEY` |
 | `codex` | A Codex sign-in (`codex login` or the Codex app); install with `uv tool install "reverse-api-engineer[codex]"` |
-| `antigravity` | `GEMINI_API_KEY` (or Vertex AI ADC); install with `uv tool install "reverse-api-engineer[antigravity]"` |
+| `antigravity` | `GEMINI_API_KEY`; install with `uv tool install "reverse-api-engineer[antigravity]"` |
 
 `agent --dry-run` reports which of these it can see. A missing env var is a warning, not an error, because some SDKs find credentials on their own.
 
