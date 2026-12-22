@@ -250,6 +250,8 @@ class TestUnreadableSettings:
             b'{"isolated": true, "n": 1' + b"0" * 5000 + b"}",
             b"[" * 100_000 + b"]" * 100_000,
         ],
+        # Short ids: Windows refuses a test id over 32,767 characters in PYTEST_CURRENT_TEST.
+        ids=["truncated", "escaped key", "utf-16", "not an object", "truncated defaults", "set twice", "huge number", "deep"],
     )
     def test_a_file_rae_cannot_read_refuses_every_run(self, text):
         write_config(text)
