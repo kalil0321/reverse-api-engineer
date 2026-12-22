@@ -72,7 +72,7 @@ def _config_manager_snapshot() -> dict[str, Any]:
     try:
         from .config import ConfigManager
 
-        cm = ConfigManager(get_config_path())
+        cm = ConfigManager(get_config_path(), warn=False)
         return cm.config.copy()
     except Exception:
         return {}

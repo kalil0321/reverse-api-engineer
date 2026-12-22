@@ -63,12 +63,12 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "hermes_max_turns": (int, type(None)),
     "hermes_model": (str, type(None)),
     "hermes_provider": (str, type(None)),
-    "copilot_silence_limit": (int, type(None)),
-    "opencode_silence_limit": (int, type(None)),
+    "copilot_silence_limit": (int, float, type(None)),
+    "opencode_silence_limit": (int, float, type(None)),
     "output_dir": (str, type(None)),
 }
 
-_TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", list: "a list", type(None): "null"}
+_TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", float: "a decimal", list: "a list", type(None): "null"}
 
 
 def seconds_setting(env_var: str, configured: Callable[[], object], default: float) -> float:

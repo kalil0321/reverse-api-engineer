@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `config.json` that exists but cannot be read now refuses every run, instead of running on the defaults: rae cannot tell whether it asked for isolation. `list` and `show` still work.
 
 ### Fixed
+- `agent --json` and `engineer --json` no longer fail with `secret_in_output` over a file that an earlier `rae run` of the client saved in its folder: beside the client, only the files the run wrote are scanned.
+- Saving the history keeps the entries and fields the CLI cannot read as the file has them, where it dropped them; only later copies of a run being saved go.
+- Generated clients keep credential values out of their README too, even a key the site makes public.
+- `rae run --json`, refused under isolation or with an unreadable config, answers with the usual run payload.
+- `opencode_silence_limit` and `copilot_silence_limit` accept a decimal number of seconds.
 - **A Copilot session is no longer cut off after 10 minutes of work**: it now stops only when Copilot has sent nothing for 600 seconds, which `copilot_silence_limit` or `RAE_COPILOT_SILENCE_LIMIT` changes, and it says how long the session ran.
 - **Run history is no longer lost**: a `history.json` that does not parse is kept as `history.json.corrupt-<time>` instead of being replaced by the next run alone, and one that cannot be read is left as it is. Each save also takes in what another rae process, such as a scripted `agent` next to a session, saved since; there is no lock, so two saves at the very same moment can still race.
 - **A failed follow-up keeps the finished client on Cursor and Hermes**: the run ended as if it had produced nothing, so its client, tokens and cost never reached the history. The user can now also send another message, as on Codex.

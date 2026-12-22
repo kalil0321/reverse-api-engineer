@@ -315,6 +315,7 @@ class TestWrongTypes:
             {"hermes_max_turns": "many"},
             {"hermes_max_turns": True},
             {"opencode_silence_limit": "10m"},
+            {"copilot_silence_limit": True},
         ],
         ids=lambda saved: next(iter(saved)),
     )
@@ -342,10 +343,13 @@ class TestWrongTypes:
                     "hermes_max_turns": 5,
                     "claude_setting_sources": ["user"],
                     "cursor_setting_sources": None,
+                    "opencode_silence_limit": 900.5,
+                    "copilot_silence_limit": 1200,
                 }
             )
         )
         cm = ConfigManager(config_path)
+        assert cm.get("opencode_silence_limit") == 900.5 and cm.get("copilot_silence_limit") == 1200
         assert cm.get("sdk") == "opencode"
         assert cm.get("output_dir") == "~/out"
         assert cm.get("real_time_sync") is False
