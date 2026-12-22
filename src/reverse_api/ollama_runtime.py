@@ -154,12 +154,30 @@ async def _load_models(client: httpx.AsyncClient, base_url: str, payload: dict[s
             response.raise_for_status()
         except httpx.HTTPStatusError as e:
             raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/show ({name}).") from e
-        show = response.json()
+        try:
+            show = response.json()
+        except ValueError as e:
+            raise OllamaSetupError(f"Ollama returned invalid /api/show metadata for {name!r}.") from e
         if not isinstance(show, dict):
             raise OllamaSetupError(f"Ollama returned invalid /api/show metadata for {name!r}.")
         return _parse_model(tag, show)
 
     return tuple(await asyncio.gather(*(load(tag) for tag in tags)))
+
+
+def _tags_payload(response: httpx.Response, base_url: str) -> dict[str, Any]:
+    """Validate the /api/tags answer before any of its fields are used."""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict) or not isinstance(payload.get("models", []), list):
+        raise OllamaSetupError(
+            f"Ollama at {display_url(base_url)} answered /api/tags with something rae cannot read. "
+            "Check ollama_base_url, and any proxy in front of Ollama."
+        )
+    return payload
 
 
 def _server_address(base_url: str) -> tuple[str, int]:
@@ -235,7 +253,7 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
             response.raise_for_status()
             return OllamaStatus(
                 base_url=base_url,
-                models=await _load_models(client, base_url, response.json()),
+                models=await _load_models(client, base_url, _tags_payload(response, base_url)),
                 allocated_context_length=_managed_context_length(base_url),
             )
         except httpx.HTTPStatusError as e:
@@ -247,31 +265,35 @@ async def ensure_ollama_models(*, timeout: float = _START_TIMEOUT_SECONDS) -> Ol
                 ) from initial_error
 
         process, started = _start_managed_server(base_url)
-        deadline = time.monotonic() + timeout
-        last_error: Exception | None = None
-        while time.monotonic() < deadline:
-            if process.poll() is not None:
-                raise OllamaSetupError(f"`ollama serve` exited with status {process.returncode} before becoming healthy.")
-            try:
-                response = await client.get("/api/tags")
-                response.raise_for_status()
-                return OllamaStatus(
-                    base_url=base_url,
-                    models=await _load_models(client, base_url, response.json()),
-                    started=started,
-                    allocated_context_length=_managed_context_length(base_url),
-                )
-            except httpx.HTTPStatusError as e:
-                if started:
-                    stop_managed_ollama_server()
-                raise OllamaSetupError(f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags.") from e
-            except httpx.RequestError as e:
-                last_error = e
-                await asyncio.sleep(0.25)
-
-    if started:
-        stop_managed_ollama_server()
-    raise OllamaSetupError(f"Timed out after {timeout:.0f}s waiting for Ollama at {display_url(base_url)}.") from last_error
+        healthy = False
+        try:
+            deadline = time.monotonic() + timeout
+            last_error: Exception | None = None
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    raise OllamaSetupError(f"`ollama serve` exited with status {process.returncode} before becoming healthy.")
+                try:
+                    response = await client.get("/api/tags")
+                    response.raise_for_status()
+                    status = OllamaStatus(
+                        base_url=base_url,
+                        models=await _load_models(client, base_url, _tags_payload(response, base_url)),
+                        started=started,
+                        allocated_context_length=_managed_context_length(base_url),
+                    )
+                    healthy = True
+                    return status
+                except httpx.HTTPStatusError as e:
+                    raise OllamaSetupError(
+                        f"Ollama at {display_url(base_url)} returned HTTP {e.response.status_code} for /api/tags."
+                    ) from e
+                except httpx.RequestError as e:
+                    last_error = e
+                    await asyncio.sleep(0.25)
+            raise OllamaSetupError(f"Timed out after {timeout:.0f}s waiting for Ollama at {display_url(base_url)}.") from last_error
+        finally:
+            if started and not healthy:
+                stop_managed_ollama_server()
 
 
 async def prepare_ollama_model(model_name: str) -> OllamaProviderSetup:
