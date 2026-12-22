@@ -1114,6 +1114,22 @@ async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeyp
     assert errors(eng) == ["OpenCode could not say for 0s whether the run still works (HTTP 503 from GET /api/session/active)."]
 
 
+@pytest.mark.parametrize("active", [None, [], "ses_other", 5])
+async def test_an_active_sessions_answer_that_is_not_an_object_is_not_taken_as_idle(tmp_path, monkeypatch, active):
+    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    routes = {("GET", "/api/session/active"): httpx.Response(200, json={"data": active})}
+    FakeOpenCode(turn=[started(), succeeded()], routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert errors(eng) == [
+        "OpenCode could not say for 0s whether the run still works "
+        "(OpenCode answered GET /api/session/active without a list of active sessions)."
+    ]
+
+
 @pytest.mark.parametrize("prompt_delay,hold", [(0.0, True), (0.2, True), (0.2, False)])
 async def test_a_prompt_cancelled_before_the_agent_got_it_ends_the_turn_at_once(tmp_path, monkeypatch, prompt_delay, hold):
     turn = [

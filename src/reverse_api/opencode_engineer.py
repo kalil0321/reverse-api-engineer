@@ -757,7 +757,9 @@ class OpenCodeEngineer(BaseEngineer):
             return self._state_unknown(f"HTTP {status} from {request.method} {request.url.path}")
         except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
             return self._state_unknown(str(e) or type(e).__name__)
-        listed = list(active) if isinstance(active, dict) else []
+        if not isinstance(active, dict):
+            return self._state_unknown("OpenCode answered GET /api/session/active without a list of active sessions")
+        listed = list(active)
         # A session known to be the run's settles it, whatever other session cannot be looked up.
         if any(self._is_ours(sid) for sid in listed):
             return self._known(True)
