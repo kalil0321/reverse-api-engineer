@@ -125,6 +125,54 @@ async def test_starts_installed_ollama_daemon(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "body",
+    [
+        b"null",
+        b'{"models": "not-a-list"}',
+        b"<html>proxy</html>",
+    ],
+)
+async def test_an_unreadable_tags_answer_is_a_setup_error(body: bytes):
+    request = httpx.Request("GET", "http://127.0.0.1:11434/api/tags")
+    client = AsyncMock()
+    client.get = AsyncMock(return_value=httpx.Response(200, content=body, request=request))
+    client.post = AsyncMock()
+
+    with patch.object(ollama_runtime.httpx, "AsyncClient") as async_client:
+        async_client.return_value.__aenter__ = AsyncMock(return_value=client)
+        async_client.return_value.__aexit__ = AsyncMock(return_value=False)
+        with pytest.raises(ollama_runtime.OllamaSetupError, match="answered /api/tags with something rae cannot read"):
+            await ollama_runtime.ensure_ollama_models()
+
+    client.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_tags_answer_stops_the_ollama_rae_started(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("RAE_OLLAMA_BASE_URL", "127.0.0.1:11434")
+    request = httpx.Request("GET", "http://127.0.0.1:11434/api/tags")
+    client = AsyncMock()
+    client.get = AsyncMock(
+        side_effect=[httpx.ConnectError("refused", request=request), httpx.Response(200, content=b"null", request=request)]
+    )
+    client.post = AsyncMock()
+    process = MagicMock()
+    process.poll.return_value = None
+
+    with patch.object(ollama_runtime.httpx, "AsyncClient") as async_client:
+        async_client.return_value.__aenter__ = AsyncMock(return_value=client)
+        async_client.return_value.__aexit__ = AsyncMock(return_value=False)
+        with patch.object(ollama_runtime.shutil, "which", return_value="/usr/local/bin/ollama"):
+            with patch.object(ollama_runtime.subprocess, "Popen", return_value=process):
+                with pytest.raises(ollama_runtime.OllamaSetupError, match="answered /api/tags with something rae cannot read"):
+                    await ollama_runtime.ensure_ollama_models(timeout=1)
+
+    assert ollama_runtime._PROCESS is None
+    process.terminate.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("model_name", "message"),
     [
         ("missing:model", "not installed"),
