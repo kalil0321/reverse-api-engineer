@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `config.json` that exists but cannot be read now refuses every run, instead of running on the defaults: rae cannot tell whether it asked for isolation. `list` and `show` still work.
 
 ### Fixed
+- **Provider-boundary retries and configurable session timeout (#192)**: added shared transient-error retry (`408`/`425`/`429`/`5xx`, honoring `Retry-After` and capped exponential backoff with jitter, reporting attempt count and elapsed time on failure) and made the 600 s session/silence timeout configurable via `RAE_SESSION_TIMEOUT` (and retry attempts via `RAE_PROVIDER_RETRY_ATTEMPTS`). Follow-up provider failures on Claude also preserve the last finished client instead of discarding it.
 - **Run history is no longer lost**: a `history.json` that does not parse is kept as `history.json.corrupt-<time>` instead of being replaced by the next run alone, and one that cannot be read is left as it is. Each save also takes in what another rae process, such as a scripted `agent` next to a session, saved since; there is no lock, so two saves at the very same moment can still race.
 - **A failed follow-up keeps the finished client on Cursor and Hermes**: the run ended as if it had produced nothing, so its client, tokens and cost never reached the history. The user can now also send another message, as on Codex.
 - `list`, `show` and `run` no longer crash on a prompt holding something like `[/api/v1]`, and show prompts and file names as written, `[slug]` and `:rocket:` included.

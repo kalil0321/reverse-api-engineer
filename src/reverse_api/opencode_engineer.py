@@ -51,6 +51,7 @@ from .opencode_runtime import (
     validate_opencode_model,
 )
 from .opencode_ui import OpenCodeUI
+from .provider_retry import session_timeout
 
 # Enable debug mode with OPENCODE_DEBUG=1
 DEBUG = os.environ.get("OPENCODE_DEBUG", "0") == "1"
@@ -656,7 +657,7 @@ class OpenCodeEngineer(BaseEngineer):
 
     def _next_check(self) -> float:
         """Seconds until the stream's silence, or a quiet turn, has to be looked at; 0 or less once due."""
-        due = self._last_activity + SILENCE_LIMIT
+        due = self._last_activity + session_timeout(SILENCE_LIMIT)
         if self._settle_at is not None:
             due = min(due, self._settle_at)
         return due - time.monotonic()
@@ -689,8 +690,8 @@ class OpenCodeEngineer(BaseEngineer):
             self._settle(keep=True)
         if self._form_tasks:
             self._last_activity = now  # the user is answering the agent's question
-        elif now - self._last_activity >= SILENCE_LIMIT:
-            self._last_error = f"OpenCode sent nothing for {SILENCE_LIMIT / 60:.0f} minutes; the turn was stopped."
+        elif now - self._last_activity >= (limit := session_timeout(SILENCE_LIMIT)):
+            self._last_error = f"OpenCode sent nothing for {limit / 60:.0f} minutes; the turn was stopped."
             return True
         return False
 

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,6 +30,7 @@ from claude_agent_sdk import (
 )
 
 from .base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from .provider_retry import retry_provider_call
 from .repl.bridge import stream_options
 from .utils import SDK_MAX_BUFFER_SIZE, build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
 from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, RECORDED, SERVER, TOOL
@@ -359,12 +361,17 @@ class ClaudeEngineer(BaseEngineer):
 
         last_result: dict[str, Any] | None = None
 
+        def _notify_retry(attempt: int, max_attempts: int, status: int, delay: float) -> None:
+            self.ui.console.print(
+                f"  [dim]provider {status} (attempt {attempt}/{max_attempts}); retrying in {delay:.1f}s...[/dim]"
+            )
+
         try:
             async with ClaudeSDKClient(options=options) as client:
                 opening = await self._opening_message(user_message)
                 if not opening:
                     return {}
-                await client.query(opening)
+                await retry_provider_call(lambda: client.query(opening), on_retry=_notify_retry)
 
                 last_result = await self._process_streaming_response(client)
                 if last_result is None:
@@ -377,7 +384,7 @@ class ClaudeEngineer(BaseEngineer):
 
                     self.ui.console.print()
                     self.message_store.save_prompt(follow_up)
-                    await client.query(follow_up)
+                    await retry_provider_call(partial(client.query, follow_up), on_retry=_notify_retry)
 
                     result = await self._process_streaming_response(client)
                     if result is not None:
@@ -394,7 +401,7 @@ class ClaudeEngineer(BaseEngineer):
             raise
         except Exception as e:
             self._failure_hint(self._report_failure(e))
-            return None
+            return last_result
         return last_result  # the client's exit swallowed an error
 
 

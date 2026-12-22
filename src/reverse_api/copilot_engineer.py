@@ -1,6 +1,7 @@
 """GitHub Copilot SDK implementation for reverse engineering."""
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,7 @@ if TYPE_CHECKING:
     )
 
 from .base_engineer import BaseEngineer
+from .provider_retry import format_elapsed, retry_provider_call, session_timeout
 
 # Timeout for waiting on Copilot session completion (10 minutes)
 _SESSION_TIMEOUT = 600
@@ -180,14 +182,23 @@ class CopilotEngineer(BaseEngineer):
 
             session.on(self._event_handler(done_event, errors))
 
-            await session.send(prompt)
+            def _notify_retry(attempt: int, max_attempts: int, status: int, delay: float) -> None:
+                self.ui.console.print(
+                    f"  [dim]provider {status} (attempt {attempt}/{max_attempts}); retrying in {delay:.1f}s...[/dim]"
+                )
 
-            # Wait for session to complete with timeout protection
+            await retry_provider_call(lambda: session.send(prompt), on_retry=_notify_retry)
+
+            # Wait for session to complete with configurable timeout protection
+            timeout = session_timeout(float(_SESSION_TIMEOUT))
+            started = time.monotonic()
             try:
-                await asyncio.wait_for(done_event.wait(), timeout=_SESSION_TIMEOUT)
+                await asyncio.wait_for(done_event.wait(), timeout=timeout)
             except TimeoutError:
-                self.ui.error(f"Session timed out after {_SESSION_TIMEOUT // 60} minutes")
-                self.message_store.save_error("Session timed out")
+                elapsed = time.monotonic() - started
+                msg = f"Session timed out after {format_elapsed(elapsed)} (limit {format_elapsed(timeout)})"
+                self.ui.error(msg)
+                self.message_store.save_error(msg)
                 return None
 
             if errors:
