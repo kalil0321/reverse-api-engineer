@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -355,6 +355,27 @@ async def test_a_cli_without_stream_json_is_named_as_outdated(har_path: Path, tm
     proc = FakeProc([], returncode=2)
     proc.stderr = FakeStream()
     proc.stderr.read = AsyncMock(side_effect=[b"hermes: error: unrecognized arguments: --query-file - --oneshot\n", b""])  # type: ignore[method-assign]
+    with (
+        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await eng.analyze_and_generate() is None
+
+    errors = [str(m["content"]) for m in eng.message_store.load() if m["type"] == "error"]
+    assert any("v2026.9.21" in e for e in errors)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["write", "drain"])
+async def test_a_cli_that_exits_before_reading_the_prompt_is_reported_cleanly(har_path: Path, tmp_path: Path, failure: str) -> None:
+    eng = make_engineer(har_path, tmp_path)
+    proc = FakeProc([], returncode=2)
+    if failure == "write":
+        proc.stdin.write = MagicMock(side_effect=BrokenPipeError())  # type: ignore[method-assign]
+    else:
+        proc.stdin.drain = AsyncMock(side_effect=BrokenPipeError())  # type: ignore[method-assign]
+    proc.stderr = FakeStream()
+    proc.stderr.read = AsyncMock(side_effect=[b"hermes: error: unrecognized arguments: --format stream-json\n", b""])  # type: ignore[method-assign]
     with (
         patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
