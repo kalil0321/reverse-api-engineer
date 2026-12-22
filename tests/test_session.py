@@ -374,8 +374,7 @@ def test_a_field_nested_deeper_than_a_copy_can_go_still_loads_and_saves(tmp_path
 
 def test_what_json_cannot_write_back_leaves_only_what_the_cli_reads(tmp_path):
     path = tmp_path / "history.json"
-    deep = "[" * 1100 + "]" * 1100
-    original = f'[1e400, {{"run_id": "r", "prompt": "p", "usage": {deep}}}, {{"run_id": "s", "prompt": "q"}}]'
+    original = '[1e400, {"run_id": "r", "prompt": "p", "usage": [[1]]}, {"run_id": "s", "prompt": "q"}]'
     path.write_text(original)
     SessionManager(path).update_run("s", model="m")
     [backup] = tmp_path.glob("history.json.corrupt-*")
@@ -386,6 +385,17 @@ def test_what_json_cannot_write_back_leaves_only_what_the_cli_reads(tmp_path):
 
     saved = json.loads(path.read_text(), parse_constant=refuse)  # strict JSON: no Infinity
     assert [(run["run_id"], run.get("model")) for run in saved] == [("r", None), ("s", "m")]
+
+
+def test_a_history_nested_deeper_than_json_reads_is_set_aside(tmp_path, capsys):
+    path = tmp_path / "history.json"
+    original = "[" * 100_000 + "]" * 100_000
+    path.write_text(original)
+    manager = SessionManager(path)
+    assert manager.get_history() == [] and "could not read" in capsys.readouterr().err
+    manager.add_run("r", "p")
+    [backup] = tmp_path.glob("history.json.corrupt-*")
+    assert backup.read_text() == original and [run["run_id"] for run in json.loads(path.read_text())] == ["r"]
 
 
 def test_a_save_that_fails_keeps_the_update_for_the_next(tmp_path, monkeypatch):

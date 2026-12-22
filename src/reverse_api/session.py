@@ -47,7 +47,7 @@ class SessionManager:
         """Load history from disk."""
         try:
             self.history = self._read()
-        except (ValueError, OSError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             # save() sets a file that does not parse aside, and leaves one it cannot read as it is.
             self.history = []
             print(f"warning: could not read {self.history_path} ({e}); starting with an empty history", file=sys.stderr)
@@ -98,7 +98,7 @@ class SessionManager:
         """
         try:
             saved = self._read_raw()
-        except ValueError:
+        except (ValueError, RecursionError):  # nesting deeper than this Python's JSON reader goes counts as not parsing
             self._to_write = self.history
             return False
         ours = {run["run_id"]: run for run in self.history if run["run_id"] in self._added | self._changed}
