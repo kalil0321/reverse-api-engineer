@@ -459,6 +459,25 @@ class TestRunCommandExecution:
         call_args = mock_sub.call_args[0][0]
         assert "api_client.py" in str(call_args[1])
 
+    def test_python_script_runs_from_its_folder(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        script = tmp_path / "scripts" / "def789ghi012" / "api_client.py"
+        with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_sub:
+            cli_runner.invoke(main, ["run", "def789ghi012"])
+        run_call = next(call for call in mock_sub.call_args_list if str(script) in call[0][0])
+        assert run_call.kwargs["cwd"] == str(script.parent)
+
+    def test_json_run_python_script_runs_from_its_folder(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        script = tmp_path / "scripts" / "def789ghi012" / "api_client.py"
+        with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_sub:
+            cli_runner.invoke(main, ["run", "def789ghi012", "--json"])
+        run_call = next(call for call in mock_sub.call_args_list if str(script) in call[0][0])
+        assert run_call.kwargs["cwd"] == str(script.parent)
+
+
     def test_json_run_reports_an_interrupt_as_a_result_event(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main
 
