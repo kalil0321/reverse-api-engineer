@@ -102,8 +102,9 @@ async def test_stopping_a_tree_also_stops_what_the_child_started(tmp_path):
     from reverse_api.runtime_commands import NEW_PROCESS_GROUP, stop_process_tree
 
     pid_file = tmp_path / "grand child.pid"  # a space in the path, as a temp folder may have
-    # The grandchild ignores SIGTERM, so only the SIGKILL after the grace period stops it.
-    script = 'sh -c "trap \'\' TERM; while :; do sleep 1; done" & echo $! > "$1"; wait'
+    # The grandchild ignores SIGTERM, so only the SIGKILL after the grace period stops it. It writes its pid once
+    # its trap is set, so the test never signals it before.
+    script = 'sh -c \'trap "" TERM; echo $$ > "$1"; while :; do sleep 1; done\' sh "$1" & wait'
     proc = await asyncio.create_subprocess_exec(
         "/bin/sh", "-c", script, "sh", str(pid_file), **NEW_PROCESS_GROUP  # type: ignore[arg-type]
     )

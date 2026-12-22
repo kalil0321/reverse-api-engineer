@@ -180,8 +180,10 @@ class AgyEngineer(BaseEngineer):
         name = str(given or "tool")
         index = step.get("step_index")
         if state == "ACTIVE":
-            if index in self._tools:
-                return  # a tool step can report ACTIVE more than once
+            if index in self._tools:  # a tool step can report ACTIVE more than once, and name itself on a later one
+                if given and not self._tools[index]:
+                    self._tools[index] = str(given)
+                return
             self._flush_narrative()
             self._tools[index if isinstance(index, int) else -1] = str(given) if given else ""
             parameters = info.get("parameters")
@@ -237,16 +239,20 @@ class AgyEngineer(BaseEngineer):
             error = await self._send(proc, prompt)
             if error is None:
                 saw_result, error = await self._read_events(proc)
+            if error is None:  # a stuck or broken turn is stopped at once, below
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=120.0)
                 except TimeoutError:
-                    pass  # stopped below
-        except (asyncio.CancelledError, KeyboardInterrupt):
-            await asyncio.shield(stop_process_tree(proc))
-            raise
+                    pass
         finally:
-            # Always: agy may have exited and left a tool it started running in its group.
-            await stop_process_tree(proc)
+            # Always, and to its end: agy may have exited and left a tool it started running in its group,
+            # and an interrupt during the grace period must not skip the SIGKILL after it.
+            cleanup = asyncio.ensure_future(stop_process_tree(proc))
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
             try:
                 await asyncio.wait_for(stderr_task, timeout=10.0)
             except Exception:
