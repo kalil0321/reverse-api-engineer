@@ -358,6 +358,7 @@ class ClaudeEngineer(BaseEngineer):
         )
 
         last_result: dict[str, Any] | None = None
+        following_up = False
 
         try:
             async with ClaudeSDKClient(options=options) as client:
@@ -377,9 +378,11 @@ class ClaudeEngineer(BaseEngineer):
 
                     self.ui.console.print()
                     self.message_store.save_prompt(follow_up)
+                    following_up = True
                     await client.query(follow_up)
 
                     result = await self._process_streaming_response(client)
+                    following_up = False
                     if result is not None:
                         last_result = result
                     elif self._context_overflowed:
@@ -394,7 +397,7 @@ class ClaudeEngineer(BaseEngineer):
             raise
         except Exception as e:
             self._failure_hint(self._report_failure(e))
-            return last_result  # a failed follow-up keeps the client a finished turn wrote
+            return last_result if following_up else None  # a failed follow-up keeps the client a finished turn wrote
         return last_result  # the client's exit swallowed an error
 
 

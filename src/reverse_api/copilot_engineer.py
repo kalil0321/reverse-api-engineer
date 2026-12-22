@@ -59,7 +59,8 @@ class CopilotEngineer(BaseEngineer):
     ) -> None:
         super().__init__(run_id=run_id, har_path=har_path, prompt=prompt, **kwargs)
         self.copilot_model = copilot_model or "gpt-5"
-        self._last_event = 0.0  # monotonic time of Copilot's last event
+        self._last_event = 0.0  # monotonic time of Copilot's last event, set on the event loop
+        self._asking = 0  # questions waiting for the user, who may take longer than the silence limit
 
     def _build_ask_user_tool(self) -> Any:
         """Build the ask_user_question custom tool for Copilot sessions."""
@@ -92,7 +93,12 @@ class CopilotEngineer(BaseEngineer):
         async def ask_user_question(params: AskUserParams) -> str:
             # Convert pydantic models to dicts for the shared method
             question_dicts = [q.model_dump() for q in params.questions]
-            answers = await engineer._ask_user_questions(question_dicts)
+            engineer._asking += 1
+            try:
+                answers = await engineer._ask_user_questions(question_dicts)
+            finally:
+                engineer._asking -= 1
+                engineer._last_event = time.monotonic()
             return "\n".join(f"{k}: {v}" for k, v in answers.items())
 
         return ask_user_question
@@ -110,7 +116,7 @@ class CopilotEngineer(BaseEngineer):
         """Wait for the session to finish; False once Copilot has sent nothing for the silence limit."""
         limit = copilot_silence_limit()
         while not done.is_set():
-            remaining = self._last_event + limit - time.monotonic()
+            remaining = limit if self._asking else self._last_event + limit - time.monotonic()
             if remaining <= 0:
                 elapsed = time.monotonic() - started
                 message = f"Copilot sent nothing for {limit:.0f} s, {elapsed:.0f} s into the session"
@@ -130,8 +136,11 @@ class CopilotEngineer(BaseEngineer):
         """
         loop = asyncio.get_running_loop()
 
-        def on_event(event: Any) -> None:
+        def mark() -> None:
             self._last_event = time.monotonic()
+
+        def on_event(event: Any) -> None:
+            loop.call_soon_threadsafe(mark)  # on the loop, so the wait never reads a time an event is about to replace
             kind = getattr(event.type, "value", str(event.type))
             data = getattr(event, "data", None)
             if kind == "assistant.message_delta":
@@ -215,7 +224,13 @@ class CopilotEngineer(BaseEngineer):
             session.on(self._event_handler(done_event, errors))
 
             started = self._last_event = time.monotonic()
-            await session.send(prompt)
+            try:
+                await asyncio.wait_for(session.send(prompt), timeout=copilot_silence_limit())
+            except TimeoutError:
+                message = f"Copilot did not take the prompt within {copilot_silence_limit():.0f} s"
+                self.ui.error(message)
+                self.message_store.save_error(message)
+                return None
 
             if not await self._wait_until_done(done_event, started):
                 return None

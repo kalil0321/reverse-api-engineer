@@ -316,7 +316,7 @@ def _script_metadata(path: Path) -> dict[str, Any]:
     """A script's entry in a run payload; one deleted while the payload is built keeps its name without stats."""
     try:
         stat = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return {"name": path.name, "path": str(path), "size": None, "modified": None}
     return {"name": path.name, "path": str(path), "size": stat.st_size, "modified": stat.st_mtime}
 

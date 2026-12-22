@@ -10,11 +10,12 @@ from reverse_api import copilot_engineer
 from reverse_api.copilot_engineer import CopilotEngineer, copilot_silence_limit
 
 
-def engine(tmp_path: Path) -> CopilotEngineer:
+def engine(tmp_path: Path) -> tuple[CopilotEngineer, MagicMock, MagicMock]:
     eng = CopilotEngineer(run_id="r", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path), interactive=False)
-    eng.ui = MagicMock()
-    eng.message_store = MagicMock()
-    return eng
+    ui, store = MagicMock(), MagicMock()
+    eng.ui = ui
+    eng.message_store = store
+    return eng, ui, store
 
 
 @pytest.fixture
@@ -52,38 +53,12 @@ class TestSilenceLimit:
 class TestWaitUntilDone:
     async def test_a_session_that_keeps_sending_events_runs_past_the_limit(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 0.3)
-        eng = engine(tmp_path)
-        done = asyncio.Event()
-
-        async def events() -> None:
-            for _ in range(8):  # 0.8 s of work, well past the 0.3 s limit
-                await asyncio.sleep(0.1)
-                eng._last_event = time.monotonic()
-            done.set()
-
-        started = eng._last_event = time.monotonic()
-        worker = asyncio.create_task(events())
-        assert await eng._wait_until_done(done, started)
-        await worker
-        eng.ui.error.assert_not_called()
-
-    async def test_a_silent_session_stops_with_how_long_it_ran(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 0.2)
-        eng = engine(tmp_path)
-        started = eng._last_event = time.monotonic()
-        assert not await eng._wait_until_done(asyncio.Event(), started)
-        message = eng.ui.error.call_args.args[0]
-        assert message.startswith("Copilot sent nothing for 0 s") and "into the session" in message
-        eng.message_store.save_error.assert_called_once_with(message)
-
-    async def test_an_event_resets_the_wait(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 0.3)
-        eng = engine(tmp_path)
+        eng, ui, _ = engine(tmp_path)
         done = asyncio.Event()
         handler = eng._event_handler(done, [])
 
         async def events() -> None:
-            for _ in range(5):
+            for _ in range(6):  # 0.9 s of work, well past the 0.3 s limit
                 await asyncio.sleep(0.15)
                 handler(MagicMock(type="assistant.reasoning_delta"))
             handler(MagicMock(type="session.idle"))
@@ -92,3 +67,30 @@ class TestWaitUntilDone:
         worker = asyncio.create_task(events())
         assert await eng._wait_until_done(done, started)
         await worker
+        ui.error.assert_not_called()
+
+    async def test_a_silent_session_stops_with_how_long_it_ran(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 0.2)
+        eng, ui, store = engine(tmp_path)
+        started = eng._last_event = time.monotonic()
+        assert not await eng._wait_until_done(asyncio.Event(), started)
+        message = ui.error.call_args.args[0]
+        assert message.startswith("Copilot sent nothing for 0 s") and "into the session" in message
+        store.save_error.assert_called_once_with(message)
+
+    async def test_a_question_waiting_for_the_user_is_not_silence(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 0.2)
+        eng, ui, _ = engine(tmp_path)
+        done = asyncio.Event()
+
+        async def user_answers_late() -> None:
+            eng._asking += 1
+            await asyncio.sleep(0.6)
+            eng._asking -= 1
+            done.set()
+
+        started = eng._last_event = time.monotonic()
+        worker = asyncio.create_task(user_answers_late())
+        assert await eng._wait_until_done(done, started)
+        await worker
+        ui.error.assert_not_called()

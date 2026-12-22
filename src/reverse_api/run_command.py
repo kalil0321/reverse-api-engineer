@@ -359,7 +359,7 @@ def run(
         for s in scripts:
             try:
                 stat = s.stat()
-            except OSError:
+            except FileNotFoundError:
                 table.add_row(Text(s.name), "?", "?")
                 continue
             size = f"{stat.st_size:,} B"
