@@ -211,9 +211,15 @@ def build_dry_run_payload(
 
 
 def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
-    """Whether the configured SDK can sign in for a run of ``kind``. Codex and Hermes authenticate through their own
-    setup, so their checks are their own, not a key."""
+    """Whether the configured SDK can sign in for a run of ``kind``. Codex, Hermes and agy authenticate through their
+    own setup, so their checks are their own, not a key."""
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
+    if spec is not None and spec.name == "agy" and kind == "engineer":
+        from .agy_engineer import AGY_BIN_ENV, INSTALL_HINT, agy_binary
+
+        if agy_binary() is None:
+            return {"name": "sdk:agy", "status": "error", "message": f"{INSTALL_HINT}, or set {AGY_BIN_ENV}"}
+        return {"name": "sdk:agy", "status": "ok", "message": "agy found; it runs on your agy sign-in"}
     if spec is not None and spec.name == "hermes" and kind == "engineer":
         from .hermes_engineer import HERMES_BIN_ENV, hermes_binary, install_command
 
@@ -227,7 +233,7 @@ def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
         return {
             "name": "sdk",
             "status": "error",
-            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', or 'hermes'",
+            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', 'hermes', or 'agy'",
         }
     if not os.environ.get(sdk_env_var):
         return {

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`agy` backend (`sdk: "agy"`)**: `engineer` runs through Google's Antigravity CLI in headless mode, on the user's own `agy` sign-in, with no API key in rae. `agy_model` picks a model of the account (`agy models`). Engineer only, like Hermes.
 - **Isolated runs** (#223): with `"isolated": true`, `RAE_ISOLATED=1` or `--isolated`, `engineer` works on this machine alone. It reduces the run's traffic to its structure, with every credential and personal value replaced. A local Ollama model (`isolated_model`, or `--model`) then writes the client in one request, with no agent and no tools, and the client is written once the secret scan passes. Nothing is run or copied, and the history is left as it is. `allowed_origins` limits the sites the model sees. Ollama cloud models and an Ollama on another machine are refused. Agent and manual capture, resume, the session and `rae run` are refused under isolation for now, before they start. `engineer --dry-run` is new, for isolated and ordinary runs.
 - **`--json` runs fail on a leaked credential**: `agent` and `engineer` with `--json` or `--json-stream` report `error_kind: secret_in_output` when a generated file holds a credential outside the client's `.env`, naming the file and line but never the value (#191).
 

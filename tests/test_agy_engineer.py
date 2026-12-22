@@ -1,0 +1,223 @@
+"""The Antigravity CLI backend, on events shaped as `agy` 1.6 writes them (mocked subprocess, no real model call)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from reverse_api.agy_engineer import AGY_BIN_ENV, AgyEngineer, agy_binary, parse_event, user_message
+from reverse_api.sdks import SDKS
+
+
+@pytest.fixture
+def har_path(tmp_path: Path) -> Path:
+    p = tmp_path / "har" / "run123" / "recording.har"
+    p.parent.mkdir(parents=True)
+    p.write_text('{"log":{"entries":[]}}')
+    return p
+
+
+class FakeStdin:
+    def __init__(self) -> None:
+        self.written = b""
+
+    def write(self, data: bytes) -> None:
+        self.written += data
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+class FakeStream:
+    def __init__(self, lines: list[bytes] | None = None, err: bytes = b"") -> None:
+        self._lines = list(lines or [])
+        self._err = err
+
+    async def readline(self) -> bytes:
+        return self._lines.pop(0) if self._lines else b""
+
+    async def read(self, _size: int) -> bytes:
+        err, self._err = self._err, b""
+        return err
+
+
+class FakeProc:
+    def __init__(self, lines: list[bytes], returncode: int = 0, stderr: bytes = b"") -> None:
+        self.stdout = FakeStream(lines)
+        self.stderr = FakeStream(err=stderr)
+        self.stdin = FakeStdin()
+        self.returncode = returncode
+
+    async def wait(self) -> int:
+        return self.returncode
+
+    def terminate(self) -> None:
+        return None
+
+
+def events(*items: dict[str, Any]) -> list[bytes]:
+    return [(json.dumps(item) + "\n").encode() for item in items]
+
+
+def step(index: int, step_type: str, state: str, **fields: Any) -> dict[str, Any]:
+    update = {"conversation_id": "conv-1", "step_index": index, "state": state, "step_type": step_type, **fields}
+    return {"event": "step_update", "step_update": update}
+
+
+def result(status: str = "SUCCESS", **fields: Any) -> dict[str, Any]:
+    usage = {"input_tokens": 18357, "output_tokens": 334, "thinking_tokens": 164, "cache_read_tokens": 23529, "total_tokens": 18691}
+    return {"event": "result", "result": {"conversation_id": "conv-1", "status": status, "response": "done", "usage": usage, **fields}}
+
+
+def make_engineer(har_path: Path, tmp_path: Path, **kwargs: Any) -> AgyEngineer:
+    return AgyEngineer(
+        run_id="run123",
+        har_path=har_path,
+        prompt="fetch the products with prices",
+        output_dir=str(tmp_path),
+        sdk="agy",
+        interactive=False,
+        verbose=False,
+        **kwargs,
+    )
+
+
+def write_client(eng: AgyEngineer) -> Path:
+    client = eng.scripts_dir / eng._get_client_filename()
+    client.parent.mkdir(parents=True, exist_ok=True)
+    client.write_text("# generated client\n")
+    return client
+
+
+def test_the_prompt_is_one_stdin_message():
+    assert json.loads(user_message('say "hi" `now`')) == {"event": "user", "message": {"content": 'say "hi" `now`'}}
+
+
+def test_parse_event_skips_what_is_not_an_event():
+    assert parse_event("") is None and parse_event("Signing in...") is None and parse_event("[1]") is None
+    assert parse_event('{"event": "init"}') == {"event": "init"}
+
+
+def test_agy_binary_honours_the_override(tmp_path: Path):
+    binary = tmp_path / "agy"
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    with patch.dict("os.environ", {AGY_BIN_ENV: str(binary)}):
+        assert agy_binary() == str(binary)
+    with patch.dict("os.environ", {AGY_BIN_ENV: str(tmp_path / "missing")}):
+        assert agy_binary() is None
+
+
+def test_argv_reads_the_prompt_from_stdin_and_skips_approvals(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path, agy_model="gemini-4-neon-high")
+    with patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/local/bin/agy"):
+        argv = eng._argv(None)
+        assert argv[0] == "/usr/local/bin/agy" and argv[-1] == "-p="
+        assert argv[argv.index("--input-format") + 1] == "stream-json" and argv[argv.index("--output-format") + 1] == "stream-json"
+        assert "--dangerously-skip-permissions" in argv
+        assert argv[argv.index("--add-dir") + 1] == str(har_path.parent)  # the capture is outside the scripts folder
+        assert argv[argv.index("--model") + 1] == "gemini-4-neon-high"
+        assert "--conversation" not in argv
+        resumed = eng._argv("conv-1")
+        assert resumed[resumed.index("--conversation") + 1] == "conv-1"
+
+
+def test_argv_without_a_model_keeps_the_accounts_default(har_path: Path, tmp_path: Path):
+    with patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"):
+        assert "--model" not in make_engineer(har_path, tmp_path)._argv(None)
+
+
+async def test_a_run_writes_the_client_and_reports_tools_text_and_usage(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    client = write_client(eng)
+    running = {"name": "run_command", "parameters": {"CommandLine": "python api_client.py"}}
+    proc = FakeProc(
+        events(
+            {"event": "init", "conversation_id": "conv-1", "init": {"cwd": str(eng.scripts_dir), "tools": ["run_command"]}},
+            step(0, "user_input", "DONE"),
+            step(1, "agent_response", "ACTIVE", text_delta="reading the "),
+            step(1, "agent_response", "DONE", text_delta="HAR"),
+            step(2, "tool", "ACTIVE", tool_name="run_command", tool_info=running),
+            step(2, "tool", "ACTIVE", tool_name="run_command", tool_info=running),
+            step(2, "tool", "DONE", tool_name="run_command", tool_info={"name": "run_command", "output": "Command exited with code 0."}),
+            step(3, "agent_response", "DONE", text_delta="client written"),
+            result(),
+        )
+    )
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as spawn,
+    ):
+        out = await eng.analyze_and_generate()
+
+    assert spawn.call_args.kwargs["cwd"] == str(eng.scripts_dir)
+    assert b"fetch the products with prices" in proc.stdin.written  # the prompt travels on stdin
+    assert out is not None and out["script_path"] == str(client) and out["session_id"] == "conv-1"
+    usage = out["usage"]
+    assert (usage["input_tokens"], usage["output_tokens"], usage["reasoning_tokens"], usage["cache_read_input_tokens"]) == (18357, 334, 164, 23529)
+    assert usage["estimated_cost_usd"] == 0.0  # the agy subscription pays
+    saved = eng.message_store.load()
+    assert [m["content"]["name"] for m in saved if m["type"] == "tool_start"] == ["run_command"]  # once, however often it is ACTIVE
+    results = [m["content"] for m in saved if m["type"] == "tool_result"]
+    assert len(results) == 1 and results[0]["is_error"] is False
+    thinking = [m["content"] for m in saved if m["type"] == "thinking"]
+    assert "reading the HAR" in thinking and "client written" in thinking
+
+
+async def test_a_failed_result_is_the_runs_error(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    write_client(eng)  # left by an earlier run: a failed turn must not pass for a finished one
+    proc = FakeProc(events({"event": "init", "conversation_id": "conv-1"}, result("ERROR", error="quota exhausted")))
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await eng.analyze_and_generate() is None
+    assert any(m["type"] == "error" and "quota exhausted" in m["content"] for m in eng.message_store.load())
+
+
+async def test_a_turn_without_a_result_did_not_finish(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    write_client(eng)
+    proc = FakeProc(events({"event": "init", "conversation_id": "conv-1"}, step(1, "agent_response", "ACTIVE", text_delta="half")))
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await eng._one_turn("p", None) == {"error": "agy ended without a result event (the turn did not finish)"}
+
+
+async def test_a_nonzero_exit_reports_what_agy_said(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    proc = FakeProc([], returncode=1, stderr=b"Error: not signed in, run agy login")
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await eng._one_turn("p", None) == {"error": "Error: not signed in, run agy login"}
+
+
+async def test_a_missing_cli_stops_before_anything_starts(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value=None),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock()) as spawn,
+    ):
+        assert await eng.analyze_and_generate() is None
+    spawn.assert_not_called()
+
+
+def test_agy_is_an_engineer_only_sdk_that_takes_its_model_from_the_settings():
+    spec = SDKS["agy"]
+    assert spec.agent is None
+    assert spec.model_for_engineer({"agy_model": "gemini-4-carbon-high"}, "claude-opus-5-5", None) == "gemini-4-carbon-high"
+    assert spec.options({}, "agy default", None) == {"agy_model": None}
+    with patch("reverse_api.agy_engineer.agy_binary", return_value=None):
+        assert "agy login" in spec.check({})["message"]
