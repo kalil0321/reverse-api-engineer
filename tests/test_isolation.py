@@ -367,11 +367,11 @@ class TestRefusedRuns:
         payload = json.loads(result.stdout)
         assert result.exit_code == 1 and "cannot run a generated client in isolation yet" in payload["error"]
         # The refusal has the shape of every other run payload.
-        assert payload["schema_version"] == 1 and payload["identifier"] == "abc123" and payload["scripts"] == []
+        assert payload["schema_version"] == 1 and payload["identifier"] == "" and payload["scripts"] == []
         assert payload["error_kind"] == "config_invalid" and payload["returncode"] is None
-        searched = f"jobs for {fake_secret()}@example.org"
-        result = invoke(cli.run_script, searched, "--json")
-        assert json.loads(result.stdout)["identifier"] == "" and searched not in result.output
+        for searched in (f"jobs for {fake_secret()}@example.org", fake_secret("payroll")):
+            result = invoke(cli.run_script, searched, "--json")
+            assert json.loads(result.stdout)["identifier"] == "" and searched not in result.output
         listed = MagicMock()
         monkeypatch.setattr("reverse_api.run_command.run", listed)
         invoke(cli.run_script, "abc123", "--ls")

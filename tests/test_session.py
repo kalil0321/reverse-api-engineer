@@ -1,6 +1,7 @@
 """Tests for session.py - SessionManager."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -219,11 +220,10 @@ def test_interrupted_save_preserves_previous_history(tmp_path, monkeypatch):
     original = path.read_bytes()
     manager.history.insert(0, {"run_id": "new"})
 
-    def interrupted_dump(value, stream, **kwargs):
-        stream.write('[{"partial":')
+    def interrupted_encoding(self):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("reverse_api.session.json.dump", interrupted_dump)
+    monkeypatch.setattr(SessionManager, "_encoded", interrupted_encoding)
     with pytest.raises(KeyboardInterrupt):
         manager.save()
     assert path.read_bytes() == original
@@ -370,6 +370,36 @@ def test_a_field_nested_deeper_than_a_copy_can_go_still_loads_and_saves(tmp_path
     assert [run["run_id"] for run in manager.get_history()] == ["r", "s"]
     manager.update_run("s", model="m")
     assert path.read_text().count("[") >= 900
+
+
+def test_what_json_cannot_write_back_leaves_only_what_the_cli_reads(tmp_path):
+    path = tmp_path / "history.json"
+    deep = "[" * 1100 + "]" * 1100
+    path.write_text(f'[1e400, {{"run_id": "r", "prompt": "p", "usage": {deep}}}, {{"run_id": "s", "prompt": "q"}}]')
+    SessionManager(path).update_run("s", model="m")
+
+    def refuse(constant):
+        raise ValueError(constant)
+
+    saved = json.loads(path.read_text(), parse_constant=refuse)  # strict JSON: no Infinity
+    assert [(run["run_id"], run.get("model")) for run in saved] == [("r", None), ("s", "m")]
+
+
+def test_a_save_that_fails_keeps_the_update_for_the_next(tmp_path, monkeypatch):
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "r", "prompt": "p", "paths": {"script_path": "old.py"}}]))
+    manager = SessionManager(path)
+    real_replace = Path.replace
+
+    def fail_once(self, target):
+        monkeypatch.setattr(Path, "replace", real_replace)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail_once)
+    with pytest.raises(OSError):
+        manager.update_run("r", paths={"script_path": None})
+    manager.save()
+    assert json.loads(path.read_text())[0]["paths"] == {"script_path": None}
 
 
 def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
