@@ -526,7 +526,9 @@ def engineer(
     additional = prompt if (prompt and not fresh) else None
     # Either flag must suppress the post-generation follow-up prompt that
     # would otherwise block on stdin (`input("  > ")`) inside ClaudeEngineer.
-    no_interactive = no_interactive or as_json or json_stream
+    # An isolated run has no session: it runs once, and its prompt is not echoed back.
+    no_interactive = no_interactive or as_json or json_stream or policy is not None
+    echoed = None if policy is not None else prompt
     interactive = not no_interactive
     machine_output = as_json or json_stream
 
@@ -582,15 +584,15 @@ def engineer(
                 interactive=interactive,
                 json_event_sink=sink,
             )
-            payload = _build_engineer_payload(result, run_id=run_id, prompt=prompt, fresh=fresh)
+            payload = _build_engineer_payload(result, run_id=run_id, prompt=echoed, fresh=fresh)
         except KeyboardInterrupt as e:
             payload = _build_engineer_payload(
-                None, run_id=run_id, prompt=prompt, fresh=fresh, error=e
+                None, run_id=run_id, prompt=echoed, fresh=fresh, error=e
             )
         except Exception as e:
             # Pass the exception object so _classify_error can use isinstance.
             payload = _build_engineer_payload(
-                None, run_id=run_id, prompt=prompt, fresh=fresh, error=e
+                None, run_id=run_id, prompt=echoed, fresh=fresh, error=e
             )
 
         _write_json_stdout(real_stdout, payload, json_stream=json_stream)

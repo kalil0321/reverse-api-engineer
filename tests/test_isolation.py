@@ -336,20 +336,19 @@ class TestRefusedRuns:
         assert result.exit_code == 1
         assert "error: isolated: rae cannot run agent capture in isolation yet" in result.stderr
 
-    def test_an_isolated_engineer_run_is_refused(self):
+    def test_an_isolated_engineer_run_goes_to_the_local_engine_never_an_sdk(self):
         configure(isolated=True)
         result = invoke(cli.engineer, "abc123", "-p", "add paging", "--json")
-        assert result.exit_code == 1
+        assert result.exit_code == 2  # no HAR: the isolated engine says so, and no SDK engine was reached
         payload = json.loads(result.stdout)
-        assert payload["error_kind"] == "config_invalid" and "cannot run engineering in isolation yet" in payload["error"]
+        assert payload["error_kind"] == "misuse" and payload["error"] == "run abc123 has no HAR to engineer"
         assert payload["prompt"] is None and payload["run_id"] == "abc123"
 
-    @pytest.mark.parametrize(
-        "args", [("agent", "-p", "the jobs", "-u", "--isolated", "--json"), ("engineer", "abc123", "-p", "--isolated", "--json")]
-    )
-    def test_an_isolated_flag_taken_as_an_options_value_still_isolates(self, args):
-        result = invoke(cli.agent if args[0] == "agent" else cli.engineer, *args[1:])
+    def test_an_isolated_flag_taken_as_an_options_value_still_isolates(self):
+        result = invoke(cli.agent, "-p", "the jobs", "-u", "--isolated", "--json")
         assert result.exit_code == 1 and "in isolation yet" in json.loads(result.stdout)["error"]
+        result = invoke(cli.engineer, "abc123", "-p", "--isolated", "--json")
+        assert json.loads(result.stdout)["error"] == "run abc123 has no HAR to engineer"
 
     def test_settings_that_leave_the_policy_unknown_refuse_an_ordinary_run(self):
         write_config(b'{"sdk": "claude",')
@@ -366,12 +365,18 @@ class TestRefusedRuns:
         invoke(cli.run_script, "abc123", "--ls")
         listed.assert_called_once()
 
-    @pytest.mark.parametrize("args", [(), ("agent",), ("engineer", "abc123")])
+    @pytest.mark.parametrize("args", [(), ("agent",)])
     def test_the_session_does_not_open(self, monkeypatch, args):
         monkeypatch.setenv("RAE_ISOLATED", "1")
         monkeypatch.setattr(cli, "_in_terminal", lambda: True)
         result = invoke(cli.main, *args)
         assert result.exit_code == 1 and "in isolation yet" in result.stderr
+
+    def test_an_isolated_engineer_run_in_a_terminal_runs_once_without_the_session(self, monkeypatch):
+        monkeypatch.setenv("RAE_ISOLATED", "1")
+        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+        result = invoke(cli.main, "engineer", "abc123")
+        assert result.exit_code == 2 and "has no HAR to engineer" in result.output + result.stderr
 
     def test_the_session_entry_itself_refuses(self, monkeypatch):
         from reverse_api.repl import app
@@ -386,13 +391,19 @@ class TestRefusedRuns:
             lambda: capture.run_agent_capture(prompt="the jobs", url="https://app.example.com"),
             lambda: capture.run_auto_capture(prompt="the jobs", url="https://app.example.com"),
             lambda: capture.run_manual_capture(prompt="the jobs", url="https://app.example.com"),
-            lambda: engineering.run_engineer("abc123"),
-            lambda: engineering.engineer_from_prompt("abc123"),
             lambda: cli.resume_run("abc123"),
+            lambda: engineering.run_engineer("abc123", resume={"run_id": "abc123"}),
         ):
             with pytest.raises(IsolationError, match="in isolation yet"):
                 start()
         assert nothing_starts.method_calls == []
+
+    def test_engineering_started_another_way_goes_to_the_local_engine(self, monkeypatch):
+        configure(isolated=True)
+        engine = MagicMock(return_value={"script_path": "x"})
+        monkeypatch.setattr("reverse_api.isolated_engineer.run", engine)
+        assert engineering.run_engineer("abc123", prompt="goal", model="m") == {"script_path": "x"}
+        assert engine.call_args.args[0] == "abc123" and engine.call_args.kwargs["model"] == "m"
 
 
 class TestDryRuns:
@@ -451,7 +462,7 @@ class TestDryRuns:
         configure(isolated_model="qwen3-coder:30b")
         code, payload, _ = self.run("engineer", "nope", "--dry-run", "--isolated")
         assert code == 1
-        assert self.checks(payload) == {"isolated": "ok", "run": "error", "isolated:model": "ok", "isolated:engineer": "error"}
+        assert self.checks(payload) == {"isolated": "ok", "run": "error", "isolated:model": "ok", "isolated:engineer": "ok"}
         assert payload["error_kind"] == "misuse"
 
 

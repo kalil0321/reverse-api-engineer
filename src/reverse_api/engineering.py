@@ -69,7 +69,21 @@ def run_engineer(
     resume: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session."""
-    isolation.require("engineer")
+    policy = isolation.require("engineer")
+    if policy.enabled:
+        from .isolated_engineer import run as run_isolated
+
+        if resume:
+            isolation.require("resume")
+        return run_isolated(
+            run_id,
+            policy,
+            prompt=prompt,
+            additional_instructions=additional_instructions,
+            model=model,
+            output_dir=output_dir,
+            output_mode=output_mode,
+        )
     from .engineer import run_reverse_engineering
 
     if not har_path or not prompt:

@@ -550,7 +550,8 @@ class _Shaper:
         if _has_control(text):
             return "{segment}"
         if _INTEGER.fullmatch(text):
-            return "{int}"
+            # One or two digits identify no one and are often an API version, as in Algolia's /1/indexes.
+            return text if len(text) <= 2 and text.isdigit() else "{int}"
         if _UUID.fullmatch(text):
             return "{uuid}"
         if _is_email(text):
@@ -1017,6 +1018,7 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
     allowed = set(origins) if origins is not None else None
     shaper = _Shaper(_credentials(listed))
     left_out = {"other_origin": 0, "static": 0, "unparseable": 0, "websocket": 0, "over_limit": 0}
+    other_origins: dict[str, int] = {}
     shaped: dict[tuple[Any, ...], dict[str, Any]] = {}
     for entry in listed:
         request = entry.get("request") if isinstance(entry, dict) else None
@@ -1031,6 +1033,7 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
             continue
         if allowed is not None and origin not in allowed:
             left_out["other_origin"] += 1
+            other_origins[origin] = other_origins.get(origin, 0) + 1
             continue
         if entry.get("_webSocketMessages"):
             left_out["websocket"] += 1
@@ -1073,7 +1076,11 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
         for name, value in found.items():
             if value is not None and value != {}:
                 observation[name] = _merge_field(name, observation[name], value) if name in observation else value
-    return _finish(shaped, left_out)
+    out = _finish(shaped, left_out)
+    if other_origins:
+        # For the user, to choose the origins to allow: the model is not shown them.
+        out["other_origins"] = sorted(other_origins, key=lambda o: -other_origins[o])[:10]
+    return out
 
 
 def _identity(operation: dict[str, Any]) -> tuple[Any, ...]:

@@ -142,6 +142,31 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
 - **Ollama through OpenCode**: choose provider `ollama` in `/settings`; RAE starts an installed Ollama daemon if needed, lists only installed models with tool calling and 64k+ context, and supplies OpenCode's provider config inline. Models are never downloaded silently. Override with `RAE_OLLAMA_BASE_URL` or `RAE_OLLAMA_AUTO_START=0`.
 - **Output language**: `python`, `javascript`, `typescript`, `go`, `java`, `csharp`, `php`, `ruby`, `c`, or `powershell`. C needs a POSIX toolchain (`cc`, libcurl headers) — macOS/Linux, or WSL/MSYS2 on Windows. PowerShell needs `pwsh` 7+ (PowerShell Core, not Windows PowerShell 5.1). Its runner executes the generated `Example.ps1` beside `api_client.psm1`; argument overrides are not supported. Edit the example or import the module to call its exported functions with your own arguments.
 
+### Isolated runs
+
+For sites with accounts or personal data, `"isolated": true` in the settings (or `RAE_ISOLATED=1`, or `--isolated`) makes `engineer` work on this machine alone:
+
+```json
+{
+  "isolated": true,
+  "isolated_model": "qwen3-coder:30b",
+  "allowed_origins": ["https://app.example.com", "https://api.example.com"]
+}
+```
+
+Here is what an isolated `engineer RUN_ID` does:
+- It reads the run's HAR itself and reduces it to its structure: methods, routes, header, cookie and field names, and value types. Credentials, cookies, tokens and personal values are replaced before anything else sees them. A credential seen anywhere in the capture is also kept out of every name.
+- It sends that structure to `isolated_model` on your local Ollama in one request. There is no agent, no tool and no fallback to a hosted model. Ollama's cloud models are refused, and so is an `ollama_base_url` on another machine.
+- It writes the client, a `README.md`, a `.env.example` and the dependency file to the run's scripts folder. It writes them only once the secret scan passes. Nothing is run, nothing is copied to `./scripts`, and the run's history is left as it is.
+- It keeps only the requests to `allowed_origins`, and lists the other sites it left out, so you can allow the ones the client needs. With no list, every site of the capture is kept, its values replaced.
+
+Isolation also changes what else rae will do:
+- `engineer --isolated RUN_ID --dry-run` checks the run, the policy and the model without starting anything.
+- Agent and manual capture, resuming a run, the interactive session and `rae run` are refused under isolation for now, before anything starts.
+- A settings file that cannot be read refuses every run, since rae cannot tell whether it asked for isolation.
+
+The reduction keeps names that read as structure, so a username written in lowercase in a URL path, or a person's name used as a JSON key, can still reach the model. The model runs locally, and you review the client before you run it.
+
 ## CLI
 
 `reverse-api-engineer` opens a full-screen session; `agent` and `engineer` open it too when run in a terminal, and stay plain with `--json` or `--no-interactive`. Type `/` for the commands:

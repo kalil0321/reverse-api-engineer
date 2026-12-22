@@ -32,8 +32,9 @@ KINDS = {
     "session": "the interactive session",
     "run": "a generated client",
 }
-SUPPORTED: frozenset[str] = frozenset()
-"""The kinds of run that hold to the policy end to end. A kind joins only with its own tests of the guarantees."""
+SUPPORTED: frozenset[str] = frozenset({"engineer"})
+"""The kinds of run that hold to the policy end to end. A kind joins only with its own tests of the guarantees.
+Engineering runs on a local Ollama model from the run's traffic reduced to its structure (isolated_engineer.py)."""
 
 
 class Settings(Protocol):
