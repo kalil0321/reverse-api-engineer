@@ -279,6 +279,7 @@ def test_generated_clients_keep_credentials_in_a_dotenv_beside_them(language):
     assert "only fills in a name the file does not set" in text and "prefix specific to this API" in text
     # rae's secret scan flags a credential found in any other file, the README included.
     assert "out of the code, the README and every other file" in text
+    assert "a README included, give it a placeholder value" in text  # a README that shows the .env shows no value
 
 
 @pytest.mark.parametrize("template", ["auto/system", "engineer/system"])

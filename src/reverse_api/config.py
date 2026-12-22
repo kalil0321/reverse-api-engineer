@@ -67,6 +67,8 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "copilot_silence_limit": (int, float, type(None)),
     "opencode_silence_limit": (int, float, type(None)),
     "output_dir": (str, type(None)),
+    "generate_cli": (bool,),
+    "generate_mcp": (bool,),
 }
 
 _TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", float: "a decimal", list: "a list", type(None): "null"}
@@ -145,6 +147,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "output_dir": None,  # None means use ~/.reverse-api/runs
     "output_language": "python",  # "python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", or "powershell"
     "real_time_sync": True,  # Enable real-time file sync during engineering
+    "generate_cli": False,  # also write a CLI over the client
+    "generate_mcp": False,  # also write an MCP server over the client
     "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", or "agy"
 }
 

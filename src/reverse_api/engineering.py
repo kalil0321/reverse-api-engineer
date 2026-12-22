@@ -122,6 +122,9 @@ def run_engineer(
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
     enable_sync = context.config_manager.get("real_time_sync", True)
     output_language = context.config_manager.get("output_language", "python")
+    from .base_engineer import configured_extras
+
+    extras = configured_extras(context.config_manager)
     resume_session, cost_before = resume_point(resume) if resume else (None, 0.0)
     # The run keeps what it spent before, its capture included: a re-engineer adds to it.
     recorded_usage = (resume or context.session_manager.get_run(run_id) or {}).get("usage")
@@ -141,6 +144,7 @@ def run_engineer(
         is_fresh=is_fresh,
         output_language=output_language,
         output_mode=output_mode,
+        extras=extras,
         interactive=interactive,
         json_event_sink=json_event_sink,
         resume_session=resume_session,

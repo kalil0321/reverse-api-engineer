@@ -32,6 +32,16 @@ from .utils import (
 
 DEBUG = os.environ.get("DEBUG", "0") == "1"
 
+# What a run can write beside its client, each named by its setting generate_<name>.
+EXTRAS = ("cli", "mcp")
+# The languages whose client can be imported by a second program: the others build one program from the client.
+EXTRAS_LANGUAGES = ("python", "javascript", "typescript")
+
+
+def configured_extras(config: Any) -> tuple[str, ...]:
+    """The extras the settings turn on."""
+    return tuple(name for name in EXTRAS if config.get(f"generate_{name}") is True)
+
 OTHER_OPTION = "Other (type your answer)"
 
 NON_INTERACTIVE_ASK_USER_MESSAGE = (
@@ -171,6 +181,7 @@ class BaseEngineer(ABC):
         output_language: str = "python",
         output_mode: str = "client",
         interactive: bool = True,
+        extras: tuple[str, ...] | list[str] = (),
     ) -> None:
         self.run_id = run_id
         self.har_path = har_path
@@ -178,6 +189,8 @@ class BaseEngineer(ABC):
         self.model = model
         self.additional_instructions = additional_instructions
         self.output_mode = output_mode
+        # What the run writes beside the client: a CLI, an MCP server. A docs run writes a spec only.
+        self._wanted_extras = tuple(e for e in EXTRAS if e in extras) if output_mode != "docs" else ()
 
         # Select output directory based on mode
         if output_mode == "docs":
@@ -196,6 +209,7 @@ class BaseEngineer(ABC):
         self.sdk = sdk
         self.is_fresh = is_fresh
         self.output_language = self._resolve_output_language(output_language)
+        self.extras = self._wanted_extras if self.output_language in EXTRAS_LANGUAGES else ()
         self.existing_client_path = self._get_existing_client_path()
         self.sync_watcher: FileSyncWatcher | None = None
         self.local_scripts_dir: Path | None = None
@@ -800,12 +814,16 @@ class BaseEngineer(ABC):
         if self.output_mode == "docs":
             return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir))
 
-        return load(
+        instructions = load(
             f"partials/_language_{self.output_language}",
             scripts_dir=str(self.scripts_dir),
             client_filename=self._get_client_filename(),
             run_command=self._get_run_command(),
         )
+        extension = Path(self._get_client_filename()).suffix
+        for extra in self.extras:
+            instructions += load(f"partials/_extra_{extra}", scripts_dir=str(self.scripts_dir), extension=extension)
+        return instructions
 
     def _build_prompts(self) -> tuple[str, str]:
         """Build the (system_prompt, user_message) pair for analysis.

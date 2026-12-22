@@ -30,6 +30,8 @@ SETTINGS = (
     ("agy_model", "agy model", "text"),
     ("cursor_web_search", "cursor web search", "toggle"),
     ("output_language", "output language", "choice"),
+    ("generate_cli", "also write a cli", "toggle"),
+    ("generate_mcp", "also write an mcp server", "toggle"),
     ("output_dir", "output directory", "text"),
     ("real_time_sync", "real-time sync", "toggle"),
 )
