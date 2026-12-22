@@ -128,11 +128,20 @@ _PREFIX_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("API key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,1024}\b")),
 )
 # A name and the opening quote of the string assigned to it: `NAME = "v"`, `"name": "v"`, `name: str = "v"`,
-# `name := "v"`, `'name' => 'v'`.
+# `name := "v"`, `'name' => 'v'`. A header's name keeps its hyphens: the last part of X-Session-Id says nothing alone.
+# Names are possessive (`}+`): giving characters back never helps, and would make a long hyphenated line slow.
 _ASSIGNMENT_RE = re.compile(
-    r"""(?<![A-Za-z0-9_$])(?P<name>[A-Za-z_$][A-Za-z0-9_$]{0,127})["']?\]?(?::\s{0,8}[A-Za-z_][\w.\[\]|,]{0,64})?"""
+    r"""(?<![A-Za-z0-9_$])(?P<name>[A-Za-z_$][A-Za-z0-9_$-]{0,127}+)["']?\]?(?::\s{0,8}[A-Za-z_][\w.\[\]|,]{0,64})?"""
     r"""\s{0,16}(?::=|=>|[:=])\s{0,16}[rRbBuUfF]{0,2}(?P<quote>["'`])"""
 )
+# A name and the opening quote of the string passed after it: `Header.Set("name", "v")`, `cookies.set('name', 'v')`,
+# `curl_easy_setopt(curl, CURLOPT_COOKIE, "v")`.
+_ARGUMENT_RE = re.compile(
+    r"""(?:\(\s{0,8}(?P<name_quote>["'`])(?P<name>[A-Za-z_][A-Za-z0-9_-]{0,127}+)(?P=name_quote)|\b(?P<option>CURLOPT_[A-Z0-9_]{1,64}+))"""
+    r"""\s{0,16},\s{0,16}[rRbBuUfF@$]{0,2}(?P<quote>["'`])"""
+)
+# A whole header in one string: `"X-Api-Key: v"`, as PHP, C and curl take it. The space tells it from a key such as "session:42".
+_HEADER_LINE_RE = re.compile(r"""(?P<quote>["'`])(?P<name>[A-Za-z][A-Za-z0-9_-]{0,127}+):\s{1,8}""")
 
 
 @dataclass(frozen=True)
@@ -265,8 +274,14 @@ def _looks_like_secret(value: str, min_len: int) -> bool:
     )
 
 
-def _literal_secret(value: str, min_len: int, *, cookie: bool) -> str | None:
-    """Judged part by part, so a hardcoded part is found beside an interpolated one: a cookie's values, a header's words."""
+def _mixes_letters_and_digits(value: str) -> bool:
+    return any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
+
+
+def _literal_secret(value: str, min_len: int, *, cookie: bool, mixed: bool = False) -> str | None:
+    """Judged part by part, so a hardcoded part is found beside an interpolated one: a cookie's values, a header's words.
+
+    With ``mixed``, only a part with both letters and digits counts."""
     if cookie:
         # A cookie's values are short; Base64 padding elsewhere is no cookie pair.
         pairs = [(m.end() if (m := _COOKIE_PAIR_RE.match(part)) else 0, part) for part in value.split(";")]
@@ -274,18 +289,21 @@ def _literal_secret(value: str, min_len: int, *, cookie: bool) -> str | None:
     else:
         words = value.split()
     for word in words:
+        if mixed and not _mixes_letters_and_digits(word):
+            continue
         if _looks_like_secret(word, min_len) and not _ENV_VAR_NAME_RE.fullmatch(word):
             return word
     return None
 
 
-def _assignments(line: str) -> Iterator[tuple[str, str]]:
-    """Each name on the line assigned a quoted string, with the whole string however long, in linear time."""
+def _named_strings(pattern: re.Pattern[str], line: str) -> Iterator[tuple[str, str]]:
+    """Each name ``pattern`` finds on the line with the quoted string it is given, whole however long, in linear time."""
     pos = 0
-    while match := _ASSIGNMENT_RE.search(line, pos):
+    while match := pattern.search(line, pos):
         end = line.find(match["quote"], match.end())
         end = len(line) if end < 0 else end
-        yield match["name"], line[match.end() : end]
+        groups = match.groupdict()
+        yield groups["name"] or groups["option"], line[match.end() : end]
         pos = end + 1
 
 
@@ -364,9 +382,14 @@ def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, 
     for m in _URL_RE.finditer(line):
         if secret := _url_secret(m[0]):
             return "URL with credentials", secret
-    for name, value in _assignments(line):
-        if _reads_as_credential(name) and (secret := _literal_secret(value, _MIN_LITERAL_LEN, cookie=_is_cookie_name(name))):
-            return "hardcoded credential literal", secret
+    # Two strings side by side, or a word and a colon, can be prose or a list of field names: there the value must mix
+    # letters and digits, as generated credentials do.
+    for pattern, mixed in ((_ASSIGNMENT_RE, False), (_ARGUMENT_RE, True), (_HEADER_LINE_RE, True)):
+        for name, value in _named_strings(pattern, line):
+            if _reads_as_credential(name) and (
+                secret := _literal_secret(value, _MIN_LITERAL_LEN, cookie=_is_cookie_name(name), mixed=mixed)
+            ):
+                return "hardcoded credential literal", secret
     # A dotenv file holds its values unquoted.
     pair = _parse_dotenv_line(line) if dotenv_style else None
     if pair and _reads_as_credential(pair[0]) and (secret := _literal_secret(pair[1], _MIN_ENV_VALUE_LEN, cookie=_is_cookie_name(pair[0]))):

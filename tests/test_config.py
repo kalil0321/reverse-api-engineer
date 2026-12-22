@@ -188,6 +188,7 @@ class TestDefaultConfig:
             "opencode_auto_start",
             "opencode_base_url",
             "opencode_npx_package",
+            "opencode_silence_limit",
             "ollama_auto_start",
             "ollama_base_url",
             "output_dir",
@@ -213,6 +214,7 @@ class TestDefaultConfig:
         assert DEFAULT_CONFIG["opencode_model"] == "big-pickle"
         assert DEFAULT_CONFIG["opencode_auto_start"] is True
         assert DEFAULT_CONFIG["opencode_npx_package"] == "@opencode/cli@2.6.6"
+        assert DEFAULT_CONFIG["opencode_silence_limit"] is None
         assert DEFAULT_CONFIG["ollama_auto_start"] is True
         assert DEFAULT_CONFIG["ollama_base_url"] == "http://127.0.0.1:11434"
 
@@ -312,6 +314,7 @@ class TestWrongTypes:
             {"chrome_browser_url": 9222},
             {"hermes_max_turns": "many"},
             {"hermes_max_turns": True},
+            {"opencode_silence_limit": "10m"},
         ],
         ids=lambda saved: next(iter(saved)),
     )

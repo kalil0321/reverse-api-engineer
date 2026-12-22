@@ -145,6 +145,56 @@ def test_the_model_gets_the_structure_and_none_of_the_values_and_the_client_is_w
     assert not any(p.name == "messages" or p.name.startswith(".isolated") for p in home().rglob("*"))
 
 
+def test_a_rate_limited_ollama_is_retried_and_the_client_is_written(ollama, run, monkeypatch):
+    real = ollama.handle
+    calls = {"chat": 0}
+
+    def handle(request):
+        if request.url.path == "/api/chat":
+            calls["chat"] += 1
+            if calls["chat"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"}, text="busy")
+        return real(request)
+
+    monkeypatch.setattr(isolated_engineer, "_transport", httpx.MockTransport(handle))
+    result = engineer(run[0], "--json")
+
+    assert result.exit_code == 0, result.output
+    assert calls["chat"] == 2
+    assert Path(json.loads(result.stdout)["script_path"]).read_text() == CLIENT
+
+
+def test_a_rate_limited_ollama_that_stays_limited_reports_attempts_and_elapsed(ollama, run, monkeypatch):
+    def handle(request):
+        if request.url.path == "/api/chat":
+            return httpx.Response(429, headers={"Retry-After": "0"}, text="busy")
+        return ollama.handle(request)
+
+    monkeypatch.setattr(isolated_engineer, "_transport", httpx.MockTransport(handle))
+    payload = json.loads(engineer(run[0], "--json").stdout)
+
+    assert payload["error_kind"] == "engine_failure"
+    assert "HTTP 429" in payload["error"] and "after 3 attempts" in payload["error"]
+
+
+def test_a_rate_limited_tags_check_is_retried(ollama, run, monkeypatch):
+    real = ollama.handle
+    calls = {"tags": 0}
+
+    def handle(request):
+        if request.url.path == "/api/tags":
+            calls["tags"] += 1
+            if calls["tags"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"}, text="busy")
+        return real(request)
+
+    monkeypatch.setattr(isolated_engineer, "_transport", httpx.MockTransport(handle))
+    result = engineer(run[0], "--json")
+
+    assert result.exit_code == 0, result.output
+    assert calls["tags"] == 2
+
+
 def test_the_stream_reports_progress_and_the_result_without_the_prompt(ollama, run):
     instruction = fake_secret("p")
     result = engineer(run[0], "-p", instruction, "--json-stream")

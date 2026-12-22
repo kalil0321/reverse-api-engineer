@@ -709,3 +709,70 @@ def test_a_signed_url_with_an_uppercase_signature_is_tracked(tmp_path: Path) -> 
     (tmp_path / "NOTES.md").write_text(f"{url}\n", encoding="utf-8")
 
     assert [f.reason for f in scan_output_dir(client)] == ["value from .env (ACME_EXPORT_URL)"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'req.Header.Set("X-Api-Key", "{}")',
+        '    .header("X-Api-Key", "{}")',
+        'client.DefaultRequestHeaders.Add("X-Api-Key", "{}");',
+        'headers.append("X-CSRF-Token", "{}");',
+        "session.cookies.set('sessionid', '{}')",
+        'req.Header.Set("Authorization", "Basic {}")',
+        'req.Header.Set("Cookie", "theme=dark; acme_session={}")',
+        'API_KEY = os.environ.get("ACME_API_KEY", "{}")',
+        'request.header("Accept", "application/json").header("X-Api-Key", "{}")',
+        "curl_setopt($ch, CURLOPT_HTTPHEADER, ['Accept: application/json', 'X-Api-Key: {}']);",
+        'headers = curl_slist_append(headers, "X-Api-Key: {}");',
+        'curl_easy_setopt(curl, CURLOPT_COOKIE, "acme_session={}");',
+        "curl -H 'X-Api-Key: {}' https://api.acme.test/v1/items",
+        'headers = {{"X-Session-Id": "{}"}}',
+    ],
+    ids=[
+        "Go header", "Java header", "C# header", "JavaScript header", "Python cookie", "basic auth", "cookie header",
+        "environment fallback", "second call", "PHP header list", "C header list", "C cookie", "curl command", "hyphenated id",
+    ],
+)
+def test_a_credential_passed_to_a_call_or_in_a_header_line_is_caught(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.go"
+    token = _token() + "9a"
+    client.write_text(line.format(token) + "\n", encoding="utf-8")
+
+    findings = scan_output_dir(client)
+    assert [(f.line, f.reason) for f in findings] == [(1, "hardcoded credential literal")]
+    assert token not in format_findings(findings)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'req.Header.Set("X-Api-Key", os.Getenv("ACME_API_KEY"))',
+        'req.Header.Set("X-Api-Key", "YOUR_ACME_API_KEY_12345")',
+        'request.Headers.Add("X-Api-Key", $"{prefix}{apiKey}");',
+        'api_key = first_env("ACME_API_KEY", "ACME_LEGACY_API_KEY_2")',
+        'token = pick("access_token", "authentication_access_token")',
+        'FIELDS = ["session_token", "refresh_token_expires_at_v2"]',
+        """curl_setopt($ch, CURLOPT_HTTPHEADER, ['X-Api-Key: ' . $apiKey, "Cookie: acme_session={$session}"]);""",
+        'curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "acme_cookie_jar_2026.txt");',
+        'snprintf(header, sizeof(header), "X-Api-Key: %s", api_key);',
+        "curl -H 'X-Api-Key: $ACME_API_KEY' https://api.acme.test/v1/items",
+        'raise ValueError("Session: expired, sign in again and update ACME_SESSION_COOKIE in .env")',
+        'cache.get("session:user:12345678901234567890abc")',
+        'headers.set("Set-Cookie", "theme=dark; Max-Age=31536000")',
+    ],
+)
+def test_calls_and_header_lines_without_a_literal_credential_are_not_findings(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.go"
+    client.write_text(line + "\n", encoding="utf-8")
+
+    assert scan_output_dir(client) == []
+
+
+@pytest.mark.parametrize("unit", ['("a-', "a-", '("token", ', '"token: ', "CURLOPT_"])
+def test_a_long_line_of_partial_calls_and_headers_scans_in_linear_time(tmp_path: Path, unit: str) -> None:
+    client = tmp_path / "api_client.js"
+    client.write_text(unit * (256 * 1024 // len(unit)), encoding="utf-8")
+    started = time.perf_counter()
+    assert scan_output_dir(client) == []
+    assert time.perf_counter() - started < 3

@@ -512,3 +512,75 @@ def test_an_address_that_cannot_be_started_is_shown_without_its_credentials():
     with pytest.raises(ollama_runtime.OllamaSetupError) as refused:
         ollama_runtime._server_address(f"https://rae:{SECRET}@gpu.example/ollama?token={OTHER}")
     assert SECRET not in str(refused.value) and OTHER not in str(refused.value) and "token" not in str(refused.value)
+
+
+def mock_async_client(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    real = httpx.AsyncClient
+
+    class Client(real):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(ollama_runtime.httpx, "AsyncClient", Client)
+
+
+@pytest.mark.asyncio
+async def test_ensure_ollama_models_retries_a_rate_limited_tags_answer(monkeypatch: pytest.MonkeyPatch):
+    calls = {"tags": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/tags":
+            calls["tags"] += 1
+            if calls["tags"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(200, json=_tags_payload())
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json=_show_payload(json.loads(request.content)["model"]))
+        return httpx.Response(404)
+
+    mock_async_client(monkeypatch, handler)
+    status = await ollama_runtime.ensure_ollama_models()
+
+    assert calls["tags"] == 2
+    assert [model.name for model in status.models] == ["qwen3:4b", "tiny:no-tools", "tools:short-context"]
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limited_model_load_is_retried(monkeypatch: pytest.MonkeyPatch):
+    calls = {"generate": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/generate":
+            calls["generate"] += 1
+            if calls["generate"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(200, json={"done_reason": "load"})
+        return loaded(65_536)
+
+    mock_async_client(monkeypatch, handler)
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        setup = await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert calls["generate"] == 2
+    assert setup.runtime_context_length == 65_536
+
+
+@pytest.mark.asyncio
+async def test_a_model_load_that_stays_rate_limited_reports_attempts(monkeypatch: pytest.MonkeyPatch):
+    calls = {"generate": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/generate":
+            calls["generate"] += 1
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return loaded(65_536)
+
+    mock_async_client(monkeypatch, handler)
+    status = ollama_runtime.OllamaStatus(base_url="http://127.0.0.1:11434", models=_models())
+    with patch.object(ollama_runtime, "ensure_ollama_models", new=AsyncMock(return_value=status)):
+        with pytest.raises(ollama_runtime.OllamaSetupError, match=r"HTTP 429 after 3 attempts"):
+            await ollama_runtime.prepare_ollama_model("qwen3:4b")
+
+    assert calls["generate"] == 3

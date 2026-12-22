@@ -3,34 +3,97 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
-import setproctitle
 from rich.console import Console
 from rich.markup import escape
 
-from . import __version__, context, isolation
-from .capture import run_agent_capture, run_auto_capture
-from .dry_run import _is_run_id, build_dry_run_payload, build_engineer_dry_run_payload, build_isolated_dry_run_payload
-from .engineering import engineer_from_prompt, run_engineer
-from .json_output import (
-    AGENT_JSON_SCHEMA_VERSION,
-    _build_agent_payload,
-    _build_engineer_payload,
-    _missing_client_error,
-    _quiet_consoles_for_json,
-    _write_json_line,
-    _write_json_stdout,
-)
-from .model_choices import ModelChoice
-from .run_records import resumable
-from .utils import (
-    normalize_url,
-)
+from . import __version__
 
-setproctitle.setproctitle("reverse-api-engineer")
-setproctitle.setthreadtitle("reverse-api-engineer")
+if TYPE_CHECKING:
+    from . import isolation
+
+
+class _LazyCall:
+    """A callable that imports its target on first call, so read-only commands skip the module."""
+
+    def __init__(self, module: str, name: str) -> None:
+        self._module = module
+        self._name = name
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        from importlib import import_module
+
+        return getattr(import_module(self._module, __package__), self._name)(*args, **kwargs)
+
+
+class _LazyModelChoice(click.ParamType):
+    """The --model choices, imported only when the option is parsed or its help is shown."""
+
+    name = "choice"
+
+    def __init__(self) -> None:
+        self._choice: click.ParamType | None = None
+
+    def _load(self) -> click.ParamType:
+        if self._choice is None:
+            from .model_choices import ModelChoice
+
+            self._choice = ModelChoice()
+        return self._choice
+
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> Any:
+        return self._load().convert(value, param, ctx)
+
+    def get_metavar(self, *args: Any, **kwargs: Any) -> str | None:
+        return self._load().get_metavar(*args, **kwargs)
+
+    def shell_complete(self, ctx: click.Context, param: click.Parameter, incomplete: str) -> list[Any]:
+        return self._load().shell_complete(ctx, param, incomplete)
+
+
+run_agent_capture = _LazyCall(".capture", "run_agent_capture")
+run_auto_capture = _LazyCall(".capture", "run_auto_capture")
+run_engineer = _LazyCall(".engineering", "run_engineer")
+engineer_from_prompt = _LazyCall(".engineering", "engineer_from_prompt")
+
+_LAZY_ATTRIBUTES = {
+    "AGENT_JSON_SCHEMA_VERSION": ".json_output",
+    "_build_agent_payload": ".json_output",
+    "_build_engineer_payload": ".json_output",
+    "_missing_client_error": ".json_output",
+    "_quiet_consoles_for_json": ".json_output",
+    "_write_json_line": ".json_output",
+    "_write_json_stdout": ".json_output",
+    "_is_run_id": ".dry_run",
+    "build_dry_run_payload": ".dry_run",
+    "build_engineer_dry_run_payload": ".dry_run",
+    "build_isolated_dry_run_payload": ".dry_run",
+    "ModelChoice": ".model_choices",
+    "resumable": ".run_records",
+    "normalize_url": ".utils",
+    "context": ".context",
+    "isolation": ".isolation",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _LAZY_ATTRIBUTES.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    loaded = import_module(module, __package__)
+    return loaded if name in ("context", "isolation") else getattr(loaded, name)
+
+
+def _set_process_title() -> None:
+    import setproctitle
+
+    setproctitle.setproctitle("reverse-api-engineer")
+    setproctitle.setthreadtitle("reverse-api-engineer")
+
 
 console = Console()
 
@@ -61,6 +124,8 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
     --json-schema-version`.
     """
     if show_schema_version:
+        from .json_output import AGENT_JSON_SCHEMA_VERSION
+
         click.echo(str(AGENT_JSON_SCHEMA_VERSION))
         ctx.exit(0)
 
@@ -81,6 +146,8 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
 
 def _isolation_policy(flag: bool) -> isolation.Policy | isolation.IsolationError | None:
     """The isolation policy when it is on, or why it cannot be known; None for an ordinary run."""
+    from . import isolation
+
     try:
         policy = isolation.current(flag)
     except isolation.IsolationError as e:
@@ -109,6 +176,8 @@ def _refuse_isolated(
 ) -> None:
     """Stops an isolated run that the policy refuses, before any browser, model or history entry. ``build`` makes its
     JSON payload, which echoes neither its prompt nor its URL."""
+    from . import isolation
+
     try:
         if isinstance(policy, isolation.IsolationError):
             raise policy
@@ -146,11 +215,14 @@ def open_session(
     which starts later prompts in that mode with the options that still apply, such as --headless.
     In engineer mode, ``target`` is the run it works on, and the runner also takes it.
     """
+    from . import isolation
+
     try:
         isolation.require("session")
     except isolation.IsolationError as e:
         click.echo(f"error: {e}", err=True)
         sys.exit(1)
+    _set_process_title()
     from .repl.app import run_session
 
     run_session(mode=mode, model=model, first=(prompt, run) if prompt and run else None, runner=runner, target=target)
@@ -199,7 +271,7 @@ Exit codes:
 @click.option(
     "--model",
     "-m",
-    type=ModelChoice(),
+    type=_LazyModelChoice(),
     default=None,
 )
 @click.option("--output-dir", "-o", default=None, help="Custom output directory.")
@@ -259,6 +331,17 @@ def agent(
 
     Agent mode runs an integrated capture + reverse-engineering pipeline.
     """
+    from .dry_run import build_dry_run_payload, build_isolated_dry_run_payload
+    from .json_output import (
+        _build_agent_payload,
+        _missing_client_error,
+        _quiet_consoles_for_json,
+        _write_json_line,
+        _write_json_stdout,
+    )
+    from .utils import normalize_url
+
+    _set_process_title()
     isolated = isolated or _swallowed(prompt, url, model, output_dir)
     if url:
         url = normalize_url(url)
@@ -433,7 +516,7 @@ Exit codes:
 @click.option(
     "--model",
     "-m",
-    type=ModelChoice(),
+    type=_LazyModelChoice(),
     default=None,
 )
 @click.option("--output-dir", "-o", default=None, help="Custom output directory.")
@@ -481,6 +564,16 @@ def engineer(
     isolated: bool = False,
 ) -> None:
     """Run reverse engineering on a previous run."""
+    from .dry_run import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
+    from .json_output import (
+        _build_engineer_payload,
+        _missing_client_error,
+        _quiet_consoles_for_json,
+        _write_json_line,
+        _write_json_stdout,
+    )
+
+    _set_process_title()
     isolated = isolated or _swallowed(run_id, prompt, model, output_dir)
     policy = _isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
@@ -607,6 +700,9 @@ def engineer(
 
 def resume_run(run_id: str) -> dict[str, Any] | None:
     """Reopen a past run's SDK session with the SDK it ran on; the user's next message continues that conversation."""
+    from . import context, isolation
+    from .run_records import resumable
+
     isolation.require("resume")
     run = context.session_manager.get_run(run_id)
     if run is None or not resumable(run):
@@ -617,7 +713,7 @@ def resume_run(run_id: str) -> dict[str, Any] | None:
     output_dir = session.get("output_dir")
     if session.get("mode") == "agent":
         provider = str(run["mode"]) if run.get("mode") in ("chrome-mcp", "agent-browser") else "auto"
-        return run_auto_capture(
+        result: dict[str, Any] | None = run_auto_capture(
             prompt=run.get("prompt") or "",
             url=run.get("url"),
             model=model,
@@ -626,7 +722,11 @@ def resume_run(run_id: str) -> dict[str, Any] | None:
             headless=bool(session.get("headless")),
             resume=run,
         )
-    return run_engineer(run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run)
+        return result
+    resumed: dict[str, Any] | None = run_engineer(
+        run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run
+    )
+    return resumed
 
 
 @main.command(
@@ -746,6 +846,9 @@ def run_script(
         reverse-api-engineer run ashby -- --org acme --limit 10
     """
     if not list_scripts:
+        from . import isolation
+
+        _set_process_title()
         # A client is run by the user, after reviewing it: under isolation rae starts nothing it generated.
         _refuse_isolated(
             "run",

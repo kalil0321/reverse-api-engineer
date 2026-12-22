@@ -44,6 +44,7 @@ from .opencode_runtime import (
     opencode_location,
     opencode_model_reference,
     opencode_request,
+    opencode_silence_limit,
     redact_urls,
     retry_backoff_delay,
     retry_stats,
@@ -86,6 +87,12 @@ _SESSION_EVENTS = (
     "session.compaction.ended",
     "permission.asked",
 )
+
+
+def _format_duration(seconds: float) -> str:
+    if seconds >= 60:
+        return f"{seconds:.0f}s ({seconds / 60:.0f} minutes)"
+    return f"{seconds:.1f}s"
 
 
 def debug_log(msg: str) -> None:
@@ -187,6 +194,7 @@ class OpenCodeEngineer(BaseEngineer):
             kwargs.pop("opencode_provider", DEFAULT_OPENCODE_PROVIDER), kwargs.pop("opencode_model", DEFAULT_OPENCODE_MODEL)
         )
         self.BASE_URL = opencode_base_url()
+        self.silence_limit = opencode_silence_limit(SILENCE_LIMIT)
 
         super().__init__(*args, **kwargs)
 
@@ -214,6 +222,7 @@ class OpenCodeEngineer(BaseEngineer):
         self._seq = 0
         self._settle_at: float | None = None
         self._last_activity = 0.0
+        self._attempts = 1  # stream connections and provider retries seen this turn
         self._prompted = False  # the prompt reached OpenCode, or may have
         self._prompt_id: str | None = None  # the turn's message in the session's inbox
         self._delivered: dict[str, int] = {}  # inbox messages OpenCode has handed to the agent, and when
@@ -537,6 +546,7 @@ class OpenCodeEngineer(BaseEngineer):
             started = time.monotonic()
             attempt = 1
             while True:
+                self._attempts = max(self._attempts, attempt)
                 async with client.stream("GET", "/api/event", params=self._location, timeout=None) as response:
                     if not connected.is_set() and attempt < HTTP_RETRY_ATTEMPTS and is_transient_http_status(response.status_code):
                         retry_delay = retry_backoff_delay(attempt - 1, response)
@@ -656,7 +666,7 @@ class OpenCodeEngineer(BaseEngineer):
 
     def _next_check(self) -> float:
         """Seconds until the stream's silence, or a quiet turn, has to be looked at; 0 or less once due."""
-        due = self._last_activity + SILENCE_LIMIT
+        due = self._last_activity + self.silence_limit
         if self._settle_at is not None:
             due = min(due, self._settle_at)
         return due - time.monotonic()
@@ -689,8 +699,13 @@ class OpenCodeEngineer(BaseEngineer):
             self._settle(keep=True)
         if self._form_tasks:
             self._last_activity = now  # the user is answering the agent's question
-        elif now - self._last_activity >= SILENCE_LIMIT:
-            self._last_error = f"OpenCode sent nothing for {SILENCE_LIMIT / 60:.0f} minutes; the turn was stopped."
+        elif now - self._last_activity >= self.silence_limit:
+            silent = now - self._last_activity
+            attempts = max(self._attempts, 1)
+            self._last_error = (
+                f"OpenCode sent nothing for {_format_duration(silent)} after {attempts} "
+                f"{'attempt' if attempts == 1 else 'attempts'}; the turn was stopped."
+            )
             return True
         return False
 
@@ -961,7 +976,9 @@ class OpenCodeEngineer(BaseEngineer):
         elif kind == "session.retry.scheduled":
             error = _dict(data.get("error"))
             message = str(error.get("message") or "")  # what decides; only redacted copies are shown and kept
-            self.opencode_ui.session_retry(int(data.get("attempt") or 1), redact_urls(message))
+            attempt = int(data.get("attempt") or 1)
+            self._attempts = max(self._attempts, attempt)
+            self.opencode_ui.session_retry(attempt, redact_urls(message))
             # A subagent refused for lack of credit leaves the run waiting on it just the same.
             if _refused(error):
                 self._last_error = redact_urls(f"The provider refused the request: {message}")
