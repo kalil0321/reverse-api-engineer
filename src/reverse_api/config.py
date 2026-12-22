@@ -28,6 +28,52 @@ _RETIRED_VALUES: dict[str, Any] = {
     "agent_browser_npx_package": lambda value: value == "agent-browser@0",
 }
 
+# The JSON type each setting is read as; a saved value of another type would crash the command that reads it.
+_CONFIG_TYPES: dict[str, tuple[type, ...]] = {
+    **dict.fromkeys(
+        (
+            "agent_provider",
+            "agent_browser_notes",
+            "agent_browser_npx_package",
+            "claude_code_model",
+            "copilot_model",
+            "cursor_model",
+            "opencode_base_url",
+            "opencode_model",
+            "opencode_npx_package",
+            "opencode_provider",
+            "ollama_base_url",
+            "output_language",
+            "sdk",
+        ),
+        (str,),
+    ),
+    **dict.fromkeys(("cursor_web_search", "ollama_auto_start", "opencode_auto_start", "real_time_sync"), (bool,)),
+    "chrome_browser_url": (str, type(None)),
+    "claude_effort": (str, type(None)),
+    # claude_setting_sources is checked where it is read (build_sdk_settings warns and stays isolated),
+    # so a value of another type keeps its own warning there. The isolation settings are left out too:
+    # isolation.resolve refuses every run on a wrong type, which a fallback to the default would turn off.
+    "codex_effort": (str, type(None)),
+    "codex_home": (str, type(None)),
+    "codex_model": (str, type(None)),
+    "cursor_setting_sources": (list, type(None)),
+    "hermes_max_turns": (int, type(None)),
+    "hermes_model": (str, type(None)),
+    "hermes_provider": (str, type(None)),
+    "output_dir": (str, type(None)),
+}
+
+_TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", list: "a list", type(None): "null"}
+
+
+def _has_configured_type(key: str, value: Any) -> bool:
+    """Whether a saved value has a JSON type the setting is read as; a boolean is not an integer here."""
+    allowed = _CONFIG_TYPES[key]
+    if isinstance(value, bool) and bool not in allowed:
+        return False
+    return isinstance(value, allowed)
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "agent_provider": "chrome-mcp",  # "chrome-mcp" | "auto" (Playwright MCP) | "agent-browser"
     # DevTools endpoint of a running Chrome for headed chrome-mcp runs, e.g. "http://127.0.0.1:9222".
@@ -126,6 +172,15 @@ class ConfigManager:
 
             for key, retired in _RETIRED_VALUES.items():
                 if key in user_config and retired(user_config[key]):
+                    del user_config[key]
+
+            # A setting saved with another JSON type falls back to its default, like an absent one.
+            for key, value in list(user_config.items()):
+                if key in _CONFIG_TYPES and not _has_configured_type(key, value):
+                    expected = " or ".join(_TYPE_NAMES.get(kind, kind.__name__) for kind in _CONFIG_TYPES[key])
+                    self._warn(
+                        f"ignored {key} in {self.config_path}: expected {expected}, not {type(value).__name__}; using the default"
+                    )
                     del user_config[key]
 
             # Only keep valid keys
