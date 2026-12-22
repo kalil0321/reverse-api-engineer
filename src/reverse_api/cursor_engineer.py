@@ -316,9 +316,13 @@ class CursorEngineer(BaseEngineer):
                 return
 
         if proc.stdin:
-            proc.stdin.write(json.dumps(req).encode("utf-8"))
-            await proc.stdin.drain()
-            proc.stdin.close()
+            try:
+                proc.stdin.write(json.dumps(req).encode("utf-8"))
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # the bridge exited before reading the request; its stderr or exit code says why
+            finally:
+                proc.stdin.close()
 
         assert proc.stdout is not None
         stderr_task = asyncio.create_task(_pump_stderr())

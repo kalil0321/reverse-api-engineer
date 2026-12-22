@@ -343,6 +343,30 @@ async def test_one_turn_reads_a_bridge_event_larger_than_64_kib(har_path: Path) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["write", "drain"])
+async def test_a_bridge_that_exits_before_reading_the_request_is_reported(har_path: Path, failure: str) -> None:
+    spawn, procs = _spawn([], finished=True)
+
+    async def spawn_closed(*args, **kwargs):
+        proc = await spawn(*args, **kwargs)
+        if failure == "write":
+            proc.stdin.write.side_effect = BrokenPipeError()
+        else:
+            proc.stdin.drain = AsyncMock(side_effect=BrokenPipeError())
+        return proc
+
+    with (
+        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn_closed),
+    ):
+        eng = _cursor_engineer(har_path)
+        out = await eng._one_turn("go", mcp_servers=None, resume_agent_id=None)
+    assert out == {"error": "cursor bridge stdout closed (exit 0)"}
+    assert procs[0].stdin.close.called
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_turn_stops_the_bridge_at_once(har_path: Path) -> None:
     import asyncio
 
