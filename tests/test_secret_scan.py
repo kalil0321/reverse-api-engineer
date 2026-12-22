@@ -226,11 +226,34 @@ def test_env_non_secret_urls_paths_and_mime_types_are_ignored_while_inline_comme
 
 
 def test_a_long_line_of_jwt_prefixes_scans_in_linear_time(tmp_path: Path) -> None:
-    client = tmp_path / "api_client.py"
-    client.write_text("eyJ" * (2 * 1024 * 1024 // 3), encoding="utf-8")
-    started = time.perf_counter()
-    assert scan_output_dir(client) == []
-    assert time.perf_counter() - started < 1
+    clients = {}
+    for size in (256 * 1024, 1024 * 1024):  # four times the text
+        clients[size] = tmp_path / str(size) / "api_client.py"
+        clients[size].parent.mkdir()
+        clients[size].write_text("eyJ" * (size // 3), encoding="utf-8")
+    best = dict.fromkeys(clients, float("inf"))
+    for _ in range(3):  # alternated, so a busy machine slows both sizes alike
+        for size, client in clients.items():
+            started = time.perf_counter()
+            assert scan_output_dir(client) == []
+            best[size] = min(best[size], time.perf_counter() - started)
+    assert best[1024 * 1024] < max(best[256 * 1024] * 8, 0.05)
+
+
+def test_a_file_the_run_did_not_write_is_not_its_leak(tmp_path: Path) -> None:
+    """A client run from its folder may save its output there: only what the run wrote counts, the client always."""
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    saved = client.parent / "result.json"
+    saved.write_text(json.dumps({"token": FAKE_JWT}), encoding="utf-8")
+    hour_ago = time.time() - 3600
+    os.utime(saved, (hour_ago, hour_ago))
+    assert scan_output_dir(client, since=time.time()) == []
+    assert [f.path.name for f in scan_output_dir(client)] == ["result.json"]
+
+    os.utime(client, (hour_ago, hour_ago))
+    client.write_text(f'JWT = "{FAKE_JWT}"\n', encoding="utf-8")
+    os.utime(client, (hour_ago, hour_ago))
+    assert [f.path.name for f in scan_output_dir(client, since=time.time())] == ["api_client.py"]
 
 
 def _symlink_or_skip(link: Path, target: Path) -> None:
@@ -580,6 +603,27 @@ def test_the_cli_fails_a_run_whose_client_leaks_a_secret(tmp_path: Path, flag: s
     assert payload["error_kind"] == "secret_in_output"
     assert payload["error"] == f"possible hardcoded secret in {client}:2 (value from .env (ACME_API_KEY))"
     assert FAKE_SESSION not in run.output
+
+
+@pytest.mark.parametrize(
+    ("command", "args", "target", "result"),
+    [
+        (agent, ["-p", "capture acme"], "reverse_api.cli.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
+        (engineer, ["r1"], "reverse_api.cli.run_engineer", {}),
+    ],
+)
+def test_the_cli_passes_a_run_beside_what_an_earlier_client_run_saved(tmp_path: Path, command, args, target, result) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    saved = client.parent / "result.json"
+    saved.write_text(json.dumps({"token": FAKE_JWT}), encoding="utf-8")
+    hour_ago = time.time() - 3600
+    os.utime(saved, (hour_ago, hour_ago))
+
+    with patch(target, return_value={**result, "script_path": str(client), "usage": {}}):
+        run = CliRunner().invoke(command, [*args, "--json"])
+
+    payload = json.loads(run.stdout.strip().splitlines()[-1])
+    assert run.exit_code == 0 and payload["status"] == "ok", payload
 
 
 def test_a_literal_found_in_a_file_is_masked_in_its_name(tmp_path: Path) -> None:

@@ -364,7 +364,11 @@ class TestRefusedRuns:
     def test_a_generated_client_is_not_run_but_can_be_listed(self, monkeypatch):
         configure(isolated=True)
         result = invoke(cli.run_script, "abc123", "--json")
-        assert result.exit_code == 1 and "cannot run a generated client in isolation yet" in json.loads(result.stdout)["error"]
+        payload = json.loads(result.stdout)
+        assert result.exit_code == 1 and "cannot run a generated client in isolation yet" in payload["error"]
+        # The refusal has the shape of every other run payload.
+        assert payload["schema_version"] == 1 and payload["identifier"] == "abc123" and payload["scripts"] == []
+        assert payload["error_kind"] == "config_invalid" and payload["returncode"] is None
         listed = MagicMock()
         monkeypatch.setattr("reverse_api.run_command.run", listed)
         invoke(cli.run_script, "abc123", "--ls")
@@ -455,8 +459,9 @@ class TestDryRuns:
         configure(isolated="yes")
         code, payload, _ = self.run("agent", "--dry-run", "-p", "the jobs")
         assert code == 1 and payload["checks"] == [
-            {"name": "isolated", "status": "error", "message": "isolated: the isolated setting must be true or false"}
+            {"name": "isolated", "status": "error", "message": "the isolated setting must be true or false"}
         ]
+        assert payload["error"] == "isolated: the isolated setting must be true or false"
 
     def test_an_isolated_engineer_dry_run_does_not_repeat_a_bad_run_id(self):
         secret = fake_secret()
