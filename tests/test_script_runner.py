@@ -13,6 +13,7 @@ import pytest
 from reverse_api import context
 from reverse_api.node_packages import trusted_which
 from reverse_api.script_runner import ScriptChoiceError, SharedVenv, _find_uv, _pip_config_files, choose_script
+from tests.fake_venv import ready_venv
 
 SCRIPTS = [Path("/runs/scripts/r1/api_client.py"), Path("/runs/scripts/r1/api_client.ts")]
 
@@ -361,9 +362,7 @@ def run_json(tmp_path, monkeypatch, args, *, run_client, requirements: str | Non
     monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(context.config_manager, "get", lambda key, default=None: str(tmp_path) if key == "output_dir" else default)
     monkeypatch.setattr("reverse_api.utils.get_base_output_dir", lambda output_dir: tmp_path)
-    (tmp_path / ".venv" / "bin").mkdir(parents=True, exist_ok=True)
-    (tmp_path / ".venv" / "bin" / "python").write_text("#!/bin/sh\n")
-    (tmp_path / ".venv" / "bin" / "pip").write_text("#!/bin/sh\n")
+    ready_venv(tmp_path / ".venv")
     with patch("subprocess.run", side_effect=run_client):
         result = CliRunner().invoke(cli.main, ["run", "run1", *args])
     return result, [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]

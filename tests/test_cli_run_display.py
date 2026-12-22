@@ -12,6 +12,7 @@ from reverse_api import cli, context, history_view, run_command
 from reverse_api.base_engineer import OTHER_OPTION
 from reverse_api.engineer import ClaudeEngineer
 from reverse_api.session import SessionManager
+from tests.fake_venv import ready_venv
 
 PROMPT = "get [/api/v1] for [slug]"
 
@@ -71,9 +72,7 @@ PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, 
 def test_a_failed_pip_install_is_a_clean_error(history, tmp_path, error):
     paths = saved_run(tmp_path / "default", "run1")
     (tmp_path / "default/scripts/run1/requirements.txt").write_text("nope")
-    (tmp_path / "default/.venv/bin").mkdir(parents=True)
-    (tmp_path / "default/.venv/bin/python").write_text("#!/bin/sh\n")
-    (tmp_path / "default/.venv/bin/pip").write_text("#!/bin/sh\n")
+    ready_venv(tmp_path / "default/.venv")
     history.add_run("run1", "p", paths=paths)
     with patch("subprocess.run", side_effect=error):
         result = CliRunner().invoke(cli.main, ["run", "run1", "--no-interactive"])
@@ -84,9 +83,7 @@ def test_a_failed_pip_install_is_a_clean_error(history, tmp_path, error):
 @pytest.mark.parametrize("error", PIP_FAILURES, ids=["pip failed", "no pip"])
 def test_a_failed_dependency_install_is_a_clean_error(history, tmp_path, error):
     paths = saved_run(tmp_path / "default", "run1")
-    (tmp_path / "default/.venv/bin").mkdir(parents=True)
-    (tmp_path / "default/.venv/bin/python").write_text("#!/bin/sh\n")
-    (tmp_path / "default/.venv/bin/pip").write_text("#!/bin/sh\n")
+    ready_venv(tmp_path / "default/.venv")
     history.add_run("run1", "p", paths=paths)
     missing = subprocess.CompletedProcess([], 1, stderr="ModuleNotFoundError: No module named 'httpx'\n")
     with patch("subprocess.run", side_effect=[missing, error]):
