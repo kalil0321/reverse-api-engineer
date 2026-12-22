@@ -710,3 +710,128 @@ def test_a_symlink_loop_in_the_destination_is_skipped(tmp_path):
     watcher.flush()
     watcher._drop_deleted()
     assert (dest / "pkg").is_symlink()
+
+
+def test_sync_directory_once_skips_symlinks_symlinked_dirs_and_loops(tmp_path):
+    source, dest = _folders(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("not the run's")
+    (source / "pkg").mkdir()
+    (source / "pkg" / "api.py").write_text("ok = True\n")
+    _symlink(source / "alias.py", elsewhere / "secret.txt")
+    _symlink(source / "linked_dir", elsewhere, target_is_directory=True)
+    _symlink(source / "loop", source, target_is_directory=True)
+
+    result_dir = sync_directory_once(source, dest / "out")
+
+    assert (result_dir / "pkg" / "api.py").read_text() == "ok = True\n"
+    assert not os.path.lexists(result_dir / "alias.py")
+    assert not os.path.lexists(result_dir / "linked_dir")
+    assert not os.path.lexists(result_dir / "loop")
+
+    linked_root = tmp_path / "linked_root"
+    _symlink(linked_root, elsewhere, target_is_directory=True)
+    root_result = sync_directory_once(linked_root, dest / "from_linked_root")
+    assert list(root_result.rglob("*")) == []
+
+
+def test_sync_directory_once_skips_windows_directory_junctions(tmp_path):
+    import stat
+    import subprocess
+    import sys
+
+    source, dest = _folders(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("outside")
+    (source / "api.py").write_text("ok = True\n")
+
+    # Cross-platform reparse-point check (covers Python 3.11 Windows junctions too).
+    reparse_dir = source / "reparse"
+    reparse_dir.mkdir()
+    (reparse_dir / "secret.txt").write_text("inside")
+    real_lstat = Path.lstat
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+    def fake_lstat(self: Path):
+        st = real_lstat(self)
+        if self == reparse_dir:
+            fake = MagicMock(wraps=st)
+            fake.st_mode = st.st_mode
+            fake.st_file_attributes = reparse_flag
+            return fake
+        return st
+
+    with patch.object(Path, "lstat", fake_lstat):
+        result_dir = sync_directory_once(source, dest / "out_mocked")
+
+    assert (result_dir / "api.py").read_text() == "ok = True\n"
+    assert not (result_dir / "reparse").exists()
+
+    if sys.platform == "win32":
+        ext_junction = source / "ext_junc"
+        loop_junction = source / "loop_junc"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(ext_junction), str(elsewhere)], check=True, capture_output=True)
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(loop_junction), str(source)], check=True, capture_output=True)
+        try:
+            win_result = sync_directory_once(source, dest / "out_real_junction")
+            assert (win_result / "api.py").read_text() == "ok = True\n"
+            assert not (win_result / "ext_junc").exists()
+            assert not (win_result / "loop_junc").exists()
+        finally:
+            subprocess.run(["cmd", "/c", "rmdir", str(ext_junction)], check=False, capture_output=True)
+            subprocess.run(["cmd", "/c", "rmdir", str(loop_junction)], check=False, capture_output=True)
+
+
+def test_sync_directory_once_skips_temporary_and_ignored_paths(tmp_path):
+    source, dest = _folders(tmp_path)
+    (source / "api_client.py").write_text("client\n")
+    (source / "notes.tmp").write_text("tmp\n")
+    (source / "notes.tmp.bak").write_text("tmp2\n")
+    (source / ".notes.swp").write_text("swp\n")
+    (source / "~backup.py").write_text("tilde\n")
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__" / "mod.pyc").write_bytes(b"pyc")
+    (source / "node_modules").mkdir()
+    (source / "node_modules" / "pkg.js").write_text("js\n")
+    (source / "pkg").mkdir()
+    (source / "pkg" / "helper.py").write_text("helper\n")
+
+    result_dir = sync_directory_once(source, dest / "out")
+
+    copied = sorted(p.relative_to(result_dir).as_posix() for p in result_dir.rglob("*") if p.is_file())
+    assert copied == ["api_client.py", "pkg/helper.py"]
+
+
+def test_run_engineer_without_realtime_sync_copies_nested_files_and_skips_symlinks(tmp_path, monkeypatch):
+    from reverse_api import context, engineering
+
+    monkeypatch.chdir(tmp_path)
+    har = tmp_path / "recording.har"
+    har.write_text('{"log": {"entries": []}}')
+    out_dir = tmp_path / "run_out"
+    (out_dir / "pkg").mkdir(parents=True)
+    script_path = out_dir / "api_client.py"
+    script_path.write_text("print('ok')\n")
+    (out_dir / "pkg" / "helpers.py").write_text("VALUE = 1\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "secret.txt").write_text("outside")
+    _symlink(out_dir / "alias.py", elsewhere / "secret.txt")
+    _symlink(out_dir / "linked_dir", elsewhere, target_is_directory=True)
+
+    context.config_manager.set("real_time_sync", False)
+    fake_result = {"script_path": str(script_path), "usage": {}}
+    with (
+        patch("reverse_api.engineer.run_reverse_engineering", return_value=fake_result),
+        patch.object(engineering, "generate_folder_name", return_value="nested_demo"),
+    ):
+        result = engineering.run_engineer(run_id="run1", har_path=har, prompt="nested demo", output_dir=str(tmp_path))
+
+    assert result is not None
+    copied_dir = tmp_path / "scripts" / "nested_demo"
+    assert (copied_dir / "api_client.py").read_text() == "print('ok')\n"
+    assert (copied_dir / "pkg" / "helpers.py").read_text() == "VALUE = 1\n"
+    assert not os.path.lexists(copied_dir / "alias.py")
+    assert not os.path.lexists(copied_dir / "linked_dir")

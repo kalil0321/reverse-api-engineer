@@ -357,7 +357,11 @@ async def get_opencode_model_catalog(
         provider_id = str(model["providerID"])
         entry = grouped.setdefault(provider_id, {"id": provider_id, "name": names.get(provider_id, ""), "models": {}})
         entry["models"][str(model["id"])] = model
-    defaults = {str(default["providerID"]): str(default["id"])} if isinstance(default, dict) and default.get("providerID") else {}
+    defaults = (
+        {str(default["providerID"]): str(default["id"])}
+        if isinstance(default, dict) and default.get("providerID") and default.get("id")
+        else {}
+    )
     return {"providers": list(grouped.values()), "default": defaults}
 
 

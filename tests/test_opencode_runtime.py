@@ -247,6 +247,15 @@ async def test_the_catalog_groups_the_usable_models_by_provider():
     ]
 
 
+async def test_a_default_model_without_an_id_is_ignored():
+    routes = {**catalog_routes(), "/api/model/default": data({"providerID": "openai"})}
+    async with opencode(routes) as client:
+        catalog = await opencode_runtime.get_opencode_model_catalog(client)
+
+    assert catalog["default"] == {}
+    assert [p["id"] for p in catalog["providers"]] == ["openai", "opencode"]
+
+
 async def test_a_server_that_just_started_is_given_a_moment_to_list_its_models(monkeypatch: pytest.MonkeyPatch):
     answers = [data([]), data([]), data(MODELS)]
     monkeypatch.setattr(opencode_runtime.asyncio, "sleep", AsyncMock())

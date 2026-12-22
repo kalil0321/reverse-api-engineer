@@ -365,6 +365,19 @@ def _should_skip_path(relative_path: Path) -> bool:
     return False
 
 
+def _is_link(st: os.stat_result) -> bool:
+    """A symlink, or on Windows any reparse point, a junction included."""
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _is_real_dir(path: Path) -> bool:
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
+
+
 def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
     """
     Perform a one-time sync of a directory.
@@ -380,13 +393,39 @@ def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
     final_dest_dir = get_available_directory(base_path, base_name)
     final_dest_dir.mkdir(parents=True, exist_ok=True)
 
-    for item in source_dir.rglob("*"):
-        if item.is_file():
+    if not _is_real_dir(source_dir):
+        return final_dest_dir
+
+    for root, dirnames, filenames in os.walk(source_dir, followlinks=False):
+        root_path = Path(root)
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not _should_skip_path((root_path / d).relative_to(source_dir))
+            and _is_real_dir(root_path / d)
+            and _resolves_within(root_path / d, source_dir)
+        ]
+        for filename in filenames:
+            item = root_path / filename
             relative = item.relative_to(source_dir)
             if _should_skip_path(relative):
                 continue
+            try:
+                st = item.lstat()
+            except FileNotFoundError:
+                continue
             dest = final_dest_dir / relative
+            if (
+                _is_link(st)
+                or not stat.S_ISREG(st.st_mode)
+                or not _resolves_within(item.parent, source_dir)
+                or not _resolves_within(dest.parent, final_dest_dir)
+            ):
+                continue
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, dest)
+            try:
+                shutil.copy2(item, dest, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
 
     return final_dest_dir
