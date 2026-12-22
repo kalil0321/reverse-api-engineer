@@ -60,6 +60,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "codex_home": (str, type(None)),
     "codex_model": (str, type(None)),
     "cursor_setting_sources": (list, type(None)),
+    "agy_model": (str, type(None)),
     "hermes_max_turns": (int, type(None)),
     "hermes_model": (str, type(None)),
     "hermes_provider": (str, type(None)),
@@ -133,6 +134,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "hermes_model": None,  # None keeps whatever model the user's own Hermes config selects
     "hermes_provider": None,  # None keeps the provider the user's own Hermes config selects
     "hermes_max_turns": None,  # None keeps the cap from the user's own Hermes config
+    "agy_model": None,  # None keeps the default model of the user's agy account; `agy models` lists the others
     "opencode_model": DEFAULT_OPENCODE_MODEL,
     "opencode_provider": DEFAULT_OPENCODE_PROVIDER,
     "opencode_auto_start": True,
@@ -147,7 +149,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "real_time_sync": True,  # Enable real-time file sync during engineering
     "generate_cli": False,  # also write a CLI over the client
     "generate_mcp": False,  # also write an MCP server over the client
-    "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", or "hermes"
+    "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", or "agy"
 }
 
 

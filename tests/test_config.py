@@ -174,6 +174,7 @@ class TestDefaultConfig:
             "copilot_model",
             "cursor_model",
             "hermes_max_turns",
+            "agy_model",
             "hermes_model",
             "isolated",
             "allowed_origins",

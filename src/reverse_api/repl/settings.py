@@ -27,6 +27,7 @@ SETTINGS = (
     ("copilot_model", "copilot model", "text"),
     ("cursor_model", "cursor model", "text"),
     ("hermes_model", "hermes model", "text"),
+    ("agy_model", "agy model", "text"),
     ("cursor_web_search", "cursor web search", "toggle"),
     ("output_language", "output language", "choice"),
     ("generate_cli", "also write a cli", "toggle"),
@@ -40,6 +41,11 @@ SUGGESTIONS = {
     "copilot_model": (("gpt-5", "gpt-5", ""), ("gpt-4.1", "gpt-4.1", "")),
     "cursor_model": (("composer-2.5", "composer-2.5", ""), ("composer-2", "composer-2", "")),
     "hermes_model": (("", "the Hermes config's own model", ""),),
+    "agy_model": (
+        ("", "your agy account's default model", ""),
+        ("gemini-4-neon-high", "gemini-4-neon-high", ""),
+        ("gemini-4-carbon-high", "gemini-4-carbon-high", ""),
+    ),
     "chrome_browser_url": (("", "auto-connect", "your own Chrome on this machine"),),
     "output_dir": (("", "default", "~/.reverse-api/runs"),),
 }

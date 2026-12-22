@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import locale
+import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
 from pathlib import Path
 
@@ -31,6 +34,45 @@ async def stop_process(proc: asyncio.subprocess.Process) -> None:
         await asyncio.wait_for(proc.wait(), timeout=15.0)
     except TimeoutError:
         return
+
+
+# Spawn options that put a child and everything it starts in a group of their own, for stop_process_tree.
+NEW_PROCESS_GROUP: dict[str, object] = (
+    {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if sys.platform == "win32" else {"start_new_session": True}
+)
+
+
+async def stop_process_tree(proc: asyncio.subprocess.Process) -> None:
+    """Stop a child started with NEW_PROCESS_GROUP and the processes it started, such as a tool it runs. On POSIX
+    the group goes even when the child has exited, since what it started may still run in it."""
+    if sys.platform == "win32":
+        if proc.returncode is None:  # taskkill finds the tree through the child, so only while it runs
+            taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+            try:
+                killer = await asyncio.create_subprocess_exec(
+                    taskkill, "/PID", str(proc.pid), "/T", "/F", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                await asyncio.wait_for(killer.wait(), timeout=10.0)
+            except (OSError, TimeoutError):
+                pass  # stop_process below still stops the child itself
+    elif isinstance(proc.pid, int) and proc.pid > 1:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)  # the group the child leads: it and its descendants
+        except OSError:
+            pass  # the group is gone already
+        else:
+            for _ in range(60):  # three seconds to stop, then SIGKILL
+                try:
+                    os.killpg(proc.pid, 0)
+                except OSError:
+                    break
+                await asyncio.sleep(0.05)
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+    await stop_process(proc)
 
 
 def decode_process_output(output: bytes | str | None, *, utf8_stream: bool = False) -> str:
