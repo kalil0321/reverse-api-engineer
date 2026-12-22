@@ -18,6 +18,7 @@ from reverse_api.cli import (
 )
 from reverse_api.json_output import ERROR_KINDS
 from reverse_api.session import SessionManager
+from tests.fake_venv import ready_venv
 
 EXPECTED_PAYLOAD_KEYS = {
     "schema_version",
@@ -526,9 +527,7 @@ class TestRunCommandJson:
 
     def _precreate_venv(self, tmp_path):
         venv = tmp_path / ".venv"
-        (venv / "bin").mkdir(parents=True)
-        (venv / "bin" / "python").write_text("#!/bin/sh")
-        (venv / "bin" / "pip").write_text("#!/bin/sh")
+        ready_venv(venv)
 
     def test_run_json_captures_script_output(self, multi_script_env):
         tmp_path, _ = multi_script_env

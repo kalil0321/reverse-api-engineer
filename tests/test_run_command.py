@@ -11,6 +11,7 @@ from click.testing import CliRunner
 
 from reverse_api.session import SessionManager
 from reverse_api.utils import discover_scripts, resolve_run
+from tests.fake_venv import ready_venv
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -636,10 +637,7 @@ class TestRunCommandSharedVenv:
         tmp_path = mock_cli_env[0]
         # Pre-create shared venv
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
-        (venv / "bin" / "pip").write_text("#!/bin/sh")
+        ready_venv(venv)
 
         ok = MagicMock(returncode=0, stdout="", stderr="")
         with patch("subprocess.run", return_value=ok) as mock_sub:
@@ -648,15 +646,40 @@ class TestRunCommandSharedVenv:
         # Only the script execution call — no venv create, no pip install
         assert mock_sub.call_count == 1
 
+    def test_recreates_an_incomplete_shared_venv(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        venv = tmp_path / ".venv"
+        (venv / "bin").mkdir(parents=True)  # creation was interrupted before python was written
+
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("subprocess.run", return_value=ok) as mock_sub:
+            result = cli_runner.invoke(main, ["run", "def789ghi012"])
+
+        assert result.exit_code == 0, result.output
+        assert mock_sub.call_count == 3
+        assert "venv" in mock_sub.call_args_list[0][0][0]
+
+    def test_recreates_an_incomplete_shared_venv_for_json_runs(self, cli_runner, mock_cli_env):
+        from reverse_api.cli import main
+        tmp_path = mock_cli_env[0]
+        venv = tmp_path / ".venv"
+        (venv / "bin").mkdir(parents=True)
+
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("subprocess.run", return_value=ok) as mock_sub:
+            result = cli_runner.invoke(main, ["run", "def789ghi012", "--json"])
+
+        payload = json.loads(result.stdout)
+        assert payload["status"] == "ok", payload
+        assert "venv" in mock_sub.call_args_list[0][0][0]
+
     def test_installs_per_run_requirements(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         # Pre-create shared venv
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
-        (venv / "bin" / "pip").write_text("#!/bin/sh")
+        ready_venv(venv)
 
         req = tmp_path / "scripts" / "def789ghi012" / "requirements.txt"
         req.write_text("httpx>=0.25")
@@ -675,10 +698,7 @@ class TestRunCommandSharedVenv:
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
-        (venv / "bin" / "pip").write_text("#!/bin/sh")
+        ready_venv(venv)
 
         ok = MagicMock(returncode=0, stdout="", stderr="")
         with patch("subprocess.run", return_value=ok) as mock_sub:
@@ -695,10 +715,7 @@ class TestRunCommandImportRetry:
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
-        (venv / "bin" / "pip").write_text("#!/bin/sh")
+        ready_venv(venv)
 
         # 1st call: run with captured stderr fails, 2nd: pip install, 3rd: retry succeeds
         first_run = MagicMock(returncode=1, stderr="ModuleNotFoundError: No module named 'pandas'")
@@ -715,10 +732,7 @@ class TestRunCommandImportRetry:
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
-        (venv / "bin" / "pip").write_text("#!/bin/sh")
+        ready_venv(venv)
 
         first_run = MagicMock(returncode=1, stderr="ModuleNotFoundError: No module named 'foo'")
         with patch("subprocess.run", side_effect=[first_run]):
@@ -731,9 +745,7 @@ class TestRunCommandImportRetry:
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
+        ready_venv(venv, pip=False)
 
         first_run = MagicMock(returncode=1, stderr="TypeError: something else broke")
         with patch("subprocess.run", side_effect=[first_run]):
@@ -748,9 +760,7 @@ class TestRunCommandOutputMessages:
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
+        ready_venv(venv, pip=False)
 
         with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")):
             result = cli_runner.invoke(main, ["run", "def789ghi012"])
@@ -764,9 +774,7 @@ class TestRunCommandOutputMessages:
         from reverse_api.cli import main
         tmp_path = mock_cli_env[0]
         venv = tmp_path / ".venv"
-        venv.mkdir()
-        (venv / "bin").mkdir()
-        (venv / "bin" / "python").write_text("#!/bin/sh")
+        ready_venv(venv, pip=False)
 
         with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")):
             result = cli_runner.invoke(main, ["run", "def789ghi012"])

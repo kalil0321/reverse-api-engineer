@@ -20,7 +20,7 @@ console = Console()
 def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
     """The interactive `run`'s venv and per-run requirements: installers write to the terminal, a failure is a clean error."""
     try:
-        if not venv.dir.exists():
+        if not venv.is_ready:
             console.print("Setting up shared venv...", style="dim")
             venv.create(capture=False)
             console.print("Shared venv ready.", style="dim")
@@ -172,7 +172,7 @@ def _run_script_machine_payload(
             )
 
         venv = SharedVenv.under(output_dir)
-        if not venv.dir.exists():
+        if not venv.is_ready:
             emit_event("venv_setup_started", run_id=run_id, path=str(venv.dir))
             venv.create()
             emit_event("venv_setup_completed", run_id=run_id, path=str(venv.dir))
