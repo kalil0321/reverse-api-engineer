@@ -32,7 +32,7 @@ def errors(eng: OpenCodeEngineer) -> list[str]:
     return [str(c.args[0]) for c in eng.opencode_ui.error.call_args_list]  # type: ignore[attr-defined]
 
 
-async def test_turn_recovers_when_session_stream_prompt_and_permission_hit_transient_429_or_503(
+async def test_turn_recovers_when_session_stream_and_permission_hit_transient_429_or_503(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     permission_path = f"/api/session/{SESSION}/permission/perm_1/reply"
@@ -41,7 +41,7 @@ async def test_turn_recovers_when_session_stream_prompt_and_permission_hit_trans
         event("permission.asked", sessionID=SESSION, id="perm_1", action="shell", resources=["ls"]),
         succeeded(),
     ]
-    counts = {"session": 0, "stream": 0, "prompt": 0, "permission": 0}
+    counts = {"session": 0, "stream": 0, "permission": 0}
     fake: FakeOpenCode
 
     def session_route(request: httpx.Request) -> httpx.Response:
@@ -58,13 +58,6 @@ async def test_turn_recovers_when_session_stream_prompt_and_permission_hit_trans
         fake.routes.pop(("GET", "/api/event"), None)
         return await fake.handle(request)
 
-    async def prompt_route(request: httpx.Request) -> httpx.Response:
-        counts["prompt"] += 1
-        if counts["prompt"] == 1:
-            return httpx.Response(429, headers={"Retry-After": "0"})
-        fake.routes.pop(("POST", f"/api/session/{SESSION}/prompt"), None)
-        return await fake.handle(request)
-
     def permission_route(request: httpx.Request) -> httpx.Response:
         counts["permission"] += 1
         if counts["permission"] == 1:
@@ -76,7 +69,6 @@ async def test_turn_recovers_when_session_stream_prompt_and_permission_hit_trans
         routes={
             ("POST", "/api/session"): session_route,
             ("GET", "/api/event"): stream_route,
-            ("POST", f"/api/session/{SESSION}/prompt"): prompt_route,
             ("POST", permission_path): permission_route,
         },
     ).install(monkeypatch)
@@ -86,7 +78,7 @@ async def test_turn_recovers_when_session_stream_prompt_and_permission_hit_trans
 
     assert result is not None
     assert result["session_id"] == SESSION
-    assert counts == {"session": 2, "stream": 2, "prompt": 2, "permission": 2}
+    assert counts == {"session": 2, "stream": 2, "permission": 2}
     eng.opencode_ui.permission_approved.assert_called_once_with("shell")  # type: ignore[attr-defined]
     assert errors(eng) == []
 
@@ -130,7 +122,7 @@ async def test_prompt_is_not_resent_when_stream_already_saw_it_enqueued(
     assert prompt_calls == 1
 
 
-async def test_persistent_429_on_prompt_aborts_after_max_attempts_with_attempt_count_and_elapsed_time(
+async def test_a_429_on_the_prompt_is_not_retried_since_opencode_may_have_queued_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     prompt_calls = 0
@@ -146,10 +138,8 @@ async def test_persistent_429_on_prompt_aborts_after_max_attempts_with_attempt_c
     result = await eng.analyze_and_generate()
 
     assert result is None
-    assert prompt_calls == opencode_runtime.HTTP_RETRY_ATTEMPTS
-    shown = "\n".join(errors(eng))
-    assert "429" in shown
-    assert f"Attempts:[/dim] {opencode_runtime.HTTP_RETRY_ATTEMPTS} (" in shown
+    assert prompt_calls == 1
+    assert "429" in "\n".join(errors(eng))
 
 
 async def test_stream_retry_after_longer_than_connect_wait_still_succeeds(

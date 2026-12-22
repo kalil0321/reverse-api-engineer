@@ -428,13 +428,9 @@ class OpenCodeEngineer(BaseEngineer):
                         raise RuntimeError(self._last_error or f"OpenCode's event stream did not connect within {CONNECT_WAIT:.0f}s.")
 
                     try:
-                        response = await opencode_request(
-                            client,
-                            "POST",
-                            f"/api/session/{self._session_id}/prompt",
-                            can_retry=lambda: not (self._inbox or self._delivered or self._running or self._own_log),
-                            json={"text": combined_prompt},
-                        )
+                        # Not retried: a gateway error can come after OpenCode queued the prompt, and a second one
+                        # would run the agent twice.
+                        response = await client.post(f"/api/session/{self._session_id}/prompt", json={"text": combined_prompt})
                     except (httpx.TransportError, asyncio.CancelledError, KeyboardInterrupt):
                         self._prompted = True  # it may have reached OpenCode all the same
                         raise
