@@ -374,7 +374,9 @@ def safe_folder_name(name: str, run_id: str) -> str:
 def _slugify(text: str) -> str:
     """Simple slugify fallback - converts text to a filesystem-safe name."""
     text = text.lower()
-    text = re.sub(r"[^a-z0-9\s]", "", text)
+    # Trim before collapsing whitespace: an edge space or stripped punctuation would otherwise become an
+    # underscore that both shows up in the folder name and takes one of the three word slots.
+    text = re.sub(r"[^a-z0-9\s]", "", text).strip()
     text = re.sub(r"\s+", "_", text)
     words = text.split("_")[:3]  # Take first 3 words
     return "_".join(words)[:50]

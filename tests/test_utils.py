@@ -90,6 +90,18 @@ class TestSlugify:
         result = _slugify("!@#$%")
         assert result == ""
 
+    def test_surrounding_whitespace_does_not_become_underscores_or_drop_words(self):
+        """Leading or trailing whitespace is not a word or an underscore in the name."""
+        assert _slugify("  fetch jobs  ") == "fetch_jobs"
+        assert _slugify("\nfetch jobs\n") == "fetch_jobs"
+        assert _slugify("  one two three four") == "one_two_three"
+        assert _slugify("   ") == ""
+
+    def test_punctuation_beside_whitespace_is_trimmed_too(self):
+        """Punctuation removed at an edge leaves no dangling underscore."""
+        assert _slugify(" - fetch jobs") == "fetch_jobs"
+        assert _slugify("fetch jobs -") == "fetch_jobs"
+
 
 class TestGenerateRunId:
     """Test generate_run_id function."""
