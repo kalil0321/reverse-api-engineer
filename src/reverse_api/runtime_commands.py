@@ -43,23 +43,25 @@ NEW_PROCESS_GROUP: dict[str, object] = (
 
 
 async def stop_process_tree(proc: asyncio.subprocess.Process) -> None:
-    """Stop a child started with NEW_PROCESS_GROUP and the processes it started, such as a tool it runs."""
-    if proc.returncode is None and sys.platform == "win32":
-        taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
-        try:
-            killer = await asyncio.create_subprocess_exec(
-                taskkill, "/PID", str(proc.pid), "/T", "/F", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-            await asyncio.wait_for(killer.wait(), timeout=10.0)
-        except (OSError, TimeoutError):
-            pass  # stop_process below still stops the child itself
+    """Stop a child started with NEW_PROCESS_GROUP and the processes it started, such as a tool it runs. On POSIX
+    the group goes even when the child has exited, since what it started may still run in it."""
+    if sys.platform == "win32":
+        if proc.returncode is None:  # taskkill finds the tree through the child, so only while it runs
+            taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
+            try:
+                killer = await asyncio.create_subprocess_exec(
+                    taskkill, "/PID", str(proc.pid), "/T", "/F", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                await asyncio.wait_for(killer.wait(), timeout=10.0)
+            except (OSError, TimeoutError):
+                pass  # stop_process below still stops the child itself
     elif isinstance(proc.pid, int) and proc.pid > 1:
         try:
             os.killpg(proc.pid, signal.SIGTERM)  # the group the child leads: it and its descendants
         except OSError:
             pass  # the group is gone already
         else:
-            for _ in range(100):
+            for _ in range(60):  # three seconds to stop, then SIGKILL
                 try:
                     os.killpg(proc.pid, 0)
                 except OSError:

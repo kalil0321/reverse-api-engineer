@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -12,6 +13,14 @@ import pytest
 
 from reverse_api.agy_engineer import AGY_BIN_ENV, AgyEngineer, agy_binary, parse_event, user_message
 from reverse_api.sdks import SDKS
+
+
+@pytest.fixture(autouse=True)
+def stops(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """The fake processes here have no real group to stop; tests/test_runtime_commands.py stops real ones."""
+    stop = AsyncMock()
+    monkeypatch.setattr("reverse_api.agy_engineer.stop_process_tree", stop)
+    return stop
 
 
 @pytest.fixture
@@ -159,6 +168,8 @@ async def test_a_run_writes_the_client_and_reports_tools_text_and_usage(har_path
         out = await eng.analyze_and_generate()
 
     assert spawn.call_args.kwargs["cwd"] == str(eng.scripts_dir)
+    if sys.platform != "win32":
+        assert spawn.call_args.kwargs["start_new_session"] is True  # its tools are stopped with it
     assert b"fetch the products with prices" in proc.stdin.written  # the prompt travels on stdin
     assert out is not None and out["script_path"] == str(client) and out["session_id"] == "conv-1"
     usage = out["usage"]
@@ -225,14 +236,16 @@ def test_agy_is_an_engineer_only_sdk_that_takes_its_model_from_the_settings():
 
 
 class Endless:
-    """A stdout that repeats one line forever, or blocks forever with no line."""
+    """A stdout that repeats its lines forever, or blocks forever with none."""
 
-    def __init__(self, line: bytes | None) -> None:
-        self.line = line
+    def __init__(self, *lines: bytes | None) -> None:
+        self.lines = [line for line in lines if line is not None]
+        self.count = 0
 
     async def readline(self) -> bytes:
-        await asyncio.sleep(0.01 if self.line is not None else 3600)
-        return self.line or b""
+        await asyncio.sleep(0.01 if self.lines else 3600)
+        self.count += 1
+        return self.lines[self.count % len(self.lines)]
 
     async def read(self, _size: int) -> bytes:
         return b""
@@ -242,7 +255,8 @@ async def test_the_same_update_over_and_over_is_no_progress(har_path: Path, tmp_
     monkeypatch.setattr("reverse_api.agy_engineer.STREAM_TIMEOUT_S", 0.3)
     eng = make_engineer(har_path, tmp_path)
     proc = FakeProc([])
-    proc.stdout = Endless(json.dumps(step(2, "tool", "ACTIVE", tool_name="run_command")).encode() + b"\n")  # type: ignore[assignment]
+    stuck = json.dumps(step(2, "tool", "ACTIVE", tool_name="run_command")).encode() + b"\n"
+    proc.stdout = Endless(stuck, b"\n")  # type: ignore[assignment]  # blank lines between the repeats are no progress either
     with (
         patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
@@ -250,21 +264,60 @@ async def test_the_same_update_over_and_over_is_no_progress(har_path: Path, tmp_
         assert (await eng._one_turn("p", None))["error"].startswith("agy made no progress")
 
 
-async def test_a_cancelled_turn_stops_agy_and_what_it_started(har_path: Path, tmp_path: Path):
+async def test_a_cancelled_turn_stops_agy_and_what_it_started(har_path: Path, tmp_path: Path, stops: AsyncMock):
     eng = make_engineer(har_path, tmp_path)
     proc = FakeProc([], returncode=None)  # type: ignore[arg-type]
     proc.stdout = Endless(None)  # type: ignore[assignment]
     with (
         patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
-        patch("reverse_api.agy_engineer.stop_process_tree", new=AsyncMock()) as stop,
     ):
         turn = asyncio.create_task(eng._one_turn("p", None))
         await asyncio.sleep(0.05)
         turn.cancel()
         with pytest.raises(asyncio.CancelledError):
             await turn
-    stop.assert_awaited()
+    stops.assert_awaited_with(proc)
+
+
+async def test_a_finished_turn_also_stops_what_agy_left_running(har_path: Path, tmp_path: Path, stops: AsyncMock):
+    eng = make_engineer(har_path, tmp_path)
+    proc = FakeProc(events(result()))
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await eng._one_turn("p", None) == {}
+    stops.assert_awaited_with(proc)
+
+
+async def test_a_turn_that_keeps_changing_runs_past_the_silence_limit(har_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("reverse_api.agy_engineer.STREAM_TIMEOUT_S", 0.2)
+    eng = make_engineer(har_path, tmp_path)
+
+    class Slow(FakeStream):
+        async def readline(self) -> bytes:
+            await asyncio.sleep(0.05)
+            return await super().readline()
+
+    lines = events(*(step(i, "agent_response", "ACTIVE", text_delta=f"{i} ") for i in range(16)), result())
+    proc = FakeProc([])
+    proc.stdout = Slow(lines)  # 0.8 s of changing events, four times the limit
+    with (
+        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
+    ):
+        assert await asyncio.wait_for(eng._one_turn("p", None), timeout=10) == {}
+
+
+def test_a_relative_override_is_made_absolute(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "bin").mkdir()
+    binary = tmp_path / "bin" / "agy"
+    binary.write_text("#!/bin/sh\nexit 0\n")
+    binary.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv(AGY_BIN_ENV, "./bin/agy")
+    assert agy_binary() == str(binary)
 
 
 async def test_a_fresh_run_does_not_pass_off_an_old_client_as_its_own(har_path: Path, tmp_path: Path):
@@ -281,11 +334,20 @@ async def test_a_fresh_run_does_not_pass_off_an_old_client_as_its_own(har_path: 
     assert any(m["type"] == "thinking" and "Which endpoint" in m["content"] for m in saved)  # a reply sent whole still shows
 
 
-async def test_a_finished_tool_step_keeps_the_name_it_started_with(har_path: Path, tmp_path: Path):
+async def test_a_tool_step_keeps_whichever_name_it_was_given(har_path: Path, tmp_path: Path):
     eng = make_engineer(har_path, tmp_path)
     eng._step({"step_index": 4, "state": "ACTIVE", "step_type": "tool", "tool_name": "read_file", "tool_info": {"parameters": {}}})
     eng._step({"step_index": 4, "state": "DONE", "step_type": "tool", "tool_info": {"output": "ok"}})
-    assert [m["content"]["name"] for m in eng.message_store.load() if m["type"] == "tool_result"] == ["read_file"]
+    eng._step({"step_index": 5, "state": "ACTIVE", "step_type": "tool", "tool_info": {"parameters": {}}})
+    eng._step({"step_index": 5, "state": "DONE", "step_type": "tool", "tool_name": "write_file", "tool_info": {"output": "ok"}})
+    assert [m["content"]["name"] for m in eng.message_store.load() if m["type"] == "tool_result"] == ["read_file", "write_file"]
+
+
+async def test_an_empty_text_step_does_not_hide_the_reply(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    eng._step({"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": ""})
+    eng._dispatch(result(response="Which endpoint do you want?"))
+    assert any(m["type"] == "thinking" and "Which endpoint" in m["content"] for m in eng.message_store.load())
 
 
 async def test_an_interrupted_run_keeps_what_its_later_turns_spent(har_path: Path, tmp_path: Path):

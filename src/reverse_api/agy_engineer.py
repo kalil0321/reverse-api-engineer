@@ -170,19 +170,20 @@ class AgyEngineer(BaseEngineer):
             delta = step.get("text_delta")
             if isinstance(delta, str):
                 self._narrative.append(delta)
-                self._streamed = True
+                self._streamed = self._streamed or bool(delta.strip())
             return
         if step.get("step_type") != "tool":
             return
         info = step.get("tool_info")
         info = info if isinstance(info, dict) else {}
-        name = str(step.get("tool_name") or info.get("name") or "tool")
+        given = step.get("tool_name") or info.get("name")
+        name = str(given or "tool")
         index = step.get("step_index")
         if state == "ACTIVE":
             if index in self._tools:
                 return  # a tool step can report ACTIVE more than once
             self._flush_narrative()
-            self._tools[index if isinstance(index, int) else -1] = name
+            self._tools[index if isinstance(index, int) else -1] = str(given) if given else ""
             parameters = info.get("parameters")
             parameters = parameters if isinstance(parameters, dict) else {}
             self.ui.tool_start(name, parameters)
@@ -190,7 +191,8 @@ class AgyEngineer(BaseEngineer):
             return
         if state in ("ACTIVE", "PENDING", None):
             return
-        name = self._tools.pop(index if isinstance(index, int) else -1, "") or name  # a DONE step may omit the name
+        started = self._tools.pop(index if isinstance(index, int) else -1, "")
+        name = str(given) if given else started or name  # a DONE step may omit the name its ACTIVE step gave
         output = info.get("output")
         text = output if isinstance(output, str) else None
         is_error = state != "DONE"
@@ -235,16 +237,16 @@ class AgyEngineer(BaseEngineer):
             error = await self._send(proc, prompt)
             if error is None:
                 saw_result, error = await self._read_events(proc)
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=120.0)
-            except TimeoutError:
-                await stop_process_tree(proc)
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=120.0)
+                except TimeoutError:
+                    pass  # stopped below
         except (asyncio.CancelledError, KeyboardInterrupt):
             await asyncio.shield(stop_process_tree(proc))
             raise
         finally:
-            if proc.returncode is None:
-                await stop_process_tree(proc)
+            # Always: agy may have exited and left a tool it started running in its group.
+            await stop_process_tree(proc)
             try:
                 await asyncio.wait_for(stderr_task, timeout=10.0)
             except Exception:
@@ -268,6 +270,7 @@ class AgyEngineer(BaseEngineer):
             proc.stdin.write(user_message(prompt))
             await asyncio.wait_for(proc.stdin.drain(), timeout=STREAM_TIMEOUT_S)
         except TimeoutError:
+            proc.stdin.transport.abort()  # the rest of the prompt is dropped, not flushed on close
             return f"agy did not read its prompt within {int(STREAM_TIMEOUT_S)}s"
         except (BrokenPipeError, ConnectionResetError):
             pass  # the CLI exited before reading the prompt; its stderr or exit code says why
@@ -280,7 +283,7 @@ class AgyEngineer(BaseEngineer):
         assert proc.stdout is not None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + STREAM_TIMEOUT_S
-        previous = b""
+        previous: dict[str, Any] | None = None
         while True:
             try:
                 line_b = await asyncio.wait_for(proc.stdout.readline(), timeout=max(deadline - loop.time(), 0.0))
@@ -290,11 +293,11 @@ class AgyEngineer(BaseEngineer):
                 return False, f"a single agy event was larger than {SDK_MAX_BUFFER_SIZE} bytes"
             if not line_b:
                 return False, None
-            if line_b != previous:  # the same update again is no progress: a stuck step must not hold the turn open
-                deadline, previous = loop.time() + STREAM_TIMEOUT_S, line_b
             event = parse_event(line_b.decode("utf-8", errors="replace"))
             if event is None:
-                continue
+                continue  # a blank or stray line is no progress either
+            if event != previous:  # the same update again is no progress: a stuck step must not hold the turn open
+                deadline, previous = loop.time() + STREAM_TIMEOUT_S, event
             done, failure = self._dispatch(event)
             if done:
                 return True, failure

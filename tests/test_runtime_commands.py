@@ -101,9 +101,11 @@ async def test_stopping_a_tree_also_stops_what_the_child_started(tmp_path):
 
     from reverse_api.runtime_commands import NEW_PROCESS_GROUP, stop_process_tree
 
-    pid_file = tmp_path / "grandchild.pid"
+    pid_file = tmp_path / "grand child.pid"  # a space in the path, as a temp folder may have
+    # The grandchild ignores SIGTERM, so only the SIGKILL after the grace period stops it.
+    script = 'sh -c "trap \'\' TERM; while :; do sleep 1; done" & echo $! > "$1"; wait'
     proc = await asyncio.create_subprocess_exec(
-        "/bin/sh", "-c", f"sleep 300 & echo $! > {pid_file}; wait", **NEW_PROCESS_GROUP  # type: ignore[arg-type]
+        "/bin/sh", "-c", script, "sh", str(pid_file), **NEW_PROCESS_GROUP  # type: ignore[arg-type]
     )
     for _ in range(100):
         if pid_file.exists() and pid_file.read_text().strip():
@@ -117,5 +119,6 @@ async def test_stopping_a_tree_also_stops_what_the_child_started(tmp_path):
             os.kill(grandchild, 0)
         except ProcessLookupError:
             return
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
+    os.kill(grandchild, 9)
     pytest.fail("the grandchild outlived the tree")
