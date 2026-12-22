@@ -14,6 +14,16 @@ os.environ["RAE_HOME"] = _SESSION_HOME
 atexit.register(shutil.rmtree, _SESSION_HOME, True)
 
 
+def pytest_configure(config):
+    # A Windows console encodes in cp1252: a failure report holding any other character must still print, not end
+    # the run halfway through.
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 class _NoClaude:
     def __init__(self, *args, **kwargs):
         raise RuntimeError("tests never reach Claude")
