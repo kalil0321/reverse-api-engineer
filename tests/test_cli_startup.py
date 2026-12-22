@@ -12,6 +12,16 @@ import reverse_api
 
 # Each of these costs tens to hundreds of milliseconds at startup.
 HEAVY = ["claude_agent_sdk", "mcp", "questionary", "prompt_toolkit", "watchdog", "httpx2", "markdown_it", "pygments", "asyncio"]
+# The engineer stack belongs to the commands that run a model, not to history reads.
+ENGINE = [
+    "reverse_api.capture",
+    "reverse_api.engineering",
+    "reverse_api.dry_run",
+    "reverse_api.model_choices",
+    "reverse_api.tui",
+    "reverse_api.sdks",
+    "setproctitle",
+]
 
 RUN_ID = "abc123def456"
 
@@ -48,7 +58,7 @@ def test_read_only_commands_skip_heavy_imports(tmp_path, app_dir, args):
         sys.path.insert(0, sys.argv[2])
         import reverse_api.utils as utils
 
-        app, report, heavy, args = Path(sys.argv[1]), Path(sys.argv[3]), json.loads(sys.argv[4]), sys.argv[5:]
+        app, report, heavy, engine, args = Path(sys.argv[1]), Path(sys.argv[3]), json.loads(sys.argv[4]), json.loads(sys.argv[5]), sys.argv[6:]
         # unittest.mock would import asyncio itself.
         utils.get_app_dir = lambda: app
         from reverse_api.cli import main
@@ -58,15 +68,18 @@ def test_read_only_commands_skip_heavy_imports(tmp_path, app_dir, args):
         except SystemExit as e:
             if e.code not in (0, None):
                 raise
-        report.write_text(json.dumps(sorted({m.split(".")[0] for m in sys.modules} & set(heavy))))
+        report.write_text(json.dumps({
+            "heavy": sorted({m.split(".")[0] for m in sys.modules} & set(heavy)),
+            "engine": sorted(set(engine) & set(sys.modules)),
+        }))
         """
     )
     result = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(app_dir), str(package_root), str(report), json.dumps(HEAVY), *args],
+        [sys.executable, "-I", "-c", script, str(app_dir), str(package_root), str(report), json.dumps(HEAVY), json.dumps(ENGINE), *args],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(report.read_text()) == []
+    assert json.loads(report.read_text()) == {"heavy": [], "engine": []}
