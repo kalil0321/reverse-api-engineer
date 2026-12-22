@@ -319,7 +319,7 @@ def build_isolated_dry_run_payload(
     """--dry-run of an isolated run: the policy's checks only. Nothing is probed, started or written, and the prompt
     and URL are not echoed back."""
     if isinstance(policy, isolation.IsolationError):
-        checks = [{"name": "isolated", "status": "error", "message": str(policy)}]
+        checks = [{"name": "isolated", "status": "error", "message": str(policy).removeprefix("isolated: ")}]
         would_run: dict[str, Any] = {"isolation": None, "output_dir": output_dir}
     else:
         checks = isolation.checks(policy, kind, url=url, model=model)

@@ -847,6 +847,7 @@ def run_script(
     """
     if not list_scripts:
         from . import isolation
+        from .json_output import _build_run_payload
 
         _set_process_title()
         # A client is run by the user, after reviewing it: under isolation rae starts nothing it generated.
@@ -855,7 +856,8 @@ def run_script(
             _isolation_policy(False) or isolation.Policy(False),
             as_json=as_json,
             json_stream=json_stream,
-            build=lambda e: {"status": "error", "error": str(e), "error_kind": "config_invalid"},
+            # The identifier may be a search of the prompts: under isolation it is not repeated.
+            build=lambda e: _build_run_payload(identifier="", error=e, error_kind="config_invalid"),
         )
     from . import run_command
 

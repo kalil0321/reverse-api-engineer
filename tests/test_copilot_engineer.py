@@ -34,6 +34,10 @@ class TestSilenceLimit:
         config_file.write_text(json.dumps({"copilot_silence_limit": 1800}))
         assert copilot_silence_limit() == 1800.0
 
+    def test_a_decimal_setting_is_kept(self, config_file: Path) -> None:
+        config_file.write_text(json.dumps({"copilot_silence_limit": 900.5}))
+        assert copilot_silence_limit() == 900.5
+
     def test_the_environment_wins(self, config_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         config_file.write_text(json.dumps({"copilot_silence_limit": 1800}))
         monkeypatch.setenv("RAE_COPILOT_SILENCE_LIMIT", "90")
