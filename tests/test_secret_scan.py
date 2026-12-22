@@ -226,11 +226,18 @@ def test_env_non_secret_urls_paths_and_mime_types_are_ignored_while_inline_comme
 
 
 def test_a_long_line_of_jwt_prefixes_scans_in_linear_time(tmp_path: Path) -> None:
-    client = tmp_path / "api_client.py"
-    client.write_text("eyJ" * (2 * 1024 * 1024 // 3), encoding="utf-8")
-    started = time.perf_counter()
-    assert scan_output_dir(client) == []
-    assert time.perf_counter() - started < 1
+    clients = {}
+    for size in (256 * 1024, 1024 * 1024):  # four times the text
+        clients[size] = tmp_path / str(size) / "api_client.py"
+        clients[size].parent.mkdir()
+        clients[size].write_text("eyJ" * (size // 3), encoding="utf-8")
+    best = dict.fromkeys(clients, float("inf"))
+    for _ in range(3):  # alternated, so a busy machine slows both sizes alike
+        for size, client in clients.items():
+            started = time.perf_counter()
+            assert scan_output_dir(client) == []
+            best[size] = min(best[size], time.perf_counter() - started)
+    assert best[1024 * 1024] < max(best[256 * 1024] * 8, 0.05)
 
 
 def _symlink_or_skip(link: Path, target: Path) -> None:

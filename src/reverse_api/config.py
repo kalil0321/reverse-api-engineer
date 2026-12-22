@@ -2,8 +2,10 @@
 
 import copy
 import json
+import math
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -63,11 +65,28 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "hermes_max_turns": (int, type(None)),
     "hermes_model": (str, type(None)),
     "hermes_provider": (str, type(None)),
-    "opencode_silence_limit": (int, type(None)),
+    "copilot_silence_limit": (int, float, type(None)),
+    "opencode_silence_limit": (int, float, type(None)),
     "output_dir": (str, type(None)),
 }
 
-_TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", list: "a list", type(None): "null"}
+_TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", float: "a decimal", list: "a list", type(None): "null"}
+
+
+def seconds_setting(env_var: str, configured: Callable[[], object], default: float) -> float:
+    """Seconds from ``env_var``, else from ``configured()``, else ``default``. Only a finite positive number counts."""
+    env = os.environ.get(env_var, "").strip()
+    if env:
+        try:
+            value = float(env)
+        except ValueError:
+            value = 0.0
+        if math.isfinite(value) and value > 0:
+            return value
+    saved = configured()
+    if isinstance(saved, (int, float)) and not isinstance(saved, bool) and math.isfinite(saved) and saved > 0:
+        return float(saved)
+    return default
 
 
 def _has_configured_type(key: str, value: Any) -> bool:
@@ -100,6 +119,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Optional override: list of setting source ids, e.g. ["project","user","all"]. None uses cursor_web_search.
     "cursor_setting_sources": None,
     "copilot_model": "gpt-5",  # Model for Copilot SDK sessions
+    # Seconds Copilot may send nothing before the session stops; None keeps the built-in 600.
+    "copilot_silence_limit": None,
     "codex_model": None,  # Model for Codex SDK sessions; None uses Codex's default for the account
     # Reasoning effort for Codex SDK sessions, one the model supports (/effort lists them); None is the model's default.
     "codex_effort": None,

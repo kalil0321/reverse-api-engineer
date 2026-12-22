@@ -423,6 +423,44 @@ class TestRunCommandLs:
             cli_runner.invoke(main, ["run", "abc123def456", "--ls"])
         mock_sub.assert_not_called()
 
+    def test_ls_tolerates_a_script_that_vanishes_after_discovery(self, cli_runner, mock_cli_env, monkeypatch):
+        from reverse_api import run_command
+        from reverse_api.cli import main
+
+        tmp_path = mock_cli_env[0]
+        script = tmp_path / "scripts" / "abc123def456" / "api_client.py"
+        real_stat = Path.stat
+
+        def stat(self, *args, **kwargs):
+            if self == script:
+                raise FileNotFoundError(self)
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", stat)
+        with patch.object(run_command, "discover_scripts", return_value=[script]):
+            result = cli_runner.invoke(main, ["run", "abc123def456", "--ls"])
+
+        assert result.exit_code == 0, result.output
+        assert "api_client.py" in result.output
+
+
+def test_run_payload_keeps_a_vanished_script_without_stats(tmp_path, monkeypatch):
+    from reverse_api.json_output import _build_run_payload
+
+    script = tmp_path / "api_client.py"
+    script.write_text("print('hello')\n")
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self == script:
+            raise FileNotFoundError(self)
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    payload = _build_run_payload(identifier="run1", scripts=[script])
+
+    assert payload["scripts"] == [{"name": "api_client.py", "path": str(script), "size": None, "modified": None}]
+
 
 class TestRunCommandFileFlag:
     """Test --file flag."""

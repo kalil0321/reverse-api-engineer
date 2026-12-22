@@ -149,7 +149,7 @@ def _config_manager_snapshot() -> dict[str, Any]:
     try:
         from .config import ConfigManager
 
-        return ConfigManager(get_config_path()).config.copy()
+        return ConfigManager(get_config_path(), warn=False).config.copy()
     except Exception:
         return {}
 

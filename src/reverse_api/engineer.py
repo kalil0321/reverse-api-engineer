@@ -377,9 +377,12 @@ class ClaudeEngineer(BaseEngineer):
 
                     self.ui.console.print()
                     self.message_store.save_prompt(follow_up)
-                    await client.query(follow_up)
-
-                    result = await self._process_streaming_response(client)
+                    try:
+                        await client.query(follow_up)
+                        result = await self._process_streaming_response(client)
+                    except Exception as e:  # the run ends with the client the turn before finished
+                        self._failure_hint(self._report_failure(e))
+                        return last_result
                     if result is not None:
                         last_result = result
                     elif self._context_overflowed:
