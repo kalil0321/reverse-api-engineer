@@ -15,7 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `config.json` that exists but cannot be read now refuses every run, instead of running on the defaults: rae cannot tell whether it asked for isolation. `list` and `show` still work.
 
 ### Fixed
-- `agent --json` and `engineer --json` no longer fail with `secret_in_output` over a file that an earlier `rae run` of the client saved in its folder: beside the client, only the files the run wrote are scanned.
 - Saving the history keeps the entries and fields the CLI cannot read as the file has them, where it dropped them; only later copies of a run being saved go.
 - Generated clients keep credential values out of their README too, even a key the site makes public.
 - `rae run --json`, refused under isolation or with an unreadable config, answers with the usual run payload.

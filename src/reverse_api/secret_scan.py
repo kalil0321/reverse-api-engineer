@@ -430,7 +430,7 @@ def _scan_lines(path: Path, lines: list[str], env_secrets: list[tuple[str, str]]
             yield path, lineno, None, match[0]
 
 
-def scan_output_dir(script_path: str | Path, *, since: float | None = None) -> list[SecretFinding]:
+def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     """Scan the client at ``script_path`` and the files beside it for leaked secrets, the client first.
 
     Given a folder instead, scan that folder alone.
@@ -441,8 +441,7 @@ def scan_output_dir(script_path: str | Path, *, since: float | None = None) -> l
     ``.env.example``) is flagged, along with high-confidence secret literals.
 
     A client that cannot be scanned is a finding of its own, on line 0. Other files that cannot be are skipped,
-    and a missing client is left to the caller. With ``since``, a file beside the client last changed before that time
-    is skipped; the client itself is always scanned.
+    and a missing client is left to the caller.
     """
     target = Path(script_path)
     client: Path | None = None
@@ -465,7 +464,7 @@ def scan_output_dir(script_path: str | Path, *, since: float | None = None) -> l
         except _Unscannable as e:
             found.append((client, 0, None, str(e)))
     for path in _iter_scannable_files(scripts_dir):
-        if path == client or (since is not None and _changed_before(path, since)):
+        if path == client:
             continue
         try:
             lines = _read_text_lines(path)
@@ -477,14 +476,6 @@ def scan_output_dir(script_path: str | Path, *, since: float | None = None) -> l
         SecretFinding(path=Path(masker(str(path))), line=line, reason=f"value from .env ({masker(key)})" if key else reason)
         for path, line, key, reason in found
     ]
-
-
-def _changed_before(path: Path, since: float) -> bool:
-    """Whether the file last changed before ``since``, with two seconds for file systems that keep coarse times."""
-    try:
-        return path.stat().st_mtime < since - 2
-    except OSError:
-        return False
 
 
 def format_findings(findings: list[SecretFinding]) -> str:

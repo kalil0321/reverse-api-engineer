@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import sys
-import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -436,7 +435,6 @@ def agent(
             if json_stream
             else None
         )
-        started = time.time()
         try:
             result = run_agent_capture(
                 prompt=prompt,
@@ -447,7 +445,7 @@ def agent(
                 headless=headless,
                 json_event_sink=sink,
             )
-            payload = _build_agent_payload(result, prompt=prompt, url=url, output_dir=output_dir, since=started)
+            payload = _build_agent_payload(result, prompt=prompt, url=url, output_dir=output_dir)
         except KeyboardInterrupt as e:
             payload = _build_agent_payload(
                 {}, prompt=prompt, url=url, output_dir=output_dir, error=e
@@ -672,7 +670,6 @@ def engineer(
             else None
         )
         result = None
-        started = time.time()
         try:
             result = run_engineer(
                 run_id,
@@ -684,7 +681,7 @@ def engineer(
                 interactive=interactive,
                 json_event_sink=sink,
             )
-            payload = _build_engineer_payload(result, run_id=shown_id, prompt=echoed, fresh=fresh, since=started)
+            payload = _build_engineer_payload(result, run_id=shown_id, prompt=echoed, fresh=fresh)
         except KeyboardInterrupt as e:
             payload = _build_engineer_payload(
                 None, run_id=shown_id, prompt=echoed, fresh=fresh, error=e
@@ -850,16 +847,18 @@ def run_script(
     """
     if not list_scripts:
         from . import isolation
+        from .dry_run import _is_run_id
         from .json_output import _build_run_payload
 
         _set_process_title()
+        shown_id = identifier if _is_run_id(identifier) else ""  # a search text is not repeated
         # A client is run by the user, after reviewing it: under isolation rae starts nothing it generated.
         _refuse_isolated(
             "run",
             _isolation_policy(False) or isolation.Policy(False),
             as_json=as_json,
             json_stream=json_stream,
-            build=lambda e: _build_run_payload(identifier=identifier, error=e, error_kind="config_invalid"),
+            build=lambda e: _build_run_payload(identifier=shown_id, error=e, error_kind="config_invalid"),
         )
     from . import run_command
 

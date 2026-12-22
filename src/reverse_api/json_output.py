@@ -166,14 +166,13 @@ def _missing_client_error(result: dict) -> str | None:
     return None
 
 
-def _secret_in_output_error(result: dict, since: float | None = None) -> str | None:
-    """Fail when generated files next to the client contain hardcoded secrets. With ``since``, the files beside the
-    client count only if the run wrote them: a client run from its folder may have saved its own output there."""
+def _secret_in_output_error(result: dict) -> str | None:
+    """Fail when generated files next to the client contain hardcoded secrets."""
     script_path = result.get("script_path")
     if not script_path:
         return None
     try:
-        findings = scan_output_dir(script_path, since=since)
+        findings = scan_output_dir(script_path)
     except Exception as e:
         # An exception's text can quote what it was parsing, a secret included.
         return f"could not scan {script_path} for hardcoded secrets ({type(e).__name__})"
@@ -188,7 +187,6 @@ def _build_agent_payload(
     output_dir: str | None = None,
     error: str | BaseException | None = None,
     error_kind_hint: str = "unknown",
-    since: float | None = None,
 ) -> dict:
     """Normalize an agent capture result into a stable JSON shape.
 
@@ -204,7 +202,7 @@ def _build_agent_payload(
     error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
         final_error_obj, error_kind_hint = missing, "engine_failure"
-    if final_error_obj is None and (secret_err := _secret_in_output_error(result, since)):
+    if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
         final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)
     error_kind = error_kind_override or (_classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None)
@@ -237,7 +235,6 @@ def _build_engineer_payload(
     fresh: bool,
     error: str | BaseException | None = None,
     error_kind_hint: str = "unknown",
-    since: float | None = None,
 ) -> dict:
     """Normalize an engineer-mode result into a stable JSON shape.
 
@@ -254,7 +251,7 @@ def _build_engineer_payload(
     error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
         final_error_obj, error_kind_hint = missing, "engine_failure"
-    if final_error_obj is None and (secret_err := _secret_in_output_error(result, since)):
+    if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
         final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)
     error_kind = error_kind_override or (_classify_error(final_error_obj, default=error_kind_hint) if final_error_obj else None)

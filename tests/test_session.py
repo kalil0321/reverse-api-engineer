@@ -355,6 +355,23 @@ def test_an_update_keeps_the_fields_the_cli_cannot_read(tmp_path):
     assert json.loads(path.read_text()) == [{"run_id": "a", "prompt": "a", "usage": [1, 2], "labels": {"x": 1}, "model": "m"}]
 
 
+def test_an_update_keeps_an_unreadable_path(tmp_path):
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps([{"run_id": "r", "paths": {"har_dir": "har", "script_path": 42}}]))
+    SessionManager(path).update_run("r", model="m", paths={"scripts_dir": "s"})
+    assert json.loads(path.read_text())[0]["paths"] == {"har_dir": "har", "script_path": 42, "scripts_dir": "s"}
+
+
+def test_a_field_nested_deeper_than_a_copy_can_go_still_loads_and_saves(tmp_path):
+    path = tmp_path / "history.json"
+    deep = "[" * 900 + "]" * 900
+    path.write_text(f'[{{"run_id": "r", "prompt": "p", "usage": {deep}}}, {{"run_id": "s", "prompt": "q"}}]')
+    manager = SessionManager(path)
+    assert [run["run_id"] for run in manager.get_history()] == ["r", "s"]
+    manager.update_run("s", model="m")
+    assert path.read_text().count("[") >= 900
+
+
 def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
     path = tmp_path / "history.json"
     path.write_text(json.dumps([{"run_id": "r", "prompt": "new", "usage": {}}, {"run_id": "r", "prompt": "old", "usage": {}}]))

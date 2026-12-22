@@ -1,7 +1,6 @@
 """Session and history management for reverse-api."""
 
 import contextlib
-import copy
 import json
 import sys
 import tempfile
@@ -56,7 +55,7 @@ class SessionManager:
     def _read(self) -> list[dict[str, Any]]:
         """The entries on disk that the CLI can read, none without a file. Raises ValueError when it does not parse,
         OSError when it cannot be read."""
-        return self._valid_entries(copy.deepcopy(self._read_raw()))
+        return self._valid_entries(self._copies(self._read_raw()))
 
     def _read_raw(self) -> list[Any]:
         """The file's entries as they are, malformed ones included; raises as ``_read`` does."""
@@ -68,6 +67,19 @@ class SessionManager:
         if not isinstance(data, list):
             raise ValueError(f"expected a JSON list, not {type(data).__name__}")
         return data
+
+    @staticmethod
+    def _copies(entries: list[Any]) -> list[Any]:
+        """Copies of the entries that reading may change (the entries and their paths), so the file's own stay as
+        they are. Nothing deeper is copied: a field may nest deeper than a copy can go."""
+        copies = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                entry = dict(entry)
+                if isinstance(entry.get("paths"), dict):
+                    entry["paths"] = dict(entry["paths"])
+            copies.append(entry)
+        return copies
 
     @staticmethod
     def _entry_id(entry: Any) -> str | None:
@@ -100,12 +112,15 @@ class SessionManager:
             if run_id in ours:
                 if run_id not in placed:  # later copies of a run this process saved are dropped: the CLI reads the first
                     # A field the CLI left out as unreadable stays in the file, under this process's update.
-                    rest.append({**entry, **ours[run_id]})
+                    merged = {**entry, **ours[run_id]}
+                    if isinstance(entry.get("paths"), dict) and isinstance(ours[run_id].get("paths"), dict):
+                        merged["paths"] = {**entry["paths"], **ours[run_id]["paths"]}
+                    rest.append(merged)
                     placed.add(run_id)
             else:
                 rest.append(entry)  # other entries stay as the file has them, malformed or repeated ones included
         self._to_write = first + rest
-        self.history = self._valid_entries(copy.deepcopy(self._to_write), quiet=True)
+        self.history = self._valid_entries(self._copies(self._to_write), quiet=True)
         return True
 
     def _valid_entries(self, data: list[Any], *, quiet: bool = False) -> list[dict[str, Any]]:
