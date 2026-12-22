@@ -342,6 +342,7 @@ class CursorEngineer(BaseEngineer):
                     break
                 if not line_b:
                     if ret is None:
+                        await asyncio.wait({stderr_task}, timeout=5.0)  # the bridge's stderr can trail its stdout
                         err_t = stderr_acc.decode("utf-8", errors="replace").strip()
                         rc = proc.returncode
                         if rc is None:
