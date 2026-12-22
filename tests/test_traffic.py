@@ -288,7 +288,7 @@ class TestGraphQL:
             "query Q { f(x: 1",
             "query Q { $x }",
             'query Q { "BlueJay" }',
-            "x" * (traffic.MAX_DOCUMENT_CHARS + 1),
+            pytest.param("x" * (traffic.MAX_DOCUMENT_CHARS + 1), id="too long"),
         ],
     )
     def test_text_that_is_not_a_whole_document_is_not_one(self, text):
