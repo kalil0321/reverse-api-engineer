@@ -124,13 +124,14 @@ class SessionManager:
         self.history = [ours.get(run["run_id"], run) for run in self._valid_entries(self._copies(self._to_write), quiet=True)]
         return True
 
-    def _encoded(self) -> str:
-        """The history as the file gets it. What the file held but JSON cannot write back (a number too large, or
-        nesting deeper than the encoder goes) leaves only what the CLI reads."""
+    def _encoded(self) -> tuple[str, bool]:
+        """The history as the file gets it, and whether that loses some of the file. What the file held but JSON
+        cannot write back (a number too large, or nesting deeper than the encoder goes) leaves only what the CLI
+        reads."""
         try:
-            return json.dumps(self._to_write, indent=4, allow_nan=False)
+            return json.dumps(self._to_write, indent=4, allow_nan=False), False
         except (ValueError, RecursionError):
-            return json.dumps(self.history, indent=4)
+            return json.dumps(self.history, indent=4), True
 
     def _valid_entries(self, data: list[Any], *, quiet: bool = False) -> list[dict[str, Any]]:
         """The entries that have a usable run_id, the first of each run_id; the others are reported and left out of
@@ -193,12 +194,14 @@ class SessionManager:
                 prefix=f".{self.history_path.name}.", suffix=".tmp", delete=False,
             ) as f:
                 temp_path = Path(f.name)
-                f.write(self._encoded())
-            if not parses and self.history_path.exists():
+                text, lossy = self._encoded()
+                f.write(text)
+            if (not parses or lossy) and self.history_path.exists():
                 # Kept so that its runs can still be recovered by hand.
                 backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
                 self.history_path.replace(backup)
-                print(f"warning: kept the unreadable history as {backup}", file=sys.stderr)
+                why = "unreadable history" if not parses else "history, part of which cannot be saved back,"
+                print(f"warning: kept the {why} as {backup}", file=sys.stderr)
             temp_path.replace(self.history_path)
         finally:
             if temp_path is not None:

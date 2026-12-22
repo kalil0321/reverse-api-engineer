@@ -375,8 +375,11 @@ def test_a_field_nested_deeper_than_a_copy_can_go_still_loads_and_saves(tmp_path
 def test_what_json_cannot_write_back_leaves_only_what_the_cli_reads(tmp_path):
     path = tmp_path / "history.json"
     deep = "[" * 1100 + "]" * 1100
-    path.write_text(f'[1e400, {{"run_id": "r", "prompt": "p", "usage": {deep}}}, {{"run_id": "s", "prompt": "q"}}]')
+    original = f'[1e400, {{"run_id": "r", "prompt": "p", "usage": {deep}}}, {{"run_id": "s", "prompt": "q"}}]'
+    path.write_text(original)
     SessionManager(path).update_run("s", model="m")
+    [backup] = tmp_path.glob("history.json.corrupt-*")
+    assert backup.read_text() == original  # what is left out is kept beside it
 
     def refuse(constant):
         raise ValueError(constant)
