@@ -193,6 +193,8 @@ class TestDefaultConfig:
             "output_dir",
             "output_language",
             "real_time_sync",
+            "generate_cli",
+            "generate_mcp",
             "sdk",
         }
         assert set(DEFAULT_CONFIG.keys()) == expected_keys
