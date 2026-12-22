@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -368,8 +369,61 @@ async def test_a_silent_server_ends_the_turn_and_stops_the_session(tmp_path, mon
 
     assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
 
-    assert errors(eng) == ["OpenCode sent nothing for 0 minutes; the turn was stopped."]
+    assert len(errors(eng)) == 1
+    assert re.fullmatch(r"OpenCode sent nothing for \d+\.\d+s after 1 attempt; the turn was stopped\.", errors(eng)[0])
     assert f"POST /api/session/{SESSION}/interrupt" in fake.paths()
+
+
+async def test_the_silence_limit_can_be_configured_with_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "0.2")
+    FakeOpenCode(turn=[], hold=True).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert eng.silence_limit == 0.2
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert len(errors(eng)) == 1
+    assert re.fullmatch(r"OpenCode sent nothing for \d+\.\d+s after 1 attempt; the turn was stopped\.", errors(eng)[0])
+
+
+async def test_the_silence_timeout_reports_the_provider_retry_attempt(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    retry = event(
+        "session.retry.scheduled",
+        sessionID=SESSION,
+        assistantMessageID="m",
+        attempt=3,
+        at=0,
+        error={"type": "provider.overloaded", "message": "Overloaded"},
+    )
+    FakeOpenCode(turn=[started(), retry], hold=True).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert len(errors(eng)) == 1
+    assert re.fullmatch(r"OpenCode sent nothing for \d+\.\d+s after 3 attempts; the turn was stopped\.", errors(eng)[0])
+
+
+async def test_the_silence_timeout_reports_the_stream_attempts(tmp_path, monkeypatch):
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    counts = {"stream": 0}
+    fake: FakeOpenCode
+
+    async def stream_route(request: httpx.Request) -> httpx.Response:
+        counts["stream"] += 1
+        if counts["stream"] == 1:
+            return httpx.Response(503, headers={"Retry-After": "0"})
+        fake.routes.pop(("GET", "/api/event"), None)
+        return await fake.handle(request)
+
+    fake = FakeOpenCode(turn=[], hold=True, routes={("GET", "/api/event"): stream_route}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch)
+
+    assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
+
+    assert len(errors(eng)) == 1
+    assert re.fullmatch(r"OpenCode sent nothing for \d+\.\d+s after 2 attempts; the turn was stopped\.", errors(eng)[0])
 
 
 async def test_a_stream_that_closes_before_the_turn_ends_is_a_failure(tmp_path, monkeypatch):
@@ -614,7 +668,8 @@ async def test_heartbeats_do_not_count_as_the_run_working(tmp_path, monkeypatch)
 
     assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
 
-    assert errors(eng) == ["OpenCode sent nothing for 0 minutes; the turn was stopped."]
+    assert len(errors(eng)) == 1
+    assert re.fullmatch(r"OpenCode sent nothing for \d+\.\d+s after 1 attempt; the turn was stopped\.", errors(eng)[0])
     assert f"POST /api/session/{SESSION}/interrupt" in fake.paths()
 
 
@@ -626,7 +681,8 @@ async def test_another_sessions_events_do_not_count_as_the_run_working(tmp_path,
 
     assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
 
-    assert errors(eng) == ["OpenCode sent nothing for 0 minutes; the turn was stopped."]
+    assert len(errors(eng)) == 1
+    assert re.fullmatch(r"OpenCode sent nothing for \d+\.\d+s after 1 attempt; the turn was stopped\.", errors(eng)[0])
 
 
 async def test_a_turn_waits_for_a_background_subagent_and_the_agents_next_execution(tmp_path, monkeypatch):

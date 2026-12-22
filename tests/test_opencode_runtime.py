@@ -532,6 +532,20 @@ def test_runtime_settings_environment_overrides(monkeypatch: pytest.MonkeyPatch)
     assert opencode_runtime.opencode_auto_start() is False
 
 
+def test_silence_limit_reads_the_environment_and_config(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("RAE_OPENCODE_SILENCE_LIMIT", raising=False)
+    assert opencode_runtime.opencode_silence_limit(600.0) == 600.0
+    with patch.object(opencode_runtime, "_config_manager_snapshot", return_value={"opencode_silence_limit": 45}):
+        assert opencode_runtime.opencode_silence_limit(600.0) == 45.0
+    with patch.object(opencode_runtime, "_config_manager_snapshot", return_value={"opencode_silence_limit": 0}):
+        assert opencode_runtime.opencode_silence_limit(600.0) == 600.0
+    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "12.5")
+    assert opencode_runtime.opencode_silence_limit(600.0) == 12.5
+    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "not-a-number")
+    with patch.object(opencode_runtime, "_config_manager_snapshot", return_value={"opencode_silence_limit": 45}):
+        assert opencode_runtime.opencode_silence_limit(600.0) == 45.0
+
+
 def test_stop_managed_server_terminates_child():
     process = MagicMock()
     process.poll.return_value = None

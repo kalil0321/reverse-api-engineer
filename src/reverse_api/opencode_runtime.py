@@ -514,6 +514,23 @@ def opencode_auto_start() -> bool:
     return bool(_config_manager_snapshot().get("opencode_auto_start", True))
 
 
+def opencode_silence_limit(default: float = 600.0) -> float:
+    """Return how long OpenCode may send nothing before the turn stops, in seconds."""
+
+    env = os.environ.get("RAE_OPENCODE_SILENCE_LIMIT", "").strip()
+    if env:
+        try:
+            value = float(env)
+        except ValueError:
+            value = 0.0
+        if math.isfinite(value) and value > 0:
+            return value
+    configured = _config_manager_snapshot().get("opencode_silence_limit")
+    if isinstance(configured, (int, float)) and not isinstance(configured, bool) and math.isfinite(configured) and configured > 0:
+        return float(configured)
+    return default
+
+
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
