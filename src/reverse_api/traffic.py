@@ -233,8 +233,19 @@ def _media_list(value: str) -> list[str]:
     return found[:8]
 
 
+# Common field words that only contain a secret's name, such as "auth" in "author". Any word not listed counts as a secret's.
+_PLAIN_WORDS = re.compile(
+    r"(?:co)?authors?|keywords?|keyboards?|monkeys?|designs?|designers?|designed|assign|assigned|assignees?|assigners?|assignments?"
+    r"|insights?|signals?|signup|passengers?|compass",
+    re.I,
+)
+
+
 def _secret_name(name: object) -> bool:
-    return isinstance(name, str) and bool(_SECRET_NAME.search(name))
+    """Whether a name says it holds a secret. Only whole words are plain: ``author_key`` and ``authorkey`` are secrets."""
+    if not isinstance(name, str) or not _SECRET_NAME.search(name):
+        return False
+    return bool(_SECRET_NAME.search(_CAMEL_WORD.sub(lambda m: " " if _PLAIN_WORDS.fullmatch(m[0]) else m[0], name)))
 
 
 def kind(text: str, depth: int = 0, shaper: _Shaper | None = None) -> Any:

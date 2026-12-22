@@ -711,6 +711,43 @@ def test_a_carriage_return_ends_a_graphql_comment():
     assert rebuilt is None or "BlueJay" not in rebuilt
 
 
+class TestPlainWords:
+    """A word that only contains a secret's name, such as the "auth" in "author", holds no secret."""
+
+    @pytest.mark.parametrize(
+        "name",
+        ["author", "authors", "authorName", "AUTHOR_ID", "coauthor", "keywords", "design", "designer_id", "insights", "assignee", "assignedTo"]
+        + ["signals", "signup", "passenger", "passengers", "compass", "monkey", "keyboard"],
+    )
+    def test_a_plain_word_is_not_a_secret_name(self, name):
+        assert not traffic._secret_name(name)
+
+    @pytest.mark.parametrize(
+        "name",
+        ["key", "api_key", "apikey", "userkey", "accessToken", "tokenValue", "csrftoken", "session_id", "sig", "sign_key", "signature", "X-Sig"]
+        + ["x-auth-user", "authuser", "authorization", "authority", "oauth", "passcode", "passport", "nonce", "otp", "pin", "cookies"]
+        # A plain word beside a secret's name, or run into other letters, exempts nothing.
+        + ["authorToken", "author_key", "designKey", "keyword_auth", "demonKey", "authorkey", "authorsecret", "AUTHORTOKEN"],
+    )
+    def test_a_secret_name_stays_one(self, name):
+        assert traffic._secret_name(name)
+
+    def test_an_author_hides_no_other_name(self):
+        post = {"description": "d", "username": "u", "author": {"username": "bob", "description": "bio"}}
+        seen = only(observe([entry("GET", "https://a.example/api/description", body=json.dumps(post))]))
+        assert seen["url"] == "https://a.example/api/description"
+        assert seen["response_body"]["schema"] == {
+            "description": "string",
+            "username": "string",
+            "author": {"username": "string", "description": "string"},
+        }
+
+    def test_a_credential_inside_an_author_never_comes_out(self):
+        secret = alpha_secret()
+        body = json.dumps({"author": {"token": secret, secret: 1}})
+        assert secret.lower() not in json.dumps(observe([entry("GET", f"https://a.example/{secret}", body=body)])).lower()
+
+
 class TestGeneratedIds:
     @pytest.mark.parametrize(
         "value", ["kXqTzRmWpLvBnYcHdGsJf", "x9k2m7qpwzrt", "mfrggzdfmztwq2lk", "jNQXAC9IVRw", "zqxwvutsrponmlk", "tz4a98xxat96iws9zmbrgj3a"]
