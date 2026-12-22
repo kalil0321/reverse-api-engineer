@@ -165,6 +165,8 @@ class TestDefaultConfig:
             "chrome_browser_url",
             "agent_browser_notes",
             "agent_browser_npx_package",
+            "antigravity_model",
+            "antigravity_thinking_level",
             "claude_code_model",
             "claude_setting_sources",
             "claude_effort",

@@ -15,6 +15,7 @@ from reverse_api.config import DEFAULT_OPENCODE_MODEL
     ("cursor", "cursor_model", "composer-2.5"),
     ("codex", "codex_model", ""),  # Codex picks the account's default model
     ("hermes", "hermes_model", "hermes default"),
+    ("antigravity", "antigravity_model", "gemini-4-hydrogen"),
 ])
 @pytest.mark.parametrize("saved", [None, "", "custom-model"])
 @pytest.mark.parametrize("infer_sdk", [False, True])

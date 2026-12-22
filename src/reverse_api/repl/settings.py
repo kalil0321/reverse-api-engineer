@@ -27,6 +27,7 @@ SETTINGS = (
     ("copilot_model", "copilot model", "text"),
     ("cursor_model", "cursor model", "text"),
     ("hermes_model", "hermes model", "text"),
+    ("antigravity_model", "antigravity model", "text"),
     ("cursor_web_search", "cursor web search", "toggle"),
     ("output_language", "output language", "choice"),
     ("output_dir", "output directory", "text"),
@@ -38,6 +39,13 @@ SUGGESTIONS = {
     "copilot_model": (("gpt-5", "gpt-5", ""), ("gpt-4.1", "gpt-4.1", "")),
     "cursor_model": (("composer-2.5", "composer-2.5", ""), ("composer-2", "composer-2", "")),
     "hermes_model": (("", "the Hermes config's own model", ""),),
+    "antigravity_model": (
+        ("gemini-4-hydrogen", "gemini-4-hydrogen", "default"),
+        ("gemini-4-carbon", "gemini-4-carbon", ""),
+        ("gemini-4-neon", "gemini-4-neon", ""),
+        ("gemini-3-flash", "gemini-3-flash", ""),
+        ("gemini-3-pro", "gemini-3-pro", ""),
+    ),
     "chrome_browser_url": (("", "auto-connect", "your own Chrome on this machine"),),
     "output_dir": (("", "default", "~/.reverse-api/runs"),),
 }
