@@ -24,11 +24,13 @@ ENGINES = {
     ("engineer", "cursor"): "reverse_api.cursor_engineer.CursorEngineer",
     ("engineer", "codex"): "reverse_api.codex_engineer.CodexEngineer",
     ("engineer", "hermes"): "reverse_api.hermes_engineer.HermesEngineer",
+    ("engineer", "antigravity"): "reverse_api.antigravity_engineer.AntigravityEngineer",
     ("agent", "claude"): "reverse_api.auto_engineer.ClaudeAutoEngineer",
     ("agent", "opencode"): "reverse_api.auto_engineer.OpenCodeAutoEngineer",
     ("agent", "copilot"): "reverse_api.auto_engineer.CopilotAutoEngineer",
     ("agent", "cursor"): "reverse_api.cursor_engineer.CursorAutoEngineer",
     ("agent", "codex"): "reverse_api.codex_engineer.CodexAutoEngineer",
+    ("agent", "antigravity"): "reverse_api.antigravity_engineer.AntigravityAutoEngineer",
 }
 
 CONFIG = {
@@ -45,6 +47,8 @@ CONFIG = {
     "hermes_model": "hermes-5",
     "hermes_provider": "nous",
     "hermes_max_turns": 40,
+    "antigravity_model": "gemini-4-neon",
+    "antigravity_thinking_level": "high",
     "output_language": "go",
     "real_time_sync": False,
 }
@@ -96,6 +100,9 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('engineer', 'hermes', 'configured'): {'hermes_model': 'hermes-5', 'hermes_provider': 'nous', 'hermes_max_turns': 40},
     ('engineer', 'hermes', 'chosen'): {'hermes_model': 'hermes-5', 'hermes_provider': 'nous', 'hermes_max_turns': 40},
     ('engineer', 'hermes', 'resumed'): {'hermes_model': 'resumed-model', 'hermes_provider': 'nous', 'hermes_max_turns': 40},
+    ('engineer', 'antigravity', 'configured'): {'antigravity_model': 'gemini-4-neon', 'antigravity_thinking_level': 'high'},
+    ('engineer', 'antigravity', 'chosen'): {'antigravity_model': 'chosen-model', 'antigravity_thinking_level': 'high'},
+    ('engineer', 'antigravity', 'resumed'): {'antigravity_model': 'resumed-model', 'antigravity_thinking_level': 'high'},
     ('agent', 'claude', 'configured'): {'model': 'claude-opus-5-5'},
     ('agent', 'claude', 'chosen'): {'model': 'chosen-model'},
     ('agent', 'claude', 'resumed'): {'model': 'resumed-model'},
@@ -111,6 +118,9 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('agent', 'codex', 'configured'): {'codex_model': 'gpt-6.3-astra', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('agent', 'codex', 'chosen'): {'codex_model': 'chosen-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('agent', 'codex', 'resumed'): {'codex_model': 'resumed-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
+    ('agent', 'antigravity', 'configured'): {'antigravity_model': 'gemini-4-neon', 'antigravity_thinking_level': 'high'},
+    ('agent', 'antigravity', 'chosen'): {'antigravity_model': 'chosen-model', 'antigravity_thinking_level': 'high'},
+    ('agent', 'antigravity', 'resumed'): {'antigravity_model': 'resumed-model', 'antigravity_thinking_level': 'high'},
 }
 
 

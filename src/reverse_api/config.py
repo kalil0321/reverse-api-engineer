@@ -37,6 +37,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
             "agent_provider",
             "agent_browser_notes",
             "agent_browser_npx_package",
+            "antigravity_model",
             "claude_code_model",
             "copilot_model",
             "cursor_model",
@@ -51,6 +52,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
         (str,),
     ),
     **dict.fromkeys(("cursor_web_search", "ollama_auto_start", "opencode_auto_start", "real_time_sync"), (bool,)),
+    "antigravity_thinking_level": (str, type(None)),
     "chrome_browser_url": (str, type(None)),
     "claude_effort": (str, type(None)),
     # claude_setting_sources is checked where it is read (build_sdk_settings warns and stays isolated),
@@ -104,6 +106,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chrome_browser_url": None,
     "agent_browser_notes": "",  # extra instructions merged into agent-browser prompt / RAE_AGENT_BROWSER_NOTES env
     "agent_browser_npx_package": "agent-browser@0.45.1",
+    "antigravity_model": "gemini-4-hydrogen",  # Model for Google Antigravity SDK (Gemini)
+    "antigravity_thinking_level": None,  # "minimal" | "low" | "medium" | "high" | "xhigh" | None
     "claude_code_model": "claude-sonnet-4-6",
     # Claude Code setting layers ("user", "project", "local") loaded into Claude SDK sessions.
     # [] isolates the agent from the user's own CLAUDE.md, hooks, plugins and MCP servers.
@@ -149,7 +153,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "real_time_sync": True,  # Enable real-time file sync during engineering
     "generate_cli": False,  # also write a CLI over the client
     "generate_mcp": False,  # also write an MCP server over the client
-    "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", or "agy"
+    "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
 }
 
 
