@@ -404,6 +404,7 @@ class FakeAgyMcp:
         self.slow_add: float = 0.0
         self.add_started = threading.Event()
         self.add_done = threading.Event()
+        self.release_add: threading.Event | None = None  # when set, an add waits for it
         self.options: list[dict[str, Any]] = []
 
     def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
@@ -418,6 +419,8 @@ class FakeAgyMcp:
 
             self.add_started.set()
             time.sleep(self.slow_add)
+            if self.release_add is not None:
+                self.release_add.wait(10)
             name, command = args[1], args[3:]
             self.servers[name] = " ".join(command)  # saved, even when the caller stopped waiting
             self.add_done.set()
@@ -438,10 +441,11 @@ def auto_engineer(tmp_path: Path, provider: str = "auto") -> AgyAutoEngineer:
     return eng
 
 
-async def gone(agy: FakeAgyMcp, seconds: float = 5.0) -> bool:
-    """Whether agy's configuration empties within the time: a removal may finish in its thread after an interrupt."""
+async def gone(agy: FakeAgyMcp, tmp_path: Path, seconds: float = 5.0) -> bool:
+    """Whether agy's configuration and rae's records empty within the time: a removal may finish after an interrupt."""
+    folder = tmp_path / "app" / "agy-browser-servers"
     for _ in range(int(seconds / 0.02)):
-        if not agy.servers:
+        if not agy.servers and not (folder.exists() and any(folder.iterdir())):
             return True
         await asyncio.sleep(0.02)
     return False
@@ -487,17 +491,31 @@ class TestAgentMode:
 
     @pytest.mark.parametrize("interrupts", [1, 2])
     async def test_interrupts_during_the_add_still_remove_the_server(self, tmp_path: Path, agy: FakeAgyMcp, interrupts: int):
-        agy.slow_add = 0.3
+        from concurrent.futures import ThreadPoolExecutor
+
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))  # the add holds the only thread: the removal queues
+        agy.release_add = threading.Event()
         eng = auto_engineer(tmp_path)
         run = asyncio.create_task(eng.analyze_and_generate())
-        assert await asyncio.wait_for(asyncio.to_thread(agy.add_started.wait, 5), 6)
-        for _ in range(interrupts):  # a second Ctrl-C while agy is still saving the server
-            run.cancel()
-            await asyncio.sleep(0.05)
-        with pytest.raises(asyncio.CancelledError):
-            await run
+        for _ in range(250):  # the add has started: the only thread is busy with it
+            if agy.add_started.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert agy.add_started.is_set()
+        run.cancel()
+        if interrupts == 2:
+            await asyncio.sleep(0.05)  # the removal is now waiting for the thread
+            run.cancel()  # a second Ctrl-C stops the wait...
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 2)  # ...at once, while agy is still saving the server
+            agy.release_add.set()
+        else:
+            agy.release_add.set()
+            with pytest.raises(asyncio.CancelledError):
+                await run
         assert agy.add_done.wait(5)  # agy finished saving it...
-        assert await gone(agy) and self.records(tmp_path) == []  # ...and it was removed all the same
+        assert await gone(agy, tmp_path)  # ...and it was removed all the same
 
     def test_an_add_that_comes_after_the_removal_adds_nothing(self, tmp_path: Path, agy: FakeAgyMcp):
         entry = BrowserServerEntry("late", ["node", "a.js"])
@@ -590,7 +608,7 @@ class TestAgentMode:
             with pytest.raises(asyncio.CancelledError) as stopped:
                 await run
         assert stopped.value.partial_result["script_path"].endswith("api_client.py")  # type: ignore[attr-defined]
-        assert await gone(agy)  # its thread finishes the removal
+        assert await gone(agy, tmp_path)  # its thread finishes the removal
 
     async def test_a_removal_agy_refuses_is_said_and_finished_by_the_next_run(self, tmp_path: Path, agy: FakeAgyMcp):
         agy.fail_remove = 1

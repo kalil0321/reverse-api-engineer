@@ -613,8 +613,10 @@ class AgyAutoEngineer(AgentMode, AgyEngineer):
         entry, self._entry = self._entry, None
         if entry is None:
             return
-        # A second interrupt stops the wait, not the removal: its thread finishes, and Python joins it before exiting.
-        removed = await asyncio.to_thread(entry.unregister)
+        # Shielded, so a second interrupt stops the wait but never cancels the removal, even one still queued for a
+        # thread: it runs, after any add in progress, and Python joins the thread before exiting.
+        removing = asyncio.get_running_loop().run_in_executor(None, entry.unregister)
+        removed = await asyncio.shield(removing)
         if not removed:
             self.ui.console.print(f"  [yellow]could not remove {entry.name} from agy's MCP servers; the next agent run will[/yellow]")
 
