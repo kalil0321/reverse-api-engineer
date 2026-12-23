@@ -14,6 +14,7 @@ from .pricing import calculate_cost, get_model_pricing
 from .utils import get_app_dir
 
 DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen"
+DEFAULT_COMPACTION_TOKEN_THRESHOLD = 60_000
 ANTIGRAVITY_KEY_ENV = "GEMINI_API_KEY"  # the only key the SDK reads for the Gemini API
 INSTALL_HELP = "Antigravity SDK not installed. From source: uv sync --extra antigravity. Installed: pip install 'reverse-api-engineer[antigravity]'"
 VALID_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
@@ -125,6 +126,15 @@ class AntigravityEngineer(BaseEngineer):
             "policies": policies,
             "hooks": [self._tool_result_hook()],
             "save_dir": str(save_dir.resolve()),
+            # Compact history early and back off on transient 429/503 responses (e.g. free-tier TPM limits).
+            "compaction_config": ag.types.CompactionConfig(token_threshold=DEFAULT_COMPACTION_TOKEN_THRESHOLD),
+            "retry_config": ag.types.RetryConfig(
+                api_retry=ag.types.ModelAPIRetryConfig(
+                    max_retries=5,
+                    initial_sleep_duration_ms=10_000,
+                    exponential_multiplier=2.0,
+                )
+            ),
             # A Gemini API key run: ambient GOOGLE_GENAI_USE_VERTEXAI must not send it to Vertex instead.
             "vertex": False,
         }
