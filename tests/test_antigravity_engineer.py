@@ -55,6 +55,10 @@ class AntigravityExecutionError(Exception):
     pass
 
 
+class AntigravityConnectionError(Exception):
+    pass
+
+
 def build_fake_ag(turns: list[dict[str, Any]]) -> tuple[pytypes.ModuleType, dict[str, Any]]:
     captured: dict[str, Any] = {"configs": [], "messages": [], "hooks": []}
 
@@ -139,6 +143,7 @@ def build_fake_ag(turns: list[dict[str, Any]]) -> tuple[pytypes.ModuleType, dict
         McpStdioServer=lambda **kwargs: SimpleNamespace(kwargs=kwargs, name=kwargs["name"]),
         AntigravityCancelledError=asyncio.CancelledError,
         AntigravityExecutionError=AntigravityExecutionError,
+        AntigravityConnectionError=AntigravityConnectionError,
     )
     return ag, captured
 
@@ -446,3 +451,25 @@ async def test_a_tool_result_comes_through_the_sdks_own_hook_runner(tmp_path: Pa
         (("run_command",), {"is_error": False, "output": "exit 0"}),
         (("view_file",), {"is_error": True, "output": "no such file"}),
     ]
+
+
+async def test_a_connection_error_ends_the_conversation_even_when_it_looks_idle(tmp_path: Path, fake: Any) -> None:
+    fake([{"chunks": [Text("first done")], "usage": usage()}, {"chunks": [AntigravityConnectionError("harness gone")], "idle": True}])
+    eng = engineer(tmp_path, interactive=True)
+    eng._prompt_follow_up = AsyncMock(side_effect=["add retries", "again"])  # type: ignore[method-assign]
+    assert (await eng.analyze_and_generate()) is not None
+    assert eng._prompt_follow_up.await_count == 1
+
+
+async def test_a_tool_named_by_an_enum_is_shown_by_its_value(tmp_path: Path, fake: Any) -> None:
+    import enum
+
+    class Tool(enum.Enum):  # a plain enum: its str() is "Tool.RUN", not its value
+        RUN = "run_command"
+
+    captured = fake([])
+    eng = engineer(tmp_path)
+    eng._tool_result_hook()
+    [hook] = captured["hooks"]
+    hook(SimpleNamespace(name=Tool.RUN, result="ok", error=None))
+    eng.ui.tool_result.assert_called_once_with("run_command", is_error=False, output="ok")
