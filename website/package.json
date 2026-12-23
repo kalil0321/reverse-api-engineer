@@ -57,7 +57,8 @@
       "minimatch@11": "^11.0.8",
       "semver@6": "^6.3.2",
       "semver@7": "^7.8.6",
-      "cross-spawn@7": "^7.1.1"
+      "cross-spawn@7": "^7.1.1",
+      "hast-util-from-html": "^2.1.0"
     }
   }
 }
