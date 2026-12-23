@@ -23,6 +23,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, cast
 
@@ -89,7 +90,16 @@ def agy_mcp(*args: str) -> subprocess.CompletedProcess[str] | None:
     if binary is None:
         return None
     try:
-        return subprocess.run(resolve_windows_command([binary, "mcp", *args]), capture_output=True, text=True, timeout=60)
+        # Its own group: a Ctrl-C meant for rae must not cut agy off halfway through changing its configuration.
+        windows = sys.platform == "win32"
+        return subprocess.run(
+            resolve_windows_command([binary, "mcp", *args]),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            start_new_session=not windows,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0,
+        )
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
@@ -137,11 +147,12 @@ def _unregister(name: str, command: list[str]) -> bool:
     listed = _listed()
     if listed is None:
         return False  # agy cannot say: the record stays for the next run
-    if listed.get(name) == " ".join(command):
+    if name in listed and listed[name] != " ".join(command):
+        return True  # a server of that name with another command is not the one rae added: it and its files stay
+    if name in listed:
         removed = agy_mcp("remove", name)
         if removed is None or removed.returncode != 0:
             return False
-    # A server of that name with another command is not the one rae added: it stays as it is.
     cache = _tool_cache() / name
     if cache.is_dir() and not cache.is_symlink():
         shutil.rmtree(cache, ignore_errors=True)
@@ -156,33 +167,53 @@ class BrowserServerEntry:
         self.command = command
         self._record = _servers_dir() / f"{self.name}.json"
         self._lock: Any = None
+        # register and unregister run in threads: removal waits until an add that started has finished, so an interrupt
+        # between the two can never leave a server agy saved after rae stopped looking.
+        self.started = False
+        self._added = threading.Event()
 
     def register(self) -> str | None:
         """Record, lock, then add the server. The error when agy refused it; what agy saved anyway is removed."""
-        self._record.parent.mkdir(parents=True, exist_ok=True)
-        lock = open(self._record.with_suffix(".lock"), "a+")  # noqa: SIM115  # held for the run
-        if not _try_lock(lock):
-            lock.close()
-            return f"could not lock {self._record.with_suffix('.lock')}"
-        self._lock = lock
-        self._record.write_text(json.dumps({"name": self.name, "command": self.command}), encoding="utf-8")
-        added = agy_mcp("add", self.name, "--", *self.command)
-        if added is None or added.returncode != 0:
-            self.unregister()
-            return (added.stderr or added.stdout).strip() if added is not None else "agy did not answer"
-        return None
+        try:
+            self._record.parent.mkdir(parents=True, exist_ok=True)
+            lock = open(self._record.with_suffix(".lock"), "a+")  # noqa: SIM115  # held for the run
+            if not _try_lock(lock):
+                lock.close()
+                return f"could not lock {self._record.with_suffix('.lock')}"
+            self._lock = lock
+            self._record.write_text(json.dumps({"name": self.name, "command": self.command}), encoding="utf-8")
+            added = agy_mcp("add", self.name, "--", *self.command)
+            if added is None or added.returncode != 0:
+                said = (added.stderr or added.stdout).strip() if added is not None else "agy did not answer"
+                self._added.set()
+                if not self.unregister():
+                    said += "; its entry stays for the next agent run to remove"
+                return said
+            return None
+        finally:
+            self._added.set()
 
     def unregister(self) -> bool:
         """Remove the server; False leaves the record for the next agent run to finish."""
+        if self.started:
+            self._added.wait(timeout=120.0)
         done = _unregister(self.name, self.command)
         if done:
-            self._record.unlink(missing_ok=True)
+            _unlink(self._record)
         if self._lock is not None:
             self._lock.close()
             self._lock = None
             if done:
-                self._record.with_suffix(".lock").unlink(missing_ok=True)
+                _unlink(self._record.with_suffix(".lock"))
         return done
+
+
+def _unlink(path: Path) -> None:
+    """Delete a file another process may hold open: on Windows that fails, and the next run tries again."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def reclaim_left_servers() -> None:
@@ -194,7 +225,8 @@ def reclaim_left_servers() -> None:
     for record in records:
         lock_path = record.with_suffix(".lock")
         try:
-            handle = open(lock_path, "a+")  # noqa: SIM115
+            # Never created here: a lock its run already deleted would otherwise stay forever.
+            handle = os.fdopen(os.open(lock_path, os.O_RDWR), "r+")
         except OSError:
             continue
         done = False
@@ -210,8 +242,8 @@ def reclaim_left_servers() -> None:
         finally:
             handle.close()
         if done:
-            record.unlink(missing_ok=True)
-            lock_path.unlink(missing_ok=True)
+            _unlink(record)
+            _unlink(lock_path)
 
 
 class AgyEngineer(BaseEngineer):
@@ -554,18 +586,14 @@ class AgyAutoEngineer(AgentMode, AgyEngineer):
         self._entry: BrowserServerEntry | None = None
 
     async def _before_turns(self) -> bool:
+        await asyncio.to_thread(reclaim_left_servers)  # first, whatever this run's browser: an earlier run's may be left
         server = self._browser_server()
         if server is None:
             return True
-        await asyncio.to_thread(reclaim_left_servers)
         entry = BrowserServerEntry(self.mcp_run_id, server.command())
-        self._entry = entry  # set first, so an interrupt during the add still removes what agy saved
-        adding = asyncio.ensure_future(asyncio.to_thread(entry.register))
-        try:
-            error = await asyncio.shield(adding)
-        except asyncio.CancelledError:
-            await adding  # agy finishes saving it, so _after_turns can remove it
-            raise
+        entry.started = True
+        self._entry = entry  # set first: an interrupt during the add leaves the removal to _after_turns, which waits for it
+        error = await asyncio.to_thread(entry.register)
         if error is None:
             return True
         self._entry = None  # register removed what agy saved
@@ -587,9 +615,9 @@ class AgyAutoEngineer(AgentMode, AgyEngineer):
         if not removed:
             self.ui.console.print(f"  [yellow]could not remove {entry.name} from agy's MCP servers; the next agent run will[/yellow]")
 
-    def _run_prompts(self) -> tuple[str, str]:
-        system_prompt, user_message = super()._run_prompts()
-        if self._entry is not None:
-            # Two runs at once each see both servers: the agent must use its own.
-            user_message += f"\n\nYour browser is the MCP server `{self._entry.name}`. Use its tools only, not another browser server's."
-        return system_prompt, user_message
+    async def _opening_message(self, brief: str) -> str | None:
+        message = await super()._opening_message(brief)
+        if message and self._entry is not None:
+            # Two runs at once each see both servers: the agent must use its own, a resumed one included.
+            message += f"\n\nYour browser is the MCP server `{self._entry.name}`. Use its tools only, not another browser server's."
+        return message

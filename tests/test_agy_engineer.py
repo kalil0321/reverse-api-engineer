@@ -402,19 +402,25 @@ class FakeAgyMcp:
         self.calls: list[list[str]] = []
         self.fail_remove = 0
         self.slow_add: float = 0.0
+        self.add_started = threading.Event()
+        self.add_done = threading.Event()
+        self.options: list[dict[str, Any]] = []
 
-    def __call__(self, argv: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+    def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
         args = argv[2:]  # agy mcp ...
         self.calls.append(args)
+        self.options.append(options)
         if args[0] == "list":
             rows = "".join(f"{name}  stdio  enabled  {cmd}\n" for name, cmd in self.servers.items())
             return subprocess.CompletedProcess(argv, 0, ("NAME  TYPE  STATUS  COMMAND/URL\n" + rows) if rows else "No MCP servers configured.\n", "")
         if args[0] == "add":
             import time
 
+            self.add_started.set()
             time.sleep(self.slow_add)
             name, command = args[1], args[3:]
-            self.servers[name] = " ".join(command)
+            self.servers[name] = " ".join(command)  # saved, even when the caller stopped waiting
+            self.add_done.set()
             return subprocess.CompletedProcess(argv, 0, f'Added MCP server "{name}" (stdio)', "")
         if args[0] == "remove":
             if self.fail_remove:
@@ -474,11 +480,71 @@ class TestAgentMode:
         agy.slow_add = 0.3
         eng = auto_engineer(tmp_path)
         run = asyncio.create_task(eng.analyze_and_generate())
-        await asyncio.sleep(0.1)
-        run.cancel()
+        while not agy.add_started.is_set():
+            await asyncio.sleep(0.01)
+        run.cancel()  # while agy is still saving the server
         with pytest.raises(asyncio.CancelledError):
             await run
-        assert agy.servers == {} and self.records(tmp_path) == []
+        assert agy.add_done.wait(5)  # agy finished saving it...
+        assert agy.servers == {} and self.records(tmp_path) == []  # ...and the run removed it all the same
+
+    def test_agy_runs_in_a_group_of_its_own_so_a_ctrl_c_does_not_cut_it_off(self, tmp_path: Path, agy: FakeAgyMcp):
+        from reverse_api.agy_engineer import agy_mcp
+
+        agy_mcp("list")
+        if sys.platform != "win32":
+            assert agy.options[-1]["start_new_session"] is True
+
+    async def test_the_next_agent_run_removes_what_an_earlier_one_could_not(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
+        agy.fail_remove = 1
+        first = auto_engineer(tmp_path)
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            write_client(first)
+            return {}
+
+        with patch.object(AgyEngineer, "_one_turn", new=turn):
+            await first.analyze_and_generate()
+        [left] = agy.servers
+        monkeypatch.setattr(AgyAutoEngineer, "_browser_ready", lambda self: True)
+        second = auto_engineer(tmp_path, provider="agent-browser")  # a run with no server of its own still cleans up
+        seen: list[set[str]] = []
+
+        async def converse(_self: Any) -> dict[str, Any]:
+            seen.append(set(agy.servers))
+            return {"script_path": "c"}
+
+        with patch.object(AgyEngineer, "_converse", new=converse):
+            await second.analyze_and_generate()
+        assert seen == [set()] and left not in agy.servers
+
+    async def test_a_resumed_run_is_told_its_own_server(self, tmp_path: Path, agy: FakeAgyMcp):
+        eng = auto_engineer(tmp_path)
+        eng.resume_session = "conv-1"  # the brief is not sent again, the server's name still is
+        prompts: list[str] = []
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            prompts.append(prompt)
+            write_client(eng)
+            return {}
+
+        with (
+            patch.object(AgyEngineer, "_one_turn", new=turn),
+            patch("reverse_api.base_engineer.BaseEngineer._opening_message", new=AsyncMock(return_value="go on")),
+        ):
+            await eng.analyze_and_generate()
+        assert prompts and "Your browser is the MCP server `rae-browser-run9-" in prompts[0]
+
+    def test_a_server_the_user_replaced_keeps_its_files(self, tmp_path: Path, agy: FakeAgyMcp):
+        entry = BrowserServerEntry("gone", ["node", "a.js"])
+        assert entry.register() is None
+        entry._lock.close()  # its run ended
+        entry._lock = None
+        agy.servers[entry.name] = "python my-own-server.py"  # the user put another server under that name
+        (tmp_path / "agy-cache" / entry.name).mkdir(parents=True)
+        reclaim_left_servers()
+        assert agy.servers[entry.name] == "python my-own-server.py" and (tmp_path / "agy-cache" / entry.name).exists()
+        assert self.records(tmp_path) == []  # rae forgets it
 
     async def test_an_interrupt_during_the_removal_keeps_the_finished_result(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
         eng = auto_engineer(tmp_path)
