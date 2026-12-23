@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -11,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from reverse_api.agy_engineer import AGY_BIN_ENV, AgyEngineer, agy_binary, parse_event, user_message
+from reverse_api.agy_engineer import AGY_BIN_ENV, AgyAutoEngineer, AgyEngineer, agy_binary, parse_event, user_message
 from reverse_api.sdks import SDKS
 
 
@@ -226,9 +228,9 @@ async def test_a_missing_cli_stops_before_anything_starts(har_path: Path, tmp_pa
     spawn.assert_not_called()
 
 
-def test_agy_is_an_engineer_only_sdk_that_takes_its_model_from_the_settings():
+def test_agy_drives_the_browser_too_and_takes_its_model_from_the_settings():
     spec = SDKS["agy"]
-    assert spec.agent is None
+    assert spec.agent_class() is AgyAutoEngineer
     assert spec.model_for_engineer({"agy_model": "gemini-4-carbon-high"}, "claude-opus-5-5", None) == "gemini-4-carbon-high"
     assert spec.options({}, "agy default", None) == {"agy_model": None}
     with patch("reverse_api.agy_engineer.agy_binary", return_value=None):
@@ -380,3 +382,82 @@ def test_an_sdk_name_in_another_case_does_not_take_agys_model(monkeypatch: pytes
     monkeypatch.setattr(context.config_manager, "config", {**context.config_manager.config, "agy_model": "gemini-4-neon-high"})
     # "AGY" is not an sdk name, so the run is Claude's, and so is its model.
     assert default_model_for_configured_sdk("AGY") == SDKS["claude"].configured_model(context.config_manager)
+
+
+
+def auto_engineer(tmp_path: Path, provider: str = "auto") -> AgyAutoEngineer:
+    eng = AgyAutoEngineer(run_id="run9", prompt="capture the jobs api", output_dir=str(tmp_path), agent_provider=provider,
+                          headless=True, sdk="agy", interactive=False)
+    return eng
+
+
+class TestAgentMode:
+    @pytest.fixture
+    def mcp(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[tuple[str, ...]]:
+        calls: list[tuple[str, ...]] = []
+
+        def agy_mcp(*args: str) -> Any:
+            calls.append(args)
+            return subprocess.CompletedProcess(["agy", "mcp", *args], 0, "No MCP servers configured.\n" if args == ("list",) else "", "")
+
+        monkeypatch.setattr("reverse_api.agy_engineer.agy_mcp", agy_mcp)
+        monkeypatch.setattr("reverse_api.agy_engineer.agy_binary", lambda: "/usr/bin/agy")
+        monkeypatch.setattr("reverse_api.agy_engineer._tool_cache", lambda: tmp_path / "agy-cache")
+        monkeypatch.setattr("reverse_api.agent_mode.node_packages.node_command", lambda pkg, args: ["node", "mcp.js", *args])
+        return calls
+
+    async def test_the_run_adds_raes_browser_server_and_removes_it_after(self, tmp_path: Path, mcp: list[tuple[str, ...]]):
+        eng = auto_engineer(tmp_path)
+        name = eng._mcp_name()
+        cache = tmp_path / "agy-cache" / name
+        cache.mkdir(parents=True)  # the tool definitions agy keeps for a server
+        with patch.object(AgyEngineer, "analyze_and_generate", new=AsyncMock(return_value={"script_path": "c"})) as run:
+            assert await eng.analyze_and_generate() == {"script_path": "c"}
+        run.assert_awaited_once()
+        assert name.startswith(f"rae-browser-{os.getpid()}-run9")
+        assert mcp[0] == ("list",) and mcp[1][:3] == ("add", name, "--") and mcp[1][3:5] == ("node", "mcp.js")
+        assert mcp[-1] == ("remove", name) and not cache.exists()
+
+    async def test_the_server_is_removed_when_the_run_is_interrupted(self, tmp_path: Path, mcp: list[tuple[str, ...]]):
+        eng = auto_engineer(tmp_path)
+        with patch.object(AgyEngineer, "analyze_and_generate", new=AsyncMock(side_effect=KeyboardInterrupt)):
+            with pytest.raises(KeyboardInterrupt):
+                await eng.analyze_and_generate()
+        assert mcp[-1] == ("remove", eng._mcp_name())
+
+    async def test_a_server_agy_refused_stops_the_run_before_it_starts(self, tmp_path: Path, mcp: list[tuple[str, ...]], monkeypatch):
+        monkeypatch.setattr(
+            "reverse_api.agy_engineer.agy_mcp",
+            lambda *args: subprocess.CompletedProcess(["agy"], 1, "", "Error: config is read-only") if args[0] == "add" else None,
+        )
+        eng = auto_engineer(tmp_path)
+        with patch.object(AgyEngineer, "analyze_and_generate", new=AsyncMock()) as run:
+            assert await eng.analyze_and_generate() is None
+        run.assert_not_awaited()
+        assert any(m["type"] == "error" and "read-only" in m["content"] for m in eng.message_store.load())
+
+    async def test_agent_browser_needs_no_server(self, tmp_path: Path, mcp: list[tuple[str, ...]]):
+        eng = auto_engineer(tmp_path, provider="agent-browser")
+        with patch.object(AgyEngineer, "analyze_and_generate", new=AsyncMock(return_value=None)):
+            await eng.analyze_and_generate()
+        assert mcp == []
+
+    def test_servers_left_by_a_dead_run_are_removed_and_a_live_ones_kept(self, tmp_path: Path, mcp, monkeypatch):
+        listing = "\n".join([
+            "NAME  TYPE  STATUS  COMMAND/URL",
+            "rae-browser-999999-old  stdio  enabled  node",
+            "rae-browser-{0}-live  stdio  enabled  node",
+            "mine  stdio  enabled  x",
+        ])
+        monkeypatch.setattr(
+            "reverse_api.agy_engineer.agy_mcp",
+            lambda *args: (mcp.append(args), subprocess.CompletedProcess(["agy"], 0, listing.format(os.getpid()), ""))[1],
+        )
+        monkeypatch.setattr("reverse_api.agy_engineer._running", lambda pid: pid == os.getpid())
+        (tmp_path / "agy-cache" / "rae-browser-999998-crashed").mkdir(parents=True)  # its server entry already gone
+        from reverse_api.agy_engineer import remove_left_servers
+
+        remove_left_servers()
+        removed = [args[1] for args in mcp if args[0] == "remove"]
+        assert removed == ["rae-browser-999998-crashed", "rae-browser-999999-old"]  # never the user's own servers
+        assert not (tmp_path / "agy-cache" / "rae-browser-999998-crashed").exists()

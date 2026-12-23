@@ -9,8 +9,8 @@ tool and thinking UI the other backends feed.
   `agy_model` only picks another model the account offers (`agy models`).
 - The turn runs with `--dangerously-skip-permissions`, as every other backend runs without approval prompts, in the
   run's scripts folder, with the capture's folder added to the workspace.
-- MCP servers can only be added to `agy`'s own saved configuration, which rae leaves alone, so this backend engineers
-  a saved capture and does not drive the browser.
+- agy takes MCP servers only from its saved configuration, so in agent mode the run adds rae's browser server there,
+  under a name of its own, and removes it after (AgyAutoEngineer).
 - The subscription pays for the run, so the cost stays at 0, as for Copilot.
 """
 
@@ -19,10 +19,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, cast
 
+from .agent_mode import AgentMode
 from .base_engineer import BaseEngineer
 from .runtime_commands import NEW_PROCESS_GROUP, resolve_windows_command, stop_process_tree
 from .tui import ClaudeUI
@@ -34,6 +38,11 @@ INSTALL_HINT = "Install the Antigravity CLI and sign in with `agy login`"
 
 # A single event line arriving later than this means the CLI is stuck, not busy.
 STREAM_TIMEOUT_S = 900.0
+
+
+# The browser MCP server an agent run adds to agy's configuration: rae-browser-<pid>-<run id>.
+MCP_PREFIX = "rae-browser-"
+_MCP_NAME = re.compile(rf"^{MCP_PREFIX}(\d+)-")
 
 
 def missing_agy_message() -> str:
@@ -72,6 +81,59 @@ def user_message(prompt: str) -> bytes:
 
 def _as_int(value: Any) -> int:
     return int(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0
+
+
+def agy_mcp(*args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run `agy mcp ...`; None when agy is missing or does not answer."""
+    binary = agy_binary()
+    if binary is None:
+        return None
+    try:
+        return subprocess.run(resolve_windows_command([binary, "mcp", *args]), capture_output=True, text=True, timeout=60)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _running(pid: int) -> bool:
+    """Whether the process is alive. Unknown counts as alive, so a server in use is never removed."""
+    if pid == os.getpid() or sys.platform == "win32":  # os.kill(pid, 0) sends Ctrl-C on Windows
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _tool_cache() -> Path:
+    """Where agy keeps a copy of each MCP server's tool definitions; it stays after the server is removed."""
+    return Path.home() / ".gemini" / "antigravity-cli" / "mcp"
+
+
+def forget_server(name: str) -> None:
+    """Remove one of rae's browser servers from agy, with the tool definitions agy kept for it."""
+    agy_mcp("remove", name)
+    cached = _tool_cache() / name
+    if _MCP_NAME.match(name) and cached.is_dir() and not cached.is_symlink():
+        shutil.rmtree(cached, ignore_errors=True)
+
+
+def remove_left_servers() -> None:
+    """Remove the browser servers of rae runs whose process is gone, such as a run that crashed."""
+    listed = agy_mcp("list")
+    names = set()
+    if listed is not None and listed.returncode == 0:
+        names = {line.split(maxsplit=1)[0] for line in listed.stdout.splitlines() if line.strip()}
+    try:
+        names |= {entry.name for entry in _tool_cache().iterdir()}
+    except OSError:
+        pass
+    for name in sorted(names):
+        found = _MCP_NAME.match(name)
+        if found and not _running(int(found.group(1))):
+            forget_server(name)
 
 
 class AgyEngineer(BaseEngineer):
@@ -310,7 +372,7 @@ class AgyEngineer(BaseEngineer):
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with the Antigravity CLI."""
-        self.ui.header(self.run_id, self.prompt, self.agy_model or "agy default", self.sdk, mode="engineer")
+        self.ui.header(self.run_id, self.prompt, self.agy_model or "agy default", self.sdk, mode=self.mode)
         self.ui.start_analysis()
 
         if agy_binary() is None:
@@ -318,8 +380,10 @@ class AgyEngineer(BaseEngineer):
             self.ui.error(msg)
             self.message_store.save_error(msg)
             return None
+        if not self._browser_ready():
+            return None
 
-        system_prompt, user_message_text = self._build_prompts()
+        system_prompt, user_message_text = self._run_prompts()
         opening = await self._opening_message(user_message_text)
         if not opening:
             return {}
@@ -380,3 +444,29 @@ class AgyEngineer(BaseEngineer):
             # The runner keeps what the run had finished, with what the turns after it spent.
             exc.partial_result = {**last_result, "usage": dict(self.usage_metadata)} if last_result else None  # type: ignore[union-attr]
             raise
+
+
+class AgyAutoEngineer(AgentMode, AgyEngineer):
+    """Agent mode on agy: rae's browser MCP server is in agy's configuration for the run, then removed. One that a
+    crashed run left is removed by the next. With agent-browser the agent runs the browser from the shell instead."""
+
+    def _mcp_name(self) -> str:
+        return f"{MCP_PREFIX}{os.getpid()}-{self.mcp_run_id}"
+
+    async def analyze_and_generate(self) -> dict[str, Any] | None:
+        server = self._browser_server()
+        if server is None or agy_binary() is None:
+            return await super().analyze_and_generate()
+        await asyncio.to_thread(remove_left_servers)
+        name = self._mcp_name()
+        added = await asyncio.to_thread(agy_mcp, "add", name, "--", *server.command())
+        if added is None or added.returncode != 0:
+            said = (added.stderr or added.stdout).strip() if added is not None else "agy did not answer"
+            msg = f"could not add rae's browser MCP server to agy: {said}"
+            self.ui.error(msg)
+            self.message_store.save_error(msg)
+            return None
+        try:
+            return await super().analyze_and_generate()
+        finally:
+            await asyncio.shield(asyncio.to_thread(forget_server, name))
