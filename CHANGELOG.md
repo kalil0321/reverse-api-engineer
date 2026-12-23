@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-23
+
 ### Added
 - **`agy` backend (`sdk: "agy"`)**: `engineer` and `agent` runs go through Google's Antigravity CLI in headless mode, on the user's own `agy` sign-in, with no API key in rae. `agy_model` picks a model of the account (`agy models`). Agent runs add rae's browser MCP server to agy's own configuration for the run and remove it after.
 - **A CLI and an MCP server for each site**: with `generate_cli` and `generate_mcp` on, a Python, JavaScript or TypeScript run also writes a CLI and an MCP server over the client, both reading its `.env`. The server only reads unless its write opt-in is set.
@@ -15,9 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--json` runs fail on a leaked credential**: `agent` and `engineer` with `--json` or `--json-stream` report `error_kind: secret_in_output` when a generated file holds a credential outside the client's `.env`, naming the file and line but never the value (#191).
 
 ### Changed
+- Commands that run no model load less: `--version`, `list`, `show` and `run --ls` start faster (#260).
+- A setting with the wrong JSON type falls back to its default with a warning, instead of breaking the run (#230).
+- Python clients run from their own folder under `rae run`, so their relative paths work (#234).
+- `opencode_silence_limit` (or `RAE_OPENCODE_SILENCE_LIMIT`) sets how long OpenCode may send nothing before a turn stops (#261).
 - A `config.json` that exists but cannot be read now refuses every run, instead of running on the defaults: rae cannot tell whether it asked for isolation. `list` and `show` still work.
 
 ### Fixed
+- OpenCode retries a 429 or 5xx answer, honouring Retry-After, and never sends the prompt twice (#243). Ollama does the same for its requests, isolated runs included (#261).
+- `rae run` installs the package that provides a missing module (`jwt` is PyJWT, `yaml` is PyYAML, `fitz` is PyMuPDF) instead of an unrelated one of the module's name (#264, #265), recreates an incomplete shared venv (#238), and reports an interrupt as the final `--json` result (#236).
+- The secret scan catches credentials passed to header and cookie calls, as Go, Java, C#, PHP, C and curl clients set them (#263).
+- Isolated runs no longer hide names such as `author` or `keywords` as secrets (#262).
+- Manual capture records a run only once the browser started (#235), and falls back to stealth Chromium when Chrome will not launch (#246).
+- Malformed data no longer breaks a run: a history field of the wrong type (#229), a message line that is not an object (#231), odd OpenCode events and answers (#232, #242, #245, #249), Cursor bridge events (#233) and MCP JSON-RPC params (#239).
+- Hermes and Cursor say so when their CLI or bridge exits before reading the request (#247, #248); an empty `DevToolsActivePort` file is reported clearly (#240).
+- With real-time sync off, the final copy skips symlinks and copies nested files (#244).
+- Update checks order dev releases correctly (#251), and folder names are trimmed before they are slugified (#252).
 - Saving the history keeps the entries and fields the CLI cannot read as the file has them, where it dropped them; only later copies of a run being saved go.
 - Generated clients keep credential values out of their README too, even a key the site makes public.
 - `rae run --json`, refused under isolation or with an unreadable config, answers with the usual run payload.
