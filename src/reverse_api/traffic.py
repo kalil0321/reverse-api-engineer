@@ -536,7 +536,7 @@ class _Scripts(HTMLParser):
         self.data: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "script" or len(self.found) >= MAX_SCRIPTS:
+        if tag != "script" or len(self.found) >= MAX_SCRIPTS * 4:
             return
         values = dict(attrs)
         if (values.get("type") or "").strip().lower() in ("application/json", "application/ld+json"):
@@ -818,7 +818,7 @@ class _Shaper:
                 scripts.close()
             except (AssertionError, ValueError):
                 pass
-            return {"type": "html", "embedded_json": scripts.found}
+            return {"type": "html", "embedded_json": _merge_scripts(scripts.found)}
         if mime.startswith("text/"):
             return {"type": "text", "media": mime}
         return {"type": "omitted", "reason": mime or "unsupported media type"}
@@ -1160,6 +1160,72 @@ def _identity(operation: dict[str, Any]) -> tuple[Any, ...]:
     return operation.get("operationName"), operation.get("document"), json.dumps(operation.get("persistedQuery"))
 
 
+def _script_match(result: list[dict[str, Any]], used: set[int], sid: str | None, schema: Any) -> int | None:
+    candidates = [i for i, item in enumerate(result) if i not in used and item["id"] == sid]
+    for i in candidates:
+        if result[i]["schema"] == schema:
+            return i
+    if isinstance(schema, dict):
+        keys = schema.keys() - {"..."}
+        best = max(
+            ((len(result[i]["schema"].keys() & keys), i) for i in candidates if isinstance(result[i]["schema"], dict)),
+            key=lambda pair: (pair[0], -pair[1]),
+            default=(0, -1),
+        )
+        return best[1] if best[0] > 0 else None
+    if isinstance(schema, list) and len(schema) == 1:
+        elem = schema[0]
+        list_cands = [i for i in candidates if isinstance(result[i]["schema"], list) and len(result[i]["schema"]) == 1]
+        if isinstance(elem, dict):
+            keys = elem.keys() - {"..."}
+            best = max(
+                ((len(result[i]["schema"][0].keys() & keys), i) for i in list_cands if isinstance(result[i]["schema"][0], dict)),
+                key=lambda pair: (pair[0], -pair[1]),
+                default=(0, -1),
+            )
+            return best[1] if best[0] > 0 else None
+        return next((i for i in list_cands if type(result[i]["schema"][0]) is type(elem)), None)
+    return None
+
+
+def _merge_scripts(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    named: dict[str, int] = {}
+    for group in groups:
+        used: set[int] = set()
+        exact: set[int] = set()
+        for idx, script in enumerate(group):
+            sid: str | None = script["id"]
+            if sid in (None, "<id>"):
+                match = next(
+                    (i for i, item in enumerate(result) if i not in used and item["id"] == sid and item["schema"] == script["schema"]),
+                    None,
+                )
+                if match is not None:
+                    exact.add(idx)
+                    used.add(match)
+        for idx, script in enumerate(group):
+            sid, schema = script["id"], script["schema"]
+            if sid is not None and sid != "<id>":
+                if sid in named:
+                    pos = named[sid]
+                    result[pos] = {"id": sid, "schema": merge(result[pos]["schema"], schema)}
+                elif len(result) < MAX_SCRIPTS:
+                    named[sid] = len(result)
+                    result.append({"id": sid, "schema": schema})
+                continue
+            if idx in exact:
+                continue
+            match = _script_match(result, used, sid, schema)
+            if match is not None:
+                result[match] = {"id": sid, "schema": merge(result[match]["schema"], schema)}
+                used.add(match)
+            elif len(result) < MAX_SCRIPTS:
+                used.add(len(result))
+                result.append({"id": sid, "schema": schema})
+    return result
+
+
 def _merge_field(name: str, a: Any, b: Any) -> Any:
     if name.endswith("_body") and isinstance(a, dict) and isinstance(b, dict) and a.get("type") == b.get("type"):
         if a["type"] == "graphql":
@@ -1172,13 +1238,7 @@ def _merge_field(name: str, a: Any, b: Any) -> Any:
                     same["variables"] = merge(same["variables"], operation["variables"]) if "variables" in same else operation["variables"]
             return {"type": "graphql", "operations": operations}
         if a["type"] == "html":
-            scripts = {s["id"]: s for s in a["embedded_json"]}
-            for script in b["embedded_json"]:
-                if script["id"] in scripts:
-                    scripts[script["id"]] = {"id": script["id"], "schema": merge(scripts[script["id"]]["schema"], script["schema"])}
-                elif len(scripts) < MAX_SCRIPTS:
-                    scripts[script["id"]] = script
-            return {"type": "html", "embedded_json": list(scripts.values())}
+            return {"type": "html", "embedded_json": _merge_scripts(a["embedded_json"], b["embedded_json"])}
     return merge(a, b)
 
 
