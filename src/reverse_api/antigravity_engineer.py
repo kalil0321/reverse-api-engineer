@@ -34,7 +34,7 @@ def antigravity_check(_config: Any = None) -> dict[str, str]:
         return {"name": name, "status": "error", "message": INSTALL_HELP}
     if os.environ.get(ANTIGRAVITY_KEY_ENV):
         return {"name": name, "status": "ok", "message": f"{ANTIGRAVITY_KEY_ENV} present"}
-    return {"name": name, "status": "warn", "message": f"{ANTIGRAVITY_KEY_ENV} not set in env"}
+    return {"name": name, "status": "warn", "message": f"{ANTIGRAVITY_KEY_ENV} not set in env; on your agy sign-in instead, set sdk to agy"}
 
 
 def _build_model_target(ag: Any, model_name: str, thinking_level: str | None) -> Any:
@@ -279,7 +279,7 @@ class AntigravityEngineer(BaseEngineer):
 
     def _failure_hint(self, message: str) -> None:
         if "GEMINI_API_KEY" in message or "API key" in message or "credential" in message.lower():
-            self.ui.console.print("\n[dim]Set GEMINI_API_KEY in your environment.[/dim]")
+            self.ui.console.print("\n[dim]Set GEMINI_API_KEY in your environment, or set sdk to agy to run on your agy sign-in.[/dim]")
         elif "localharness" in message.lower():
             self.ui.console.print(f"\n[dim]{INSTALL_HELP}[/dim]")
 

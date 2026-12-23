@@ -284,6 +284,8 @@ def run_auto_capture(
 
     try:
         output_language = context.config_manager.get("output_language", "python")
+        from .base_engineer import configured_extras
+
         engineer = spec.agent_class()(
             run_id=run_id,
             prompt=prompt,
@@ -292,6 +294,7 @@ def run_auto_capture(
             enable_sync=context.config_manager.get("real_time_sync", False),
             sdk=sdk,
             output_language=output_language,
+            extras=configured_extras(context.config_manager),
             interactive=interactive,
             headless=headless,
             start_url=url,

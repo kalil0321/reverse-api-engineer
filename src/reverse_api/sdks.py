@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from .base_engineer import BaseEngineer
 
 HERMES_DEFAULT_MODEL = "hermes default"
+AGY_DEFAULT_MODEL = "agy default"
 
 
 class Settings(Protocol):
@@ -66,6 +67,10 @@ def _hermes(config: Settings, model: str | None, resume: Resume) -> dict[str, An
     }
 
 
+def _agy(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    return {"agy_model": None if model == AGY_DEFAULT_MODEL else model}  # None: the account's own default
+
+
 DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen"
 
 
@@ -103,8 +108,17 @@ def _hermes_check(config: Settings) -> dict[str, Any]:
     return {"name": "sdk:hermes", "status": "error", "message": message}
 
 
+def _agy_check(config: Settings) -> dict[str, Any]:
+    from .agy_engineer import AGY_BIN_ENV, INSTALL_HINT, agy_binary
+
+    message = "the agy backend engineers a saved capture; it does not drive the browser, so agent capture needs another sdk"
+    if agy_binary() is None:
+        message += f". For engineer runs: {INSTALL_HINT}, or set {AGY_BIN_ENV}."
+    return {"name": "sdk:agy", "status": "error", "message": message}
+
+
 # The model an engineer run starts on, from the config, --model and the model of the session it
-# reopens. OpenCode, Copilot and Hermes take theirs from the settings, not from --model.
+# reopens. OpenCode, Copilot, Hermes and agy take theirs from the settings, not from --model.
 EngineerModel = Callable[[Settings, "str | None", "str | None"], "str | None"]
 
 
@@ -187,7 +201,13 @@ SDKS: dict[str, Sdk] = {
             _hermes, check=_hermes_check,
         ),
         Sdk(
-            "antigravity", "Google Antigravity SDK (Gemini)", "antigravity_engineer:AntigravityEngineer",
+            "agy", "the local Antigravity CLI, on your agy sign-in", "agy_engineer:AgyEngineer", None,
+            "agy_model", AGY_DEFAULT_MODEL,
+            lambda config, chosen, resumed: resumed or config.get("agy_model") or AGY_DEFAULT_MODEL,
+            _agy, check=_agy_check,
+        ),
+        Sdk(
+            "antigravity", "the Antigravity SDK, with a Gemini API key", "antigravity_engineer:AntigravityEngineer",
             "antigravity_engineer:AntigravityAutoEngineer", "antigravity_model", DEFAULT_ANTIGRAVITY_MODEL,
             lambda config, chosen, resumed: chosen or resumed or config.get("antigravity_model", DEFAULT_ANTIGRAVITY_MODEL),
             _antigravity, check=_antigravity_check,
