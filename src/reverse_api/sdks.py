@@ -209,7 +209,7 @@ SDKS: dict[str, Sdk] = {
         Sdk(
             "antigravity", "the Antigravity SDK, with a Gemini API key", "antigravity_engineer:AntigravityEngineer",
             "antigravity_engineer:AntigravityAutoEngineer", "antigravity_model", DEFAULT_ANTIGRAVITY_MODEL,
-            lambda config, chosen, resumed: chosen or resumed or config.get("antigravity_model", DEFAULT_ANTIGRAVITY_MODEL),
+            lambda config, chosen, resumed: chosen or resumed or config.get("antigravity_model") or DEFAULT_ANTIGRAVITY_MODEL,
             _antigravity, check=_antigravity_check,
         ),
     )

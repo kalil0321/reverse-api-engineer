@@ -52,6 +52,10 @@ def _build_model_target(ag: Any, model_name: str, thinking_level: str | None) ->
     )
 
 
+class TurnFailed(RuntimeError):
+    """A turn the SDK ended without finishing it: a quota, a limit, or a stream that closed early."""
+
+
 class AntigravityEngineer(BaseEngineer):
     """Uses the Google Antigravity Python SDK (``google-antigravity``) to analyze HAR files and generate API clients."""
 
@@ -119,7 +123,10 @@ class AntigravityEngineer(BaseEngineer):
             "workspaces": workspaces,
             "tools": [ask_tool],
             "policies": policies,
+            "hooks": [self._tool_result_hook()],
             "save_dir": str(save_dir.resolve()),
+            # A Gemini API key run: ambient GOOGLE_GENAI_USE_VERTEXAI must not send it to Vertex instead.
+            "vertex": False,
         }
         if mcp_servers:
             config_kwargs["mcp_servers"] = mcp_servers
@@ -127,6 +134,23 @@ class AntigravityEngineer(BaseEngineer):
             config_kwargs["conversation_id"] = self.resume_session
 
         return ag.LocalAgentConfig(**config_kwargs)
+
+    def _tool_result_hook(self) -> Any:
+        """Tool results reach rae through the SDK's post_tool_call hook: its chunk stream carries the calls only."""
+        from google.antigravity import hooks
+
+        engineer = self
+
+        def tool_finished(result: Any) -> None:
+            name = str(getattr(result, "name", None) or "unknown")
+            name = getattr(name, "value", name)
+            error = getattr(result, "error", None)
+            output = str(error) if error else getattr(result, "result", None)
+            text = None if output is None else str(output)
+            engineer.ui.tool_result(str(name), is_error=bool(error), output=text)
+            engineer.message_store.save_tool_result(str(name), bool(error), text)
+
+        return hooks.post_tool_call(tool_finished)
 
     def _accumulate_usage(self, usage_meta: Any) -> None:
         """Accumulate Antigravity ``UsageMetadata`` into ``self.usage_metadata``."""
@@ -160,74 +184,69 @@ class AntigravityEngineer(BaseEngineer):
         self.usage_metadata["estimated_cost_usd"] = round(cost, 6)
         self._report_usage()
 
-    async def _consume_turn(self, ag: Any, agent: Any, message: str) -> dict[str, Any] | None:
-        """Send one message, stream chunks to UI/message store, and return the turn's result."""
+    async def _consume_turn(self, ag: Any, agent: Any, message: str) -> None:
+        """Send one message and stream its chunks to the UI. Raises TurnFailed when the turn stopped unfinished."""
         response = await agent.chat(message)
-
         thought_type = getattr(ag.types, "Thought", None)
         text_type = getattr(ag.types, "Text", None)
         tool_call_type = getattr(ag.types, "ToolCall", None)
-        tool_result_type = getattr(ag.types, "ToolResult", None)
+        segment: list[str] = []
+        segment_kind: str | None = None
 
-        text_parts: list[str] = []
-        thought_parts: list[str] = []
+        def settle() -> None:
+            # One block per stretch of reasoning or text, settled before a tool runs or a question waits.
+            nonlocal segment, segment_kind
+            text = "".join(segment).strip()
+            if text:
+                (self.ui.thinking_note if segment_kind == "thought" else self.ui.thinking)(text)
+                self.message_store.save_thinking(text)
+            segment, segment_kind = [], None
 
-        async for chunk in response.chunks:
-            if thought_type is not None and isinstance(chunk, thought_type):
-                delta = getattr(chunk, "text", "") or ""
-                if delta:
-                    thought_parts.append(delta)
-                    self.ui.stream_thinking(delta)
-            elif text_type is not None and isinstance(chunk, text_type):
-                delta = getattr(chunk, "text", "") or ""
-                if delta:
-                    text_parts.append(delta)
-                    self.ui.stream_text(delta)
-            elif tool_call_type is not None and isinstance(chunk, tool_call_type):
-                tool_name = str(getattr(chunk, "name", None) or "unknown")
-                tool_args = getattr(chunk, "args", None)
-                args_dict = tool_args if isinstance(tool_args, dict) else {}
-                self.ui.tool_start(tool_name, args_dict)
-                self.message_store.save_tool_start(tool_name, args_dict)
-            elif tool_result_type is not None and isinstance(chunk, tool_result_type):
-                tool_name = str(getattr(chunk, "name", None) or "unknown")
-                err = getattr(chunk, "error", None)
-                is_error = bool(err)
-                output = str(err) if is_error else getattr(chunk, "result", None)
-                output_str = None if output is None else str(output)
-                self.ui.tool_result(tool_name, is_error=is_error, output=output_str)
-                self.message_store.save_tool_result(tool_name, is_error, output_str)
+        try:
+            async for chunk in response.chunks:
+                self._record_session(getattr(agent, "conversation_id", None))  # resumable as soon as it exists
+                kind = (
+                    "thought" if thought_type is not None and isinstance(chunk, thought_type)
+                    else "text" if text_type is not None and isinstance(chunk, text_type)
+                    else "tool" if tool_call_type is not None and isinstance(chunk, tool_call_type)
+                    else None
+                )
+                if kind in ("thought", "text"):
+                    delta = getattr(chunk, "text", "") or ""
+                    if not delta:
+                        continue
+                    if segment_kind != kind:
+                        settle()
+                    segment_kind = kind
+                    segment.append(delta)
+                    (self.ui.stream_thinking if kind == "thought" else self.ui.stream_text)(delta)
+                elif kind == "tool":
+                    settle()
+                    tool_name = getattr(chunk, "name", None) or "unknown"
+                    tool_name = str(getattr(tool_name, "value", tool_name))
+                    tool_args = getattr(chunk, "args", None)
+                    args_dict = tool_args if isinstance(tool_args, dict) else {}
+                    self.ui.tool_start(tool_name, args_dict)
+                    self.message_store.save_tool_start(tool_name, args_dict)
+        finally:
+            settle()
+            self._record_session(getattr(agent, "conversation_id", None))
+            # The SDK keeps a turn's usage even when its stream failed: what the turn spent counts either way.
+            self._accumulate_usage(getattr(response, "usage_metadata", None))
 
-        if thought_parts:
-            self.message_store.save_thinking("".join(thought_parts))
-        if text_parts:
-            full_text = "".join(text_parts).strip()
-            if full_text:
-                self.ui.thinking(full_text)
-                self.message_store.save_thinking(full_text)
-
-        conv = getattr(agent, "conversation", None)
-        if conv is not None:
-            self._record_session(getattr(conv, "conversation_id", None))
-
-        self._accumulate_usage(getattr(response, "usage_metadata", None))
-
-        script_path = str(self.scripts_dir / self._get_client_filename())
-        local_path = str(self.local_scripts_dir / self._get_client_filename()) if self.local_scripts_dir else None
-        self.ui.success(script_path, local_path)
-
-        result: dict[str, Any] = {
-            "script_path": script_path,
-            "usage": dict(self.usage_metadata),
-        }
-        self.message_store.save_result({**result, "model": self.antigravity_model})
-        return result
+        stop = getattr(response, "stop_reason", None)
+        normal = getattr(getattr(ag.types, "StopReason", None), "UNSPECIFIED", None)
+        if stop is not None and normal is not None and stop != normal:
+            raise TurnFailed(f"Antigravity stopped the turn: {getattr(stop, 'value', stop)}")
+        conversation = getattr(agent, "conversation", None)
+        if conversation is not None and getattr(conversation, "is_idle", True) is False:
+            raise TurnFailed("the Antigravity stream closed before the agent finished its turn")
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering session with the Google Antigravity Python SDK."""
         try:
             import google.antigravity as ag
-            from google.antigravity import policy  # noqa: F401  # binds ag.policy, which the package does not import
+            from google.antigravity import hooks, policy  # noqa: F401  # binds ag.policy and ag.hooks
         except ImportError:
             self.ui.error(INSTALL_HELP)
             return None
@@ -245,37 +264,69 @@ class AntigravityEngineer(BaseEngineer):
 
         cancelled_error = getattr(ag.types, "AntigravityCancelledError", asyncio.CancelledError)
         last_result: dict[str, Any] | None = None
+        interrupted: BaseException | None = None
+        client_path = self.scripts_dir / self._get_client_filename()
+        # A fresh run must write its own client: one left by an earlier run does not count.
+        stale = client_path.stat().st_mtime_ns if self.is_fresh and client_path.exists() else None
+
+        def partial() -> dict[str, Any] | None:
+            return {**last_result, "usage": dict(self.usage_metadata)} if last_result else None
 
         try:
             config = self._build_agent_config(ag, system_prompt)
             async with ag.Agent(config) as agent:
-                last_result = await self._consume_turn(ag, agent, opening)
-                if last_result is None:
-                    return None
-
-                while True:
-                    follow_up = await self._prompt_follow_up()
-                    if not follow_up:
-                        return last_result
-
-                    self.ui.console.print()
-                    self.message_store.save_prompt(follow_up)
-                    turn_result = await self._consume_turn(ag, agent, follow_up)
-                    if turn_result is not None:
-                        last_result = turn_result
-
+                message: str | None = opening
+                try:
+                    while message:
+                        failure: str | None = None
+                        try:
+                            await self._consume_turn(ag, agent, message)
+                        except (asyncio.CancelledError, KeyboardInterrupt):
+                            raise
+                        except Exception as exc:  # a failed turn; the conversation may still take another
+                            failure = str(exc) or type(exc).__name__
+                        if failure is None and not client_path.exists():
+                            failure = f"the agent finished without writing {client_path.name} in {self.scripts_dir}"
+                        elif failure is None and last_result is None and stale is not None:
+                            if client_path.stat().st_mtime_ns == stale:
+                                failure = f"the agent finished without rewriting {client_path.name}; the one there is from an earlier run"
+                        if failure is not None:
+                            self.ui.error(failure)
+                            self.message_store.save_error(failure)
+                            self._failure_hint(failure)
+                            if last_result is None:
+                                return None
+                        else:
+                            local_path = str(self.local_scripts_dir / client_path.name) if self.local_scripts_dir else None
+                            self.ui.success(str(client_path), local_path)
+                            last_result = {"script_path": str(client_path), "usage": dict(self.usage_metadata)}
+                            self.message_store.save_result({**last_result, "model": self.antigravity_model})
+                            if not self.interactive:
+                                return last_result
+                        message = await self._prompt_follow_up()
+                        if message:
+                            self.ui.console.print()
+                            self.message_store.save_prompt(message)
+                    return partial()
+                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                    interrupted = exc
+                    raise
         except cancelled_error as exc:
-            exc.partial_result = last_result  # type: ignore[union-attr]
+            exc.partial_result = partial()  # type: ignore[union-attr]
             raise
         except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-            exc.partial_result = last_result  # type: ignore[union-attr]
+            exc.partial_result = partial()  # type: ignore[union-attr]
             raise
         except Exception as exc:
+            if interrupted is not None:
+                # The harness failed while shutting down after the interrupt: the interrupt stands.
+                interrupted.partial_result = partial()  # type: ignore[attr-defined]
+                raise interrupted from exc
             msg = str(exc) or type(exc).__name__
             self.ui.error(msg)
             self.message_store.save_error(msg)
             self._failure_hint(msg)
-            return last_result
+            return partial()
 
     def _failure_hint(self, message: str) -> None:
         if "GEMINI_API_KEY" in message or "API key" in message or "credential" in message.lower():
