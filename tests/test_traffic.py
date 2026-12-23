@@ -583,6 +583,23 @@ class TestHostileInput:
             [{"request": {"url": "https://a.example/", "method": 10**4300}}],
             [{"request": {"url": "https://a.example/", "headers": [{"name": 10**4300, "value": "x"}]}}],
             [{"request": {"url": "https://a.example/", "postData": {"mimeType": [1], "params": [{"name": 1, "value": [1]}]}}}],
+            [{"request": {"url": "https://a.example/", "queryString": "not-a-list"}}],
+            [
+                {
+                    "request": {
+                        "url": "https://a.example/",
+                        "queryString": [
+                            None,
+                            1,
+                            "x",
+                            {"name": 1, "value": [1]},
+                            {"name": "token", "value": None},
+                            {"name": "token", "value": [1]},
+                            {"name": "token", "value": 10**4300},
+                        ],
+                    }
+                }
+            ],
             [{"request": {"url": "https://a.example/"}, "response": {"content": {"mimeType": 10**4300, "text": 5}}}],
         ],
     )
@@ -655,6 +672,11 @@ class TestCredentialsWherever:
         def body(text: str, **content: Any) -> dict[str, Any]:
             return {"mimeType": "application/json", "text": text, **content}
 
+        def qs(params: list[Any], url: str = "https://a.example/s") -> dict[str, Any]:
+            e = entry("GET", url, body="{}")
+            e["request"]["queryString"] = params
+            return e
+
         basic = base64.b64encode(f"alice:{secret}".encode()).decode()
         many = "&".join(f"x{i}=1" for i in range(100)) + f"&token={secret}"
         return {
@@ -671,6 +693,10 @@ class TestCredentialsWherever:
             ),
             "json in a string": entry("POST", "https://a.example/s", post=body(json.dumps({"nested": json.dumps({"token": secret})})), body="{}"),
             "get variables": entry("GET", "https://a.example/s?variables=" + quote(json.dumps({"token": secret})), body="{}"),
+            "query string": qs([{"name": "token", "value": secret}]),
+            "query string encoded json": qs([{"name": "variables", "value": quote(json.dumps({"token": secret}))}]),
+            "query string encoded name": qs([{"name": "%74oken", "value": secret}]),
+            "nested in secret query": entry("GET", "https://a.example/s?auth=" + quote(json.dumps({"api_key": secret})), body="{}"),
             "page script": entry(
                 "GET", "https://a.example/s", mime="text/html", body=f'<script type="application/json">{{"token": "{secret}"}}</script>'
             ),
@@ -707,6 +733,102 @@ class TestCredentialsWherever:
             "type": "json",
             "schema": {"token": {"<key>": "integer"}},
         }
+
+    def test_a_querystring_credential_is_redacted_including_in_earlier_entries(self):
+        secret = word()
+        earlier = entry(
+            "GET",
+            f"https://a.example/reset/{secret}",
+            headers={f"x-{secret}": "1"},
+            body=json.dumps({secret: 1}),
+        )
+        later = entry("GET", "https://a.example/s", body="{}")
+        later["request"]["queryString"] = [{"name": "token", "value": secret}]
+        observed = observe([earlier, later])
+        out = json.dumps(observed)
+        assert secret.lower() not in out.lower()
+        by_url = {o["url"]: o for o in observed["observations"]}
+        assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
+        assert by_url["https://a.example/reset/{token}"]["response_body"] == {"type": "json", "schema": {"<key>": "integer"}}
+
+    def test_a_querystring_credential_is_scanned_even_when_url_has_query(self):
+        secret = word()
+        embedded = word()
+        source = entry("GET", "https://a.example/s?page=1", body="{}")
+        source["request"]["queryString"] = [
+            "not-a-dict",
+            {"name": 123, "value": ["bad"]},
+            {"name": "token", "value": secret},
+            {"name": "variables", "value": json.dumps({"api_key": embedded})},
+        ]
+        mirror = entry(
+            "GET",
+            f"https://a.example/reset/{secret}/{embedded}",
+            headers={f"x-{secret}": "1", f"x-{embedded}": "1"},
+            body=json.dumps({secret: 1, embedded: 2}),
+        )
+        out = json.dumps(observe([mirror, source]))
+        assert secret.lower() not in out.lower() and embedded.lower() not in out.lower()
+
+    @pytest.mark.parametrize("padding", [{"name": "q", "value": "a"}, None])
+    def test_a_querystring_credential_past_1024_entries_is_still_found(self, padding):
+        secret = word()
+        source = entry("GET", "https://a.example/s", body="{}")
+        source["request"]["queryString"] = [padding] * (traffic.MAX_NAMES * 16) + [{"name": "token", "value": secret}]
+        earlier = entry("GET", f"https://a.example/reset/{secret}", headers={f"x-{secret}": "1"}, body=json.dumps({secret: 1}))
+        out = json.dumps(observe([earlier, source]))
+        assert secret.lower() not in out.lower()
+
+    def test_percent_encoded_querystring_entries_are_discovered(self):
+        nested, encoded_name, encoded_val = word(), word(), word()
+        slashed = f"{word()}/{word()}"
+        plussed = f"{word()}+{word()}"
+        source = entry("GET", "https://a.example/s", body="{}")
+        source["request"]["queryString"] = [
+            {"name": "variables", "value": quote(json.dumps({"token": nested}))},
+            {"name": "%74oken", "value": encoded_name},
+            {"name": "token", "value": f"%{ord(encoded_val[0]):02x}{encoded_val[1:]}"},
+            {"name": "token", "value": quote(slashed, safe="")},
+            {"name": "token", "value": plussed},
+        ]
+        found = traffic._credentials([source])
+        assert slashed in found and plussed in found and plussed.replace("+", " ") in found
+        mirror = entry(
+            "GET",
+            f"https://a.example/reset/{nested}/{encoded_name}/{encoded_val}",
+            headers={f"x-{nested}": "1", f"x-{encoded_name}": "1", f"x-{encoded_val}": "1"},
+            body=json.dumps({nested: 1, encoded_name: 2, encoded_val: 3}),
+        )
+        out = json.dumps(observe([mirror, source]))
+        assert nested.lower() not in out.lower()
+        assert encoded_name.lower() not in out.lower()
+        assert encoded_val.lower() not in out.lower()
+
+    def test_nested_secret_inside_secret_named_query_param_is_discovered(self):
+        nested_url, nested_qs = word(), word()
+        url_source = entry("GET", "https://a.example/u?auth=" + quote(json.dumps({"api_key": nested_url})), body="{}")
+        qs_source = entry("GET", "https://a.example/q", body="{}")
+        qs_source["request"]["queryString"] = [{"name": "auth", "value": json.dumps({"api_key": nested_qs})}]
+        mirror = entry(
+            "GET",
+            f"https://a.example/reset/{nested_url}/{nested_qs}",
+            headers={f"x-{nested_url}": "1", f"x-{nested_qs}": "1"},
+            body=json.dumps({nested_url: 1, nested_qs: 2}),
+        )
+        out = json.dumps(observe([mirror, url_source, qs_source]))
+        assert nested_url.lower() not in out.lower() and nested_qs.lower() not in out.lower()
+
+    def test_encoded_secret_named_querystring_json_redacts_all_keys_and_leaves(self):
+        secret_key = word()
+        earlier = entry("GET", f"https://a.example/reset/{secret_key}", body="{}")
+        source = entry("GET", "https://a.example/s", body="{}")
+        source["request"]["queryString"] = [{"name": "%74oken", "value": json.dumps({secret_key: 1})}]
+        observed = observe([earlier, source])
+        out = json.dumps(observed)
+        assert secret_key.lower() not in out.lower()
+        by_url = {o["url"]: o for o in observed["observations"]}
+        assert "https://a.example/reset/{token}" in by_url
+        assert by_url["https://a.example/s"]["query"] == {"<param>": {"<key>": "integer"}}
 
 
 def test_a_carriage_return_ends_a_graphql_comment():

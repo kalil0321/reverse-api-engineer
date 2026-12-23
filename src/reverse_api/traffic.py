@@ -23,7 +23,7 @@ import re
 from collections.abc import Iterable
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urlsplit
 
 from .isolation import IsolationError, origin_of
 
@@ -905,7 +905,11 @@ class _Credentials:
         self.found: set[str] = set()
 
     def add(self, value: object) -> None:
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value.bit_length() > 1024:
+                return
+            value = str(value)
+        elif isinstance(value, float):
             value = str(value)
         if isinstance(value, str):
             text = value.strip().strip('"').strip()
@@ -993,6 +997,31 @@ class _Credentials:
         elif _secret_name(name):
             self.add(value)
 
+    def pair(self, name: object, value: object) -> None:
+        if _secret_name(name):
+            self.everything(value)
+            if isinstance(value, str) and len(value) <= MAX_BODY_CHARS and value.lstrip()[:1] in ("{", "["):
+                try:
+                    self.everything(json.loads(value))
+                except (ValueError, RecursionError):
+                    pass
+        self.text(value)
+
+    def query_string(self, params: object) -> None:
+        if not isinstance(params, list):
+            return
+        for param in params:
+            if not isinstance(param, dict):
+                continue
+            name, value = param.get("name"), param.get("value")
+            self.pair(name, value)
+            name_str = name if isinstance(name, str) and len(name) <= MAX_BODY_CHARS else None
+            value_str = value if isinstance(value, str) and len(value) <= MAX_BODY_CHARS else None
+            if (name_str and "%" in name_str) or (value_str and "%" in value_str):
+                self.pair(unquote(name_str) if name_str else name, unquote(value_str) if value_str else value)
+            if (name_str and "+" in name_str) or (value_str and "+" in value_str):
+                self.pair(unquote_plus(name_str) if name_str else name, unquote_plus(value_str) if value_str else value)
+
     def message(self, message: dict[str, Any]) -> None:
         headers = message.get("headers")
         for header in headers if isinstance(headers, list) else []:
@@ -1023,10 +1052,8 @@ class _Credentials:
             except ValueError:
                 query = ""
             for key, value in parse_qsl(query, keep_blank_values=True)[: MAX_NAMES * 16]:
-                if _secret_name(key):
-                    self.add(value)
-                else:
-                    self.text(value)
+                self.pair(key, value)
+        self.query_string(message.get("queryString"))
 
 
 class _ScriptText(HTMLParser):
@@ -1133,12 +1160,13 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
         post = request.get("postData") if isinstance(request.get("postData"), dict) else None
         query = parts.query
         if not query and isinstance(request.get("queryString"), list):
-            pairs = [(q.get("name"), q.get("value")) for q in request["queryString"] if isinstance(q, dict)]
-            query = "&".join(
-                f"{quote(n.encode('utf-8', 'surrogatepass'))}={quote(v.encode('utf-8', 'surrogatepass'))}"
-                for n, v in pairs
-                if isinstance(n, str) and isinstance(v, str)
-            )
+            pairs: list[tuple[str, str]] = []
+            for q in request["queryString"]:
+                if isinstance(q, dict) and isinstance(q.get("name"), str) and isinstance(q.get("value"), str):
+                    pairs.append((q["name"], q["value"]))
+                    if len(pairs) >= MAX_NAMES * 4:
+                        break
+            query = "&".join(f"{quote(n.encode('utf-8', 'surrogatepass'))}={quote(v.encode('utf-8', 'surrogatepass'))}" for n, v in pairs)
         found: dict[str, Any] = {
             "query": shaper.query(query),
             "request_headers": request_headers,
