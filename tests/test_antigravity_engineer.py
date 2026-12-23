@@ -376,3 +376,73 @@ async def test_the_real_sdk_takes_the_config(tmp_path: Path, monkeypatch: pytest
     assert isinstance(config, ag.LocalAgentConfig) and config.vertex is False
     assert [type(h).__mro__[1] for h in config.hooks] == [PostToolCallHook]
     assert config.system_instructions and config.workspaces
+
+
+async def test_blocks_open_with_real_text_and_settle_in_order(tmp_path: Path, fake: Any) -> None:
+    fake([{"chunks": [Text("\n"), Thought("plan"), Text("I will "), Text("read it"), ToolCall("view_file"), Text("done")]}])
+    eng = engineer(tmp_path)
+    await eng.analyze_and_generate()
+    calls = [(c[0], c[1][0] if c[1] else None) for c in eng.ui.method_calls if c[0] in (
+        "stream_text", "stream_thinking", "thinking", "thinking_note", "tool_start")]
+    # The line break alone opens nothing; each kind of block settles before the next one or a tool.
+    assert calls == [
+        ("stream_thinking", "plan"), ("thinking_note", "plan"),
+        ("stream_text", "I will "), ("stream_text", "read it"), ("thinking", "I will read it"),
+        ("tool_start", "view_file"),
+        ("stream_text", "done"), ("thinking", "done"),
+    ]
+
+
+async def test_a_run_that_ends_on_a_failed_follow_up_returns_what_that_turn_spent(tmp_path: Path, fake: Any) -> None:
+    fake([
+        {"chunks": [Text("first done")], "usage": usage(prompt=1000, out=500, cached=0, thoughts=0)},
+        {"chunks": [AntigravityExecutionError("harness hiccup")], "usage": usage(prompt=1000, out=500, cached=0, thoughts=0)},
+    ])
+    eng = engineer(tmp_path, interactive=True)
+    eng._prompt_follow_up = AsyncMock(side_effect=["add retries", None])  # type: ignore[method-assign]
+    result = await eng.analyze_and_generate()
+    assert result is not None and result["usage"]["input_tokens"] == 2000
+
+
+async def test_a_lost_connection_ends_the_conversation_with_the_client_it_has(tmp_path: Path, fake: Any) -> None:
+    fake([
+        {"chunks": [Text("first done")], "usage": usage()},
+        {"chunks": [Text("half"), AntigravityExecutionError("stream dropped")], "idle": False},
+    ])
+    eng = engineer(tmp_path, interactive=True)
+    eng._prompt_follow_up = AsyncMock(side_effect=["add retries", "again"])  # type: ignore[method-assign]
+    result = await eng.analyze_and_generate()
+    assert result is not None and result["script_path"].endswith("api_client.py")
+    assert eng._prompt_follow_up.await_count == 1  # no message is sent to a conversation that cannot answer
+
+
+async def test_a_harness_that_fails_to_shut_down_fails_the_run(tmp_path: Path, fake: Any) -> None:
+    fake([{"chunks": [Text("done")], "exit_error": AntigravityExecutionError("harness exited with code 1")}])
+    eng = engineer(tmp_path)
+    assert await eng.analyze_and_generate() is None
+    eng.ui.error.assert_called_with("harness exited with code 1")
+
+
+async def test_the_session_is_recorded_while_the_first_turn_runs(tmp_path: Path, fake: Any) -> None:
+    seen: list[str | None] = []
+    fake([{"chunks": [ToolCall("view_file"), lambda: seen.append(eng.sdk_session_id)]}])
+    eng = engineer(tmp_path)
+    await eng.analyze_and_generate()
+    assert seen == [CONVERSATION]
+
+
+async def test_a_tool_result_comes_through_the_sdks_own_hook_runner(tmp_path: Path) -> None:
+    pytest.importorskip("google.antigravity")
+    from google.antigravity import types as ag_types
+    from google.antigravity.hooks.hook_runner import HookRunner
+    from google.antigravity.hooks.hooks import OperationContext, SessionContext, TurnContext
+
+    eng = engineer(tmp_path)
+    runner = HookRunner(hooks=[eng._tool_result_hook()])
+    context = OperationContext(TurnContext(SessionContext()))
+    await runner.dispatch_post_tool_call(context, ag_types.ToolResult(name=ag_types.BuiltinTools.RUN_COMMAND, result="exit 0"))
+    await runner.dispatch_post_tool_call(context, ag_types.ToolResult(name="view_file", error="no such file"))
+    assert eng.ui.tool_result.call_args_list == [
+        (("run_command",), {"is_error": False, "output": "exit 0"}),
+        (("view_file",), {"is_error": True, "output": "no such file"}),
+    ]

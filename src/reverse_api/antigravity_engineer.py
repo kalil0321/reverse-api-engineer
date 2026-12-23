@@ -142,8 +142,8 @@ class AntigravityEngineer(BaseEngineer):
         engineer = self
 
         def tool_finished(result: Any) -> None:
-            name = str(getattr(result, "name", None) or "unknown")
-            name = getattr(name, "value", name)
+            raw = getattr(result, "name", None) or "unknown"
+            name = getattr(raw, "value", raw)  # a built-in tool's name is an enum
             error = getattr(result, "error", None)
             output = str(error) if error else getattr(result, "result", None)
             text = None if output is None else str(output)
@@ -192,15 +192,16 @@ class AntigravityEngineer(BaseEngineer):
         tool_call_type = getattr(ag.types, "ToolCall", None)
         segment: list[str] = []
         segment_kind: str | None = None
+        live = False  # whether the segment's block is open in the UI; whitespace alone never opens one
 
         def settle() -> None:
             # One block per stretch of reasoning or text, settled before a tool runs or a question waits.
-            nonlocal segment, segment_kind
+            nonlocal segment, segment_kind, live
             text = "".join(segment).strip()
             if text:
                 (self.ui.thinking_note if segment_kind == "thought" else self.ui.thinking)(text)
                 self.message_store.save_thinking(text)
-            segment, segment_kind = [], None
+            segment, segment_kind, live = [], None, False
 
         try:
             async for chunk in response.chunks:
@@ -219,7 +220,12 @@ class AntigravityEngineer(BaseEngineer):
                         settle()
                     segment_kind = kind
                     segment.append(delta)
-                    (self.ui.stream_thinking if kind == "thought" else self.ui.stream_text)(delta)
+                    stream = self.ui.stream_thinking if kind == "thought" else self.ui.stream_text
+                    if live:
+                        stream(delta)
+                    elif "".join(segment).strip():
+                        stream("".join(segment))  # the block opens with its first real text
+                        live = True
                 elif kind == "tool":
                     settle()
                     tool_name = getattr(chunk, "name", None) or "unknown"
@@ -279,12 +285,16 @@ class AntigravityEngineer(BaseEngineer):
                 try:
                     while message:
                         failure: str | None = None
+                        lost = False
                         try:
                             await self._consume_turn(ag, agent, message)
                         except (asyncio.CancelledError, KeyboardInterrupt):
                             raise
                         except Exception as exc:  # a failed turn; the conversation may still take another
                             failure = str(exc) or type(exc).__name__
+                            connection_error = getattr(ag.types, "AntigravityConnectionError", None)
+                            busy = getattr(getattr(agent, "conversation", None), "is_idle", True) is False
+                            lost = busy or (connection_error is not None and isinstance(exc, connection_error))
                         if failure is None and not client_path.exists():
                             failure = f"the agent finished without writing {client_path.name} in {self.scripts_dir}"
                         elif failure is None and last_result is None and stale is not None:
@@ -296,6 +306,8 @@ class AntigravityEngineer(BaseEngineer):
                             self._failure_hint(failure)
                             if last_result is None:
                                 return None
+                            if lost:  # the connection is gone or still busy: another message would wait forever
+                                return partial()
                         else:
                             local_path = str(self.local_scripts_dir / client_path.name) if self.local_scripts_dir else None
                             self.ui.success(str(client_path), local_path)
@@ -322,11 +334,12 @@ class AntigravityEngineer(BaseEngineer):
                 # The harness failed while shutting down after the interrupt: the interrupt stands.
                 interrupted.partial_result = partial()  # type: ignore[attr-defined]
                 raise interrupted from exc
+            # Starting the harness or shutting it down failed: the run fails, as a Claude client that fails to close does.
             msg = str(exc) or type(exc).__name__
             self.ui.error(msg)
             self.message_store.save_error(msg)
             self._failure_hint(msg)
-            return partial()
+            return None
 
     def _failure_hint(self, message: str) -> None:
         if "GEMINI_API_KEY" in message or "API key" in message or "credential" in message.lower():
