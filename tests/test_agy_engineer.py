@@ -438,6 +438,15 @@ def auto_engineer(tmp_path: Path, provider: str = "auto") -> AgyAutoEngineer:
     return eng
 
 
+async def gone(agy: FakeAgyMcp, seconds: float = 5.0) -> bool:
+    """Whether agy's configuration empties within the time: a removal may finish in its thread after an interrupt."""
+    for _ in range(int(seconds / 0.02)):
+        if not agy.servers:
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
 class TestAgentMode:
     @pytest.fixture
     def agy(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeAgyMcp:
@@ -476,23 +485,32 @@ class TestAgentMode:
         assert f"Your browser is the MCP server `{name}`" in prompts[0]
         assert agy.servers == {} and not (tmp_path / "agy-cache" / name).exists() and self.records(tmp_path) == []
 
-    async def test_an_interrupt_during_the_add_still_removes_the_server(self, tmp_path: Path, agy: FakeAgyMcp):
+    @pytest.mark.parametrize("interrupts", [1, 2])
+    async def test_interrupts_during_the_add_still_remove_the_server(self, tmp_path: Path, agy: FakeAgyMcp, interrupts: int):
         agy.slow_add = 0.3
         eng = auto_engineer(tmp_path)
         run = asyncio.create_task(eng.analyze_and_generate())
-        while not agy.add_started.is_set():
-            await asyncio.sleep(0.01)
-        run.cancel()  # while agy is still saving the server
+        assert await asyncio.wait_for(asyncio.to_thread(agy.add_started.wait, 5), 6)
+        for _ in range(interrupts):  # a second Ctrl-C while agy is still saving the server
+            run.cancel()
+            await asyncio.sleep(0.05)
         with pytest.raises(asyncio.CancelledError):
             await run
         assert agy.add_done.wait(5)  # agy finished saving it...
-        assert agy.servers == {} and self.records(tmp_path) == []  # ...and the run removed it all the same
+        assert await gone(agy) and self.records(tmp_path) == []  # ...and it was removed all the same
+
+    def test_an_add_that_comes_after_the_removal_adds_nothing(self, tmp_path: Path, agy: FakeAgyMcp):
+        entry = BrowserServerEntry("late", ["node", "a.js"])
+        assert entry.unregister()  # the run ended before its add got a thread
+        assert entry.register() is not None and agy.servers == {} and not any(c[0] == "add" for c in agy.calls)
 
     def test_agy_runs_in_a_group_of_its_own_so_a_ctrl_c_does_not_cut_it_off(self, tmp_path: Path, agy: FakeAgyMcp):
         from reverse_api.agy_engineer import agy_mcp
 
         agy_mcp("list")
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            assert agy.options[-1]["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        else:
             assert agy.options[-1]["start_new_session"] is True
 
     async def test_the_next_agent_run_removes_what_an_earlier_one_could_not(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
@@ -572,7 +590,7 @@ class TestAgentMode:
             with pytest.raises(asyncio.CancelledError) as stopped:
                 await run
         assert stopped.value.partial_result["script_path"].endswith("api_client.py")  # type: ignore[attr-defined]
-        assert agy.servers == {}  # removed all the same
+        assert await gone(agy)  # its thread finishes the removal
 
     async def test_a_removal_agy_refuses_is_said_and_finished_by_the_next_run(self, tmp_path: Path, agy: FakeAgyMcp):
         agy.fail_remove = 1

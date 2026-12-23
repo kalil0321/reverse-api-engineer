@@ -160,21 +160,26 @@ def _unregister(name: str, command: list[str]) -> bool:
 
 
 class BrowserServerEntry:
-    """One agent run's browser server in agy's configuration, recorded and locked under rae's data folder."""
+    """One agent run's browser server in agy's configuration, recorded and locked under rae's data folder.
+
+    register and unregister run in threads and take one lock, so neither interleaves with the other. Once unregister
+    ran, register adds nothing: an add an interrupt left for later cannot leave a server no one removes.
+    """
 
     def __init__(self, run_id: str, command: list[str]) -> None:
         self.name = f"{MCP_PREFIX}{run_id}-{secrets.token_hex(3)}"
         self.command = command
         self._record = _servers_dir() / f"{self.name}.json"
         self._lock: Any = None
-        # register and unregister run in threads: removal waits until an add that started has finished, so an interrupt
-        # between the two can never leave a server agy saved after rae stopped looking.
-        self.started = False
-        self._added = threading.Event()
+        self._mutex = threading.Lock()
+        self._recorded = False  # whether agy may have the server: from the record's write until its removal
+        self._closed = False
 
     def register(self) -> str | None:
         """Record, lock, then add the server. The error when agy refused it; what agy saved anyway is removed."""
-        try:
+        with self._mutex:
+            if self._closed:
+                return "the run stopped before its browser server was added"
             self._record.parent.mkdir(parents=True, exist_ok=True)
             lock = open(self._record.with_suffix(".lock"), "a+")  # noqa: SIM115  # held for the run
             if not _try_lock(lock):
@@ -182,23 +187,26 @@ class BrowserServerEntry:
                 return f"could not lock {self._record.with_suffix('.lock')}"
             self._lock = lock
             self._record.write_text(json.dumps({"name": self.name, "command": self.command}), encoding="utf-8")
+            self._recorded = True
             added = agy_mcp("add", self.name, "--", *self.command)
-            if added is None or added.returncode != 0:
-                said = (added.stderr or added.stdout).strip() if added is not None else "agy did not answer"
-                self._added.set()
-                if not self.unregister():
-                    said += "; its entry stays for the next agent run to remove"
-                return said
-            return None
-        finally:
-            self._added.set()
+            if added is not None and added.returncode == 0:
+                return None
+            said = (added.stderr or added.stdout).strip() if added is not None else "agy did not answer"
+            if not self._remove():
+                said += "; its entry stays for the next agent run to remove"
+            return said
 
     def unregister(self) -> bool:
-        """Remove the server; False leaves the record for the next agent run to finish."""
-        if self.started:
-            self._added.wait(timeout=120.0)
-        done = _unregister(self.name, self.command)
+        """Remove the server, once any add in progress has finished; False leaves the record for the next agent run."""
+        with self._mutex:
+            self._closed = True
+            return self._remove()
+
+    def _remove(self) -> bool:
+        # Called with the mutex held.
+        done = not self._recorded or _unregister(self.name, self.command)
         if done:
+            self._recorded = False
             _unlink(self._record)
         if self._lock is not None:
             self._lock.close()
@@ -591,8 +599,7 @@ class AgyAutoEngineer(AgentMode, AgyEngineer):
         if server is None:
             return True
         entry = BrowserServerEntry(self.mcp_run_id, server.command())
-        entry.started = True
-        self._entry = entry  # set first: an interrupt during the add leaves the removal to _after_turns, which waits for it
+        self._entry = entry  # set first: an interrupt during the add leaves the removal to _after_turns
         error = await asyncio.to_thread(entry.register)
         if error is None:
             return True
@@ -606,12 +613,8 @@ class AgyAutoEngineer(AgentMode, AgyEngineer):
         entry, self._entry = self._entry, None
         if entry is None:
             return
-        removing = asyncio.ensure_future(asyncio.to_thread(entry.unregister))
-        try:
-            removed = await asyncio.shield(removing)
-        except asyncio.CancelledError:
-            await removing
-            raise
+        # A second interrupt stops the wait, not the removal: its thread finishes, and Python joins it before exiting.
+        removed = await asyncio.to_thread(entry.unregister)
         if not removed:
             self.ui.console.print(f"  [yellow]could not remove {entry.name} from agy's MCP servers; the next agent run will[/yellow]")
 
