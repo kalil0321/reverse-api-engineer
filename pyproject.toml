@@ -83,6 +83,9 @@ copilot = [
 codex = [
     "openai-codex>=0.167.1,<1",
 ]
+antigravity = [
+    "google-antigravity>=0.1.24,<1",
+]
 
 [project.urls]
 Homepage = "https://reverseapi.dev"

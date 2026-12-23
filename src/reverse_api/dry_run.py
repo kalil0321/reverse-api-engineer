@@ -233,7 +233,7 @@ def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
         return {
             "name": "sdk",
             "status": "error",
-            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', 'hermes', or 'agy'",
+            "message": f"unknown sdk {sdk!r}; expected 'claude', 'opencode', 'copilot', 'cursor', 'codex', 'hermes', 'agy', or 'antigravity'",
         }
     if not os.environ.get(sdk_env_var):
         return {

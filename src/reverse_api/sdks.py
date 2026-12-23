@@ -71,6 +71,22 @@ def _agy(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
     return {"agy_model": None if model == AGY_DEFAULT_MODEL else model}  # None: the account's own default
 
 
+DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen"
+
+
+def _antigravity(config: Settings, model: str | None, resume: Resume) -> dict[str, Any]:
+    return {
+        "antigravity_model": model,
+        "antigravity_thinking_level": config.get("antigravity_thinking_level"),
+    }
+
+
+def _antigravity_check(config: Settings) -> dict[str, Any]:
+    from .antigravity_engineer import antigravity_check
+
+    return antigravity_check(config)
+
+
 def _codex_check(config: Settings) -> dict[str, Any]:
     from .codex_engineer import codex_check
 
@@ -189,6 +205,12 @@ SDKS: dict[str, Sdk] = {
             "agy_model", AGY_DEFAULT_MODEL,
             lambda config, chosen, resumed: resumed or config.get("agy_model") or AGY_DEFAULT_MODEL,
             _agy, check=_agy_check,
+        ),
+        Sdk(
+            "antigravity", "the Antigravity SDK, with a Gemini API key", "antigravity_engineer:AntigravityEngineer",
+            "antigravity_engineer:AntigravityAutoEngineer", "antigravity_model", DEFAULT_ANTIGRAVITY_MODEL,
+            lambda config, chosen, resumed: chosen or resumed or config.get("antigravity_model") or DEFAULT_ANTIGRAVITY_MODEL,
+            _antigravity, check=_antigravity_check,
         ),
     )
 }

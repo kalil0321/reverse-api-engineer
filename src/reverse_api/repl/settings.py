@@ -28,6 +28,7 @@ SETTINGS = (
     ("cursor_model", "cursor model", "text"),
     ("hermes_model", "hermes model", "text"),
     ("agy_model", "agy model", "text"),
+    ("antigravity_model", "antigravity model", "text"),
     ("cursor_web_search", "cursor web search", "toggle"),
     ("output_language", "output language", "choice"),
     ("generate_cli", "also write a cli", "toggle"),
@@ -45,6 +46,10 @@ SUGGESTIONS = {
         ("", "your agy account's default model", ""),
         ("gemini-4-neon-high", "gemini-4-neon-high", ""),
         ("gemini-4-carbon-high", "gemini-4-carbon-high", ""),
+    ),
+    "antigravity_model": (
+        ("gemini-4-hydrogen", "gemini-4-hydrogen", "default"),
+        ("gemini-4-carbon", "gemini-4-carbon", ""),
     ),
     "chrome_browser_url": (("", "auto-connect", "your own Chrome on this machine"),),
     "output_dir": (("", "default", "~/.reverse-api/runs"),),
