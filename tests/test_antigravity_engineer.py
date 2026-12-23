@@ -193,7 +193,7 @@ class TestRegistrationAndCheck:
         spec = SDKS["antigravity"]
         assert spec.default_model == DEFAULT_ANTIGRAVITY_MODEL
         assert spec.engineer_class() is AntigravityEngineer and spec.agent_class() is AntigravityAutoEngineer
-        assert SDKS["agy"].agent is None  # the sign-in backend stays engineer only
+        assert SDKS["agy"].agent == "agy_engineer:AgyAutoEngineer"  # the sign-in backend drives the browser too
 
     def test_an_empty_model_setting_keeps_the_default(self) -> None:
         assert SDKS["antigravity"].model_for_engineer({"antigravity_model": ""}, None, None) == DEFAULT_ANTIGRAVITY_MODEL

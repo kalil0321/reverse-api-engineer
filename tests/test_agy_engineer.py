@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.agy_engineer import AGY_BIN_ENV, AgyEngineer, agy_binary, parse_event, user_message
+from reverse_api.agy_engineer import (
+    AGY_BIN_ENV,
+    AgyAutoEngineer,
+    AgyEngineer,
+    BrowserServerEntry,
+    agy_binary,
+    parse_event,
+    reclaim_left_servers,
+    user_message,
+)
 from reverse_api.sdks import SDKS
 
 
@@ -226,9 +237,9 @@ async def test_a_missing_cli_stops_before_anything_starts(har_path: Path, tmp_pa
     spawn.assert_not_called()
 
 
-def test_agy_is_an_engineer_only_sdk_that_takes_its_model_from_the_settings():
+def test_agy_drives_the_browser_too_and_takes_its_model_from_the_settings():
     spec = SDKS["agy"]
-    assert spec.agent is None
+    assert spec.agent_class() is AgyAutoEngineer
     assert spec.model_for_engineer({"agy_model": "gemini-4-carbon-high"}, "claude-opus-5-5", None) == "gemini-4-carbon-high"
     assert spec.options({}, "agy default", None) == {"agy_model": None}
     with patch("reverse_api.agy_engineer.agy_binary", return_value=None):
@@ -380,3 +391,275 @@ def test_an_sdk_name_in_another_case_does_not_take_agys_model(monkeypatch: pytes
     monkeypatch.setattr(context.config_manager, "config", {**context.config_manager.config, "agy_model": "gemini-4-neon-high"})
     # "AGY" is not an sdk name, so the run is Claude's, and so is its model.
     assert default_model_for_configured_sdk("AGY") == SDKS["claude"].configured_model(context.config_manager)
+
+
+
+class FakeAgyMcp:
+    """`agy mcp` at the subprocess boundary, with a configuration of its own."""
+
+    def __init__(self) -> None:
+        self.servers: dict[str, str] = {}
+        self.calls: list[list[str]] = []
+        self.fail_remove = 0
+        self.slow_add: float = 0.0
+        self.add_started = threading.Event()
+        self.add_done = threading.Event()
+        self.release_add: threading.Event | None = None  # when set, an add waits for it
+        self.options: list[dict[str, Any]] = []
+
+    def __call__(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        args = argv[2:]  # agy mcp ...
+        self.calls.append(args)
+        self.options.append(options)
+        if args[0] == "list":
+            rows = "".join(f"{name}  stdio  enabled  {cmd}\n" for name, cmd in self.servers.items())
+            return subprocess.CompletedProcess(argv, 0, ("NAME  TYPE  STATUS  COMMAND/URL\n" + rows) if rows else "No MCP servers configured.\n", "")
+        if args[0] == "add":
+            import time
+
+            self.add_started.set()
+            time.sleep(self.slow_add)
+            if self.release_add is not None:
+                self.release_add.wait(10)
+            name, command = args[1], args[3:]
+            self.servers[name] = " ".join(command)  # saved, even when the caller stopped waiting
+            self.add_done.set()
+            return subprocess.CompletedProcess(argv, 0, f'Added MCP server "{name}" (stdio)', "")
+        if args[0] == "remove":
+            if self.fail_remove:
+                self.fail_remove -= 1
+                return subprocess.CompletedProcess(argv, 1, "", "Error: config is busy")
+            self.servers.pop(args[1], None)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        raise AssertionError(argv)
+
+
+def auto_engineer(tmp_path: Path, provider: str = "auto") -> AgyAutoEngineer:
+    eng = AgyAutoEngineer(run_id="run9", prompt="capture the jobs api", output_dir=str(tmp_path / "runs"),
+                          agent_provider=provider, headless=True, sdk="agy", interactive=False)
+    eng.ui = MagicMock()
+    return eng
+
+
+async def gone(agy: FakeAgyMcp, tmp_path: Path, seconds: float = 5.0) -> bool:
+    """Whether agy's configuration and rae's records empty within the time: a removal may finish after an interrupt."""
+    folder = tmp_path / "app" / "agy-browser-servers"
+    for _ in range(int(seconds / 0.02)):
+        if not agy.servers and not (folder.exists() and any(folder.iterdir())):
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+class TestAgentMode:
+    @pytest.fixture
+    def agy(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeAgyMcp:
+        fake = FakeAgyMcp()
+        monkeypatch.setattr("reverse_api.agy_engineer.subprocess.run", fake)
+        monkeypatch.setattr("reverse_api.agy_engineer.agy_binary", lambda: "/usr/bin/agy")
+        monkeypatch.setattr("reverse_api.agy_engineer.get_app_dir", lambda: tmp_path / "app")
+        monkeypatch.setattr("reverse_api.agy_engineer._tool_cache", lambda: tmp_path / "agy-cache")
+        monkeypatch.setattr("reverse_api.agent_mode.node_packages.node_command", lambda pkg, args: ["node", "/opt/rae mcp.js", *args])
+        return fake
+
+    def records(self, tmp_path: Path) -> list[str]:
+        folder = tmp_path / "app" / "agy-browser-servers"
+        return sorted(p.name for p in folder.iterdir()) if folder.exists() else []
+
+    async def test_a_run_adds_its_server_tells_the_agent_and_removes_it_after(self, tmp_path: Path, agy: FakeAgyMcp):
+        eng = auto_engineer(tmp_path)
+        prompts: list[str] = []
+        names: list[str] = []
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            prompts.append(prompt)
+            [name] = agy.servers  # registered while the turn runs
+            names.append(name)
+            (tmp_path / "agy-cache" / name).mkdir(parents=True)  # the tool copy agy keeps
+            write_client(eng)
+            return {}
+
+        with patch.object(AgyEngineer, "_one_turn", new=turn):
+            result = await eng.analyze_and_generate()
+        assert result is not None and result["script_path"].endswith("api_client.py")
+        [name] = names
+        assert name.startswith("rae-browser-run9-")
+        add = next(c for c in agy.calls if c[0] == "add")
+        assert add == ["add", name, "--", "node", "/opt/rae mcp.js", *add[5:]] and "--save-har-path" in add  # the browser's own args
+        assert f"Your browser is the MCP server `{name}`" in prompts[0]
+        assert agy.servers == {} and not (tmp_path / "agy-cache" / name).exists() and self.records(tmp_path) == []
+
+    @pytest.mark.parametrize("interrupts", [1, 2])
+    async def test_interrupts_during_the_add_still_remove_the_server(self, tmp_path: Path, agy: FakeAgyMcp, interrupts: int):
+        from concurrent.futures import ThreadPoolExecutor
+
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))  # the add holds the only thread: the removal queues
+        agy.release_add = threading.Event()
+        eng = auto_engineer(tmp_path)
+        run = asyncio.create_task(eng.analyze_and_generate())
+        for _ in range(250):  # the add has started: the only thread is busy with it
+            if agy.add_started.is_set():
+                break
+            await asyncio.sleep(0.02)
+        assert agy.add_started.is_set()
+        run.cancel()
+        if interrupts == 2:
+            await asyncio.sleep(0.05)  # the removal is now waiting for the thread
+            run.cancel()  # a second Ctrl-C stops the wait...
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(run, 2)  # ...at once, while agy is still saving the server
+            agy.release_add.set()
+        else:
+            agy.release_add.set()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+        assert agy.add_done.wait(5)  # agy finished saving it...
+        assert await gone(agy, tmp_path)  # ...and it was removed all the same
+
+    def test_an_add_that_comes_after_the_removal_adds_nothing(self, tmp_path: Path, agy: FakeAgyMcp):
+        entry = BrowserServerEntry("late", ["node", "a.js"])
+        assert entry.unregister()  # the run ended before its add got a thread
+        assert entry.register() is not None and agy.servers == {} and not any(c[0] == "add" for c in agy.calls)
+
+    def test_agy_runs_in_a_group_of_its_own_so_a_ctrl_c_does_not_cut_it_off(self, tmp_path: Path, agy: FakeAgyMcp):
+        from reverse_api.agy_engineer import agy_mcp
+
+        agy_mcp("list")
+        if sys.platform == "win32":
+            assert agy.options[-1]["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        else:
+            assert agy.options[-1]["start_new_session"] is True
+
+    async def test_the_next_agent_run_removes_what_an_earlier_one_could_not(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
+        agy.fail_remove = 1
+        first = auto_engineer(tmp_path)
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            write_client(first)
+            return {}
+
+        with patch.object(AgyEngineer, "_one_turn", new=turn):
+            await first.analyze_and_generate()
+        [left] = agy.servers
+        monkeypatch.setattr(AgyAutoEngineer, "_browser_ready", lambda self: True)
+        second = auto_engineer(tmp_path, provider="agent-browser")  # a run with no server of its own still cleans up
+        seen: list[set[str]] = []
+
+        async def converse(_self: Any) -> dict[str, Any]:
+            seen.append(set(agy.servers))
+            return {"script_path": "c"}
+
+        with patch.object(AgyEngineer, "_converse", new=converse):
+            await second.analyze_and_generate()
+        assert seen == [set()] and left not in agy.servers
+
+    async def test_a_resumed_run_is_told_its_own_server(self, tmp_path: Path, agy: FakeAgyMcp):
+        eng = auto_engineer(tmp_path)
+        eng.resume_session = "conv-1"  # the brief is not sent again, the server's name still is
+        prompts: list[str] = []
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            prompts.append(prompt)
+            write_client(eng)
+            return {}
+
+        with (
+            patch.object(AgyEngineer, "_one_turn", new=turn),
+            patch("reverse_api.base_engineer.BaseEngineer._opening_message", new=AsyncMock(return_value="go on")),
+        ):
+            await eng.analyze_and_generate()
+        assert prompts and "Your browser is the MCP server `rae-browser-run9-" in prompts[0]
+
+    def test_a_server_the_user_replaced_keeps_its_files(self, tmp_path: Path, agy: FakeAgyMcp):
+        entry = BrowserServerEntry("gone", ["node", "a.js"])
+        assert entry.register() is None
+        entry._lock.close()  # its run ended
+        entry._lock = None
+        agy.servers[entry.name] = "python my-own-server.py"  # the user put another server under that name
+        (tmp_path / "agy-cache" / entry.name).mkdir(parents=True)
+        reclaim_left_servers()
+        assert agy.servers[entry.name] == "python my-own-server.py" and (tmp_path / "agy-cache" / entry.name).exists()
+        assert self.records(tmp_path) == []  # rae forgets it
+
+    async def test_an_interrupt_during_the_removal_keeps_the_finished_result(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
+        eng = auto_engineer(tmp_path)
+        real_unregister = BrowserServerEntry.unregister
+        removing = threading.Event()
+
+        def slow_unregister(self: BrowserServerEntry) -> bool:
+            import time
+
+            removing.set()
+            time.sleep(0.3)
+            return real_unregister(self)
+
+        monkeypatch.setattr(BrowserServerEntry, "unregister", slow_unregister)
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            write_client(eng)
+            return {}
+
+        with patch.object(AgyEngineer, "_one_turn", new=turn):
+            run = asyncio.create_task(eng.analyze_and_generate())
+            while not removing.is_set():  # the removal has begun
+                await asyncio.sleep(0.01)
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError) as stopped:
+                await run
+        assert stopped.value.partial_result["script_path"].endswith("api_client.py")  # type: ignore[attr-defined]
+        assert await gone(agy, tmp_path)  # its thread finishes the removal
+
+    async def test_a_removal_agy_refuses_is_said_and_finished_by_the_next_run(self, tmp_path: Path, agy: FakeAgyMcp):
+        agy.fail_remove = 1
+        eng = auto_engineer(tmp_path)
+
+        async def turn(_self: Any, prompt: str, resume: Any) -> dict[str, Any]:
+            write_client(eng)
+            return {}
+
+        with patch.object(AgyEngineer, "_one_turn", new=turn):
+            await eng.analyze_and_generate()
+        assert len(agy.servers) == 1 and len(self.records(tmp_path)) == 2  # its record and lock stay
+        warned = " ".join(str(c) for c in eng.ui.console.print.call_args_list)
+        assert "could not remove" in warned
+        reclaim_left_servers()  # the next agent run starts with this
+        assert agy.servers == {} and self.records(tmp_path) == []
+
+    async def test_a_server_agy_refuses_stops_the_run_and_leaves_nothing(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
+        def refuse(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+            if argv[2] == "add":
+                agy.calls.append(argv[2:])
+                return subprocess.CompletedProcess(argv, 1, "", "Error: config is read-only")
+            return agy(argv, **kwargs)
+
+        monkeypatch.setattr("reverse_api.agy_engineer.subprocess.run", refuse)
+        eng = auto_engineer(tmp_path)
+        with patch.object(AgyEngineer, "_one_turn", new=AsyncMock()) as turn:
+            assert await eng.analyze_and_generate() is None
+        turn.assert_not_awaited()
+        assert any(m["type"] == "error" and "read-only" in m["content"] for m in eng.message_store.load())
+        assert self.records(tmp_path) == []
+
+    async def test_agent_browser_adds_no_server(self, tmp_path: Path, agy: FakeAgyMcp, monkeypatch):
+        monkeypatch.setattr(AgyAutoEngineer, "_browser_ready", lambda self: True)
+        eng = auto_engineer(tmp_path, provider="agent-browser")
+        with patch.object(AgyEngineer, "_converse", new=AsyncMock(return_value={"script_path": "c"})) as converse:
+            assert await eng.analyze_and_generate() == {"script_path": "c"}
+        converse.assert_awaited_once()
+        assert agy.calls == []
+
+    def test_only_the_servers_rae_recorded_and_whose_run_ended_are_removed(self, tmp_path: Path, agy: FakeAgyMcp):
+        agy.servers = {"rae-browser-personal": "node mine.js", "mine": "x"}  # the user's own, never touched
+        (tmp_path / "agy-cache" / "rae-browser-personal").mkdir(parents=True)
+        live = BrowserServerEntry("live", ["node", "a.js"])
+        assert live.register() is None  # holds its lock: its run is going
+        dead = BrowserServerEntry("dead", ["node", "b.js"])
+        assert dead.register() is None
+        dead._lock.close()  # its process ended without removing it
+        dead._lock = None
+
+        reclaim_left_servers()
+        assert set(agy.servers) == {"rae-browser-personal", "mine", live.name}
+        assert (tmp_path / "agy-cache" / "rae-browser-personal").exists()
+        assert live.unregister() and set(agy.servers) == {"rae-browser-personal", "mine"}

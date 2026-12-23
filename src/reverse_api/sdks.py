@@ -111,10 +111,9 @@ def _hermes_check(config: Settings) -> dict[str, Any]:
 def _agy_check(config: Settings) -> dict[str, Any]:
     from .agy_engineer import AGY_BIN_ENV, INSTALL_HINT, agy_binary
 
-    message = "the agy backend engineers a saved capture; it does not drive the browser, so agent capture needs another sdk"
     if agy_binary() is None:
-        message += f". For engineer runs: {INSTALL_HINT}, or set {AGY_BIN_ENV}."
-    return {"name": "sdk:agy", "status": "error", "message": message}
+        return {"name": "sdk:agy", "status": "error", "message": f"{INSTALL_HINT}, or set {AGY_BIN_ENV}"}
+    return {"name": "sdk:agy", "status": "ok", "message": "agy found; the run adds rae's browser server to agy's MCP servers, then removes it"}
 
 
 # The model an engineer run starts on, from the config, --model and the model of the session it
@@ -201,7 +200,7 @@ SDKS: dict[str, Sdk] = {
             _hermes, check=_hermes_check,
         ),
         Sdk(
-            "agy", "the local Antigravity CLI, on your agy sign-in", "agy_engineer:AgyEngineer", None,
+            "agy", "the local Antigravity CLI, on your agy sign-in", "agy_engineer:AgyEngineer", "agy_engineer:AgyAutoEngineer",
             "agy_model", AGY_DEFAULT_MODEL,
             lambda config, chosen, resumed: resumed or config.get("agy_model") or AGY_DEFAULT_MODEL,
             _agy, check=_agy_check,
