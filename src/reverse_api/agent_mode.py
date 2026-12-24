@@ -143,7 +143,10 @@ class AgentMode(BaseEngineer):
             "scripts_dir": str(self.scripts_dir),
             "start_url_block": "\n" + load("auto/start_url", start_url=self.start_url) if self.start_url else "",
         }
-        if self.agent_provider != "chrome-mcp":
+        if self.agent_provider == "chrome-mcp":
+            kind = "headless" if self.headless else "own"
+            fields.update(browser_kind=load(f"partials/_browser_{kind}"), no_connection=load(f"partials/_no_connection_{kind}"))
+        else:
             fields["har_path"] = str(self.har_path)
         if self.agent_provider == "agent-browser":
             fields.update(

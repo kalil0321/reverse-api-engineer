@@ -343,6 +343,9 @@ class ClaudeEngineer(BaseEngineer):
         """Tools approved up front; [] is the SDK's default."""
         return []
 
+    async def _first_turn_ended(self, client: ClaudeSDKClient) -> None:
+        return None
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Runs the conversation with Claude: the brief, then follow-ups in the same session."""
         self.ui.header(self.run_id, self.prompt, self.model, self.sdk, mode=self.mode)
@@ -384,6 +387,7 @@ class ClaudeEngineer(BaseEngineer):
                 await client.query(opening)
 
                 last_result = await self._process_streaming_response(client)
+                await self._first_turn_ended(client)
                 if last_result is None:
                     return None
 

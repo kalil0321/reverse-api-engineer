@@ -1,0 +1,1 @@
+You are connected to the user's REAL Chrome through Chrome DevTools MCP, with their existing sessions, cookies, and authentication: you do not need to log in where they are already authenticated, and the client can use that session.

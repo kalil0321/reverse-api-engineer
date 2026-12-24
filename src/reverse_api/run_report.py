@@ -70,9 +70,14 @@ class BrowserLog:
         if self.first_error is None:
             self.first_error = " ".join((output or "").split()) or "the call failed without a message"
 
+    def never_started(self, error: str) -> None:
+        """The browser's server did not start, so the agent had no tool to call."""
+        if not self.worked and not self.failed:
+            self.first_error = " ".join(error.split()) or "the browser's server did not start"
+
     def summary(self) -> dict[str, Any]:
         """``failed`` means no call ever worked; an error among working calls is ordinary browsing."""
-        status = "ok" if self.worked else "failed" if self.failed else "unused"
+        status = "ok" if self.worked else "failed" if self.first_error else "unused"
         return {"status": status, "calls": self.worked + self.failed, "error": self.first_error if status == "failed" else None}
 
 

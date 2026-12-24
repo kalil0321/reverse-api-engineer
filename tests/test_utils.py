@@ -582,6 +582,14 @@ class TestBuildSdkEnv:
         monkeypatch.setenv(flag, "1")
         assert flag not in build_sdk_env()
 
+    def test_a_browser_server_has_time_to_start_unless_the_user_chose(self, monkeypatch):
+        from reverse_api.utils import build_sdk_env
+
+        monkeypatch.delenv("MCP_TIMEOUT", raising=False)
+        assert int(build_sdk_env()["MCP_TIMEOUT"]) > 30_000
+        monkeypatch.setenv("MCP_TIMEOUT", "5000")
+        assert "MCP_TIMEOUT" not in build_sdk_env()
+
     def test_user_window_wins(self, monkeypatch):
         """An explicit user CLAUDE_CODE_AUTO_COMPACT_WINDOW is not clobbered."""
         from reverse_api.utils import build_sdk_env

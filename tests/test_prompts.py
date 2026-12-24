@@ -243,6 +243,8 @@ class TestAutoTemplates:
             prompt="browse example.com",
             scripts_dir="/tmp/scripts",
             start_url_block="",
+            browser_kind=load("partials/_browser_own"),
+            no_connection=load("partials/_no_connection_own"),
         )
         assert "browse example.com" in text
         assert "navigate_page" in text

@@ -82,6 +82,8 @@ def build_sdk_env() -> dict[str, str]:
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = AUTOCOMPACT_WINDOW
     if "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" not in os.environ:
         env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = AUTOCOMPACT_PCT
+    if "MCP_TIMEOUT" not in os.environ:
+        env["MCP_TIMEOUT"] = "90000"  # ms: a browser server can be slow to start on a busy machine, or on its first download
     return env
 
 
