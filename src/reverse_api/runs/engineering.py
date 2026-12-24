@@ -10,6 +10,7 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
+from ..engines import sandbox
 from ..engines.registry import budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import _missing_client_error
@@ -132,7 +133,8 @@ def run_engineer(
                 return {"error": message, "error_kind": "misuse", "error_reported": True}
 
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
-    if refusal := budget_refusal(sdk, max_cost):
+    sandboxed = sandbox.wanted(context.config_manager, resume)
+    if refusal := budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
         console.print(f" [red]error:[/red] {escape(refusal['error'])}")
         return refusal
     enable_sync = local_copy and context.config_manager.get("real_time_sync", True)
@@ -146,7 +148,7 @@ def run_engineer(
     spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(context.config_manager, model, resume)
-    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode)
+    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode, sandboxed=sandboxed)
     options = spec.options(context.config_manager, session_model, resume)
     result = run_reverse_engineering(
         run_id=run_id,
@@ -163,6 +165,7 @@ def run_engineer(
         interactive=interactive,
         json_event_sink=json_event_sink,
         max_cost=max_cost,
+        sandboxed=sandboxed,
         resume_session=resume_session,
         cost_before=cost_before,
         on_session=on_session,

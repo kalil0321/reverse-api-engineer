@@ -179,6 +179,7 @@ class TestDefaultConfig:
             "agy_model",
             "hermes_model",
             "isolated",
+            "sandbox",
             "allowed_origins",
             "isolated_model",
             "hermes_provider",

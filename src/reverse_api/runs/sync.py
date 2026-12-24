@@ -353,7 +353,7 @@ def _should_skip_path(relative_path: Path) -> bool:
     name = relative_path.name
 
     # Check for ignored directories
-    skip_dirs = {"node_modules", "__pycache__"}
+    skip_dirs = {"node_modules", "__pycache__", ".cc-writes"}  # the last one is Claude Code's own
     if skip_dirs & set(relative_path.parts):
         return True
 

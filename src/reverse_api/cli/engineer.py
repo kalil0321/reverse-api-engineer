@@ -9,7 +9,7 @@ import click
 
 from . import runs, start
 from .options import LazyModelChoice, Usd
-from .start import choose_effort, emit_dry_run, end_as_misuse, isolation_policy, refuse_isolated, set_process_title, swallowed
+from .start import choose_effort, choose_sandbox, emit_dry_run, end_as_misuse, isolation_policy, refuse_isolated, set_process_title, swallowed
 
 
 @click.command(
@@ -100,6 +100,7 @@ Exit codes:
 )
 @click.option("--max-cost", type=Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
+@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude SDK, not on Windows).")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -119,6 +120,7 @@ def engineer(
     isolated: bool = False,
     max_cost: float | None = None,
     effort: str | None = None,
+    sandbox: bool = False,
 ) -> None:
     """Run reverse engineering on a previous run."""
     from ..output.payload import (
@@ -136,7 +138,7 @@ def engineer(
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
     shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
-    if refused := choose_effort(effort, model, isolated=policy is not None):
+    if refused := choose_effort(effort, model, isolated=policy is not None) or choose_sandbox(sandbox, isolated=policy is not None):
         end_as_misuse(
             refused,
             as_json=as_json or dry_run,

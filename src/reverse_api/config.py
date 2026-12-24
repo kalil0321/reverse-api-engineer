@@ -63,6 +63,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     # claude_setting_sources is checked where it is read (build_sdk_settings warns and stays isolated),
     # so a value of another type keeps its own warning there. The isolation settings are left out too:
     # isolation.resolve refuses every run on a wrong type, which a fallback to the default would turn off.
+    # The sandbox setting is too: any value but false turns it on.
     "codex_effort": (str, type(None)),
     "codex_home": (str, type(None)),
     "codex_model": (str, type(None)),
@@ -135,6 +136,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
+    # Hold the agent's commands and files in a sandbox (Claude SDK only, see engines/sandbox.py). --sandbox turns it on for a run.
+    "sandbox": False,
     # Isolated runs (see isolation/policy.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
     # --isolated turn it on too; nothing turns it off.
     "isolated": False,
@@ -162,7 +165,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model"})
+_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model", "sandbox"})
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

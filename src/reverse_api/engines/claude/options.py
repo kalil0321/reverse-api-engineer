@@ -81,18 +81,18 @@ def build_sdk_effort(model: str | None = None) -> dict[str, Any]:
     return {}
 
 
-def build_sdk_settings() -> dict[str, Any]:
+def build_sdk_settings(own: bool = True) -> dict[str, Any]:
     """ClaudeAgentOptions kwargs selecting which Claude Code settings the session loads.
 
     Isolated by default: no filesystem settings and only the MCP servers RAE
     passes, so the user's CLAUDE.md, hooks, plugins, MCP servers and permission
     rules cannot change the agent. The ``claude_setting_sources`` config key
-    opts back into those layers; invalid values keep the session isolated.
+    opts back into those layers; invalid values keep the session isolated. ``own=False`` never loads them.
     """
     try:
         from ...config import ConfigManager
 
-        sources = ConfigManager(get_config_path()).get("claude_setting_sources")
+        sources = ConfigManager(get_config_path()).get("claude_setting_sources") if own else None
     except Exception:
         sources = None
     if isinstance(sources, list) and sources and all(s in _CLAUDE_SETTING_SOURCES for s in sources):

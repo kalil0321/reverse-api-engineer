@@ -14,8 +14,10 @@ from typing import Any
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from ..browser.address import normalize_url
+from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
 from ..engines.registry import SDKS, budget_refusal, sdk_for
 from ..isolation import policy as isolation
@@ -227,8 +229,20 @@ def run_auto_capture(
             f"Capture with another sdk ({', '.join(drivers[:-1])} or {drivers[-1]}), then engineer that run with sdk set to {spec.name}."
         )
 
-    if refusal := budget_refusal(sdk, max_cost):
-        console.print(f" [red]error:[/red] {refusal['error']}")
+    sandboxed = sandbox.wanted(context.config_manager, resume)
+    if refusal := budget_refusal(sdk, max_cost) or (
+        sandbox.refusal(
+            spec.name,
+            agent_provider,
+            own_chrome=agent_provider == "chrome-mcp" and not headless,
+            resume=resume,
+            language=None if resume else context.config_manager.get("output_language", "python"),
+            url=url,
+        )
+        if sandboxed
+        else None
+    ):
+        console.print(f" [red]error:[/red] {escape(refusal['error'])}")
         return refusal
 
     if url:
@@ -318,8 +332,12 @@ def run_auto_capture(
             **spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume),
         )
 
-        engineer.max_cost = max_cost
-        engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
+        engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
+        # A resumed run keeps the language of its client, or takes the setting's when it has none.
+        if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
+            console.print(f" [red]error:[/red] {escape(refused['error'])}")
+            return refused
+        engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed)
         if resume:
             engineer.resume_session, engineer.cost_before = resume_point(resume)
             # A new browser stretch records its own HAR instead of replacing the run's capture, even when two

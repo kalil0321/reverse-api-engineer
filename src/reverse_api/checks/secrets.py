@@ -100,7 +100,7 @@ def _is_placeholder(value: str) -> bool:
     return words[-1] == "here" or bool(PLACEHOLDER_WORDS & set(words)) or "changeme" in squashed or "replaceme" in squashed
 
 
-def _reads_as_credential(name: str) -> bool:
+def reads_as_credential(name: str) -> bool:
     parts = [part.lower() for part in _NAME_PART_RE.findall(name) if not part.isdigit()]
     if not parts:
         return False
@@ -135,7 +135,7 @@ def _url_secret(url: str) -> str | None:
         if _looks_like_secret(part, _MIN_ENV_VALUE_LEN):
             return part
     for name, _, value in params:
-        if _reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN):
+        if reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN):
             return value
     return None
 
@@ -273,7 +273,7 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     for line in content.splitlines():
         pair = _parse_dotenv_line(line)
         # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
-        if pair and (_url_secret(pair[1]) if _is_url(pair[1]) else _reads_as_credential(pair[0]) and _is_nontrivial_env_value(pair[1])):
+        if pair and (_url_secret(pair[1]) if _is_url(pair[1]) else reads_as_credential(pair[0]) and _is_nontrivial_env_value(pair[1])):
             secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
@@ -319,13 +319,13 @@ def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, 
     # letters and digits, as generated credentials do.
     for pattern, mixed in ((_ASSIGNMENT_RE, False), (_ARGUMENT_RE, True), (_HEADER_LINE_RE, True)):
         for name, value in _named_strings(pattern, line):
-            if _reads_as_credential(name) and (
+            if reads_as_credential(name) and (
                 secret := _literal_secret(value, _MIN_LITERAL_LEN, cookie=_is_cookie_name(name), mixed=mixed)
             ):
                 return "hardcoded credential literal", secret
     # A dotenv file holds its values unquoted.
     pair = _parse_dotenv_line(line) if dotenv_style else None
-    if pair and _reads_as_credential(pair[0]) and (secret := _literal_secret(pair[1], _MIN_ENV_VALUE_LEN, cookie=_is_cookie_name(pair[0]))):
+    if pair and reads_as_credential(pair[0]) and (secret := _literal_secret(pair[1], _MIN_ENV_VALUE_LEN, cookie=_is_cookie_name(pair[0]))):
         return "hardcoded credential literal", secret
     return None
 
@@ -419,13 +419,13 @@ def _fields_masked(text: str) -> str:
     except ValueError:
         pairs = [part.partition("=") for part in query.split("&")]
         return address + mark + "&".join(
-            f"{name}{eq}***" if eq and _reads_as_credential(name) and value else f"{name}{eq}{value}" for name, eq, value in pairs
+            f"{name}{eq}***" if eq and reads_as_credential(name) and value else f"{name}{eq}{value}" for name, eq, value in pairs
         )
 
     def masked(value: Any) -> Any:
         if isinstance(value, dict):
             return {
-                key: "***" if isinstance(item, (str, int)) and item and _reads_as_credential(str(key)) else masked(item)
+                key: "***" if isinstance(item, (str, int)) and item and reads_as_credential(str(key)) else masked(item)
                 for key, item in value.items()
             }
         return [masked(item) for item in value] if isinstance(value, list) else value

@@ -7,11 +7,13 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ..engines import sandbox
+from ..engines.base import BaseEngineer
 from ..engines.models import default_model_for_configured_sdk
-from ..engines.registry import SDKS
+from ..engines.registry import SDKS, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
-from ..paths import _validate_path_component, get_base_output_dir
+from ..paths import _validate_path_component, get_base_output_dir, get_scripts_dir
 from ..runs import context
 
 
@@ -73,6 +75,10 @@ def build_dry_run_payload(
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
     checks.append(_sdk_check(sdk))
+
+    held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
+    if sandbox.wanted(context.config_manager):
+        checks.append(_sandbox_check(held))
 
     # 5. Node.js + npx — MCP providers need both; agent-browser with a global binary does not.
     node = shutil.which("node")
@@ -181,6 +187,8 @@ def build_dry_run_payload(
         final_error = f"{first_err['name']}: {first_err['message']}"
         # Misuse for prompt/url; config_invalid otherwise
         error_kind = "misuse" if first_err["name"] in ("prompt", "url") else "config_invalid"
+        if held and first_err["name"] == "sandbox":
+            error_kind = held["error_kind"]
 
     # `would_run.model` resolution mirrors the live capture path: each SDK
     # has its own model config key, so picking `claude_code_model` for an
@@ -209,6 +217,21 @@ def build_dry_run_payload(
         },
         "checks": checks,
     }
+
+
+def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) -> str:
+    """The language a run would write in: its existing client's, else the setting's."""
+    setting = str(context.config_manager.get("output_language", "python"))
+    if fresh or not run_id or not _is_run_id(run_id):
+        return setting
+    folder = get_scripts_dir(run_id, output_dir)
+    written = [name for name, extension in BaseEngineer._OUTPUT_LANGUAGE_EXTENSIONS.items() if (folder / f"api_client{extension}").exists()]
+    return written[0] if len(written) == 1 else setting
+
+
+def _sandbox_check(refused: dict[str, Any] | None) -> dict[str, str]:
+    message = refused["error"] if refused else "the agent's commands and files are held in a sandbox"
+    return {"name": "sandbox", "status": "error" if refused else "ok", "message": message}
 
 
 def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
@@ -291,7 +314,12 @@ def build_engineer_dry_run_payload(
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
     checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
-    error, error_kind = _outcome(checks, ("run", "har"))
+    misuse: tuple[str, ...] = ("run", "har")
+    if sandbox.wanted(context.config_manager):
+        held = sandbox.refusal(sdk_for(sdk).name, language=_client_language(run_id, output_dir, fresh))
+        checks.append(_sandbox_check(held))
+        misuse = ("run", "har", "sandbox") if held and held["error_kind"] == "misuse" else misuse
+    error, error_kind = _outcome(checks, misuse)
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
