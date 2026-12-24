@@ -179,7 +179,7 @@ def _texts_of(value: Any) -> list[str]:
 
 
 # JSON-LD describes the page it is on: its count of items is often that page's alone.
-_PAGE_COUNT_RE = re.compile(r"numberOfItems|json-?ld|ld\+json|ItemList", re.IGNORECASE)
+_PAGE_COUNT_RE = re.compile(r"numberOfItems|(?i:json\W?ld\b|ld\+json)|\bItemList\b")
 
 
 def _matches_total(count: int, repeated: int, total: int, page_size: int | None) -> bool:
@@ -212,8 +212,9 @@ def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
             elif check["method"] == "page_end":
                 proofs.append(page_seen and not paged and not _shows_more(str(check["source"])))
             elif check["method"] == "second_source":
-                proofs.append(check["count"] == count)
-                if check["count"] == count and count and count + (repeated or 0) == total:
+                settled = check["count"] == count and not _PAGE_COUNT_RE.search(str(check["source"]))
+                proofs.append(settled)
+                if settled and count and count + (repeated or 0) == total:
                     proofs = [True]  # the repeats are the site's own, however many
             else:
                 proofs.append(True)

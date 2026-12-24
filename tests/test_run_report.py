@@ -122,6 +122,8 @@ def test_a_list_is_complete_only_with_something_to_show_for_it(tmp_path, paging,
     [
         {"count": 40, "site_total": 40, "total_source": None},  # its own count again
         {"count": 24, "site_total": 24, "total_source": "JSON-LD ItemList numberOfItems"},  # the count of that page
+        {"count": 24, "site_total": 24, "total_source": "JSON LD of the page"},
+        {"count": 24, "check": {"method": "second_source", "source": "the JSON-LD of the page", "count": 24}},
         {"count": 60, "site_total": 40, "total_source": "nbHits"},  # some came twice
         {"count": 10, "repeated": 10, "site_total": 20, "total_source": "20 jobs"},  # page 2 gave page 1 again
         {"count": 60, "repeated": 10, "site_total": 70, "total_source": "70 jobs"},  # a page of unknown size, again
