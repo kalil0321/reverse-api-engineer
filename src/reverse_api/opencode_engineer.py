@@ -5,6 +5,7 @@ follows the server's event stream until the session's execution ends.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -462,11 +463,18 @@ class OpenCodeEngineer(BaseEngineer):
                 if self._last_error:
                     # The prompt may have been accepted after the stream had already failed.
                     await self._abandon()
+                    with contextlib.suppress(TimeoutError):  # what the last calls cost can come in after the stop
+                        await asyncio.wait_for(self._final_usage(client), timeout=10.0)
+                    if self._over_budget():
+                        self._last_error = self._budget_error()
                     self._report(self._last_error)
                     self._failure_hint(self._last_error)
                     return None
 
                 await self._final_usage(client)
+                if self._over_budget():
+                    self._report(self._budget_error())
+                    return None
                 try:
                     details = _dict(opencode_data(await client.get(f"/api/session/{self._session_id}")))
                     model = _dict(details.get("model"))

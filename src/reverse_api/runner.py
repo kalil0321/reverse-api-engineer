@@ -84,6 +84,8 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
         with _reported_errors(engineer) as errors:
             outcome = _run(engineer, errors)
         outcome = replace(outcome, notes=engineer.run_notes(), usage=dict(engineer.usage_metadata), over_budget=engineer.budget_exceeded)
+        if outcome.over_budget and outcome.stopped is None:  # a turn that finished before the budget ran out is no success
+            outcome = replace(outcome, result=None, failure=engineer._budget_error())
         if outcome.over_budget and (client := engineer.scripts_dir / engineer._get_client_filename()).is_file():
             outcome = replace(outcome, client=str(client))
         return outcome

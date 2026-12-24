@@ -296,7 +296,7 @@ class ClaudeEngineer(BaseEngineer):
                 self._record_tool_results(message.content)
 
             elif isinstance(message, ResultMessage):
-                if self.usage_metadata:
+                if self.usage_metadata or isinstance(message.total_cost_usd, (int, float)):
                     self._settle_cost(message)
                 if message.subtype == "error_max_budget_usd":
                     self.budget_exceeded = True
@@ -397,6 +397,8 @@ class ClaudeEngineer(BaseEngineer):
                         return last_result
                     if result is not None:
                         last_result = result
+                    elif self.budget_exceeded:
+                        return last_result
                     elif self._context_overflowed:
                         # The conversation exceeds the context window; every
                         # further query would fail the same way, so end the

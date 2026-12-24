@@ -53,6 +53,14 @@ class _LazyModelChoice(click.ParamType):
         return self._load().shell_complete(ctx, param, incomplete)
 
 
+def _break_as_ctrl_c() -> None:
+    """On Windows, Ctrl-Break, the only one that reaches a run of `batch`, stops a run as Ctrl-C does."""
+    if sys.platform == "win32":
+        import signal
+
+        signal.signal(signal.SIGBREAK, lambda *_: signal.raise_signal(signal.SIGINT))
+
+
 class _Usd(click.ParamType):
     """A positive, finite amount."""
 
@@ -223,12 +231,14 @@ def open_session(
     run: Callable[[], Any] | None = None,
     runner: Callable[..., Any] | None = None,
     target: str | None = None,
+    max_cost: float | None = None,
 ) -> None:
     """The interactive CLI: the full-screen session, in ``mode``.
 
     A subcommand hands over ``run``, its ``prompt`` with every option bound, and ``runner(prompt, model)``,
     which starts later prompts in that mode with the options that still apply, such as --headless.
-    In engineer mode, ``target`` is the run it works on, and the runner also takes it.
+    In engineer mode, ``target`` is the run it works on, and the runner also takes it. ``max_cost`` holds for every
+    run of the session, those reopened or started in another mode too.
     """
     from . import isolation
 
@@ -240,7 +250,7 @@ def open_session(
     _set_process_title()
     from .repl.app import run_session
 
-    run_session(mode=mode, model=model, first=(prompt, run) if prompt and run else None, runner=runner, target=target)
+    run_session(mode=mode, model=model, first=(prompt, run) if prompt and run else None, runner=runner, target=target, max_cost=max_cost)
 
 
 @main.command(
@@ -392,6 +402,7 @@ def agent(
         sys.exit(0 if payload["status"] == "ok" else 1)
 
     no_interactive = no_interactive or as_json or json_stream
+    _break_as_ctrl_c()
     machine_output = as_json or json_stream
 
     if no_interactive and not (prompt and prompt.strip()):
@@ -425,6 +436,7 @@ def agent(
             lambda: run_agent_capture(prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless, **limits),
             # --url belongs to the first task; the other options stay for the session.
             lambda p, m: run_agent_capture(prompt=p, model=m or model, output_dir=output_dir, headless=headless, **limits),
+            max_cost=max_cost,
         )
         return
     if not (prompt and prompt.strip()):
@@ -672,8 +684,9 @@ def engineer(
                 run_id, prompt=main_prompt, additional_instructions=additional, model=model, output_dir=output_dir, is_fresh=fresh,
                 **limits,
             ),
-            lambda p, m, target=None: engineer_from_prompt(p, m or model, output_dir, target),
+            lambda p, m, target=None: engineer_from_prompt(p, m or model, output_dir, target, **limits),
             target=run_id,
+            max_cost=max_cost,
         )
         return
     if not machine_output:
@@ -826,7 +839,7 @@ def batch(
     sys.exit(0 if summary["status"] == "ok" else 1)
 
 
-def resume_run(run_id: str) -> dict[str, Any] | None:
+def resume_run(run_id: str, max_cost: float | None = None) -> dict[str, Any] | None:
     """Reopen a past run's SDK session with the SDK it ran on; the user's next message continues that conversation."""
     from . import context, isolation
     from .run_records import resumable
@@ -849,10 +862,11 @@ def resume_run(run_id: str) -> dict[str, Any] | None:
             agent_provider=provider,
             headless=bool(session.get("headless")),
             resume=run,
+            max_cost=max_cost,
         )
         return result
     resumed: dict[str, Any] | None = run_engineer(
-        run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run
+        run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run, max_cost=max_cost
     )
     return resumed
 

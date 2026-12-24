@@ -263,3 +263,68 @@ def test_a_budget_is_a_positive_amount(value):
     from reverse_api import cli
 
     assert CliRunner().invoke(cli.main, ["agent", "-p", "x", "--json", "--max-cost", value]).exit_code == 2
+
+
+def test_a_browser_error_never_shows_a_credential(tmp_path):
+    eng = build("claude", tmp_path, "chrome-mcp")
+    secret = fake_secret("tok")
+    (eng.scripts_dir / ".env").write_text(f"SESSION={secret}\n")
+    padding = "x" * 295
+    eng.message_store.save_tool_result("new_page", True, f"{padding} {secret} could not be opened")
+    notes = eng.run_notes()
+    assert notes.browser and secret[:4] not in json.dumps(notes.fields())
+    assert notes.browser["error"] == "the browser's error held a credential, so it is left out"
+
+
+def test_two_runs_of_one_id_do_not_share_a_work_folder(tmp_path):
+    first, second = build("claude", tmp_path, "auto"), build("claude", tmp_path, "auto")
+    assert first.run_id == second.run_id and first.work_dir != second.work_dir
+
+
+def test_a_follow_up_past_the_budget_ends_the_run_with_its_whole_cost(tmp_path):
+    class Engineer(ClaudeEngineer):
+        async def analyze_and_generate(self) -> dict[str, Any] | None:
+            self.usage_metadata = {"estimated_cost_usd": 0.56}
+            assert self._over_budget()
+            return {"script_path": "x", "usage": {"estimated_cost_usd": 0.2}}  # the turn before
+
+    eng = Engineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    eng.max_cost = 0.5
+    outcome = run_engine(eng)
+    failed = outcome.failed()
+    assert outcome.result is None and failed is not None
+    assert failed["error_kind"] == "budget_exceeded" and failed["usage"] == {"estimated_cost_usd": 0.56}
+
+
+@pytest.mark.parametrize(("seen", "final"), [(0.4, 0.65), (0.52, 0.65)])
+async def test_what_opencode_reports_last_counts_against_the_budget(tmp_path, monkeypatch, seen, final):
+    from tests.fake_opencode import FakeOpenCode, started, succeeded, usage
+
+    fake = FakeOpenCode(turn=[started(), usage(cost=seen), succeeded()]).install(monkeypatch)
+    eng = build("opencode", tmp_path, "agent-browser")
+    eng.max_cost = 0.5
+    real = eng._final_usage
+
+    async def late(client: Any) -> None:
+        for session in fake.sessions.values():
+            session["cost"] = final
+        await real(client)
+
+    monkeypatch.setattr(eng, "_final_usage", late)
+    assert await eng.analyze_and_generate() is None
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == final
+
+
+def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli, "engineer_from_prompt") as later:
+        CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
+        session.call_args.kwargs["runner"]("again", None)
+    assert session.call_args.kwargs["max_cost"] == 0.5
+    assert later.call_args.kwargs["max_cost"] == 0.5

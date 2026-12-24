@@ -33,8 +33,9 @@ def run_manual_capture(
     reverse_engineer: bool = True,
     model: str | None = None,
     output_dir: str | None = None,
+    max_cost: float | None = None,
 ) -> dict[str, Any] | None:
-    """Shared logic for manual capture."""
+    """Shared logic for manual capture; ``max_cost`` is for the engineering that follows."""
     isolation.require("manual")
     output_dir = output_dir or context.config_manager.get("output_dir")
 
@@ -97,6 +98,7 @@ def run_manual_capture(
             prompt=prompt,
             model=model,
             output_dir=output_dir,
+            max_cost=max_cost,
         )
     else:
         console.print(" [dim]>[/dim] [white]recording complete[/white]")

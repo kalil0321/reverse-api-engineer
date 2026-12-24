@@ -179,6 +179,15 @@ class SessionManager:
 
     def save(self) -> None:
         """Save history to disk, with what other rae processes saved since this one read it."""
+        from .runtime_commands import held_lock  # loads asyncio, which commands that only read do without
+
+        with contextlib.suppress(OSError):
+            self.history_path.parent.mkdir(parents=True, exist_ok=True)
+        # Another process saving between the read and the replacement would lose its run.
+        with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
+            self._save()
+
+    def _save(self) -> None:
         try:
             parses = self._merge_saved()
         except OSError as e:

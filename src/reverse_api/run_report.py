@@ -57,7 +57,7 @@ class BrowserLog:
             return
         self.failed += 1
         if self.first_error is None:
-            self.first_error = " ".join((output or "").split())[:300] or "the call failed without a message"
+            self.first_error = " ".join((output or "").split()) or "the call failed without a message"
 
     def summary(self) -> dict[str, Any]:
         """``failed`` means no call ever worked; an error among working calls is ordinary browsing."""
@@ -74,6 +74,14 @@ class RunNotes:
 
     def fields(self) -> dict[str, Any]:
         return {"report": self.report, "browser": self.browser, "warnings": self.warnings}
+
+
+def shown_error(error: str, scripts_dir: Path) -> str:
+    """A browser error fit for the JSON result. A page's address can carry a session, so it is checked before it is cut."""
+    from .opencode_runtime import redact_urls
+
+    shown = redact_urls(error)
+    return "the browser's error held a credential, so it is left out" if text_holds_secret(shown, scripts_dir) else shown[:300]
 
 
 def _warning(code: str, message: str) -> dict[str, str]:

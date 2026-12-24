@@ -14,7 +14,7 @@ from . import context, isolation
 from .json_output import _missing_client_error
 from .run_records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
 from .sdks import budget_refusal, sdk_for
-from .utils import generate_folder_name, get_har_dir, safe_folder_name
+from .utils import _slugify, generate_folder_name, get_har_dir, safe_folder_name
 
 console = Console()
 
@@ -42,17 +42,24 @@ def latest_capture() -> dict[str, Any] | None:
 
 
 def engineer_from_prompt(
-    text: str, model: str | None = None, output_dir: str | None = None, run_id: str | None = None
+    text: str,
+    model: str | None = None,
+    output_dir: str | None = None,
+    run_id: str | None = None,
+    max_cost: float | None = None,
+    local_copy: bool = True,
 ) -> dict[str, Any] | None:
     """A prompt in engineer mode: a known run id re-engineers that run; anything else is an instruction for
     ``run_id``, else for the latest run with a HAR."""
     isolation.require("engineer")
     if context.session_manager.get_run(text):
-        return run_engineer(text, model=model, output_dir=output_dir)
+        return run_engineer(text, model=model, output_dir=output_dir, max_cost=max_cost, local_copy=local_copy)
     target = run_id or (latest_capture() or {}).get("run_id")
     if target is None:
         raise RuntimeError(NO_CAPTURE)
-    return run_engineer(target, model=model, output_dir=output_dir, additional_instructions=text)
+    return run_engineer(
+        target, model=model, output_dir=output_dir, additional_instructions=text, max_cost=max_cost, local_copy=local_copy
+    )
 
 
 def run_engineer(
@@ -188,7 +195,9 @@ def run_engineer(
         if local_copy and not enable_sync:
             # Automatically copy to current directory with a readable name
             output_dir_path = Path(result["script_path"]).parent
-            base_name = safe_folder_name(generate_folder_name(prompt, sdk=sdk), run_id)
+            # A name by Claude would be paid outside the budget.
+            name = generate_folder_name(prompt, sdk=sdk) if max_cost is None else _slugify(prompt)
+            base_name = safe_folder_name(name, run_id)
 
             # Choose base path based on output mode
             if output_mode == "docs":

@@ -10,6 +10,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any
 
@@ -90,6 +93,21 @@ def try_lock(handle: IO[Any]) -> bool:
     except OSError:
         return False
     return True
+
+
+@contextmanager
+def held_lock(path: Path, wait: float = 10.0) -> Iterator[bool]:
+    """Holds an exclusive lock on ``path`` meanwhile; yields False when it could not be had within ``wait`` seconds."""
+    try:
+        handle = open(path, "a+b")
+    except OSError:
+        yield False
+        return
+    with handle:
+        deadline = time.monotonic() + wait
+        while not (held := try_lock(handle)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        yield held
 
 
 def decode_process_output(output: bytes | str | None, *, utf8_stream: bool = False) -> str:

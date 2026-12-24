@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import textwrap
@@ -109,13 +110,33 @@ def test_the_budget_is_shared_and_what_is_left_goes_on(tmp_path, child):
 
 def test_budget_holds_what_runs_may_still_spend():
     budget = Budget(total=1.0, per_run=None, waiting=4)
-    first, second = budget.share(0), budget.share(1)
-    assert first == pytest.approx(0.25) and second == pytest.approx(0.25)
+    assert budget.share(0) == 0.25 and budget.share(1) == 0.25
     budget.settle(0, 0.05)
-    assert budget.share(2) == pytest.approx(0.35)
+    assert budget.share(2) == 0.35
     budget.settle(1, None)  # it did not say: its whole share counts
     budget.settle(2, 0.70)
     assert budget.share(3) == 0.0
+
+
+@pytest.mark.parametrize(("total", "runs"), [(0.03, 3), (0.05, 3), (1.0, 7)])
+def test_shares_never_add_up_to_more_than_the_budget(total, runs):
+    budget = Budget(total=total, per_run=None, waiting=runs)
+    shares = [budget.share(i) or 0.0 for i in range(runs)]
+    assert all(share >= 0.01 for share in shares) and round(sum(shares), 6) <= total
+
+
+def test_runs_that_would_each_start_opencode_get_an_address_of_their_own(monkeypatch):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        monkeypatch.setenv("OPENCODE_BASE_URL", f"http://127.0.0.1:{taken.getsockname()[1]}")
+        assert batch._own_opencode_url() is None  # the runs use Claude
+        context.config_manager.set("sdk", "opencode")
+        first = batch._own_opencode_url()  # bound, but nothing listens
+        assert first and first != os.environ["OPENCODE_BASE_URL"]
+        taken.listen()
+        assert batch._own_opencode_url() is None  # a server is up: they share it
+    monkeypatch.setenv("OPENCODE_BASE_URL", "https://opencode.example.com")
+    assert batch._own_opencode_url() is None
 
 
 def test_a_spent_budget_starts_nothing_more(tmp_path, child):
@@ -126,13 +147,14 @@ def test_a_spent_budget_starts_nothing_more(tmp_path, child):
 
 def test_the_child_command_keeps_awkward_values_whole():
     command = batch._command(Job("https://a.example", "--json then $(x)"), Options("m", "/out dir", True, 1, None, None), 0.5)
-    assert "--prompt=--json then $(x)" in command and "--output-dir=/out dir" in command and "--max-cost=0.5000" in command
+    assert "--prompt=--json then $(x)" in command and "--output-dir=/out dir" in command and "--max-cost=0.5" in command
     assert command[1:4] == ["-P", "-m", "reverse_api.cli"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
-def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, sig):
+@pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
+def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, name):
+    sig = getattr(signal, name)
     # SIGTERM is tried with SIGINT ignored, as a shell leaves it for a job started with &.
     script = tmp_path / "go.py"
     script.write_text(

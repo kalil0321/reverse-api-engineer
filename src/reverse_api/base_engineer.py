@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +17,7 @@ from rich.markup import escape
 
 from .messages import MessageStore
 from .opencode_ui import OpenCodeUI
-from .run_report import REPORT_FILENAME, RunNotes, read_report
+from .run_report import REPORT_FILENAME, RunNotes, read_report, shown_error
 from .session import SessionManager
 from .sync import FileSyncWatcher, get_available_directory
 from .tui import THEME_PRIMARY, THEME_SECONDARY, ClaudeUI
@@ -224,8 +225,9 @@ class BaseEngineer(ABC):
         # Set this from --json / --no-interactive entry points.
         self.interactive = interactive
         self._json_event_sink: Any = None
-        # Scratch space of this run alone, removed when it ends (runner.run_engine).
-        self.work_dir = (get_base_output_dir(output_dir) / "tmp" / run_id).absolute()
+        # Scratch space, removed when the run ends (runner.run_engine): named for this engine alone, as a run id can be
+        # engineered twice at once.
+        self.work_dir = (get_base_output_dir(output_dir) / "tmp" / f"{run_id}-{uuid.uuid4().hex[:8]}").absolute()
 
     # USD the run may spend before it is stopped, on an SDK that reports its cost as it goes (Sdk.caps_cost).
     max_cost: float | None = None
@@ -254,6 +256,8 @@ class BaseEngineer(ABC):
         """What the finished run says about itself, read before its work_dir goes."""
         report, warnings = read_report(self._report_path, self.scripts_dir) if self._report_path else (None, [])
         browser = self._browser_summary()
+        if browser and browser["error"]:
+            browser["error"] = shown_error(browser["error"], self.scripts_dir)
         if browser and browser["status"] == "failed":
             warnings = [{"code": "browser_failed", "message": f"the browser never worked: {browser['error']}"}, *warnings]
         return RunNotes(report, browser, warnings)
@@ -297,7 +301,7 @@ class BaseEngineer(ABC):
 
     def _folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
-        if self.names_folder_with_claude:
+        if self.names_folder_with_claude and self.max_cost is None:  # the naming would be paid outside the budget
             name = generate_folder_name(self.prompt, sdk="claude", show_progress=False)
         else:
             name = _slugify(self.prompt)

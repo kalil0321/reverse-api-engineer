@@ -5,10 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import signal
+import socket
+import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -96,6 +100,9 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     return "ok", None
 
 
+_UNITS = 10_000  # to the dollar: whole ones, so that the shares of a batch never add up to more than its budget
+
+
 @dataclass
 class Budget:
     """Shares ``total`` USD between the runs. A run's share is held while it runs, so runs going at the same time cannot
@@ -104,8 +111,8 @@ class Budget:
     total: float | None
     per_run: float | None
     waiting: int
-    spent: float = 0.0
-    _held: dict[int, float] = field(default_factory=dict)
+    _spent: int = 0
+    _held: dict[int, int] = field(default_factory=dict)
 
     def share(self, index: int) -> float | None:
         """The most run ``index`` may spend: None without a limit, 0 when nothing is left for it."""
@@ -113,19 +120,18 @@ class Budget:
         self.waiting -= 1
         if self.total is None:
             return self.per_run
-        free = self.total - self.spent - sum(self._held.values())
-        share = max(0.0, free / max(left, 1))
-        if self.per_run is not None:
-            share = min(share, self.per_run)
-        if share < 0.01:  # too little for a model call
+        share = max(0, round(self.total * _UNITS) - self._spent - sum(self._held.values())) // max(left, 1)
+        if share < _UNITS // 100:  # under a cent, too little for a model call
             return 0.0
+        if self.per_run is not None:
+            share = min(share, round(self.per_run * _UNITS))
         self._held[index] = share
-        return share
+        return share / _UNITS
 
     def settle(self, index: int, cost: float | None) -> None:
         """A run that did not say what it cost is taken to have spent its share."""
-        held = self._held.pop(index, 0.0)
-        self.spent += held if cost is None else cost
+        held = self._held.pop(index, 0)
+        self._spent += held if cost is None else math.ceil(cost * _UNITS)
 
 
 @dataclass(frozen=True)
@@ -150,7 +156,7 @@ def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
     if options.output_dir:
         command.append(f"--output-dir={options.output_dir}")
     if max_cost is not None:
-        command.append(f"--max-cost={max_cost:.4f}")
+        command.append(f"--max-cost={max_cost:.6g}")
     return command
 
 
@@ -169,14 +175,58 @@ def _read_payload(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) and payload.get("status") in ("ok", "error") else None
 
 
+def _descendants(pid: int) -> list[int]:
+    """The processes started by ``pid``, and by those: a run keeps some, such as an OpenCode server, in groups of their own."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[int]] = {}
+    for line in listed.splitlines():
+        child, parent = map(int, line.split())
+        children.setdefault(parent, []).append(child)
+    found, todo = [], [pid]
+    while todo:
+        todo.extend(started := children.get(todo.pop(), []))
+        found.extend(started)
+    return found
+
+
 async def _stop(proc: asyncio.subprocess.Process) -> None:
     """Asks the run to stop as Ctrl-C would, so that it saves what it did, then stops all it started."""
-    if sys.platform != "win32" and proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            proc.send_signal(signal.SIGINT)
-        with contextlib.suppress(TimeoutError):
+    hung: list[int] = []
+    if proc.returncode is None:
+        with contextlib.suppress(OSError):
+            if sys.platform == "win32":
+                proc.send_signal(signal.CTRL_BREAK_EVENT)  # Ctrl-C does not reach a process group of its own
+            else:
+                proc.send_signal(signal.SIGINT)
+        try:
             await asyncio.wait_for(proc.wait(), timeout=STOP_GRACE)
+        except TimeoutError:
+            hung = [] if sys.platform == "win32" else _descendants(proc.pid)
     await stop_process_tree(proc)
+    for pid in hung:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+
+
+def _own_opencode_url() -> str | None:
+    """An address for a run's own OpenCode server, when runs would each start one at the same address; None when they
+    do not use OpenCode, or share a server that is already up."""
+    from . import context
+    from .opencode_runtime import is_local_url, opencode_auto_start, opencode_base_url
+
+    if context.config_manager.get("sdk") != "opencode" or not opencode_auto_start():
+        return None
+    parts = urllib.parse.urlsplit(url := opencode_base_url())
+    if parts.scheme != "http" or not is_local_url(url):
+        return None
+    with contextlib.suppress(OSError), socket.create_connection((parts.hostname or "", parts.port or 80), timeout=1):
+        return None
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{free.getsockname()[1]}"
 
 
 class Batch:
@@ -189,6 +239,7 @@ class Batch:
         self.budget = Budget(options.max_total_cost, options.max_cost, waiting=len(jobs))
         self.results: dict[int, dict[str, Any]] = {}
         self._running: set[asyncio.subprocess.Process] = set()
+        self._own_servers = _own_opencode_url() is not None  # asked before any run starts one
 
     def _finish(self, index: int, payload: dict[str, Any], seconds: float, log_path: Path | None) -> None:
         job = self.jobs[index]
@@ -227,6 +278,9 @@ class Batch:
         if share == 0.0:
             self._finish(index, self._failure(job, "not started: the batch has spent its budget", "budget_exceeded"), 0.0, None)
             return
+        env = os.environ.copy()
+        if self._own_servers and (url := _own_opencode_url()):
+            env["OPENCODE_BASE_URL"] = url
         out, log_path = self.folder / f"{index:04d}.json", self.folder / f"{index:04d}.log"
         started = time.monotonic()
         code: int | None = None
@@ -237,6 +291,7 @@ class Batch:
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=stdout,
                     stderr=stderr,
+                    env=env,
                     **NEW_PROCESS_GROUP,  # type: ignore[arg-type]
                 )
                 self._running.add(proc)
@@ -261,8 +316,10 @@ class Batch:
 
     async def run(self) -> None:
         if sys.platform != "win32" and (task := asyncio.current_task()) is not None:
-            # The runs are in sessions of their own: a batch killed without stopping them would leave them going.
-            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+            # The runs are in sessions of their own: a batch killed, or its terminal closed, would leave them going.
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) is not signal.SIG_IGN:  # nohup keeps the batch going without its terminal
+                    asyncio.get_running_loop().add_signal_handler(signum, task.cancel)
         queue = iter(range(len(self.jobs)))
 
         async def work() -> None:
