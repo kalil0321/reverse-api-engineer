@@ -229,7 +229,7 @@ Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout
 | `script_path`    | `string` \| `null`  | Generated client; exists whenever `status` is `"ok"`.                 |
 | `report`         | `object` \| `null`  | What the agent found: see below. `null` when it wrote none; see `warnings`. |
 | `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
-| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
+| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
 | `usage`          | `object`            | `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_cost_usd}`, each present only when the SDK reports it, plus the SDK's own usage under `raw`. |
 | `error`          | `string` \| `null`  | When `status == "error"`.                                              |
 
@@ -242,11 +242,11 @@ Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout
 | `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
 | `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |
 | `pagination` | `{type, param, page_size}` |
-| `items` | `{count, limited, site_total, total_source, complete}`: what the client returned against what the site announces; `limited` when the check fetched only part on purpose |
+| `items` | `{count, limited, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
 | `item`, `detail` | `{id_field, url_template}` of an item, and `{source, request}` for its full content |
-| `fields`, `sample` | How many items fill each field, and the first 3 items as returned |
+| `fields`, `sample` | For each field, how many items have a value (`filled`) and how many of those are not what its name says (`wrong`); and the first 3 items as returned |
 | `other_sources` | `{type, url}` of other places with the same data: sitemap, JSON-LD, RSS |
-| `robots` | `{crawl_delay, disallowed, terms_url}` |
+| `robots` | `{status, crawl_delay, disallowed, blocked_agents, terms_url}`; `status` is `read`, `none`, `unreadable`, or `null` when it was not requested |
 | `notes` | Limits and caveats |
 
 ### Exit codes

@@ -260,7 +260,8 @@ async def test_a_hung_run_takes_down_what_it_started_elsewhere(tmp_path, monkeyp
 async def test_a_run_asked_to_stop_can_still_answer():
     """The same on Windows, where only Ctrl-Break reaches a run. As every engine does, the run waits in asyncio."""
     code = (
-        "import asyncio\n"
+        "import asyncio, signal\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a test run started with & leaves it ignored
         "from reverse_api.cli import _break_as_ctrl_c\n"
         "_break_as_ctrl_c(); print('up', flush=True)\n"
         "try: asyncio.run(asyncio.sleep(60))\n"

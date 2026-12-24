@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
-- **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, mostly empty fields).
+- **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, a list nothing shows to be complete, wrong or mostly empty fields). A list counts as complete only when the site's total, the page after the last one or a second source shows it.
 - The agent checks the values its client returns, not only that it runs: one thing per field, no HTML, and for a list the empty and repeated values and the count against the site's total.
 
 ### Changed

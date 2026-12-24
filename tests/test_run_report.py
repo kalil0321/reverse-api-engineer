@@ -25,13 +25,13 @@ REPORT: dict[str, Any] = {
     "auth": "none",
     "access": {"needs": "http", "note": None},
     "pagination": {"type": "offset", "param": "offset", "page_size": 6},
-    "items": {"count": 71, "limited": False, "site_total": 71, "total_source": "the page's heading", "complete": True},
+    "items": {"count": 71, "limited": False, "site_total": 71, "total_source": "the page's heading", "complete": True, "check": None},
     "item": {"id_field": "id", "url_template": "https://jobs.example.com/{id}"},
     "detail": {"source": "page", "request": "GET https://jobs.example.com/12"},
-    "fields": {"title": {"filled": 71, "note": None}, "town": {"filled": 70, "note": "one job names none"}},
+    "fields": {"title": {"filled": 71, "wrong": 0, "note": None}, "town": {"filled": 70, "wrong": 0, "note": "one job names none"}},
     "sample": [{"title": "Nurse", "town": "Kriens"}],
     "other_sources": [{"type": "sitemap", "url": "https://jobs.example.com/sitemap.xml"}],
-    "robots": {"crawl_delay": 10, "disallowed": ["/admin"], "terms_url": None},
+    "robots": {"status": "read", "crawl_delay": 10, "disallowed": ["/admin"], "blocked_agents": ["python-requests"], "terms_url": None},
     "notes": ["Six jobs a page"],
 }
 
@@ -57,7 +57,12 @@ def test_a_sound_report_comes_back_whole_without_warnings(tmp_path):
         ({"items": {"count": 40, "site_total": 71, "complete": True}}, "incomplete_items"),
         ({"items": {"count": 40, "site_total": None, "complete": False}}, "incomplete_items"),
         ({"items": {"count": 0, "site_total": None, "complete": True}}, "no_items"),
+        ({"items": {"count": 6, "complete": True}, "pagination": {"type": "none"}}, "completeness_unverified"),
+        ({"items": {"count": 40, "check": {"method": "second_source", "source": "/feed", "count": 41}, "complete": True}}, "incomplete_items"),
+        ({"items": {"count": 40, "check": {"method": "past_the_end", "source": "/page/8", "count": 3}, "complete": True}}, "incomplete_items"),
         ({"fields": {"town": {"filled": 12, "note": None}}}, "mostly_empty_fields"),
+        ({"fields": {"town": {"filled": 71, "wrong": 4, "note": None}}}, "wrong_values"),
+        ({"sample": []}, "sample_missing"),
     ],
 )
 def test_doubtful_data_is_a_warning(tmp_path, change, code):
@@ -69,12 +74,60 @@ def test_doubtful_data_is_a_warning(tmp_path, change, code):
     "change",
     [
         {"items": {"count": 40, "limited": True, "site_total": 2807, "complete": True}},  # two pages, as asked
+        {"items": {"count": 10, "limited": True, "complete": False}},
         {"items": None, "fields": None, "sample": None, "pagination": None, "item": None, "detail": None},  # no list at all
     ],
 )
 def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change):
     report, warnings = read(tmp_path, {**REPORT, **change})
     assert report is not None and warnings == []
+
+
+@pytest.mark.parametrize(
+    ("paging", "check", "complete"),
+    [
+        ("page", ("past_the_end", "GET /page/8", 0), True),
+        ("none", ("second_source", "GET /feed", 40), True),
+        ("none", ("past_the_end", "GET /?page=2", 0), None),  # an unknown parameter is ignored, which shows nothing
+        ("page", ("second_source", "GET /feed", 20), None),  # a feed of the latest ones
+        ("page", ("second_source", None, 40), None),
+        ("page", ("looked", "the page", 40), None),
+        ("unknown", ("past_the_end", "GET /?page=2", 0), None),
+        ("cursor", ("end_marker", "hasNextPage: false", None), True),
+        ("page", None, None),
+    ],
+)
+def test_a_list_is_complete_only_with_something_to_show_for_it(tmp_path, paging, check, complete):
+    given = dict(zip(("method", "source", "count"), check, strict=True)) if check else None
+    items = {"count": 40, "complete": True, "check": given}
+    report, warnings = read(tmp_path, {**REPORT, "pagination": {"type": paging}, "items": items})
+    assert report and report["items"]["complete"] is complete
+    assert warnings == ([] if complete else ["completeness_unverified"])
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        {"count": 40, "site_total": 40, "total_source": None},  # its own count again
+        {"count": 60, "site_total": 40, "total_source": "nbHits"},  # some came twice
+        {"count": 40, "site_total": 40, "total_source": "nbHits", "check": {"method": "past_the_end", "source": "/page/8", "count": 3}},
+    ],
+)
+def test_a_total_alone_does_not_settle_what_other_facts_contradict(tmp_path, items):
+    report, warnings = read(tmp_path, {**REPORT, "items": {**items, "complete": True}})
+    assert report and report["items"]["complete"] is None and len(warnings) == 1
+
+
+@pytest.mark.parametrize("template", ["{url}", "https://jobs.example.com/list", ""])
+def test_a_template_that_builds_no_address_is_null(tmp_path, template):
+    report, _ = read(tmp_path, {**REPORT, "item": {"id_field": "id", "url_template": template}})
+    assert report and report["item"] == {"id_field": "id", "url_template": None}
+
+
+@pytest.mark.parametrize("status", [None, "unreadable"])
+def test_robots_that_were_not_read_allow_nothing_by_silence(tmp_path, status):
+    report, _ = read(tmp_path, {**REPORT, "robots": {"status": status, "disallowed": [], "blocked_agents": []}})
+    assert report and (report["robots"]["status"], report["robots"]["disallowed"], report["robots"]["blocked_agents"]) == (status, None, None)
 
 
 @pytest.mark.parametrize("text", ["R&D lead", "a < b and c > d", "Salary <100k", "AT&T; Bell"])
