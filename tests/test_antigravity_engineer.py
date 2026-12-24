@@ -14,7 +14,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from reverse_api.engines.antigravity.agent import AntigravityAutoEngineer
-from reverse_api.engines.antigravity.engineer import DEFAULT_ANTIGRAVITY_MODEL, INSTALL_HELP, AntigravityEngineer, antigravity_check
+from reverse_api.engines.antigravity.engineer import (
+    COMPACTION_TOKENS,
+    DEFAULT_ANTIGRAVITY_MODEL,
+    INSTALL_HELP,
+    AntigravityEngineer,
+    antigravity_check,
+)
 from reverse_api.engines.pricing import calculate_cost
 from reverse_api.engines.registry import SDKS
 
@@ -136,6 +142,9 @@ def build_fake_ag(turns: list[dict[str, Any]]) -> tuple[pytypes.ModuleType, dict
         ToolCall=ToolCall,
         StopReason=StopReason,
         McpStdioServer=lambda **kwargs: SimpleNamespace(kwargs=kwargs, name=kwargs["name"]),
+        CompactionConfig=lambda **kwargs: SimpleNamespace(kwargs=kwargs),
+        ModelAPIRetryConfig=lambda **kwargs: SimpleNamespace(kwargs=kwargs),
+        RetryConfig=lambda **kwargs: SimpleNamespace(kwargs=kwargs),
         AntigravityCancelledError=asyncio.CancelledError,
         AntigravityExecutionError=AntigravityExecutionError,
         AntigravityConnectionError=AntigravityConnectionError,
@@ -468,3 +477,15 @@ async def test_a_tool_named_by_an_enum_is_shown_by_its_value(tmp_path: Path, fak
     [hook] = captured["hooks"]
     hook(SimpleNamespace(name=Tool.RUN, result="ok", error=None))
     eng.ui.tool_result.assert_called_once_with("run_command", is_error=False, output="ok")
+
+
+async def test_config_sets_compaction_and_retry(tmp_path: Path, fake: Any) -> None:
+    captured = fake([{"chunks": [Text("done")]}])
+    eng = engineer(tmp_path)
+    assert (await eng.analyze_and_generate()) is not None
+    config = captured["configs"][0]
+    assert config["compaction_config"].kwargs["token_threshold"] == COMPACTION_TOKENS
+    api_retry = config["retry_config"].kwargs["api_retry"].kwargs
+    assert api_retry["max_retries"] == 5
+    assert api_retry["initial_sleep_duration_ms"] == 10_000
+    assert api_retry["exponential_multiplier"] == 2.0
