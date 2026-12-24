@@ -7,6 +7,7 @@ the agent shells the Vercel ``agent-browser`` CLI instead, installed before the 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from ..browser.agentbrowser import agent_browser_prompt_fields, ensure_agent_browser_runtime, print_agent_browser_setup_notices
@@ -71,6 +72,12 @@ class AgentMode(BaseEngineer):
         self._profile = SavedProfile()
         self._browser_log = BrowserLog()
         self.message_store.on_tool_result = self._browser_log.record
+
+    def _start_url(self) -> str | None:
+        return self.start_url
+
+    def _capture_dirs(self) -> list[Path]:
+        return [self.har_path.parent, self.har_path.parent.parent / self.mcp_run_id]
 
     def _has_browser(self) -> bool:
         return True

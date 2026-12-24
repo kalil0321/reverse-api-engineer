@@ -222,9 +222,10 @@ reverse-api-engineer batch sites.txt -p "list every open job of {url}: title, to
 `--effort high` sets how hard the model thinks for that command, on `agent`, `engineer` and `batch`; a level the model does not take is refused.
 
 `--sandbox` holds the agent, on `agent`, `engineer` and `batch`; `"sandbox": true` in the config does it for every run. Its commands and file edits write only in the run's folders (and the system's temporary folder), read nothing else of your home folder but the tools they need, don't see your API keys, and reach public sites only, plus the host of `--url` when it is a name on your network. A run that cannot be held is refused before it starts.
-- It works with the `claude` SDK, on macOS as it is and on Linux or WSL with `bubblewrap` and `socat` installed. It is not available on Windows.
+- It works with the `claude` and `opencode` SDKs, on macOS as it is and on Linux or WSL with `bubblewrap` and `socat` installed (`opencode` also needs `ripgrep`). It is not available on Windows.
 - The client can be in Python, JavaScript (Node 24 or later), PHP, Ruby or C: the agent could not test the others in the sandbox.
 - Claude signs in with `ANTHROPIC_API_KEY` or your Claude Code login: `claude_setting_sources` is not loaded, as those settings could let a command out.
+- OpenCode gets a server of its own for the run, with your OpenCode login and none of its other settings, and Node.js 22.12 or later. Its commands are held by Anthropic's [Sandbox Runtime](https://github.com/anthropic-experimental/sandbox-runtime), which rae installs under `~/.reverse-api/node` the first time.
 - The browser runs outside it, with an empty profile: rae keeps the agent from opening local files and private addresses with it, but a page's own scripts are held by the browser alone. Headed `chrome-mcp`, which drives your own Chrome, and `agent-browser` are refused.
 - The generated client is held while the agent tests it, not when you run it yourself, `reverse-api-engineer run` included.
 
