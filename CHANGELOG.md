@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
 - When a site refuses plain requests, the agent tries a client that imitates a browser, then the browser, before it reports the site as blocked. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
+- The agent is told to stop only the programs it started, by their id, never by name.
 - Python clients list their packages in a `requirements.txt`, which `run` installs.
 - A run that ends without a client gives the agent's reason in `error`.
 - Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
