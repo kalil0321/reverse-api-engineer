@@ -82,7 +82,11 @@ def test_ordinary_text_is_not_taken_for_html(tmp_path, text):
     assert read(tmp_path, {**REPORT, "sample": [{"title": text}]})[1] == []
 
 
-@pytest.mark.parametrize("content", ["", "not json", "[1]", "[" * 100_000, '{"a": ' + '"x"' * 200_000 + "}"])
+@pytest.mark.parametrize(
+    "content",
+    ["", "not json", "[1]", "[" * 100_000, '{"a": ' + '"x"' * 200_000 + "}"],
+    ids=["empty", "text", "list", "deep", "large"],
+)
 def test_an_unusable_report_is_a_warning_not_a_failure(tmp_path, content):
     assert read(tmp_path, content) == (None, ["report_unreadable"])
 
