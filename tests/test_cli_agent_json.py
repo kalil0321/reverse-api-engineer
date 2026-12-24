@@ -89,6 +89,11 @@ class TestBuildAgentPayload:
         assert payload["status"] == "error"
         assert payload["error_kind"] == "engine_failure"
         assert "without writing a client" in payload["error"]
+
+    def test_unwritten_client_says_why(self, tmp_path):
+        result = {"run_id": "abc123", "script_path": str(tmp_path / "api_client.py"), "report": {"reason": "the site never answered"}}
+        assert _build_agent_payload(result, prompt="x", url=None)["error"].endswith("api_client.py: the site never answered")
+
     def test_no_run_id_is_error(self):
         payload = _build_agent_payload({}, prompt="x", url=None)
         assert payload["status"] == "error"

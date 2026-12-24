@@ -163,7 +163,8 @@ def _missing_client_error(result: dict) -> str | None:
     """A run can end without an SDK error yet write no client, e.g. when the agent stops on a browser it cannot reach."""
     script_path = result.get("script_path")
     if script_path and not Path(script_path).is_file():
-        return f"the agent finished without writing a client at {script_path}"
+        reason = (result.get("report") or {}).get("reason")
+        return f"the agent finished without writing a client at {script_path}" + (f": {reason}" if reason else "")
     return None
 
 

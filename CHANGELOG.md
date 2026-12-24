@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--model` takes any Claude model id, not only the ones it lists.
 - **Claude Opus 5.6** (`claude-opus-5-6`) in the model pickers, with its price and its default effort, `medium`.
 - **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, a list nothing shows to be complete, wrong or mostly empty fields). A list counts as complete only when the site's total, the page after the last one or a second source shows it.
+- `report.blocked_by` says what kept a run out: `dns`, `timeout`, `refused`, `challenge`, `login` or `other`.
 - The agent checks the values its client returns, not only that it runs: one thing per field, no HTML, and for a list the empty and repeated values and the count against the site's total.
 - A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
 
@@ -23,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
 ### Fixed
+- When a site refuses plain requests, the agent tries a client that imitates a browser, then the browser, before it reports the site as blocked. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
+- Python clients list their packages in a `requirements.txt`, which `run` installs.
+- A run that ends without a client gives the agent's reason in `error`.
 - Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
 - With Claude, a browser that does not start is reported as failed instead of unused, and has 90 seconds to start (`MCP_TIMEOUT` changes it).
 - Runs no longer share temporary files: each has a folder of its own, deleted when it ends.
