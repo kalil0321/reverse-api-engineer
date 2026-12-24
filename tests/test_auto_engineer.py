@@ -1,4 +1,4 @@
-"""Tests for auto_engineer.py - Auto mode engineers."""
+"""Tests for engines/*/agent.py - Auto mode engineers."""
 
 import asyncio
 import json
@@ -16,20 +16,21 @@ from claude_agent_sdk import (
     ToolUseBlock,
 )
 
-from reverse_api.auto_engineer import ClaudeAutoEngineer, OpenCodeAutoEngineer
-from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
+from reverse_api.engines.claude.agent import ClaudeAutoEngineer
+from reverse_api.engines.opencode.agent import OpenCodeAutoEngineer
 
 
 @dataclass
 class ToolResultWithResult(ToolResultBlock):
-    """Tool result with legacy ``result`` attribute (engineer.py fallback)."""
+    """Tool result with legacy ``result`` attribute (claude/engineer.py fallback)."""
 
     result: str | None = None
 
 
 @dataclass
 class ToolResultWithOutput(ToolResultBlock):
-    """Tool result with legacy ``output`` attribute (engineer.py fallback)."""
+    """Tool result with legacy ``output`` attribute (claude/engineer.py fallback)."""
 
     output: str | None = None
 
@@ -71,9 +72,9 @@ class TestClaudeAutoEngineerInit:
 
     def test_init(self, tmp_path):
         """Initializes with HAR path and MCP run_id."""
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     eng = ClaudeAutoEngineer(
                         run_id="test123",
                         prompt="browse and capture",
@@ -88,11 +89,11 @@ class TestClaudeAutoEngineerAskUser:
     """Agent mode answers AskUserQuestion like engineer mode does."""
 
     def test_non_interactive_questions_get_the_shared_stub(self, tmp_path):
-        from reverse_api.base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE
+        from reverse_api.engines.base import NON_INTERACTIVE_ASK_USER_MESSAGE
 
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     eng = ClaudeAutoEngineer(
                         run_id="test123",
                         prompt="browse and capture",
@@ -115,9 +116,9 @@ class TestClaudeAutoEngineerInitChromeMcp:
 
     def test_init_chrome_mcp(self, tmp_path):
         """Initializes with agent_provider='chrome-mcp'."""
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     eng = ClaudeAutoEngineer(
                         run_id="test123",
                         prompt="browse and capture",
@@ -130,9 +131,9 @@ class TestClaudeAutoEngineerInitChromeMcp:
 
     def test_init_default_provider(self, tmp_path):
         """Default agent_provider is 'auto'."""
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     eng = ClaudeAutoEngineer(
                         run_id="test123",
                         prompt="browse and capture",
@@ -153,9 +154,9 @@ class TestClaudeAutoEngineerPrompt:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     return ClaudeAutoEngineer(**defaults)
 
     def test_python_prompt(self, tmp_path):
@@ -221,9 +222,9 @@ class TestChromeMcpPrompt:
             "agent_provider": "chrome-mcp",
         }
         defaults.update(kwargs)
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     return ClaudeAutoEngineer(**defaults)
 
     def test_chrome_mcp_prompt_uses_chrome_tools(self, tmp_path):
@@ -298,10 +299,10 @@ class TestAgentBrowserPrompt:
             "agent_provider": "agent-browser",
         }
         defaults.update(kwargs)
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value=pkg):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value=pkg):
                         yield ClaudeAutoEngineer(**defaults)
 
     def test_system_labels_shell_cli(self, tmp_path):
@@ -318,12 +319,12 @@ class TestAgentBrowserPrompt:
             assert str(eng.har_path) in user_p
 
     def test_opencode_delegates_prompts(self, tmp_path):
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                         with patch(
-                            "reverse_api.agent_browser.agent_browser_npx_package",
+                            "reverse_api.browser.agentbrowser.agent_browser_npx_package",
                             return_value="agent-browser@test",
                         ):
                             eng = OpenCodeAutoEngineer(
@@ -345,10 +346,10 @@ class TestStartUrlPrompt:
     URL = "https://jobs.ashbyhq.com/openai"
 
     def _user_prompt(self, tmp_path, agent_provider, **kwargs):
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value="agent-browser@test"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@test"):
                         eng = ClaudeAutoEngineer(
                             run_id="test123",
                             prompt="fetch all open job postings",
@@ -372,10 +373,10 @@ class TestStartUrlPrompt:
         assert "</mission>\n\n<output_directory>" in user_p
 
     def test_opencode_renders_start_url(self, tmp_path):
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                         eng = OpenCodeAutoEngineer(
                             run_id="test123",
                             prompt="fetch all open job postings",
@@ -399,9 +400,9 @@ class TestChromeMcpConfig:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     return ClaudeAutoEngineer(**defaults)
 
     def test_chrome_mcp_config(self, tmp_path):
@@ -445,10 +446,10 @@ class TestOpenCodeChromeMcpConfig:
             "opencode_model": "claude-opus-4-6",
         }
         defaults.update(kwargs)
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                         eng = OpenCodeAutoEngineer(**defaults)
                         eng._session_id = "sess_test"
                         return eng
@@ -515,9 +516,9 @@ class TestClaudeAutoEngineerAnalyze:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
                     mock_ms.return_value = MagicMock()
                     eng = ClaudeAutoEngineer(**defaults)
                     eng.scripts_dir = tmp_path / "scripts"
@@ -528,12 +529,12 @@ class TestClaudeAutoEngineerAnalyze:
     @pytest.mark.parametrize("provider", ["auto", "chrome-mcp", "agent-browser"])
     async def test_sessions_ignore_user_mcp_servers(self, tmp_path, provider):
         """Every provider builds an isolated session: only rae's MCP servers, large message buffer."""
-        from reverse_api.utils import SDK_MAX_BUFFER_SIZE
+        from reverse_api.system.processes import SDK_MAX_BUFFER_SIZE
 
         eng = self._make_engineer(tmp_path, agent_provider=provider)
-        with patch("reverse_api.agent_mode.ensure_agent_browser_runtime", MagicMock()), \
-             patch("reverse_api.agent_mode.print_agent_browser_setup_notices", MagicMock()), \
-             patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.agent.ensure_agent_browser_runtime", MagicMock()), \
+             patch("reverse_api.engines.agent.print_agent_browser_setup_notices", MagicMock()), \
+             patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(side_effect=Exception("stop"))
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
             await eng.analyze_and_generate()
@@ -542,12 +543,32 @@ class TestClaudeAutoEngineerAnalyze:
         assert options.strict_mcp_config is True
         assert options.max_buffer_size == SDK_MAX_BUFFER_SIZE
 
+    @pytest.mark.parametrize(
+        ("status", "shown"),
+        [({"status": "failed", "error": "timed out after 90 s"}, "failed"), ({"status": "connected"}, "unused"), ({"status": "failed"}, "failed")],
+    )
+    async def test_a_browser_that_never_started_is_not_called_unused(self, tmp_path, status, shown):
+        eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=True)
+        client = MagicMock(get_mcp_status=AsyncMock(return_value={"mcpServers": [{"name": "chrome-devtools", **status}]}))
+        await eng._first_turn_ended(client)
+        assert eng._browser_summary()["status"] == shown
+
+    async def test_a_status_claude_does_not_give_changes_nothing(self, tmp_path):
+        eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=True)
+        await eng._first_turn_ended(MagicMock(get_mcp_status=AsyncMock(side_effect=RuntimeError("closed"))))
+        assert eng._browser_summary()["status"] == "unused"
+
+    def test_a_headless_run_is_not_told_of_the_users_chrome(self, tmp_path):
+        own, headless = (self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=h)._build_auto_prompts()[1] for h in (False, True))
+        assert "REAL Chrome" in own and "accept its connection prompt" in own
+        assert "REAL Chrome" not in headless and "accept its connection prompt" not in headless and "had no browser" in headless
+
     @pytest.mark.asyncio
     async def test_exception_generic(self, tmp_path):
         """Generic exception returns None."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(side_effect=Exception("SDK error"))
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -559,7 +580,7 @@ class TestClaudeAutoEngineerAnalyze:
         """Buffer size exception shows specific message."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("exceeded maximum buffer size 1048576")
             )
@@ -573,7 +594,7 @@ class TestClaudeAutoEngineerAnalyze:
         """MCP server exception shows npm install hint."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("MCP server failed to start")
             )
@@ -587,7 +608,7 @@ class TestClaudeAutoEngineerAnalyze:
         """Other exception shows generic message."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(
                 side_effect=Exception("some other error")
             )
@@ -614,7 +635,7 @@ class TestClaudeAutoEngineerAnalyze:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -637,7 +658,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -650,7 +671,7 @@ class TestClaudeAutoEngineerAnalyze:
         """The default/chrome-mcp path (what route-reveal's agent-drive
         actually uses via ExternalChromeAutoEngineer) must register the
         report_client_verified tool's server *alongside* the browser MCP
-        server, not instead of it — see engineer.py's
+        server, not instead of it — see claude/engineer.py's
         _build_verification_mcp_server."""
         eng = self._make_engineer(tmp_path)
 
@@ -665,7 +686,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -687,7 +708,7 @@ class TestClaudeAutoEngineerAnalyze:
         actually call it even though the server is registered."""
         eng = self._make_engineer(tmp_path, agent_provider="agent-browser")
 
-        with patch("reverse_api.agent_mode.ensure_agent_browser_runtime") as mock_ensure:
+        with patch("reverse_api.engines.agent.ensure_agent_browser_runtime") as mock_ensure:
             mock_ensure.return_value = MagicMock(ok=True, error=None, notices=())
 
             mock_result = _sdk_result_message(result="Success")
@@ -700,7 +721,7 @@ class TestClaudeAutoEngineerAnalyze:
             mock_client.receive_response = mock_receive
 
             with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-                with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+                with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                     mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                     mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -724,13 +745,13 @@ class TestClaudeAutoEngineerAnalyze:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.utils.get_config_path", return_value=tmp_path / "config.json"):
+        with patch("reverse_api.engines.claude.options.get_config_path", return_value=tmp_path / "config.json"):
             with patch(
-                "reverse_api.agent_mode.ensure_agent_browser_runtime",
+                "reverse_api.engines.agent.ensure_agent_browser_runtime",
                 return_value=MagicMock(ok=True, error=None, notices=()),
             ):
                 with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-                    with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+                    with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                         mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                         mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -763,7 +784,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -797,7 +818,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -827,7 +848,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -862,7 +883,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -894,7 +915,7 @@ class TestClaudeAutoEngineerAnalyze:
         mock_client.receive_response = mock_receive
 
         with patch.object(eng, "_prompt_follow_up", new=AsyncMock(return_value=None)):
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -915,7 +936,7 @@ class TestClaudeAutoEngineerAnalyze:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -928,10 +949,10 @@ class TestOpenCodeAutoEngineerInit:
 
     def test_init(self, tmp_path):
         """Initializes with MCP run_id."""
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                         eng = OpenCodeAutoEngineer(
                             run_id="test123",
                             prompt="browse and capture",
@@ -943,10 +964,10 @@ class TestOpenCodeAutoEngineerInit:
                         assert eng.mcp_name is None
 
     def test_opencode_gets_the_shared_auto_prompts(self, tmp_path):
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
-            with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-                with patch("reverse_api.base_engineer.MessageStore"):
-                    with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
+            with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+                with patch("reverse_api.engines.base.MessageStore"):
+                    with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                         eng = OpenCodeAutoEngineer(
                             run_id="test123",
                             prompt="browse and capture",
@@ -968,7 +989,7 @@ class TestOpenCodeAutoEngineerAnalyze:
 
     def _make_engineer(self, tmp_path, monkeypatch):
         monkeypatch.setenv("OPENCODE_BASE_URL", "http://127.0.0.1:4096")
-        with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"):
+        with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"):
             eng = OpenCodeAutoEngineer(
                 run_id="test123",
                 prompt="browse and capture",
@@ -1019,7 +1040,7 @@ class TestOpenCodeAutoEngineerAnalyze:
         from tests.fake_opencode import FakeOpenCode
 
         fake = FakeOpenCode(mcp_status=[{"status": "pending"}, {"status": "pending"}, {"status": "connected"}]).install(monkeypatch)
-        monkeypatch.setattr("reverse_api.opencode_engineer.asyncio.sleep", _no_sleep)
+        monkeypatch.setattr("reverse_api.engines.opencode.engineer.asyncio.sleep", _no_sleep)
         eng = self._make_engineer(tmp_path, monkeypatch)
 
         assert await eng.analyze_and_generate() is not None

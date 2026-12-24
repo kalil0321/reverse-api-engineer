@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from reverse_api.cli import engineer
+from reverse_api.cli.engineer import engineer
 
 
 class TestEngineerCommandPromptWiring:
@@ -20,7 +20,7 @@ class TestEngineerCommandPromptWiring:
 
     def test_no_prompt_no_fresh(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer") as mock_run:
+        with patch("reverse_api.cli.runs.run_engineer") as mock_run:
             result = runner.invoke(engineer, ["abc123"])
         assert result.exit_code == 0, result.output
         kwargs = mock_run.call_args.kwargs
@@ -33,7 +33,7 @@ class TestEngineerCommandPromptWiring:
         run's original prompt is still loaded by run_engineer.
         """
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer") as mock_run:
+        with patch("reverse_api.cli.runs.run_engineer") as mock_run:
             result = runner.invoke(engineer, ["abc123", "--prompt", "add pagination"])
         assert result.exit_code == 0, result.output
         kwargs = mock_run.call_args.kwargs
@@ -43,7 +43,7 @@ class TestEngineerCommandPromptWiring:
 
     def test_fresh_without_prompt(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer") as mock_run:
+        with patch("reverse_api.cli.runs.run_engineer") as mock_run:
             result = runner.invoke(engineer, ["abc123", "--fresh"])
         assert result.exit_code == 0, result.output
         kwargs = mock_run.call_args.kwargs
@@ -54,7 +54,7 @@ class TestEngineerCommandPromptWiring:
     def test_fresh_with_prompt_replaces_main(self):
         """With --fresh, --prompt fully replaces the run's original goal."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer") as mock_run:
+        with patch("reverse_api.cli.runs.run_engineer") as mock_run:
             result = runner.invoke(
                 engineer, ["abc123", "--fresh", "--prompt", "reverse engineer the auth flow only"]
             )

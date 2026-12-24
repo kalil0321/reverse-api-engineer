@@ -7,8 +7,10 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.cli import agent, engineer, main
-from reverse_api.json_stream import StreamingUIWrapper
+from reverse_api.cli import main
+from reverse_api.cli.agent import agent
+from reverse_api.cli.engineer import engineer
+from reverse_api.output.stream import StreamingUIWrapper
 
 
 class TestJsonStreamAgent:
@@ -29,7 +31,7 @@ class TestJsonStreamAgent:
                 sink({"event": "run_started", "run_id": "abc123", "sdk": "claude"})
             return fake_result
 
-        with patch("reverse_api.cli.run_agent_capture", side_effect=fake_capture):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=fake_capture):
             result = runner.invoke(
                 agent,
                 ["--json-stream", "-p", "capture api", "-u", "https://example.com"],
@@ -46,7 +48,7 @@ class TestJsonStreamAgent:
 
     def test_agent_json_stream_implies_no_interactive(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_agent_capture") as mock_run:
+        with patch("reverse_api.cli.runs.run_agent_capture") as mock_run:
             mock_run.return_value = {"run_id": "x", "mode": "auto", "usage": {}}
             runner.invoke(agent, ["--json-stream", "-p", "x"])
         assert mock_run.call_args.kwargs["interactive"] is False
@@ -64,7 +66,7 @@ class TestJsonStreamEngineer:
                 sink({"event": "run_started", "run_id": run_id, "sdk": "claude"})
             return {"script_path": str(client), "usage": {}}
 
-        with patch("reverse_api.cli.run_engineer", side_effect=fake_engineer):
+        with patch("reverse_api.cli.runs.run_engineer", side_effect=fake_engineer):
             result = runner.invoke(engineer, ["abc123", "--json-stream", "-p", "add tests"])
 
         assert result.exit_code == 0
@@ -113,7 +115,7 @@ class TestJsonStreamContract:
         assert events[1]["event"] == "tool_end" and events[1]["call_id"] == "abc"
 
     def test_cursor_collapses_running_deltas_to_one_tool_start(self):
-        from reverse_api.cursor_engineer import CursorEngineer
+        from reverse_api.engines.cursor.engineer import CursorEngineer
 
         eng = CursorEngineer.__new__(CursorEngineer)
         eng._cursor_started_calls = set()
@@ -204,19 +206,19 @@ class TestJsonStreamBackends:
     @pytest.mark.parametrize(
         "sdk,engine,run",
         [
-            ("copilot", "reverse_api.auto_engineer.CopilotAutoEngineer", "_copilot_run"),
-            ("opencode", "reverse_api.auto_engineer.OpenCodeAutoEngineer", "_opencode_run"),
+            ("copilot", "reverse_api.engines.copilot.agent.CopilotAutoEngineer", "_copilot_run"),
+            ("opencode", "reverse_api.engines.opencode.agent.OpenCodeAutoEngineer", "_opencode_run"),
         ],
     )
     def test_agent_events_are_streamed(self, tmp_path, sdk, engine, run):
         from reverse_api.config import ConfigManager
-        from reverse_api.session import SessionManager
+        from reverse_api.runs.session import SessionManager
 
         config = ConfigManager(tmp_path / "config.json")
         config.config.update({"sdk": sdk, "agent_provider": "chrome-mcp", "real_time_sync": False})
         with (
-            patch("reverse_api.context.config_manager", config),
-            patch("reverse_api.context.session_manager", SessionManager(tmp_path / "history.json")),
+            patch("reverse_api.runs.context.config_manager", config),
+            patch("reverse_api.runs.context.session_manager", SessionManager(tmp_path / "history.json")),
             patch(f"{engine}.analyze_and_generate", new=getattr(self, run)),
         ):
             result = CliRunner().invoke(main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path), "--json-stream"])
@@ -234,7 +236,7 @@ def test_claude_tool_results_reach_the_stream():
 
     from claude_agent_sdk import ToolResultBlock
 
-    from reverse_api.engineer import ClaudeEngineer
+    from reverse_api.engines.claude.engineer import ClaudeEngineer
 
     eng = ClaudeEngineer.__new__(ClaudeEngineer)
     eng._tool_names = {"t1": "Bash"}

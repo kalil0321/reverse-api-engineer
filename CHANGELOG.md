@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
+- **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
+- **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
+- `--model` takes any Claude model id, not only the ones it lists.
+- **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, a list nothing shows to be complete, wrong or mostly empty fields). A list counts as complete only when the site's total, the page after the last one or a second source shows it.
+- The agent checks the values its client returns, not only that it runs: one thing per field, no HTML, and for a list the empty and repeated values and the count against the site's total.
+- A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
+
+### Changed
+- `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
+- A failed run reports what it spent in `usage`, and its cost is in the history.
+
+### Fixed
+- Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
+- With Claude, a browser that does not start is reported as failed instead of unused, and has 90 seconds to start (`MCP_TIMEOUT` changes it).
+- Runs no longer share temporary files: each has a folder of its own, deleted when it ends.
+- With Claude and Codex, rae reads the client and the report when the agent says it is done, and sends it back once for what is missing: an unproven list, unclean values, a credential in the code. With Claude, a run that stops without its report is asked for it, so a blocked site says why.
+- The agent's first call to `report_client_verified` no longer fails when it gives no summary.
+- Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
+
 ## [0.19.0] - 2026-12-23
 
 ### Added

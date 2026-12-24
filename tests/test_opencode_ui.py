@@ -1,11 +1,11 @@
-"""Tests for opencode_ui.py - OpenCodeUI."""
+"""Tests for ui/opencode.py - OpenCodeUI."""
 
 from io import StringIO
 from unittest.mock import MagicMock
 
 from rich.console import Console
 
-from reverse_api.opencode_ui import OpenCodeUI
+from reverse_api.ui.opencode import OpenCodeUI
 
 
 class TestOpenCodeUI:

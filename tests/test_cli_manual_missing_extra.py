@@ -15,15 +15,15 @@ import pytest
 from rich.console import Console
 from rich.markup import escape
 
-from reverse_api.capture import run_manual_capture
+from reverse_api.runs.capture import run_manual_capture
 
 
 class TestManualModeMissingExtra:
     def _run(self):
         # `sys.modules[name] = None` makes `from .browser import ...` raise
         # ImportError, simulating a base-only install without Playwright.
-        with patch.dict(sys.modules, {"reverse_api.browser": None}), patch(
-            "reverse_api.context.session_manager"
+        with patch.dict(sys.modules, {"reverse_api.browser.manual": None}), patch(
+            "reverse_api.runs.context.session_manager"
         ) as mock_session:
             with pytest.raises(click.ClickException) as excinfo:
                 run_manual_capture(

@@ -13,8 +13,12 @@ from unittest.mock import MagicMock
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import capture, cli, context, engineering, isolation
-from reverse_api.isolation import IsolationError, Policy, resolve
+from reverse_api.cli import commands as cli
+from reverse_api.cli import runs as cli_runs
+from reverse_api.cli import start as cli_start
+from reverse_api.isolation import policy as isolation
+from reverse_api.isolation.policy import IsolationError, Policy, resolve
+from reverse_api.runs import capture, context, engineering
 from tests.fake_secrets import fake_secret
 
 
@@ -296,13 +300,13 @@ def nothing_starts(monkeypatch):
         raise AssertionError("a refused run started")
 
     for target in (
-        "reverse_api.runner.run_engine",
-        "reverse_api.engineer.run_reverse_engineering",
-        "reverse_api.chrome_mcp.check_auto_connect",
-        "reverse_api.chrome_mcp.check_browser_url",
-        "reverse_api.utils.check_for_updates",
+        "reverse_api.engines.runner.run_engine",
+        "reverse_api.engines.runner.run_reverse_engineering",
+        "reverse_api.browser.chrome.check_auto_connect",
+        "reverse_api.browser.chrome.check_browser_url",
+        "reverse_api.repl.updates.check_for_updates",
         "reverse_api.repl.app.Session",
-        "reverse_api.run_command.run",
+        "reverse_api.cli.run.run",
         "subprocess.run",
     ):
         monkeypatch.setattr(target, started)
@@ -373,20 +377,20 @@ class TestRefusedRuns:
             result = invoke(cli.run_script, searched, "--json")
             assert json.loads(result.stdout)["identifier"] == "" and searched not in result.output
         listed = MagicMock()
-        monkeypatch.setattr("reverse_api.run_command.run", listed)
+        monkeypatch.setattr("reverse_api.cli.run.run", listed)
         invoke(cli.run_script, "abc123", "--ls")
         listed.assert_called_once()
 
     @pytest.mark.parametrize("args", [(), ("agent",)])
     def test_the_session_does_not_open(self, monkeypatch, args):
         monkeypatch.setenv("RAE_ISOLATED", "1")
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
         result = invoke(cli.main, *args)
         assert result.exit_code == 1 and "in isolation yet" in result.stderr
 
     def test_an_isolated_engineer_run_in_a_terminal_runs_once_without_the_session(self, monkeypatch):
         monkeypatch.setenv("RAE_ISOLATED", "1")
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
         result = invoke(cli.main, "engineer", "abc123")
         assert result.exit_code == 1 and "no run abc123" in result.output + result.stderr
 
@@ -403,7 +407,7 @@ class TestRefusedRuns:
             lambda: capture.run_agent_capture(prompt="the jobs", url="https://app.example.com"),
             lambda: capture.run_auto_capture(prompt="the jobs", url="https://app.example.com"),
             lambda: capture.run_manual_capture(prompt="the jobs", url="https://app.example.com"),
-            lambda: cli.resume_run("abc123"),
+            lambda: cli_runs.resume_run("abc123"),
             lambda: engineering.run_engineer("abc123", resume={"run_id": "abc123"}),
         ):
             with pytest.raises(IsolationError, match="in isolation yet"):
@@ -413,7 +417,7 @@ class TestRefusedRuns:
     def test_engineering_started_another_way_goes_to_the_local_engine(self, monkeypatch):
         configure(isolated=True)
         engine = MagicMock(return_value={"script_path": "x"})
-        monkeypatch.setattr("reverse_api.isolated_engineer.run", engine)
+        monkeypatch.setattr("reverse_api.isolation.engineer.run", engine)
         assert engineering.run_engineer("abc123", prompt="goal", model="m") == {"script_path": "x"}
         assert engine.call_args.args[0] == "abc123" and engine.call_args.kwargs["model"] == "m"
 
@@ -527,7 +531,7 @@ class TestEngineerDryRun:
 
     def test_hermes_is_checked_for_engineering_not_refused_as_for_agent_capture(self, monkeypatch):
         configure(sdk="hermes")
-        monkeypatch.setattr("reverse_api.hermes_engineer.hermes_binary", lambda: "/usr/local/bin/hermes")
+        monkeypatch.setattr("reverse_api.engines.hermes.engineer.hermes_binary", lambda: "/usr/local/bin/hermes")
         check = next(c for c in self.run("x", "--dry-run")[1]["checks"] if c["name"] == "sdk:hermes")
         assert check["status"] == "ok"
 
@@ -542,6 +546,6 @@ def test_wrappers_calling_the_commands_without_the_new_options_still_work():
 
 
 def test_an_isolation_error_is_a_configuration_error():
-    from reverse_api.json_output import _classify_error
+    from reverse_api.output.payload import _classify_error
 
     assert _classify_error(IsolationError("isolated: no")) == "config_invalid"

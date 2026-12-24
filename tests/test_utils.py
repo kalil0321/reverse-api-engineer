@@ -1,4 +1,4 @@
-"""Tests for utils.py - Utility functions."""
+"""Tests for paths, folder names, updates and the clients of a run."""
 
 import json
 import re
@@ -7,11 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.utils import (
-    _slugify,
-    check_for_updates,
-    generate_folder_name,
-    generate_run_id,
+from reverse_api.paths import (
     get_app_dir,
     get_base_output_dir,
     get_config_path,
@@ -19,9 +15,9 @@ from reverse_api.utils import (
     get_har_dir,
     get_history_path,
     get_messages_path,
-    get_project_root,
-    get_timestamp,
 )
+from reverse_api.repl.updates import check_for_updates
+from reverse_api.runs.naming import _slugify, generate_folder_name, generate_run_id, get_timestamp
 
 
 def _opencode_health_response() -> MagicMock:
@@ -131,11 +127,6 @@ class TestGenerateRunId:
 class TestPathHelpers:
     """Test path helper functions."""
 
-    def test_get_project_root(self):
-        """get_project_root returns a valid directory."""
-        root = get_project_root()
-        assert isinstance(root, Path)
-
     def test_get_app_dir(self, tmp_path, monkeypatch):
         """get_app_dir returns ~/.reverse-api, or RAE_HOME when set."""
         monkeypatch.setenv("HOME", str(tmp_path))
@@ -182,7 +173,7 @@ class TestPathHelpers:
 
     def test_get_messages_path(self, tmp_path):
         """get_messages_path returns correct path."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             path = get_messages_path("run123")
             assert path == tmp_path / "messages" / "run123.jsonl"
             assert not path.parent.exists(), "resolving the path creates nothing; the first write does"
@@ -194,7 +185,7 @@ class TestPathHelpers:
 
     def test_get_messages_path_traversal_raises(self, tmp_path):
         """Path traversal in run_id raises ValueError."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             with pytest.raises(ValueError, match="Invalid run_id"):
                 get_messages_path("../../../etc/passwd")
 
@@ -209,20 +200,20 @@ class TestGetHarDir:
 
     def test_valid_run_id(self, tmp_path):
         """Valid run_id creates correct directory."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             har_dir = get_har_dir("abc123")
             assert har_dir == tmp_path / "har" / "abc123"
             assert har_dir.exists()
 
     def test_run_id_with_hyphens(self, tmp_path):
         """Hyphens are allowed in run_id."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             har_dir = get_har_dir("crx-abc-123")
             assert har_dir.exists()
 
     def test_run_id_with_underscores(self, tmp_path):
         """Underscores are allowed in run_id."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             har_dir = get_har_dir("run_123_test")
             assert har_dir.exists()
 
@@ -267,30 +258,30 @@ class TestGetScriptsDir:
 
     def test_valid_run_id(self, tmp_path):
         """Valid run_id creates correct directory."""
-        from reverse_api.utils import get_scripts_dir
+        from reverse_api.paths import get_scripts_dir
 
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             scripts_dir = get_scripts_dir("abc123")
             assert scripts_dir == tmp_path / "scripts" / "abc123"
             assert scripts_dir.exists()
 
     def test_empty_run_id_raises(self):
         """Empty run_id raises ValueError."""
-        from reverse_api.utils import get_scripts_dir
+        from reverse_api.paths import get_scripts_dir
 
         with pytest.raises(ValueError, match="cannot be empty"):
             get_scripts_dir("")
 
     def test_special_chars_raise(self):
         """Special characters raise ValueError."""
-        from reverse_api.utils import get_scripts_dir
+        from reverse_api.paths import get_scripts_dir
 
         with pytest.raises(ValueError, match="Invalid run_id"):
             get_scripts_dir("../hack")
 
     def test_too_long_raises(self):
         """Too long run_id raises ValueError."""
-        from reverse_api.utils import get_scripts_dir
+        from reverse_api.paths import get_scripts_dir
 
         with pytest.raises(ValueError, match="too long"):
             get_scripts_dir("x" * 65)
@@ -301,7 +292,7 @@ class TestGetDocsDir:
 
     def test_valid_run_id(self, tmp_path):
         """Valid run_id creates correct directory."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             docs_dir = get_docs_dir("abc123")
             assert docs_dir == tmp_path / "docs" / "abc123"
             assert docs_dir.exists()
@@ -331,7 +322,7 @@ class TestCheckForUpdates:
         mock_response.status_code = 200
         mock_response.json.return_value = {"info": {"version": "0.0.0.dev"}}
         with patch("httpx2.get", return_value=mock_response):
-            with patch("reverse_api.utils.__version__", "0.0.0.dev"):
+            with patch("reverse_api.repl.updates.__version__", "0.0.0.dev"):
                 assert check_for_updates() is None
 
     def test_update_available(self):
@@ -410,7 +401,7 @@ class TestGenerateFolderName:
         """Config exception defaults SDK to claude."""
         with patch("asyncio.get_running_loop", side_effect=RuntimeError):
             with patch("asyncio.run", side_effect=_closes_then(Exception("fail"))):
-                with patch("reverse_api.utils.get_config_path", side_effect=Exception("no config")):
+                with patch("reverse_api.runs.naming.get_config_path", side_effect=Exception("no config")):
                     result = generate_folder_name("test prompt")
                     assert isinstance(result, str)
 
@@ -433,14 +424,14 @@ class TestGenerateFolderName:
         async def hangs(prompt):
             await asyncio.sleep(60)
 
-        monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", hangs)
-        monkeypatch.setattr("reverse_api.utils.FOLDER_NAME_WAIT", 0.05)
+        monkeypatch.setattr("reverse_api.runs.naming._generate_folder_name_async", hangs)
+        monkeypatch.setattr("reverse_api.runs.naming.FOLDER_NAME_WAIT", 0.05)
         assert generate_folder_name("apple jobs api", sdk="claude", show_progress=False) == "apple_jobs_api"
 
     @pytest.mark.parametrize("sdk", ["cursor", "codex", "copilot", "opencode"])
     def test_sdks_without_claude_use_the_slugify_path(self, sdk):
         """Their runs slugify: naming never sends the prompt to a provider the run does not use."""
-        with patch("reverse_api.utils._slugify", return_value="slug") as mock_slug, patch("asyncio.run") as run:
+        with patch("reverse_api.runs.naming._slugify", return_value="slug") as mock_slug, patch("asyncio.run") as run:
             result = generate_folder_name("My API!", sdk=sdk)
         assert result == "slug"
         mock_slug.assert_called_once()
@@ -454,7 +445,7 @@ class TestGenerateFolderNameAsync:
         """Async function returns cleaned folder name from SDK."""
         from claude_agent_sdk import AssistantMessage, TextBlock
 
-        from reverse_api.utils import _generate_folder_name_async
+        from reverse_api.runs.naming import _generate_folder_name_async
 
         mock_text = MagicMock(spec=TextBlock)
         mock_text.text = "  Apple_Jobs_API  "
@@ -480,7 +471,7 @@ class TestGenerateFolderNameAsync:
     @pytest.mark.asyncio
     async def test_async_empty_response_falls_back(self):
         """Async function falls back to slugify on empty response."""
-        from reverse_api.utils import _generate_folder_name_async
+        from reverse_api.runs.naming import _generate_folder_name_async
 
         mock_client = AsyncMock()
         mock_client.query = AsyncMock()
@@ -503,7 +494,7 @@ class TestGenerateFolderNameAsync:
         """Async function cleans special characters from response."""
         from claude_agent_sdk import AssistantMessage, TextBlock
 
-        from reverse_api.utils import _generate_folder_name_async
+        from reverse_api.runs.naming import _generate_folder_name_async
 
         mock_text = MagicMock(spec=TextBlock)
         mock_text.text = "my-cool/api (v2)"
@@ -532,29 +523,29 @@ class TestPathValidationExceptions:
 
     def test_har_dir_resolve_oserror(self, tmp_path):
         """get_har_dir raises ValueError on OSError during resolve."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             with patch.object(Path, "resolve", side_effect=OSError("permission denied")):
                 with pytest.raises(ValueError, match="Invalid path"):
                     get_har_dir("valid_id")
 
     def test_scripts_dir_resolve_oserror(self, tmp_path):
         """get_scripts_dir raises ValueError on OSError during resolve."""
-        from reverse_api.utils import get_scripts_dir
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        from reverse_api.paths import get_scripts_dir
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             with patch.object(Path, "resolve", side_effect=OSError("permission denied")):
                 with pytest.raises(ValueError, match="Invalid path"):
                     get_scripts_dir("valid_id")
 
     def test_docs_dir_resolve_oserror(self, tmp_path):
         """get_docs_dir raises ValueError on OSError during resolve."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             with patch.object(Path, "resolve", side_effect=OSError("permission denied")):
                 with pytest.raises(ValueError, match="Invalid path"):
                     get_docs_dir("valid_id")
 
     def test_har_dir_resolve_runtime_error(self, tmp_path):
         """get_har_dir raises ValueError on RuntimeError during resolve."""
-        with patch("reverse_api.utils.get_base_output_dir", return_value=tmp_path):
+        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
             with patch.object(Path, "resolve", side_effect=RuntimeError("symlink loop")):
                 with pytest.raises(ValueError, match="Invalid path"):
                     get_har_dir("valid_id")
@@ -565,7 +556,7 @@ class TestBuildSdkEnv:
 
     def test_default_sets_autocompact_override(self, monkeypatch):
         """A proactive compaction window and lowered threshold apply by default."""
-        from reverse_api.utils import AUTOCOMPACT_PCT, AUTOCOMPACT_WINDOW, build_sdk_env
+        from reverse_api.engines.claude.options import AUTOCOMPACT_PCT, AUTOCOMPACT_WINDOW, build_sdk_env
 
         monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
@@ -577,14 +568,22 @@ class TestBuildSdkEnv:
     @pytest.mark.parametrize("flag", ["DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"])
     def test_explicit_compaction_disable_is_inherited(self, monkeypatch, flag):
         """The SDK inherits explicit disable flags from the parent environment."""
-        from reverse_api.utils import build_sdk_env
+        from reverse_api.engines.claude.options import build_sdk_env
 
         monkeypatch.setenv(flag, "1")
         assert flag not in build_sdk_env()
 
+    def test_a_browser_server_has_time_to_start_unless_the_user_chose(self, monkeypatch):
+        from reverse_api.engines.claude.options import build_sdk_env
+
+        monkeypatch.delenv("MCP_TIMEOUT", raising=False)
+        assert int(build_sdk_env()["MCP_TIMEOUT"]) > 30_000
+        monkeypatch.setenv("MCP_TIMEOUT", "5000")
+        assert "MCP_TIMEOUT" not in build_sdk_env()
+
     def test_user_window_wins(self, monkeypatch):
         """An explicit user CLAUDE_CODE_AUTO_COMPACT_WINDOW is not clobbered."""
-        from reverse_api.utils import build_sdk_env
+        from reverse_api.engines.claude.options import build_sdk_env
 
         monkeypatch.setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000")
         env = build_sdk_env()
@@ -592,7 +591,7 @@ class TestBuildSdkEnv:
 
     def test_user_override_wins(self, monkeypatch):
         """An explicit user CLAUDE_AUTOCOMPACT_PCT_OVERRIDE is not clobbered."""
-        from reverse_api.utils import build_sdk_env
+        from reverse_api.engines.claude.options import build_sdk_env
 
         monkeypatch.setenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "60")
         env = build_sdk_env()
@@ -604,7 +603,7 @@ class TestBuildSdkEnv:
     def test_empty_user_override_wins(self, monkeypatch):
         """An explicit empty override (opting back into the CLI default)
         is also respected, not replaced with our threshold."""
-        from reverse_api.utils import build_sdk_env
+        from reverse_api.engines.claude.options import build_sdk_env
 
         monkeypatch.setenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "")
         env = build_sdk_env()
@@ -615,26 +614,26 @@ class TestIsContextOverflowError:
     """Test context-window overflow error detection."""
 
     def test_prompt_too_long(self):
-        from reverse_api.utils import is_context_overflow_error
+        from reverse_api.engines.claude.options import is_context_overflow_error
 
         assert is_context_overflow_error("API Error: 400 Prompt is too long")
 
     def test_conversation_too_long(self):
-        from reverse_api.utils import is_context_overflow_error
+        from reverse_api.engines.claude.options import is_context_overflow_error
 
         assert is_context_overflow_error(
             "Error during compaction: Error: Conversation too long."
         )
 
     def test_input_and_max_tokens_variant(self):
-        from reverse_api.utils import is_context_overflow_error
+        from reverse_api.engines.claude.options import is_context_overflow_error
 
         assert is_context_overflow_error(
             "input length and max_tokens exceed context limit"
         )
 
     def test_unrelated_error(self):
-        from reverse_api.utils import is_context_overflow_error
+        from reverse_api.engines.claude.options import is_context_overflow_error
 
         assert not is_context_overflow_error("Unknown error")
         assert not is_context_overflow_error("rate limit exceeded")
@@ -642,7 +641,7 @@ class TestIsContextOverflowError:
 
 class TestNormalizeUrl:
     def test_scheme_added_to_bare_host(self):
-        from reverse_api.utils import normalize_url
+        from reverse_api.browser.address import normalize_url
 
         assert normalize_url("jobs.example.com/x") == "https://jobs.example.com/x"
         assert normalize_url("http://a.com") == "http://a.com"
@@ -658,12 +657,12 @@ class TestBuildSdkSettings:
         assert json.loads(settings["settings"]) == {"autoCompactEnabled": True}
 
     def _settings(self, tmp_path, config=None):
-        from reverse_api.utils import build_sdk_settings
+        from reverse_api.engines.claude.options import build_sdk_settings
 
         config_path = tmp_path / "config.json"
         if config is not None:
             config_path.write_text(json.dumps(config), encoding="utf-8")
-        with patch("reverse_api.utils.get_config_path", return_value=config_path):
+        with patch("reverse_api.engines.claude.options.get_config_path", return_value=config_path):
             return build_sdk_settings()
 
     def test_isolated_by_default(self, tmp_path):
@@ -685,7 +684,7 @@ class TestBuildSdkSettings:
 
     @pytest.mark.asyncio
     async def test_folder_name_session_is_isolated(self, tmp_path):
-        from reverse_api.utils import _generate_folder_name_async
+        from reverse_api.runs.naming import _generate_folder_name_async
 
         mock_client = AsyncMock()
 
@@ -695,7 +694,7 @@ class TestBuildSdkSettings:
 
         mock_client.receive_response = empty_receive
 
-        with patch("reverse_api.utils.get_config_path", return_value=tmp_path / "config.json"):
+        with patch("reverse_api.engines.claude.options.get_config_path", return_value=tmp_path / "config.json"):
             with patch("claude_agent_sdk.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -713,13 +712,13 @@ class TestUsageOfTheWrongType:
 
     @pytest.mark.parametrize("usage", ["oops", ["input_tokens"], 42])
     def test_cost_and_tokens_of_a_malformed_usage(self, usage):
-        from reverse_api.utils import recorded_cost, usage_tokens
+        from reverse_api.runs.usage import recorded_cost, usage_tokens
 
         assert recorded_cost(usage) is None
         assert usage_tokens(usage) == 0
 
     def test_a_malformed_counter_is_skipped(self):
-        from reverse_api.utils import recorded_cost, usage_tokens
+        from reverse_api.runs.usage import recorded_cost, usage_tokens
 
         usage = {"input_tokens": "many", "output_tokens": 7, "estimated_cost_usd": "cheap"}
         assert usage_tokens(usage) == 7

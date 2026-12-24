@@ -4,8 +4,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api import cli, context, model_choices
+from reverse_api.cli import commands as cli
 from reverse_api.config import DEFAULT_OPENCODE_MODEL
+from reverse_api.engines import models as model_choices
+from reverse_api.engines.opencode import server as opencode_server
+from reverse_api.runs import context
 
 
 @pytest.mark.parametrize("sdk,key,default", [
@@ -88,7 +91,6 @@ def test_model_flag_accepts_retired_ids_but_lists_current_ones():
 
 
 async def test_the_settings_keep_the_catalog_the_server_lists_last(monkeypatch):
-    from reverse_api import opencode_runtime
 
     def snapshot(tools: bool) -> dict:
         model = {"status": "active", "capabilities": {"tools": tools}}
@@ -100,8 +102,8 @@ async def test_the_settings_keep_the_catalog_the_server_lists_last(monkeypatch):
     async def catalog(*args, **kwargs):
         return snapshots.pop(0) if len(snapshots) > 1 else snapshots[0]
 
-    monkeypatch.setattr(opencode_runtime, "ensure_opencode_server", MagicMock(side_effect=_started))
-    monkeypatch.setattr(opencode_runtime, "get_opencode_model_catalog", catalog)
+    monkeypatch.setattr(opencode_server, "ensure_opencode_server", MagicMock(side_effect=_started))
+    monkeypatch.setattr("reverse_api.engines.opencode.catalog.get_opencode_model_catalog", catalog)
     monkeypatch.setattr(model_choices, "_CATALOG_POLL", 0.01)
     monkeypatch.setattr(model_choices, "_CATALOG_SETTLE", 0.1)
 
@@ -111,6 +113,6 @@ async def test_the_settings_keep_the_catalog_the_server_lists_last(monkeypatch):
 
 
 async def _started(*args, **kwargs):
-    from reverse_api.opencode_runtime import OpenCodeServerStatus
+    from reverse_api.engines.opencode.server import OpenCodeServerStatus
 
     return OpenCodeServerStatus(health={"version": "2.6.6"}, started=True)

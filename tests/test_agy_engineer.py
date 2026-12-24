@@ -13,24 +13,18 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.agy_engineer import (
-    AGY_BIN_ENV,
-    AgyAutoEngineer,
-    AgyEngineer,
-    BrowserServerEntry,
-    agy_binary,
-    parse_event,
-    reclaim_left_servers,
-    user_message,
-)
-from reverse_api.sdks import SDKS
+from reverse_api.engines.agy.agent import AgyAutoEngineer
+from reverse_api.engines.agy.engineer import AgyEngineer, parse_event, user_message
+from reverse_api.engines.agy.program import AGY_BIN_ENV, agy_binary
+from reverse_api.engines.agy.servers import BrowserServerEntry, reclaim_left_servers
+from reverse_api.engines.registry import SDKS
 
 
 @pytest.fixture(autouse=True)
 def stops(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The fake processes here have no real group to stop; tests/test_runtime_commands.py stops real ones."""
     stop = AsyncMock()
-    monkeypatch.setattr("reverse_api.agy_engineer.stop_process_tree", stop)
+    monkeypatch.setattr("reverse_api.engines.agy.engineer.stop_process_tree", stop)
     return stop
 
 
@@ -138,7 +132,7 @@ def test_agy_binary_honours_the_override(tmp_path: Path):
 
 def test_argv_reads_the_prompt_from_stdin_and_skips_approvals(har_path: Path, tmp_path: Path):
     eng = make_engineer(har_path, tmp_path, agy_model="gemini-4-neon-high")
-    with patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/local/bin/agy"):
+    with patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/local/bin/agy"):
         argv = eng._argv(None)
         assert argv[0] == "/usr/local/bin/agy" and argv[-1] == "-p="
         assert argv[argv.index("--input-format") + 1] == "stream-json" and argv[argv.index("--output-format") + 1] == "stream-json"
@@ -151,7 +145,7 @@ def test_argv_reads_the_prompt_from_stdin_and_skips_approvals(har_path: Path, tm
 
 
 def test_argv_without_a_model_keeps_the_accounts_default(har_path: Path, tmp_path: Path):
-    with patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"):
+    with patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"):
         assert "--model" not in make_engineer(har_path, tmp_path)._argv(None)
 
 
@@ -173,7 +167,7 @@ async def test_a_run_writes_the_client_and_reports_tools_text_and_usage(har_path
         )
     )
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)) as spawn,
     ):
         out = await eng.analyze_and_generate()
@@ -199,7 +193,7 @@ async def test_a_failed_result_is_the_runs_error(har_path: Path, tmp_path: Path)
     write_client(eng)  # left by an earlier run: a failed turn must not pass for a finished one
     proc = FakeProc(events({"event": "init", "conversation_id": "conv-1"}, result("ERROR", error="quota exhausted")))
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng.analyze_and_generate() is None
@@ -211,7 +205,7 @@ async def test_a_turn_without_a_result_did_not_finish(har_path: Path, tmp_path: 
     write_client(eng)
     proc = FakeProc(events({"event": "init", "conversation_id": "conv-1"}, step(1, "agent_response", "ACTIVE", text_delta="half")))
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng._one_turn("p", None) == {"error": "agy ended without a result event (the turn did not finish)"}
@@ -221,7 +215,7 @@ async def test_a_nonzero_exit_reports_what_agy_said(har_path: Path, tmp_path: Pa
     eng = make_engineer(har_path, tmp_path)
     proc = FakeProc([], returncode=1, stderr=b"Error: not signed in, run agy login")
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng._one_turn("p", None) == {"error": "Error: not signed in, run agy login"}
@@ -230,7 +224,7 @@ async def test_a_nonzero_exit_reports_what_agy_said(har_path: Path, tmp_path: Pa
 async def test_a_missing_cli_stops_before_anything_starts(har_path: Path, tmp_path: Path):
     eng = make_engineer(har_path, tmp_path)
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value=None),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value=None),
         patch("asyncio.create_subprocess_exec", new=AsyncMock()) as spawn,
     ):
         assert await eng.analyze_and_generate() is None
@@ -242,7 +236,7 @@ def test_agy_drives_the_browser_too_and_takes_its_model_from_the_settings():
     assert spec.agent_class() is AgyAutoEngineer
     assert spec.model_for_engineer({"agy_model": "gemini-4-carbon-high"}, "claude-opus-5-5", None) == "gemini-4-carbon-high"
     assert spec.options({}, "agy default", None) == {"agy_model": None}
-    with patch("reverse_api.agy_engineer.agy_binary", return_value=None):
+    with patch("reverse_api.engines.agy.program.agy_binary", return_value=None):
         assert "agy login" in spec.check({})["message"]
 
 
@@ -263,13 +257,13 @@ class Endless:
 
 
 async def test_the_same_update_over_and_over_is_no_progress(har_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("reverse_api.agy_engineer.STREAM_TIMEOUT_S", 0.3)
+    monkeypatch.setattr("reverse_api.engines.agy.engineer.STREAM_TIMEOUT_S", 0.3)
     eng = make_engineer(har_path, tmp_path)
     proc = FakeProc([])
     stuck = json.dumps(step(2, "tool", "ACTIVE", tool_name="run_command")).encode() + b"\n"
     proc.stdout = Endless(stuck, b"\n")  # type: ignore[assignment]  # blank lines between the repeats are no progress either
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert (await eng._one_turn("p", None))["error"].startswith("agy made no progress")
@@ -280,7 +274,7 @@ async def test_a_cancelled_turn_stops_agy_and_what_it_started(har_path: Path, tm
     proc = FakeProc([], returncode=None)  # type: ignore[arg-type]
     proc.stdout = Endless(None)  # type: ignore[assignment]
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         turn = asyncio.create_task(eng._one_turn("p", None))
@@ -295,7 +289,7 @@ async def test_a_finished_turn_also_stops_what_agy_left_running(har_path: Path, 
     eng = make_engineer(har_path, tmp_path)
     proc = FakeProc(events(result()))
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng._one_turn("p", None) == {}
@@ -303,7 +297,7 @@ async def test_a_finished_turn_also_stops_what_agy_left_running(har_path: Path, 
 
 
 async def test_a_turn_that_keeps_changing_runs_past_the_silence_limit(har_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr("reverse_api.agy_engineer.STREAM_TIMEOUT_S", 0.2)
+    monkeypatch.setattr("reverse_api.engines.agy.engineer.STREAM_TIMEOUT_S", 0.2)
     eng = make_engineer(har_path, tmp_path)
 
     class Slow(FakeStream):
@@ -315,7 +309,7 @@ async def test_a_turn_that_keeps_changing_runs_past_the_silence_limit(har_path: 
     proc = FakeProc([])
     proc.stdout = Slow(lines)  # 0.8 s of changing events, four times the limit
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await asyncio.wait_for(eng._one_turn("p", None), timeout=10) == {}
@@ -336,7 +330,7 @@ async def test_a_fresh_run_does_not_pass_off_an_old_client_as_its_own(har_path: 
     write_client(eng)  # an earlier run's, which this turn leaves as it is
     proc = FakeProc(events({"event": "init", "conversation_id": "conv-1"}, result(response="Which endpoint do you want?")))
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng.analyze_and_generate() is None
@@ -375,7 +369,7 @@ async def test_an_interrupted_run_keeps_what_its_later_turns_spent(har_path: Pat
         return reply
 
     with (
-        patch("reverse_api.agy_engineer.agy_binary", return_value="/usr/bin/agy"),
+        patch("reverse_api.engines.agy.program.agy_binary", return_value="/usr/bin/agy"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=turns)),
         patch.object(eng, "_prompt_follow_up", new=follow_up),
     ):
@@ -385,8 +379,8 @@ async def test_an_interrupted_run_keeps_what_its_later_turns_spent(har_path: Pat
 
 
 def test_an_sdk_name_in_another_case_does_not_take_agys_model(monkeypatch: pytest.MonkeyPatch):
-    from reverse_api import context
-    from reverse_api.model_choices import default_model_for_configured_sdk
+    from reverse_api.engines.models import default_model_for_configured_sdk
+    from reverse_api.runs import context
 
     monkeypatch.setattr(context.config_manager, "config", {**context.config_manager.config, "agy_model": "gemini-4-neon-high"})
     # "AGY" is not an sdk name, so the run is Claude's, and so is its model.
@@ -455,11 +449,11 @@ class TestAgentMode:
     @pytest.fixture
     def agy(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeAgyMcp:
         fake = FakeAgyMcp()
-        monkeypatch.setattr("reverse_api.agy_engineer.subprocess.run", fake)
-        monkeypatch.setattr("reverse_api.agy_engineer.agy_binary", lambda: "/usr/bin/agy")
-        monkeypatch.setattr("reverse_api.agy_engineer.get_app_dir", lambda: tmp_path / "app")
-        monkeypatch.setattr("reverse_api.agy_engineer._tool_cache", lambda: tmp_path / "agy-cache")
-        monkeypatch.setattr("reverse_api.agent_mode.node_packages.node_command", lambda pkg, args: ["node", "/opt/rae mcp.js", *args])
+        monkeypatch.setattr("reverse_api.engines.agy.servers.subprocess.run", fake)
+        monkeypatch.setattr("reverse_api.engines.agy.program.agy_binary", lambda: "/usr/bin/agy")
+        monkeypatch.setattr("reverse_api.engines.agy.servers.get_app_dir", lambda: tmp_path / "app")
+        monkeypatch.setattr("reverse_api.engines.agy.servers._tool_cache", lambda: tmp_path / "agy-cache")
+        monkeypatch.setattr("reverse_api.engines.agent.node.node_command", lambda pkg, args: ["node", "/opt/rae mcp.js", *args])
         return fake
 
     def records(self, tmp_path: Path) -> list[str]:
@@ -523,7 +517,7 @@ class TestAgentMode:
         assert entry.register() is not None and agy.servers == {} and not any(c[0] == "add" for c in agy.calls)
 
     def test_agy_runs_in_a_group_of_its_own_so_a_ctrl_c_does_not_cut_it_off(self, tmp_path: Path, agy: FakeAgyMcp):
-        from reverse_api.agy_engineer import agy_mcp
+        from reverse_api.engines.agy.servers import agy_mcp
 
         agy_mcp("list")
         if sys.platform == "win32":
@@ -566,7 +560,7 @@ class TestAgentMode:
 
         with (
             patch.object(AgyEngineer, "_one_turn", new=turn),
-            patch("reverse_api.base_engineer.BaseEngineer._opening_message", new=AsyncMock(return_value="go on")),
+            patch("reverse_api.engines.base.BaseEngineer._opening_message", new=AsyncMock(return_value="go on")),
         ):
             await eng.analyze_and_generate()
         assert prompts and "Your browser is the MCP server `rae-browser-run9-" in prompts[0]
@@ -633,7 +627,7 @@ class TestAgentMode:
                 return subprocess.CompletedProcess(argv, 1, "", "Error: config is read-only")
             return agy(argv, **kwargs)
 
-        monkeypatch.setattr("reverse_api.agy_engineer.subprocess.run", refuse)
+        monkeypatch.setattr("reverse_api.engines.agy.servers.subprocess.run", refuse)
         eng = auto_engineer(tmp_path)
         with patch.object(AgyEngineer, "_one_turn", new=AsyncMock()) as turn:
             assert await eng.analyze_and_generate() is None

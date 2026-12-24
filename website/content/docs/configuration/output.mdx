@@ -59,7 +59,8 @@ only at the end of the session.
 ## Output directory
 
 By default, canonical scripts go into `~/.reverse-api/runs/scripts/{run_id}/`
-and real-time sync also mirrors them into `./scripts/{descriptive_name}/`.
+and real-time sync also mirrors them into `./scripts/{descriptive_name}/`,
+unless the run has `--json`, `--json-stream` or `--output-dir`.
 Override the canonical run root with `output_dir`:
 
 ```json

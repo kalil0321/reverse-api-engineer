@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.cursor_engineer import CursorEngineer, CursorStreamUI, _ensure_cursor_bridge_deps
+from reverse_api.engines.cursor import bridge as cursor_bridge
+from reverse_api.engines.cursor.bridge import ensure_cursor_bridge_deps
+from reverse_api.engines.cursor.engineer import CursorEngineer, CursorStreamUI
 
 
 @pytest.fixture
@@ -19,7 +21,7 @@ def har_path(tmp_path: Path) -> Path:
 @pytest.mark.asyncio
 async def test_cursor_engineer_analyze_missing_api_key(har_path: Path) -> None:
     with patch.dict("os.environ", {"CURSOR_API_KEY": ""}):
-        with patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None):
             eng = CursorEngineer(
                 run_id="abc123",
                 har_path=har_path,
@@ -36,7 +38,7 @@ async def test_cursor_engineer_analyze_missing_api_key(har_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_cursor_engineer_one_turn_error(har_path: Path) -> None:
     with patch.dict("os.environ", {"CURSOR_API_KEY": "test-key"}):
-        with patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None):
             eng = CursorEngineer(
                 run_id="abc123",
                 har_path=har_path,
@@ -54,7 +56,7 @@ async def test_cursor_engineer_one_turn_error(har_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_cursor_engineer_success_non_interactive(har_path: Path) -> None:
     with patch.dict("os.environ", {"CURSOR_API_KEY": "test-key"}):
-        with patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None):
             eng = CursorEngineer(
                 run_id="abc123",
                 har_path=har_path,
@@ -79,7 +81,7 @@ async def test_cursor_engineer_success_non_interactive(har_path: Path) -> None:
 
 def test_cursor_stream_ui_routes_thinking_to_buffer(har_path: Path) -> None:
     with patch.dict("os.environ", {"CURSOR_API_KEY": "x"}):
-        with patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None):
             eng = CursorEngineer(
                 run_id="r2",
                 har_path=har_path,
@@ -95,28 +97,24 @@ def test_cursor_stream_ui_routes_thinking_to_buffer(har_path: Path) -> None:
 
 
 def test_ensure_bridge_missing_script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import reverse_api.cursor_engineer as ce
-
-    monkeypatch.setattr(ce, "_BRIDGE_SCRIPT", tmp_path / "nonexistent.mjs")
-    err = _ensure_cursor_bridge_deps()
+    monkeypatch.setattr(cursor_bridge, "BRIDGE_SCRIPT", tmp_path / "nonexistent.mjs")
+    err = ensure_cursor_bridge_deps()
     assert err is not None
 
 
 def _mock_bridge_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    import reverse_api.cursor_engineer as ce
-
-    bridge = tmp_path / "cursor_bridge"
+    bridge = tmp_path / "cursor"
     marker = bridge / "node_modules" / "@cursor" / "sdk"
     stamp = bridge / "node_modules" / ".rae-package-lock.sha256"
     marker.mkdir(parents=True)
     (bridge / "run.mjs").write_text("")
     (bridge / "package-lock.json").write_text('{"lockfileVersion":3}\n')
-    monkeypatch.setattr(ce, "_BRIDGE_DIR", bridge)
-    monkeypatch.setattr(ce, "_BRIDGE_SCRIPT", bridge / "run.mjs")
-    monkeypatch.setattr(ce, "_BRIDGE_LOCKFILE", bridge / "package-lock.json")
-    monkeypatch.setattr(ce, "_SDK_MARKER", marker)
-    monkeypatch.setattr(ce, "_BRIDGE_INSTALL_STAMP", stamp)
-    monkeypatch.setattr(ce, "_cursor_node_version_error", lambda: None)
+    monkeypatch.setattr(cursor_bridge, "BRIDGE_DIR", bridge)
+    monkeypatch.setattr(cursor_bridge, "BRIDGE_SCRIPT", bridge / "run.mjs")
+    monkeypatch.setattr(cursor_bridge, "_BRIDGE_LOCKFILE", bridge / "package-lock.json")
+    monkeypatch.setattr(cursor_bridge, "_SDK_MARKER", marker)
+    monkeypatch.setattr(cursor_bridge, "_BRIDGE_INSTALL_STAMP", stamp)
+    monkeypatch.setattr(cursor_bridge, "_cursor_node_version_error", lambda: None)
     return bridge, stamp
 
 
@@ -124,22 +122,22 @@ def _mock_bridge_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
 def test_cursor_node_version_accepts_supported_versions(
     version: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import reverse_api.cursor_engineer as ce
+    import reverse_api.engines.cursor.engineer as ce
 
     monkeypatch.setattr(ce.shutil, "which", lambda _: "/usr/bin/node")
-    with patch.object(ce.subprocess, "run", return_value=MagicMock(stdout=f"{version}\n")):
-        assert ce._cursor_node_version_error() is None
+    with patch.object(cursor_bridge.subprocess, "run", return_value=MagicMock(stdout=f"{version}\n")):
+        assert cursor_bridge._cursor_node_version_error() is None
 
 
 @pytest.mark.parametrize("version", ["v18.17.0", "v22.12.9"])
 def test_cursor_node_version_rejects_unsupported_versions(
     version: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import reverse_api.cursor_engineer as ce
+    import reverse_api.engines.cursor.engineer as ce
 
     monkeypatch.setattr(ce.shutil, "which", lambda _: "/usr/bin/node")
-    with patch.object(ce.subprocess, "run", return_value=MagicMock(stdout=f"{version}\n")):
-        error = ce._cursor_node_version_error()
+    with patch.object(cursor_bridge.subprocess, "run", return_value=MagicMock(stdout=f"{version}\n")):
+        error = cursor_bridge._cursor_node_version_error()
 
     assert error is not None
     assert "requires Node.js 22.13+" in error
@@ -147,10 +145,10 @@ def test_cursor_node_version_rejects_unsupported_versions(
 
 
 def test_cursor_node_version_reports_missing_node(monkeypatch: pytest.MonkeyPatch) -> None:
-    import reverse_api.cursor_engineer as ce
+    import reverse_api.engines.cursor.engineer as ce
 
     monkeypatch.setattr(ce.shutil, "which", lambda _: None)
-    assert ce._cursor_node_version_error() == (
+    assert cursor_bridge._cursor_node_version_error() == (
         "node not found in PATH (Cursor SDK requires Node.js 22.13+)"
     )
 
@@ -158,19 +156,18 @@ def test_cursor_node_version_reports_missing_node(monkeypatch: pytest.MonkeyPatc
 def test_ensure_bridge_rejects_unsupported_node_before_current_fast_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import reverse_api.cursor_engineer as ce
 
     bridge, stamp = _mock_bridge_paths(tmp_path, monkeypatch)
     digest = hashlib.sha256((bridge / "package-lock.json").read_bytes()).hexdigest()
     stamp.write_text(f"{digest}\n")
     monkeypatch.setattr(
-        ce,
+        cursor_bridge,
         "_cursor_node_version_error",
         lambda: "Cursor SDK requires Node.js 22.13+; found Node.js 22.12.9",
     )
 
-    with patch.object(ce.subprocess, "run") as run:
-        error = _ensure_cursor_bridge_deps()
+    with patch.object(cursor_bridge.subprocess, "run") as run:
+        error = ensure_cursor_bridge_deps()
 
     assert error == "Cursor SDK requires Node.js 22.13+; found Node.js 22.12.9"
     run.assert_not_called()
@@ -183,8 +180,8 @@ def test_ensure_bridge_skips_install_when_lock_stamp_matches(
     digest = hashlib.sha256((bridge / "package-lock.json").read_bytes()).hexdigest()
     stamp.write_text(f"{digest}\n")
 
-    with patch("reverse_api.cursor_engineer.subprocess.run") as run:
-        assert _ensure_cursor_bridge_deps() is None
+    with patch("reverse_api.engines.cursor.bridge.subprocess.run") as run:
+        assert ensure_cursor_bridge_deps() is None
 
     run.assert_not_called()
 
@@ -196,10 +193,10 @@ def test_ensure_bridge_reinstalls_when_lock_stamp_is_not_current(
     bridge, stamp = _mock_bridge_paths(tmp_path, monkeypatch)
     if stamp_value is not None:
         stamp.write_text(stamp_value)
-    monkeypatch.setattr("reverse_api.cursor_engineer.shutil.which", lambda _: "/usr/bin/npm")
+    monkeypatch.setattr("reverse_api.engines.cursor.engineer.shutil.which", lambda _: "/usr/bin/npm")
 
-    with patch("reverse_api.cursor_engineer.subprocess.run") as run:
-        assert _ensure_cursor_bridge_deps() is None
+    with patch("reverse_api.engines.cursor.bridge.subprocess.run") as run:
+        assert ensure_cursor_bridge_deps() is None
 
     run.assert_called_once_with(
         ["/usr/bin/npm", "install", "--no-fund", "--no-audit"],
@@ -219,7 +216,7 @@ def test_cursor_stream_buffers_merge_assistant(tmp_path: Path) -> None:
     har = tmp_path / "recording.har"
     har.write_text("{}")
     with patch.dict("os.environ", {"CURSOR_API_KEY": "x"}):
-        with patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None):
             eng = CursorEngineer(
                 run_id="r1",
                 har_path=har,
@@ -246,7 +243,7 @@ def test_cursor_stream_buffers_merge_assistant(tmp_path: Path) -> None:
 def test_cursor_reset_clears_started_calls(har_path: Path) -> None:
     """_cursor_started_calls is cleared each turn so stale ids can't suppress tool_start."""
     with patch.dict("os.environ", {"CURSOR_API_KEY": "x"}):
-        with patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None):
             eng = CursorEngineer(
                 run_id="r4",
                 har_path=har_path,
@@ -261,7 +258,7 @@ def test_cursor_reset_clears_started_calls(har_path: Path) -> None:
 
 
 def test_cursor_runs_the_pinned_playwright_mcp(tmp_path: Path) -> None:
-    from reverse_api.cursor_engineer import CursorAutoEngineer
+    from reverse_api.engines.cursor.agent import CursorAutoEngineer
 
     eng = CursorAutoEngineer(run_id="r1", prompt="p", output_dir=str(tmp_path), headless=True)
     args = eng._browser_servers()["playwright"]["args"]
@@ -333,9 +330,9 @@ async def test_one_turn_reads_a_bridge_event_larger_than_64_kib(har_path: Path) 
     done = json.dumps({"type": "done", "runResult": {"status": "ok"}, "agentId": "a1"})
     spawn, _ = _spawn([big, done], finished=True)
     with (
-        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
-        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
-        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn),
+        patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.engines.cursor.engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.engines.cursor.engineer.asyncio.create_subprocess_exec", new=spawn),
     ):
         eng = _cursor_engineer(har_path)
         out = await eng._one_turn("go", mcp_servers=None, resume_agent_id=None)
@@ -356,9 +353,9 @@ async def test_a_bridge_that_exits_before_reading_the_request_is_reported(har_pa
         return proc
 
     with (
-        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
-        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
-        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn_closed),
+        patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.engines.cursor.engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.engines.cursor.engineer.asyncio.create_subprocess_exec", new=spawn_closed),
     ):
         eng = _cursor_engineer(har_path)
         out = await eng._one_turn("go", mcp_servers=None, resume_agent_id=None)
@@ -381,9 +378,9 @@ async def test_malformed_bridge_lines_do_not_fail_the_turn(har_path: Path) -> No
     ]
     spawn, _ = _spawn(lines, finished=True)
     with (
-        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
-        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
-        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn),
+        patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.engines.cursor.engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.engines.cursor.engineer.asyncio.create_subprocess_exec", new=spawn),
     ):
         eng = _cursor_engineer(har_path)
         out = await eng._one_turn("go", mcp_servers=None, resume_agent_id=None)
@@ -396,9 +393,9 @@ async def test_a_cancelled_turn_stops_the_bridge_at_once(har_path: Path) -> None
 
     spawn, procs = _spawn([], finished=False)
     with (
-        patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None),
-        patch("reverse_api.cursor_engineer.shutil.which", return_value="/usr/bin/node"),
-        patch("reverse_api.cursor_engineer.asyncio.create_subprocess_exec", new=spawn),
+        patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
+        patch("reverse_api.engines.cursor.engineer.shutil.which", return_value="/usr/bin/node"),
+        patch("reverse_api.engines.cursor.engineer.asyncio.create_subprocess_exec", new=spawn),
     ):
         eng = _cursor_engineer(har_path)
         turn = asyncio.create_task(eng._one_turn("go", mcp_servers=None, resume_agent_id=None))

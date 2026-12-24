@@ -1,11 +1,11 @@
-"""Tests for session.py - SessionManager."""
+"""Tests for runs/session.py - SessionManager."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from reverse_api.session import SessionManager, run_sdk
+from reverse_api.runs.session import SessionManager, run_sdk
 
 
 class TestSessionManagerInit:
@@ -308,7 +308,7 @@ def test_two_processes_that_read_a_corrupt_history_set_it_aside_once(tmp_path):
 def test_a_history_that_cannot_be_read_is_left_as_it_is(tmp_path, monkeypatch, capsys):
     from unittest.mock import Mock
 
-    from reverse_api import session
+    from reverse_api.runs import session
 
     path = tmp_path / "history.json"
     path.write_text('[{"run_id": "old", "prompt": "x"}]')
@@ -476,3 +476,18 @@ def test_update_run_replaces_a_malformed_usage_with_the_new_one(tmp_path):
     (saved,) = json.loads(path.read_text())
     assert saved["usage"] == {"input_tokens": 5}
     assert saved["paths"] == {"script_path": "client.py"}
+
+
+def test_processes_saving_at_once_keep_each_others_runs(history_path):
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from pathlib import Path; from reverse_api.runs.session import SessionManager\n"
+        "sm = SessionManager(Path(sys.argv[1]))\n"
+        "for i in range(10): sm.add_run(f'{sys.argv[2]}-{i}', 'p'); sm.update_run(f'{sys.argv[2]}-{i}', usage={'estimated_cost_usd': 1})"
+    )
+    writers = [subprocess.Popen([sys.executable, "-c", code, str(history_path), name]) for name in "abcd"]
+    assert [writer.wait(timeout=60) for writer in writers] == [0] * 4
+    history = SessionManager(history_path).history
+    assert len(history) == 40 and all(run["usage"] == {"estimated_cost_usd": 1} for run in history)

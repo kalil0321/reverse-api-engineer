@@ -14,8 +14,13 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
-from reverse_api import traffic
-from reverse_api.traffic import _Shaper, kind, merge, observe
+from reverse_api.isolation import credentials as isolation_credentials
+from reverse_api.isolation import names as isolation_names
+from reverse_api.isolation import shaper as isolation_shaper
+from reverse_api.isolation import traffic
+from reverse_api.isolation.names import merge
+from reverse_api.isolation.shaper import Shaper, kind
+from reverse_api.isolation.traffic import observe
 from tests.fake_secrets import fake_secret
 
 
@@ -24,7 +29,7 @@ def word() -> str:
     as "key" or "sig", is drawn again: as an email's part it would make the email a secret's name, and hide what it holds."""
     while True:
         name = "".join(secrets.choice(string.ascii_lowercase) for _ in range(9))
-        if not traffic._SECRET_NAME.search(name):
+        if not isolation_names._SECRET_NAME.search(name):
             return name
 
 
@@ -34,12 +39,12 @@ def alpha_secret() -> str:
 
 
 def document(text: str) -> str | None:
-    found = _Shaper(set()).document(text)
+    found = Shaper(set()).document(text)
     return found["text"] if found else None
 
 
 def schema(value: Any) -> Any:
-    return _Shaper(set()).schema(value)
+    return Shaper(set()).schema(value)
 
 
 def entry(
@@ -292,7 +297,7 @@ class TestGraphQL:
             "query Q { f(x: 1",
             "query Q { $x }",
             'query Q { "BlueJay" }',
-            pytest.param("x" * (traffic.MAX_DOCUMENT_CHARS + 1), id="too long"),
+            pytest.param("x" * (isolation_names.MAX_DOCUMENT_CHARS + 1), id="too long"),
         ],
     )
     def test_text_that_is_not_a_whole_document_is_not_one(self, text):
@@ -506,11 +511,11 @@ class TestValues:
             deep = {"a": deep}
         assert "..." in json.dumps(schema(deep))
         wide = schema({f"k{i}": i for i in range(100)})
-        assert len(wide) == traffic.MAX_KEYS + 1 and wide["..."] == "36 more keys"
+        assert len(wide) == isolation_names.MAX_KEYS + 1 and wide["..."] == "36 more keys"
 
     def test_a_merged_shape_has_bounds_too(self):
         merged = schema([{f"a{i}": 1 for i in range(64)}, {f"b{i}": 1 for i in range(64)}])
-        assert len(merged[0]) == traffic.MAX_KEYS + 1
+        assert len(merged[0]) == isolation_names.MAX_KEYS + 1
 
     def test_json_nested_in_strings_has_bounds_too(self):
         text = "1"
@@ -546,13 +551,15 @@ class TestBodies:
         assert out["response_body"] == {"type": "omitted", "reason": "application/x-protobuf"}
 
     def test_a_body_too_large_to_read_is_left_out_before_it_is_decoded(self, monkeypatch):
-        monkeypatch.setattr(traffic, "MAX_BODY_CHARS", 10)
+        monkeypatch.setattr(isolation_shaper, "MAX_BODY_CHARS", 10)
+        monkeypatch.setattr(isolation_credentials, "MAX_BODY_CHARS", 10)
         e = entry("GET", "https://a.example/x", body=base64.b64encode(json.dumps({"a": fake_secret()}).encode()).decode())
         e["response"]["content"]["encoding"] = "base64"
         assert only(observe([e]))["response_body"] == {"type": "omitted", "reason": "too large"}
 
     def test_form_params_are_read_even_when_the_raw_text_is_too_large(self, monkeypatch):
-        monkeypatch.setattr(traffic, "MAX_BODY_CHARS", 10)
+        monkeypatch.setattr(isolation_shaper, "MAX_BODY_CHARS", 10)
+        monkeypatch.setattr(isolation_credentials, "MAX_BODY_CHARS", 10)
         post = {"mimeType": "multipart/form-data", "params": [{"name": "doc", "fileName": "a.pdf"}], "text": "x" * 100}
         assert only(observe([entry("POST", "https://a.example/u", post=post, body="{}")]))["request_body"] == {
             "type": "form",
@@ -642,8 +649,8 @@ class TestHostileInput:
             for _ in range(300)
         ]
         out = only(observe(entries))
-        assert len([k for k in out["request_headers"] if k != "..."]) <= traffic.MAX_NAMES
-        assert len(out["response_cookies"]) <= traffic.MAX_NAMES
+        assert len([k for k in out["request_headers"] if k != "..."]) <= isolation_names.MAX_NAMES
+        assert len(out["response_cookies"]) <= isolation_names.MAX_NAMES
 
     def test_the_output_has_a_total_budget(self, monkeypatch):
         monkeypatch.setattr(traffic, "MAX_OUTPUT_CHARS", 1_000)
@@ -791,7 +798,7 @@ class TestCredentialsWherever:
             {"name": "token", "value": quote(slashed, safe="")},
             {"name": "token", "value": plussed},
         ]
-        found = traffic._credentials([source])
+        found = isolation_credentials._credentials([source])
         assert slashed in found and plussed in found and plussed.replace("+", " ") in found
         mirror = entry(
             "GET",
@@ -817,6 +824,14 @@ class TestCredentialsWherever:
         )
         out = json.dumps(observe([mirror, url_source, qs_source]))
         assert nested_url.lower() not in out.lower() and nested_qs.lower() not in out.lower()
+
+    @pytest.mark.parametrize("name,hidden", [("facetKeys", False), ("key%77ords", False), ("apiKeys", True), ("session_tokens", True)])
+    def test_a_list_of_names_in_a_query_is_not_a_secret(self, name, hidden):
+        listed = word()
+        source = entry("GET", "https://a.example/s", body="{}")
+        source["request"]["queryString"] = [{"name": name, "value": json.dumps([listed])}]
+        urls = {o["url"] for o in observe([entry("GET", f"https://a.example/{listed}", body="{}"), source])["observations"]}
+        assert (f"https://a.example/{listed}" not in urls) is hidden
 
     def test_encoded_secret_named_querystring_json_redacts_all_keys_and_leaves(self):
         secret_key = word()
@@ -844,7 +859,7 @@ class TestPlainWords:
         "name", ["author", "authorName", "AUTHOR_ID", "keywords", "designer_id", "insights", "assignee", "assignedTo", "signals", "passengers"]
     )
     def test_a_plain_word_is_not_a_secret_name(self, name):
-        assert not traffic._secret_name(name)
+        assert not isolation_names.secret_name(name)
 
     @pytest.mark.parametrize(
         "name",
@@ -854,7 +869,7 @@ class TestPlainWords:
         + ["authorIzation", "AuthorIZATION", "author_ization", "Author-Isation"],
     )
     def test_a_secret_name_stays_one(self, name):
-        assert traffic._secret_name(name)
+        assert isolation_names.secret_name(name)
 
     def test_an_author_hides_no_other_name(self):
         post = {"description": "d", "username": "u", "author": {"username": "bob", "description": "bio"}}
@@ -935,4 +950,4 @@ def test_a_lone_surrogate_does_not_raise():
     [("text/x-alicewonderland", None), ("application/vnd.api+json", "application/vnd.api+json"), ("application/json", "application/json")],
 )
 def test_media_types_are_a_fixed_vocabulary(value, kept):
-    assert traffic.media(value) == kept
+    assert isolation_names.media(value) == kept

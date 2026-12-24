@@ -107,7 +107,7 @@ allow-direct-references = true
 [tool.hatch.build.targets.wheel]
 packages = ["src/reverse_api"]
 exclude = [
-    "src/reverse_api/cursor_bridge/node_modules/**",
+    "node_modules",
 ]
 
 [tool.hatch.build.targets.sdist]
@@ -123,7 +123,7 @@ exclude = [
     "uv.lock",
     # Local tooling (e2e harness, settings, worktrees, plans), never part of a release.
     ".claude/**",
-    "src/reverse_api/cursor_bridge/node_modules/**",
+    "node_modules",
     "website/**",
 ]
 
@@ -143,7 +143,7 @@ asyncio_mode = "auto"
 [tool.coverage.run]
 source = ["src/reverse_api"]
 omit = [
-    "src/reverse_api/browser.py",
+    "src/reverse_api/browser/manual.py",
 ]
 
 [tool.coverage.report]

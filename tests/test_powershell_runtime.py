@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from reverse_api.utils import build_script_commands
+from reverse_api.runs.clients import build_script_commands
 
 
 @pytest.fixture

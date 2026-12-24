@@ -1,0 +1,300 @@
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+import click
+
+from .. import __version__
+from . import start
+from .agent import agent
+from .engineer import engineer
+from .options import LazyModelChoice, Usd
+from .start import choose_effort, isolation_policy, refuse_isolated, set_process_title
+
+CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
+
+
+@click.group(invoke_without_command=True, context_settings=CONTEXT_SETTINGS)
+@click.pass_context
+@click.version_option(version=__version__)
+@click.option(
+    "--json-schema-version",
+    "show_schema_version",
+    is_flag=True,
+    help="Print the agent/engineer JSON schema_version this binary emits and exit.",
+)
+def main(ctx: click.Context, show_schema_version: bool) -> None:
+    """reverse-api-engineer: reverse engineer apis.
+
+    Run without a subcommand to open the interactive session (agent, manual
+    and engineer modes); in a terminal, agent and engineer open it too.
+
+    Scripted flags are subcommand-specific: agent, engineer, and run support
+    --json, --json-stream, and --no-interactive; list/show support --json.
+    Set RAE_DEBUG=1 to include unexpected agent failure tracebacks on stderr.
+    See `<cmd> --help` for details. Wrappers that need to gate on the payload
+    schema can call `reverse-api-engineer
+    --json-schema-version`.
+    """
+    if show_schema_version:
+        from ..output.payload import AGENT_JSON_SCHEMA_VERSION
+
+        click.echo(str(AGENT_JSON_SCHEMA_VERSION))
+        ctx.exit(0)
+
+    if ctx.invoked_subcommand is None:
+        # The session needs a terminal; without one (CI, agent wrappers that forgot the
+        # subcommand) it would block on stdin forever, so print --help and exit 2 (misuse).
+        if not start.in_terminal():
+            click.echo(ctx.get_help(), err=True)
+            stream = "stdin" if not sys.stdin.isatty() else "stdout"
+            click.echo(
+                f"\nerror: no subcommand given and {stream} is not a TTY; "
+                "the interactive session requires a terminal.",
+                err=True,
+            )
+            sys.exit(2)
+        start.open_session()
+
+
+main.add_command(agent)
+
+
+main.add_command(engineer)
+@main.command(
+    epilog="""\b
+Examples:
+  reverse-api-engineer batch sites.txt -p "list every open job of {url}: title, town, link"
+  reverse-api-engineer batch sites.jsonl --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+  cat sites.txt | reverse-api-engineer batch - -p "list the products" -o ./runs
+
+\b
+FILE holds one site a line, a URL or a JSON object:
+  https://example.com/jobs
+  {"url": "https://example.org", "prompt": "list the news", "id": "row 12"}
+A line's object comes back whole as `input` in its result.
+
+\b
+Output: NDJSON on stdout, in the order runs finish, progress on stderr.
+  {"event": "result", "index": 0, "input": {...}, "outcome": "ok", "reason": null, ...the fields of `agent --json`...,
+   "cost_usd": 0.2, "duration_s": 48.2, "model": "...", "rae_version": "...", "output_dir": "...", "log_path": "..."}
+  {"event": "summary", "total": 3, "ok": 2, "failed": 1, "not_run": 0, "skipped": 0, "outcomes": {"ok": 2, "error": 1}, ...}
+  outcome: ok | partial | unverified | empty | not_found | blocked | budget | error
+
+\b
+Exit codes:
+  0  every run succeeded
+  1  a run failed, or the batch was interrupted
+  2  misuse (unreadable file, a line without a url or a prompt)
+"""
+)
+@click.argument("file", type=click.File("r", encoding="utf-8"))
+@click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
+@click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
+@click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
+@click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
+@click.option("--max-total-cost", type=Usd(), default=None, help="Most USD the batch may spend, shared between its runs.")
+@click.option(
+    "--resume",
+    type=click.File("r", encoding="utf-8"),
+    default=None,
+    help="Results of an earlier batch of this file and prompt: the sites it succeeded on are skipped.",
+)
+@click.option("--model", "-m", type=LazyModelChoice(), default=None)
+@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--headless/--headed", default=True, show_default=True, help="Headed runs with chrome-mcp all drive your own Chrome.")
+def batch(
+    file: Any,
+    prompt: str | None,
+    parallel: int,
+    max_cost: float | None,
+    effort: str | None,
+    max_total_cost: float | None,
+    resume: Any,
+    model: str | None,
+    output_dir: str | None,
+    headless: bool,
+) -> None:
+    """Run the agent on a list of sites, several at a time."""
+    from ..engines.models import default_model_for_configured_sdk
+    from ..engines.registry import budget_refusal
+    from ..output.payload import _build_agent_payload
+    from ..paths import get_base_output_dir
+    from ..runs import context
+    from .batch import Options, finished_jobs, read_jobs, run_batch
+
+    set_process_title()
+    if (policy := isolation_policy(False)) is not None:
+        refuse_isolated(
+            "agent", policy, as_json=True, json_stream=True, build=lambda e: _build_agent_payload({}, prompt=None, url=None, error=e)
+        )
+    try:
+        listed = read_jobs(file.read(), prompt)
+        done = finished_jobs(resume.read() if resume else "")
+    except ValueError as e:  # UnicodeDecodeError included
+        click.echo(f"error: {e}", err=True)
+        sys.exit(2)
+    if refusal := budget_refusal(context.config_manager.get("sdk", "claude"), max_cost or max_total_cost):
+        click.echo(f"error: {refusal['error']}", err=True)
+        sys.exit(2)
+
+    if refused := choose_effort(effort, model, isolated=False):
+        click.echo(f"error: {refused}", err=True)
+        sys.exit(2)
+
+    def emit(line: dict[str, Any]) -> None:
+        sys.stdout.write(json.dumps(line) + "\n")
+        sys.stdout.flush()
+
+    jobs = []
+    for job in listed:
+        if done[job.key]:
+            done[job.key] -= 1  # a site listed twice is skipped as often as it succeeded
+        else:
+            jobs.append(job)
+    summary = run_batch(
+        jobs,
+        Options(model, output_dir, headless, parallel, max_cost, max_total_cost, model or default_model_for_configured_sdk() or None, effort),
+        get_base_output_dir(output_dir or context.config_manager.get("output_dir")),
+        emit,
+        lambda text: click.echo(text, err=True),
+        skipped=len(listed) - len(jobs),
+    )
+    sys.exit(0 if summary["status"] == "ok" else 1)
+
+
+@main.command(
+    "list",
+    epilog="""\b
+Examples:
+  reverse-api-engineer list
+  reverse-api-engineer list --mode auto --search jobs --json | jq
+
+JSON output (--json) is always a flat array (possibly empty []).
+""",
+)
+@click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
+@click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
+@click.option("--limit", "-n", type=int, default=None, help="Limit number of results.")
+@click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
+@click.option("--model", type=str, default=None, help="Filter by model name.")
+@click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
+def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, model: str | None, search: str | None) -> None:
+    """List generated scripts and runs with optional filters."""
+    from . import history
+
+    history.list_runs(as_json, full, limit, mode, model, search)
+
+
+@main.command(
+    "show",
+    epilog="""\b
+Examples:
+  reverse-api-engineer show
+  reverse-api-engineer show <run_id> --json | jq
+
+\b
+Exit codes (--json):
+  0  run found
+  1  run not found / no history
+""",
+)
+@click.argument("run_id", required=False)
+@click.option("--json", "as_json", is_flag=True, help="Output as JSON object.")
+def show_run(run_id: str | None, as_json: bool) -> None:
+    """Show detailed info for a specific run."""
+    from . import history
+
+    history.show_run(run_id, as_json)
+
+
+@main.command(
+    "run",
+    epilog="""\b
+Examples:
+  reverse-api-engineer run a450e520ca30
+  reverse-api-engineer run ashby --ls
+  reverse-api-engineer run ashby --file api_client.py -- --org acme --limit 10
+  reverse-api-engineer run a450e520ca30 --file api_client.py --no-interactive --auto-install
+  reverse-api-engineer run a450e520ca30 --file api_client.py --json | jq
+  reverse-api-engineer run a450e520ca30 --file api_client.py --json-stream
+
+\b
+Exit codes:
+  <script's exit code>  the underlying script's return code (0 on success)
+  1                     no script found for the run
+  non-zero              missing --file when multiple scripts exist under --no-interactive
+""",
+)
+@click.argument("identifier")
+@click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
+@click.option("--file", "-f", "file_name", default=None, help="Script filename to run (e.g. api_client.py).")
+@click.option("--ls", "list_scripts", is_flag=True, help="List available scripts without executing.")
+@click.option(
+    "--no-interactive",
+    is_flag=True,
+    help="Fail fast on script-picker / missing-dependency prompts (intended for scripted/agent usage).",
+)
+@click.option(
+    "--auto-install",
+    is_flag=True,
+    help="Auto-install missing dependencies on retry without prompting (implies --no-interactive for the picker).",
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Emit one JSON result on stdout with captured script stdout/stderr. Implies --no-interactive.",
+)
+@click.option(
+    "--json-stream",
+    "json_stream",
+    is_flag=True,
+    help='Emit NDJSON progress events on stdout, then a final {"event":"result",...} line. Implies --no-interactive.',
+)
+@click.pass_context
+def run_script(
+    ctx: click.Context,
+    identifier: str,
+    script_args: tuple[str, ...],
+    file_name: str | None,
+    list_scripts: bool,
+    no_interactive: bool,
+    auto_install: bool,
+    as_json: bool,
+    json_stream: bool,
+) -> None:
+    """Run a generated script from a previous run.
+
+    IDENTIFIER is a run ID or search term to match against prompts.
+    Any extra arguments after the identifier are passed to the script.
+
+    Examples:
+
+        reverse-api-engineer run a450e520ca30
+
+        reverse-api-engineer run ashby --ls
+
+        reverse-api-engineer run ashby --file api_client.py
+
+        reverse-api-engineer run ashby -- --org acme --limit 10
+    """
+    if not list_scripts:
+        from ..isolation import policy as isolation
+        from ..output.payload import _build_run_payload
+
+        set_process_title()
+        # A client is run by the user, after reviewing it: under isolation rae starts nothing it generated.
+        refuse_isolated(
+            "run",
+            isolation_policy(False) or isolation.Policy(False),
+            as_json=as_json,
+            json_stream=json_stream,
+            # The identifier may be a search of the prompts: under isolation it is not repeated.
+            build=lambda e: _build_run_payload(identifier="", error=e, error_kind="config_invalid"),
+        )
+    from . import run as run_command
+
+    run_command.run(ctx, identifier, script_args, file_name, list_scripts, no_interactive, auto_install, as_json, json_stream)

@@ -68,6 +68,29 @@ reverse-api-engineer agent \
 `would_run` plus `checks`, and exits `0` when all checks pass or `1` when any
 check has `status: "error"`.
 
+### Many sites, and a budget
+
+```bash
+reverse-api-engineer batch sites.txt \
+  --prompt "list every open job of {url}: title, town, link" \
+  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+```
+
+- `sites.txt` holds a URL a line, or a JSON object with `url`, its own `prompt`
+  if needed, and anything else you want back in its result. Use `-` for stdin.
+- Each finished run is one NDJSON line, the fields of `agent --json` plus
+  `index`, `input`, `outcome` (`ok`, `partial`, `unverified`
+  (nothing shows the list to be complete), `empty`, `not_found`, `blocked`,
+  `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version`,
+  `output_dir` and `log_path`. The last line is a summary.
+- `--resume results.ndjson` skips the sites an earlier batch succeeded on.
+- `--max-cost` stops a run once it has spent that many USD, and also works on
+  `agent` and `engineer`. It can go slightly over, by the call in progress. Only
+  the `claude` and `opencode` SDKs report their cost during a run; the others
+  refuse the option.
+- `--max-total-cost` is shared between the runs. Sites left when it is spent get
+  a line with `error_kind: "budget_exceeded"`.
+
 ### List and inspect runs
 
 ```bash
@@ -106,9 +129,28 @@ reverse-api-engineer run <run_id> --file api_client.py \
 | `mode`           | `string \| null`    | Provider (`"auto"`, `"chrome-mcp"`, `"agent-browser"`).                |
 | `har_path`       | `string \| null`    | Absolute path to the captured HAR (`recording.har`).                   |
 | `script_path`    | `string \| null`    | Absolute path to the generated client. It exists whenever `status` is `"ok"`; a run that ends without writing it reports `engine_failure`. |
+| `report`         | `object` \| `null`  | What the agent found: see below. `null` when it wrote none; see `warnings`. |
+| `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
+| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
 | `usage`          | `object`            | Normalized token plus cost usage (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_cost_usd`) plus raw SDK usage under `raw`. |
 | `error`          | `string \| null`    | Human-readable error message when `status == "error"`.                 |
 | `error_kind`     | `string \| null`    | Machine-readable error category such as `misuse`, `network`, or `engine_failure`. |
+
+`report` always has the same keys; one that does not apply (a task that returns no list has no `items`), or that the agent could not answer, is `null` or empty:
+
+| Field | Holds |
+|---|---|
+| `outcome`, `reason` | `ok`, `partial`, `empty`, `not_found` (the site does not have what was asked) or `blocked`, and why |
+| `endpoints` | `{method, url, body, purpose}` of each call the client makes, as an example that worked |
+| `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
+| `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |
+| `pagination` | `{type, param, page_size}` |
+| `items` | `{count, repeated, limited, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, the text after a single page's last item, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
+| `item`, `detail` | `{id_field, url_template}` of an item, and `{source, request}` for its full content |
+| `fields`, `sample` | For each field, how many items have a value (`filled`) and how many of those are not what its name says (`wrong`); and the first 3 items as returned |
+| `other_sources` | `{type, url}` of other places with the same data: sitemap, JSON-LD, RSS |
+| `robots` | `{status, crawl_delay, disallowed, blocked_agents, terms_url}`; `status` is `read`, `none`, `unreadable`, or `null` when it was not requested |
+| `notes` | Limits and caveats |
 
 `engineer --json` uses the same top-level contract, minus agent-only fields
 (`url`, `mode`, `har_path`) and plus `fresh`. `run --json` uses the same

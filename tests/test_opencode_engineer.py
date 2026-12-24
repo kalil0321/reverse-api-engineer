@@ -1,16 +1,12 @@
-"""Tests for opencode_engineer.py - OpenCodeEngineer and helpers."""
+"""Tests for engines/opencode/engineer.py - OpenCodeEngineer and helpers."""
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx2 as httpx
 import pytest
 
-from reverse_api.opencode_engineer import (
-    OpenCodeEngineer,
-    debug_log,
-    format_error,
-    run_opencode_engineering,
-)
+from reverse_api.engines.opencode.engineer import OpenCodeEngineer, run_opencode_engineering
+from reverse_api.engines.opencode.events import debug_log, format_error
 from tests.fake_secrets import fake_secret
 
 SECRET, OTHER = fake_secret(), fake_secret()
@@ -21,14 +17,14 @@ class TestDebugLog:
 
     def test_debug_disabled(self, capsys):
         """No output when DEBUG is disabled."""
-        with patch("reverse_api.opencode_engineer.DEBUG", False):
+        with patch("reverse_api.engines.opencode.events.DEBUG", False):
             debug_log("test message")
             captured = capsys.readouterr()
             assert captured.out == ""
 
     def test_debug_enabled(self, capsys):
         """Output when DEBUG is enabled."""
-        with patch("reverse_api.opencode_engineer.DEBUG", True):
+        with patch("reverse_api.engines.opencode.events.DEBUG", True):
             debug_log("test message")
             captured = capsys.readouterr()
             assert "test message" in captured.out
@@ -103,7 +99,7 @@ class TestFormatError:
 
     def test_debug_mode_includes_traceback(self):
         """Debug mode includes traceback."""
-        with patch("reverse_api.opencode_engineer.DEBUG", True):
+        with patch("reverse_api.engines.opencode.events.DEBUG", True):
             try:
                 raise ValueError("test error")
             except ValueError as e:
@@ -160,9 +156,9 @@ class TestOpenCodeEngineerInit:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                     eng = OpenCodeEngineer(
                         run_id="test123",
                         har_path=har_path,
@@ -180,9 +176,9 @@ class TestOpenCodeEngineerInit:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.opencode_engineer.OpenCodeUI"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
                     eng = OpenCodeEngineer(
                         run_id="test123",
                         har_path=har_path,
@@ -201,10 +197,10 @@ class TestRunOpenCodeEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.opencode_engineer.OpenCodeUI"):
-                    with patch("reverse_api.opencode_engineer.asyncio.run", return_value={"test": True}) as mock_run:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.opencode.engineer.OpenCodeUI"):
+                    with patch("reverse_api.engines.opencode.engineer.asyncio.run", return_value={"test": True}) as mock_run:
                         result = run_opencode_engineering(
                             run_id="test123",
                             har_path=har_path,
@@ -218,12 +214,12 @@ class TestRunOpenCodeEngineering:
 async def test_a_remote_server_failure_says_why_without_the_auto_start_hint(tmp_path, monkeypatch):
     from unittest.mock import MagicMock
 
-    from reverse_api.opencode_engineer import OpenCodeEngineer
+    from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 
     monkeypatch.setenv("OPENCODE_BASE_URL", "https://opencode.example.com")
     eng = OpenCodeEngineer(run_id="r1", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path))
     eng.opencode_ui = MagicMock()
-    monkeypatch.setattr("reverse_api.opencode_engineer.ensure_opencode_server", AsyncMock(side_effect=KeyError("providers")))
+    monkeypatch.setattr("reverse_api.engines.opencode.engineer.ensure_opencode_server", AsyncMock(side_effect=KeyError("providers")))
 
     assert await eng._prepare_server(AsyncMock()) is False
 
@@ -235,7 +231,7 @@ async def test_a_remote_server_failure_says_why_without_the_auto_start_hint(tmp_
 
 
 def test_an_http_error_is_formatted_without_its_credentials_whatever_its_body():
-    from reverse_api.opencode_engineer import format_error
+    from reverse_api.engines.opencode.events import format_error
 
     password = f"{SECRET}'{OTHER}"  # an apostrophe, which httpx leaves as it is
     request = httpx.Request("GET", f"https://opencode:{password}@server.example/api/session?location=%2Fw")
@@ -250,7 +246,7 @@ def test_an_http_error_is_formatted_without_its_credentials_whatever_its_body():
 
 
 def test_a_reason_phrase_carrying_a_url_is_shown_without_its_credentials():
-    from reverse_api.opencode_engineer import format_error
+    from reverse_api.engines.opencode.events import format_error
 
     request = httpx.Request("GET", "https://host.test/api/session/ses_1")
     response = httpx.Response(502, request=request, extensions={"reason_phrase": f"Bad upstream https://me:{SECRET}@host.test/path".encode()})
