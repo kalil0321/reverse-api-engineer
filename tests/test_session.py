@@ -476,3 +476,18 @@ def test_update_run_replaces_a_malformed_usage_with_the_new_one(tmp_path):
     (saved,) = json.loads(path.read_text())
     assert saved["usage"] == {"input_tokens": 5}
     assert saved["paths"] == {"script_path": "client.py"}
+
+
+def test_processes_saving_at_once_keep_each_others_runs(history_path):
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; from pathlib import Path; from reverse_api.session import SessionManager\n"
+        "sm = SessionManager(Path(sys.argv[1]))\n"
+        "for i in range(10): sm.add_run(f'{sys.argv[2]}-{i}', 'p'); sm.update_run(f'{sys.argv[2]}-{i}', usage={'estimated_cost_usd': 1})"
+    )
+    writers = [subprocess.Popen([sys.executable, "-c", code, str(history_path), name]) for name in "abcd"]
+    assert [writer.wait(timeout=60) for writer in writers] == [0] * 4
+    history = SessionManager(history_path).history
+    assert len(history) == 40 and all(run["usage"] == {"estimated_cost_usd": 1} for run in history)

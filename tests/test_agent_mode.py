@@ -186,7 +186,11 @@ async def test_every_sdk_starts_the_same_browser_server(tmp_path, monkeypatch, s
     assert await eng.analyze_and_generate() is None
 
     if provider == "chrome-mcp":
-        expected = {"chrome-devtools": ["npx", "-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--headless"]}
+        expected = {
+            "chrome-devtools": [
+                "npx", "-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", "--headless", "--isolated",
+            ],
+        }
     else:
         har_root = str(tmp_path / "har")
         expected = {
@@ -317,4 +321,4 @@ class TestCopilotAgentRun:
         assert session == "copilot-1"
         args = again["mcp_servers"]["playwright"]["args"]
         assert args[args.index("--run-id") + 1].startswith(f"{run_id}-")
-        assert copilot_sdk.sent[-1] == "add auth"
+        assert copilot_sdk.sent[-1].startswith("add auth\n\n(Temporary files")

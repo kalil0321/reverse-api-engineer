@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from reverse_api import capture, context
+from reverse_api.run_report import RunNotes
 from reverse_api.runner import RunOutcome, run_engine
 
 
@@ -17,11 +20,20 @@ class Engine:
 
     cost_before = 0.0
     run_id, sdk = "run1", "claude"
+    usage_metadata: dict[str, Any] = {}
+    budget_exceeded = False
 
     def __init__(self, end: Any) -> None:
         self.end = end
         self.sync: list[str] = []
         self.ui = MagicMock()
+        self.work_dir = Path(tempfile.mkdtemp()) / "tmp" / "run1"
+
+    def run_notes(self) -> RunNotes:
+        return RunNotes()
+
+    def _run_ended(self) -> None:
+        self.sync.append("ended")
 
     def start_sync(self) -> None:
         self.sync.append("start")
@@ -89,14 +101,14 @@ async def crashed() -> None:
 def test_a_run_ends_with_its_result_and_its_sync_stopped(end, outcome):
     engine = Engine(end)
     assert run_engine(engine) == outcome  # type: ignore[arg-type]
-    assert engine.sync == ["start", "run", "stop"]
+    assert engine.sync == ["start", "run", "stop", "ended"]
 
 
 def test_an_engine_crash_still_stops_the_sync():
     engine = Engine(crashed)
     with pytest.raises(RuntimeError, match="the SDK broke"):
         run_engine(engine)  # type: ignore[arg-type]
-    assert engine.sync == ["start", "run", "stop"]
+    assert engine.sync == ["start", "run", "stop", "ended"]
 
 
 def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, capsys):
@@ -123,7 +135,7 @@ def test_an_engineer_run_stopped_by_the_session_keeps_its_partial_result(tmp_pat
 
     with patch("reverse_api.engineer.ClaudeEngineer", return_value=Engine(cancelled)):
         result = run_reverse_engineering(run_id="r1", har_path=tmp_path / "recording.har", prompt="p")
-    assert result == {**PARTIAL, "error": "interrupted"}
+    assert result == {**PARTIAL, "error": "interrupted", **RunNotes().fields()}
 
 
 def engineer_setup(tmp_path, monkeypatch, end: Any, **config: Any) -> Any:
@@ -312,7 +324,7 @@ def test_a_run_without_a_result_keeps_what_its_engine_said_and_leaves_its_ui_as_
     engine = RefusedEngine()
     outcome = run_engine(engine)  # type: ignore[arg-type]
     assert outcome == RunOutcome(None, failure=QUOTA)
-    assert outcome.failed() == {"error": QUOTA, "error_kind": "engine_failure", "error_reported": True}
+    assert outcome.failed() == {"error": QUOTA, "error_kind": "engine_failure", "error_reported": True, "usage": {}}
     assert engine.ui.shown == ["first try failed", QUOTA]
     assert "error" not in vars(engine.ui)
 

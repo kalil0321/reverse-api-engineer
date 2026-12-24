@@ -29,6 +29,9 @@ EXPECTED_PAYLOAD_KEYS = {
     "mode",
     "har_path",
     "script_path",
+    "report",
+    "browser",
+    "warnings",
     "usage",
     "error",
     "error_kind",
@@ -698,6 +701,7 @@ def test_provider_failure_is_not_reported_as_success(tmp_path, output_flag):
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "chrome-mcp", "real_time_sync": False})
     engine = MagicMock()
+    engine.budget_exceeded = False
     engine.analyze_and_generate = AsyncMock(return_value=None)
     with (
         patch("reverse_api.context.config_manager", config),
@@ -940,6 +944,7 @@ def test_agent_bare_host_url_gets_https_scheme(tmp_path):
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "auto", "real_time_sync": False})
     engine = MagicMock()
+    engine.budget_exceeded = False
     engine.analyze_and_generate = AsyncMock(return_value=None)
     with (
         patch("reverse_api.context.config_manager", config),

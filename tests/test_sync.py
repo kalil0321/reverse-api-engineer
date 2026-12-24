@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -470,6 +471,24 @@ class TestFileSyncWatcher:
 
         assert not (dest / "old.py").exists()
         assert (dest / "notes.txt").read_text() == "the user's own"
+
+    def test_a_watch_that_never_stops_does_not_hold_the_run(self, tmp_path, monkeypatch):
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        source.mkdir()
+        dest.mkdir()
+        watcher = FileSyncWatcher(source, dest, debounce_ms=50)
+        watcher.start()
+        (source / "new.py").write_text("new")
+        release, real_stop = threading.Event(), watcher.observer.stop
+        monkeypatch.setattr(watcher.observer, "stop", release.wait)
+        done = threading.Thread(target=watcher.stop, daemon=True)
+        done.start()
+        done.join(timeout=20)
+        try:
+            assert not done.is_alive() and (dest / "new.py").exists()
+        finally:
+            release.set()
+            real_stop()
 
     def test_get_status_before_start(self, tmp_path):
         """Status before starting shows observer not alive."""

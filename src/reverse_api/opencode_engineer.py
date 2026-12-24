@@ -5,6 +5,7 @@ follows the server's event stream until the session's execution ends.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -462,11 +463,18 @@ class OpenCodeEngineer(BaseEngineer):
                 if self._last_error:
                     # The prompt may have been accepted after the stream had already failed.
                     await self._abandon()
+                    with contextlib.suppress(TimeoutError):  # what the last calls cost can come in after the stop
+                        await asyncio.wait_for(self._final_usage(client), timeout=10.0)
+                    if self._over_budget():
+                        self._last_error = self._budget_error()
                     self._report(self._last_error)
                     self._failure_hint(self._last_error)
                     return None
 
                 await self._final_usage(client)
+                if self._over_budget():
+                    self._report(self._budget_error())
+                    return None
                 try:
                     details = _dict(opencode_data(await client.get(f"/api/session/{self._session_id}")))
                     model = _dict(details.get("model"))
@@ -602,7 +610,8 @@ class OpenCodeEngineer(BaseEngineer):
         except httpx.HTTPError as e:
             self._last_error = format_error(e)
             debug_log(f"Event stream failed: {self._last_error}")
-        if self._prompted:
+        # A budget can run out before OpenCode has answered the prompt it is already working on.
+        if self._prompted or self.budget_exceeded:
             await self._stop_work()
 
     def _arrived(self, item: str | BaseException | None) -> None:
@@ -973,6 +982,9 @@ class OpenCodeEngineer(BaseEngineer):
         elif kind == "session.usage.updated":
             self._session_totals[sid] = _usage_of(data)
             self._update_usage()
+            if self._over_budget():
+                self._last_error = self._budget_error()
+                return True
         elif kind == "session.retry.scheduled":
             error = _dict(data.get("error"))
             message = str(error.get("message") or "")  # what decides; only redacted copies are shown and kept
@@ -1021,7 +1033,10 @@ class OpenCodeEngineer(BaseEngineer):
         return False
 
     def _update_usage(self) -> None:
-        """The turn's usage: what the run's sessions report, less what each had before this turn."""
+        """The turn's usage: what the run's sessions report, less what each had before this turn. Left unknown, not zero,
+        while none has reported any."""
+        if not self._session_totals:
+            return
         totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write", "cost"), 0.0)
         for sid, usage in self._session_totals.items():
             before = self._baselines.get(sid, {})

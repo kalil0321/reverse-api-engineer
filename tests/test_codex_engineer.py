@@ -187,7 +187,7 @@ class TestConversation:
         await eng.analyze_and_generate()
         assert fake.started is None and fake.resumed is not None and fake.resumed[0] == "thread-0"
         assert "developer_instructions" not in fake.resumed[1]
-        assert fake.messages == ["now add pagination"]
+        assert fake.messages == ["now add pagination" + eng._work_dir_note()]
 
     async def test_without_a_sign_in_no_thread_starts(self, tmp_path, fake_codex):
         fake = fake_codex([], account=None)
@@ -429,13 +429,13 @@ class TestBrowserServers:
         ]
         assert server["startup_timeout_sec"] == codex_engineer.MCP_STARTUP_TIMEOUT_SEC
 
-    @pytest.mark.parametrize("headless,flag", [(False, "--autoConnect"), (True, "--headless")])
-    def test_chrome_mcp_attaches_to_the_users_chrome_unless_headless(self, tmp_path, headless, flag):
+    @pytest.mark.parametrize("headless,flags", [(False, ["--autoConnect"]), (True, ["--headless", "--isolated"])])
+    def test_chrome_mcp_attaches_to_the_users_chrome_unless_headless(self, tmp_path, headless, flags):
         from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
 
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=headless)
         args = eng._browser_servers()["chrome-devtools"]["args"]
-        assert args == ["-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", flag]
+        assert args == ["-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *flags]
 
     def test_agent_browser_has_no_mcp_server(self, tmp_path):
         assert engineer(tmp_path, CodexAutoEngineer, agent_provider="agent-browser")._browser_servers() == {}

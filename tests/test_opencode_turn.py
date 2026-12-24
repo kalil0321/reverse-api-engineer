@@ -156,7 +156,7 @@ async def test_a_reopened_session_counts_only_this_turn_and_takes_the_model_chos
 
     assert fake.sent("POST", "/api/session") == []
     assert fake.sent("POST", f"/api/session/{SESSION}/model") == [{"model": {"providerID": "opencode", "id": "big-pickle"}}]
-    assert fake.sent("POST", f"/api/session/{SESSION}/prompt") == [{"text": "now the pagination"}]
+    assert fake.sent("POST", f"/api/session/{SESSION}/prompt") == [{"text": "now the pagination" + eng._work_dir_note()}]
     assert (eng.usage_metadata["input_tokens"], eng.usage_metadata["output_tokens"], eng.usage_metadata["cost"]) == (500, 50, 1.0)
 
 

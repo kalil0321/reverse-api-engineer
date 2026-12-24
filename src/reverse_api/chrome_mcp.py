@@ -148,11 +148,11 @@ def devtools_url(url: str) -> str:
 def chrome_connect_args(headless: bool, browser_url: str | None = None) -> list[str]:
     """chrome-devtools-mcp flags choosing how to reach Chrome.
 
-    ``--headless`` launches its own Chrome; a browser URL attaches to that Chrome;
+    ``--headless`` launches its own Chrome, on a profile no other run shares; a browser URL attaches to that Chrome;
     otherwise ``--autoConnect`` attaches to the local Chrome.
     """
     if headless:
-        return ["--headless"]
+        return ["--headless", "--isolated"]
     url = browser_url if browser_url is not None else chrome_browser_url()
     if url:
         return ["--browserUrl", devtools_url(url)]

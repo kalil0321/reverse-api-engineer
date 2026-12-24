@@ -1,6 +1,7 @@
 """Message persistence for engineer runs."""
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -13,6 +14,7 @@ class MessageStore:
     def __init__(self, run_id: str, output_dir: str | None = None) -> None:
         self.run_id = run_id
         self.messages_path = get_messages_path(run_id, output_dir)
+        self.on_tool_result: Callable[[str, bool, str | None], None] | None = None
         self._folder_ready = False  # made on the first write: reading a past run's log creates nothing
 
     def _get_timestamp(self) -> str:
@@ -46,6 +48,8 @@ class MessageStore:
 
     def save_tool_result(self, tool_name: str, is_error: bool = False, output: str | None = None, call_id: str | None = None) -> None:
         """Save a tool result event."""
+        if self.on_tool_result is not None:
+            self.on_tool_result(tool_name, is_error, output)
         self.append(
             "tool_result",
             {"name": tool_name, "is_error": is_error, "output": output, **({"call_id": call_id} if call_id else {})},

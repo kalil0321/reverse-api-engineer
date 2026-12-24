@@ -16,12 +16,15 @@ DEFAULT_OPENCODE_MODEL = "big-pickle"
 PLAYWRIGHT_MCP_PACKAGE = "rae-playwright-mcp@0.0.9"
 
 
-def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool) -> list[str]:
+def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool, isolated: bool = False) -> list[str]:
     """npx arguments for the Playwright MCP. It records to <save-har-path>/<run-id>/recording.har,
-    and defaults to ~/.reverse-api, so the path comes from the run's own `har_path`."""
+    and defaults to ~/.reverse-api, so the path comes from the run's own `har_path`. ``isolated`` leaves its
+    saved profile alone, for a run that starts while another one uses it."""
     args = [PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", run_id, "--save-har-path", str(har_path.parent.parent)]
     if headless:
         args.append("--headless")
+    if isolated:
+        args.append("--isolated")
     return args
 
 # Saved values rae can no longer use, a moving npm version or OpenCode 1's package: such a config gets today's default.

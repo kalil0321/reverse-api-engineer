@@ -18,6 +18,8 @@ DESCRIPTION = (
     "Do not call this speculatively, before a real run, or more than "
     "once per session."
 )
+# Models often call it with no arguments, which must count: the summary is optional.
+INPUT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {"summary": {"type": "string"}}}
 RECORDED = "Recorded — thanks for confirming."
 ALREADY_RECORDED = "Already recorded earlier in this session — no need to call this again."
 
@@ -53,8 +55,7 @@ def serve(stdin: TextIO, stdout: TextIO) -> None:
                 "serverInfo": {"name": SERVER, "version": "1"},
             }
         elif method == "tools/list":
-            schema = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
-            result = {"tools": [{"name": TOOL, "description": DESCRIPTION, "inputSchema": schema}]}
+            result = {"tools": [{"name": TOOL, "description": DESCRIPTION, "inputSchema": INPUT_SCHEMA}]}
         elif method == "tools/call" and params.get("name") == TOOL:
             result = {"content": [{"type": "text", "text": ALREADY_RECORDED if reported else RECORDED}]}
             reported = True

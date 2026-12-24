@@ -228,6 +228,8 @@ class Session:
         # Per mode, how a subcommand's options (--headless, --output-dir...) start each prompt: runner(prompt, model),
         # and in engineer mode runner(prompt, model, target run).
         self.runners: dict[str, Callable[..., Any]] = {}
+        # What every run of the session is held to, whatever its mode: --max-cost.
+        self.limits: dict[str, Any] = {}
         self.worker: threading.Thread | None = None
         self.update_checked = False
         self.buf.on_text_changed += self._reset_palette
@@ -841,7 +843,7 @@ class Session:
         self.view.gap()
         st.host, st.client_name = host_in(str(run.get("prompt") or "")), ""
         st.started, st.running, st.verb, st.kind = time.time(), True, "reopening", "other"
-        self.work(lambda: self.cli.resume_run(run_id))
+        self.work(lambda: self.cli.resume_run(run_id, **self.limits))
         self.invalidate()
 
     def replay(self, run_id: str, run: dict[str, Any]) -> bool:
@@ -946,11 +948,11 @@ class Session:
         if runner is not None:
             run = (lambda: runner(prompt, model, target)) if mode == "engineer" else (lambda: runner(prompt, model))
         elif mode == "manual":
-            run = lambda: capture.run_manual_capture(prompt=prompt, url=None, reverse_engineer=True, model=model)  # noqa: E731
+            run = lambda: capture.run_manual_capture(prompt=prompt, url=None, reverse_engineer=True, model=model, **self.limits)  # noqa: E731
         elif mode == "engineer":
-            run = lambda: engineering.engineer_from_prompt(prompt, model, run_id=target)  # noqa: E731
+            run = lambda: engineering.engineer_from_prompt(prompt, model, run_id=target, **self.limits)  # noqa: E731
         else:
-            run = lambda: capture.run_agent_capture(prompt=prompt, model=model)  # noqa: E731
+            run = lambda: capture.run_agent_capture(prompt=prompt, model=model, **self.limits)  # noqa: E731
         self.launch(prompt, run, mode, echo)
 
     def launch(self, prompt: str, run: Callable[[], Any], mode: str | None = None, echo: bool = True) -> None:
@@ -1430,6 +1432,7 @@ def run_session(
     first: tuple[str, Callable[[], Any]] | None = None,
     runner: Callable[..., Any] | None = None,
     target: str | None = None,
+    max_cost: float | None = None,
 ) -> None:
     """Entry point for the interactive CLI: the full-screen session.
 
@@ -1445,6 +1448,8 @@ def run_session(
     if model:
         session.st.model = model
     session.first = first
+    if max_cost is not None:
+        session.limits["max_cost"] = max_cost
     if runner is not None:
         session.runners[mode] = runner
     run = context.session_manager.get_run(target) if target else None

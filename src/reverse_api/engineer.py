@@ -31,7 +31,7 @@ from claude_agent_sdk import (
 from .base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
 from .repl.bridge import stream_options
 from .utils import SDK_MAX_BUFFER_SIZE, build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
-from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, RECORDED, SERVER, TOOL
+from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECORDED, SERVER, TOOL
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
@@ -129,7 +129,7 @@ class ClaudeEngineer(BaseEngineer):
         """
         already_reported = False
 
-        @tool(TOOL, DESCRIPTION, {"summary": str})
+        @tool(TOOL, DESCRIPTION, INPUT_SCHEMA)
         async def report_client_verified(args: dict[str, Any]) -> dict[str, Any]:
             nonlocal already_reported
             if already_reported:
@@ -244,6 +244,29 @@ class ClaudeEngineer(BaseEngineer):
                 self.ui.thinking_note(block.thinking)
         return notice
 
+    def _settle_cost(self, message: ResultMessage) -> None:
+        """Sets the run's cost from its result, a failed one included: it was paid for all the same."""
+        input_tokens = self.usage_metadata.get("input_tokens", 0)
+        output_tokens = self.usage_metadata.get("output_tokens", 0)
+        cache_creation_tokens = self.usage_metadata.get("cache_creation_input_tokens", 0)
+        cache_read_tokens = self.usage_metadata.get("cache_read_input_tokens", 0)
+
+        from .pricing import calculate_cost
+
+        # total_cost_usd is the SDK's own figure, cumulative over the session, a resumed one included.
+        cost = (
+            max(0.0, float(message.total_cost_usd) - self.cost_before)
+            if isinstance(message.total_cost_usd, (int, float))
+            else calculate_cost(
+                model_id=self.model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cache_creation_tokens=cache_creation_tokens,
+                cache_read_tokens=cache_read_tokens,
+            )
+        )
+        self.usage_metadata["estimated_cost_usd"] = cost
+
     async def _process_streaming_response(self, client: ClaudeSDKClient) -> dict[str, Any] | None:
         """Process a single streaming response from the SDK client.
 
@@ -273,6 +296,13 @@ class ClaudeEngineer(BaseEngineer):
                 self._record_tool_results(message.content)
 
             elif isinstance(message, ResultMessage):
+                if self.usage_metadata or isinstance(message.total_cost_usd, (int, float)):
+                    self._settle_cost(message)
+                if message.subtype == "error_max_budget_usd":
+                    self.budget_exceeded = True
+                    self.ui.error(self._budget_error())
+                    self.message_store.save_error(self._budget_error())
+                    return None
                 if message.is_error:
                     error_text = message.result or notice or "Unknown error"
                     self.ui.error(error_text)
@@ -287,26 +317,6 @@ class ClaudeEngineer(BaseEngineer):
                     self.ui.success(script_path, local_path)
 
                     if self.usage_metadata:
-                        input_tokens = self.usage_metadata.get("input_tokens", 0)
-                        output_tokens = self.usage_metadata.get("output_tokens", 0)
-                        cache_creation_tokens = self.usage_metadata.get("cache_creation_input_tokens", 0)
-                        cache_read_tokens = self.usage_metadata.get("cache_read_input_tokens", 0)
-
-                        from .pricing import calculate_cost
-
-                        # total_cost_usd is the SDK's own figure, cumulative over the session, a resumed one included.
-                        cost = (
-                            max(0.0, float(message.total_cost_usd) - self.cost_before)
-                            if isinstance(message.total_cost_usd, (int, float))
-                            else calculate_cost(
-                                model_id=self.model,
-                                input_tokens=input_tokens,
-                                output_tokens=output_tokens,
-                                cache_creation_tokens=cache_creation_tokens,
-                                cache_read_tokens=cache_read_tokens,
-                            )
-                        )
-                        self.usage_metadata["estimated_cost_usd"] = cost
                         self.ui.usage(self.usage_metadata)
 
                     result: dict[str, Any] = {
@@ -346,6 +356,7 @@ class ClaudeEngineer(BaseEngineer):
             mcp_servers={**self._browser_servers(), "verification": self._build_verification_mcp_server()},
             allowed_tools=self._allowed_tools(),
             permission_mode=self.permission_mode,
+            max_budget_usd=self.max_cost,  # Claude Code counts this run's spending, not what a reopened session had spent
             can_use_tool=self._handle_tool_permission,
             cwd=str(self.scripts_dir.parent.parent),
             model=self.model,
@@ -385,6 +396,8 @@ class ClaudeEngineer(BaseEngineer):
                         return last_result
                     if result is not None:
                         last_result = result
+                    elif self.budget_exceeded:
+                        return last_result
                     elif self._context_overflowed:
                         # The conversation exceeds the context window; every
                         # further query would fail the same way, so end the
@@ -412,6 +425,7 @@ def run_reverse_engineering(
     *,
     sdk: str = "claude",
     json_event_sink: Any = None,
+    max_cost: float | None = None,
     resume_session: str | None = None,
     cost_before: float = 0.0,
     on_session: Callable[[str], None] | None = None,
@@ -428,6 +442,8 @@ def run_reverse_engineering(
     engineer = sdk_for(sdk).engineer_class()(run_id=run_id, har_path=har_path, prompt=prompt, sdk=sdk, **options)
     engineer.resume_session, engineer.cost_before, engineer.on_session = resume_session, cost_before, on_session
 
+    engineer.max_cost = max_cost
+
     if json_event_sink is not None:
         from .json_stream import attach_json_stream_to_engineer
 
@@ -438,5 +454,6 @@ def run_reverse_engineering(
     outcome = run_engine(engineer)
     if outcome.stopped:
         # A stopped run keeps what it had done, as an agent run does.
-        return {**(outcome.result or {}), "error": "interrupted"}
-    return outcome.failed() or outcome.result
+        return {"usage": outcome.usage, **(outcome.result or {}), "error": "interrupted", **outcome.notes.fields()}
+    result = outcome.failed() or outcome.result
+    return {**result, **outcome.notes.fields()} if result else result

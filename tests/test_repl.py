@@ -1502,7 +1502,7 @@ class TestResume:
         with patch("reverse_api.engineer.ClaudeSDKClient", side_effect=make):
             out = asyncio.run(eng.analyze_and_generate())
         assert made[0].options.resume == "s-1"
-        assert queries == ["now add pagination"], "the run's brief is not sent again"
+        assert [q.split("\n\n(Temporary")[0] for q in queries] == ["now add pagination"], "the run's brief is not sent again"
         assert out is not None and out["usage"]["estimated_cost_usd"] == pytest.approx(0.25), "only this stretch's cost"
 
     def test_ending_a_resumed_run_before_a_message_is_not_an_error(self, tmp_path):
@@ -1546,9 +1546,10 @@ class TestResume:
             cli.resume_run("e1")
             assert cli.resume_run("old") is None
         auto.assert_called_once_with(
-            prompt="jobs", url=None, model="claude-opus-5-5", output_dir="/custom", agent_provider="chrome-mcp", headless=False, resume=agent
+            prompt="jobs", url=None, model="claude-opus-5-5", output_dir="/custom", agent_provider="chrome-mcp", headless=False, resume=agent,
+            max_cost=None,
         )
-        engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run)
+        engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run, max_cost=None)
 
     def test_run_totals_add_up_across_a_resume(self):
         from reverse_api.run_records import run_totals as _run_totals
@@ -2073,8 +2074,11 @@ class TestSubcommands:
             "model": None,
             "output_dir": None,
             "headless": True,
+            "max_cost": None,
+            "local_copy": True,
         }
-        assert capture.call_args_list[1].kwargs == {"prompt": "later task", "model": "claude-opus-5-5", "output_dir": None, "headless": True}
+        later = {"prompt": "later task", "model": "claude-opus-5-5", "output_dir": None, "headless": True, "max_cost": None, "local_copy": True}
+        assert capture.call_args_list[1].kwargs == later
 
     def test_engineer_keeps_its_output_dir_for_later_prompts(self, monkeypatch):
         from click.testing import CliRunner
@@ -2087,7 +2091,7 @@ class TestSubcommands:
             runner = session.call_args.args[4]
             runner("add pagination", None, "abc123")
         assert session.call_args.kwargs["target"] == "abc123"
-        later.assert_called_once_with("add pagination", None, "/out", "abc123")
+        later.assert_called_once_with("add pagination", None, "/out", "abc123", max_cost=None, local_copy=False)
 
     def test_an_engineer_prompt_is_a_run_id_or_an_instruction_for_its_target(self, monkeypatch, tmp_path):
         from reverse_api import engineering
@@ -2108,9 +2112,10 @@ class TestSubcommands:
             engineering.engineer_from_prompt("abc123", "m", "/out")
             engineering.engineer_from_prompt("add pagination", "m", "/out")
             engineering.engineer_from_prompt("add pagination", "m", "/out", run_id="capture0")
-        assert engineer.call_args_list[0] == call("abc123", model="m", output_dir="/out")
-        assert engineer.call_args_list[1] == call("capture1", model="m", output_dir="/out", additional_instructions="add pagination")
-        assert engineer.call_args_list[2] == call("capture0", model="m", output_dir="/out", additional_instructions="add pagination")
+        limits = {"max_cost": None, "local_copy": True}
+        assert engineer.call_args_list[0] == call("abc123", model="m", output_dir="/out", **limits)
+        assert engineer.call_args_list[1] == call("capture1", model="m", output_dir="/out", additional_instructions="add pagination", **limits)
+        assert engineer.call_args_list[2] == call("capture0", model="m", output_dir="/out", additional_instructions="add pagination", **limits)
         history.history = history.history[:1]
         with pytest.raises(RuntimeError, match="no run has a HAR"):
             engineering.engineer_from_prompt("add pagination")
