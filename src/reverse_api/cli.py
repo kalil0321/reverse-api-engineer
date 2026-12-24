@@ -769,7 +769,7 @@ Output: NDJSON on stdout, in the order runs finish, progress on stderr.
   {"event": "result", "index": 0, "input": {...}, "outcome": "ok", "reason": null, ...the fields of `agent --json`...,
    "cost_usd": 0.2, "duration_s": 48.2, "model": "...", "rae_version": "...", "output_dir": "...", "log_path": "..."}
   {"event": "summary", "total": 3, "ok": 2, "failed": 1, "not_run": 0, "skipped": 0, "outcomes": {"ok": 2, "error": 1}, ...}
-  outcome: ok | partial | empty | not_found | blocked | budget | error
+  outcome: ok | partial | unverified | empty | not_found | blocked | budget | error
 
 \b
 Exit codes:

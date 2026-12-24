@@ -96,7 +96,8 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     if said not in (None, "ok"):
         return str(said), reason
     warnings: dict[str, str] = {w["code"]: w["message"] for w in payload.get("warnings") or []}
-    for code, outcome in (("no_items", "empty"), ("browser_failed", "partial"), ("incomplete_items", "partial")):
+    judged = {"no_items": "empty", "browser_failed": "partial", "incomplete_items": "partial", "completeness_unverified": "unverified"}
+    for code, outcome in judged.items():
         if code in warnings:
             return outcome, warnings[code]
     return "ok", None

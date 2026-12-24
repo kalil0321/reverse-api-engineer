@@ -79,7 +79,8 @@ reverse-api-engineer batch sites.txt \
 - `sites.txt` holds a URL a line, or a JSON object with `url`, its own `prompt`
   if needed, and anything else you want back in its result. Use `-` for stdin.
 - Each finished run is one NDJSON line, the fields of `agent --json` plus
-  `index`, `input`, `outcome` (`ok`, `partial`, `empty`, `not_found`, `blocked`,
+  `index`, `input`, `outcome` (`ok`, `partial`, `unverified`
+  (nothing shows the list to be complete), `empty`, `not_found`, `blocked`,
   `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version`,
   `output_dir` and `log_path`. The last line is a summary.
 - `--resume results.ndjson` skips the sites an earlier batch succeeded on.

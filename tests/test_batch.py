@@ -36,6 +36,9 @@ try:
     if "crash" in url:
         sys.exit(3)
     time.sleep(60 if "slow" in url else 0.4)
+    until = time.time() + 20
+    while "together" in url and open(os.environ["CHILD_LOG"]).read().count('"start"') < 2 and time.time() < until:
+        time.sleep(0.05)
     answer("error", "nope") if "fail" in url else answer("ok")
 except KeyboardInterrupt:
     time.sleep(1 if "slow2" in url else 0)  # the runs do not all stop at once
@@ -101,7 +104,7 @@ def test_every_site_gives_a_line_and_failures_do_not_stop_the_batch(tmp_path, ch
 
 
 def test_no_more_than_parallel_runs_at_once(tmp_path, child):
-    run(tmp_path, "\n".join(f"https://{i}.example" for i in range(5)), "-j", "2")
+    run(tmp_path, "\n".join(f"https://together{i}.example" for i in range(5)), "-j", "2")
     going = most = 0
     for what, *_ in sorted(child(), key=lambda e: e[3]):
         going += 1 if what == "start" else -1
@@ -219,6 +222,7 @@ def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
         ({"status": "error", "error_kind": "network", "error": "x"}, "error"),
         ({"status": "ok", "report": {"outcome": "blocked", "reason": "captcha"}}, "blocked"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "incomplete_items", "message": "40 of 71"}]}, "partial"),
+        ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "completeness_unverified", "message": "6"}]}, "unverified"),
         ({"status": "ok", "report": None, "warnings": [{"code": "browser_failed", "message": "x"}]}, "partial"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "html_in_values", "message": "x"}]}, "ok"),
     ],

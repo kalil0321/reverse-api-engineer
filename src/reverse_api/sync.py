@@ -269,7 +269,10 @@ class FileSyncWatcher:
     def stop(self) -> None:
         """Stop watching and syncing."""
         self.stop_event.set()
-        self.observer.stop()
+        # On macOS, stopping a watch that has not quite begun can wait for ever.
+        stopper = Thread(target=self.observer.stop, daemon=True)
+        stopper.start()
+        stopper.join(timeout=2)
         self.observer.join(timeout=2)
 
         if self.process_thread:
