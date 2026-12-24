@@ -98,7 +98,7 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
 
 
 def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
-    engineer.start_sync()
+    engineer.sync.start()
     try:
         result = asyncio.run(engineer.analyze_and_generate())
         return RunOutcome(result, failure=errors[-1] if errors else None)
@@ -114,7 +114,7 @@ def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
     except asyncio.CancelledError as exc:
         return RunOutcome(getattr(exc, "partial_result", None), "cancelled")
     finally:
-        engineer.stop_sync()
+        engineer.sync.stop()
 
 
 def run_reverse_engineering(

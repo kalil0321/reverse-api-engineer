@@ -12,8 +12,8 @@ from reverse_api.cli import commands as cli
 from reverse_api.cli import history as history_view
 from reverse_api.cli import run as run_command
 from reverse_api.cli import runs as cli_runs
-from reverse_api.engines.base import OTHER_OPTION
 from reverse_api.engines.claude.engineer import ClaudeEngineer
+from reverse_api.engines.questions import OTHER_OPTION
 from reverse_api.runs import context
 from reverse_api.runs.session import SessionManager
 from tests.fake_venv import ready_venv

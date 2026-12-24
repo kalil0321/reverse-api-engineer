@@ -1,0 +1,119 @@
+"""The copy of a client kept next to the user while it is written."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ..runs.naming import FOLDER_NAME_WAIT, _slugify, generate_folder_name, safe_folder_name
+from ..runs.sync import FileSyncWatcher, get_available_directory
+
+if TYPE_CHECKING:
+    from .base import BaseEngineer
+
+
+class ClientSync:
+    """Keeps ./scripts in step with the run's folder."""
+
+    def __init__(self, engineer: BaseEngineer) -> None:
+        self.engineer = engineer
+        self.watcher: FileSyncWatcher | None = None
+        self._naming: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def folder_name(self) -> str:
+        """The name of the run's copy under ./scripts or ./docs."""
+        if self.engineer.names_folder_with_claude and self.engineer.max_cost is None:  # the naming would be paid outside the budget
+            name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False)
+        else:
+            name = _slugify(self.engineer.prompt)
+        return safe_folder_name(name, self.engineer.run_id)
+
+    def start(self) -> None:
+        """Start real-time file sync if enabled. The run starts while its folder is named and opened, and what it
+        writes first is copied once the folder opens. A copy that cannot be made is reported; the run goes on."""
+        if not self.engineer.enable_sync:
+            return
+
+        def name_then_open() -> None:
+            try:
+                name = self.folder_name()
+                if self.is_closed():
+                    return
+                watcher, local_dir = self.open_watcher(name)
+                with self._lock:
+                    closed = self._closed
+                    if not closed:
+                        self.watcher, self.engineer.local_scripts_dir = watcher, local_dir
+                if closed:
+                    watcher.stop()  # the run ended while its folder opened
+                else:
+                    self.engineer.ui.sync_started(str(local_dir))
+            except Exception as e:
+                self.failed(e)
+
+        self._naming = threading.Thread(target=name_then_open, daemon=True)
+        self._naming.start()
+
+    def is_closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def local_root(self) -> Path:
+        return Path.cwd() / ("docs" if self.engineer.output_mode == "docs" else "scripts")
+
+    def failed(self, error: Exception) -> None:
+        self.engineer.ui.sync_error(f"The run could not be copied to ./{self.local_root().name}: {error}")
+
+    def open_watcher(self, base_name: str) -> tuple[FileSyncWatcher, Path]:
+        """A started watcher on a folder of the run's own, with what the agent already wrote copied into it."""
+        local_dir = get_available_directory(self.local_root(), base_name)
+
+        def on_sync(message: str) -> None:
+            self.engineer.ui.sync_flash(message)
+
+        def on_error(message: str) -> None:
+            self.engineer.ui.sync_error(message)
+
+        watcher = FileSyncWatcher(
+            source_dir=self.engineer.scripts_dir,
+            dest_dir=local_dir,
+            on_sync=on_sync,
+            on_error=on_error,
+            debounce_ms=500,
+        )
+        watcher.start()
+        try:
+            watcher.flush()
+        except BaseException:
+            watcher.stop()
+            raise
+        return watcher, local_dir
+
+    def stop(self) -> None:
+        """Stop real-time file sync, once the folder it copies to has its name."""
+        if self._naming is not None:
+            self._naming.join(timeout=FOLDER_NAME_WAIT + 15)
+            self._naming = None
+        with self._lock:
+            self._closed = True  # a folder that opens later stops at once
+            watcher, self.watcher = self.watcher, None
+        if watcher:
+            try:
+                watcher.stop()
+            except Exception as e:
+                self.engineer.ui.sync_error(f"Failed to stop sync watcher: {e}")
+
+    def flush(self) -> None:
+        """Flush pending sync events and ensure all files are synced locally. A folder still being named copies
+        everything when it opens."""
+        if self.watcher:
+            self.watcher.flush()
+
+    def status(self) -> dict | None:
+        """Get current sync status."""
+        if self.watcher:
+            return self.watcher.get_status()
+        return None

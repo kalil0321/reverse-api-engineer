@@ -710,7 +710,7 @@ class TestFollowUpPromptSuppressed:
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path):
             with patch("reverse_api.engines.base.MessageStore"):
-                with patch("reverse_api.engines.base.SessionManager") as mock_sm:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_sm:
                     mock_sm.return_value.get_run.return_value = None
                     eng = _Eng(
                         run_id="test123",
@@ -746,7 +746,7 @@ class TestFollowUpPromptSuppressed:
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path):
             with patch("reverse_api.engines.base.MessageStore"):
-                with patch("reverse_api.engines.base.SessionManager") as mock_sm:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_sm:
                     mock_sm.return_value.get_run.return_value = None
                     eng = _Eng(run_id="test123", har_path=har_path, prompt="x")
         assert eng.interactive is True
@@ -848,7 +848,7 @@ class TestHeadlessMcpConfig:
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path):
             with patch("reverse_api.engines.base.MessageStore"):
-                with patch("reverse_api.engines.base.SessionManager"):
+                with patch("reverse_api.engines.existing.SessionManager"):
                     with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path):
                         eng = ClaudeAutoEngineer(
                             run_id="r",

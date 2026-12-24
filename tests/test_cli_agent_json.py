@@ -714,7 +714,7 @@ def test_provider_failure_is_not_reported_as_success(tmp_path, output_flag):
         assert payload["error"] == "Agent analysis produced no result."
     else:
         assert "error: Agent analysis produced no result." in result.stderr
-    engine.stop_sync.assert_called_once()
+    engine.sync.stop.assert_called_once()
 
 
 @pytest.mark.parametrize("sdk", ["claude", "cursor"])
@@ -806,7 +806,7 @@ def test_empty_provider_exception_is_failure(tmp_path, monkeypatch, error_type, 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "chrome-mcp", "real_time_sync": False})
     engine = MagicMock()
-    engine.start_sync.side_effect = error_type()
+    engine.sync.start.side_effect = error_type()
     with (
         patch("reverse_api.runs.context.config_manager", config),
         patch("reverse_api.runs.context.session_manager", SessionManager(tmp_path / "history.json")),

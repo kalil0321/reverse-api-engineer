@@ -10,7 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from reverse_api.engines import running as engines_running
 from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from reverse_api.engines.questions import Questions
+from reverse_api.engines.running import RunCommand
 
 
 def _split_run_command(command):
@@ -33,7 +36,7 @@ class ConcreteEngineer(BaseEngineer):
 
 @pytest.mark.parametrize("option", [{"description": None}, SimpleNamespace(description=None)])
 def test_null_option_description_is_omitted(option):
-    assert BaseEngineer._get_opt_field(option, "description") == ""
+    assert Questions.option_field(option, "description") == ""
 
 
 class TestBaseEngineerInit:
@@ -89,7 +92,7 @@ class TestBaseEngineerInit:
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
             with patch("reverse_api.engines.base.MessageStore"):
-                with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
                     mock_session_manager.return_value.get_run.return_value = None
                     engineer = ConcreteEngineer(
                         run_id="test123",
@@ -115,7 +118,7 @@ class TestBaseEngineerInit:
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
             with patch("reverse_api.engines.base.MessageStore"):
-                with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
                     mock_session_manager.return_value.get_run.return_value = {
                         "paths": {"script_path": str(typescript_client)}
                     }
@@ -146,7 +149,7 @@ class TestBaseEngineerInit:
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
             with patch("reverse_api.engines.base.MessageStore"):
-                with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
                     mock_session_manager.return_value.get_run.return_value = None
                     engineer = ConcreteEngineer(
                         run_id="test123",
@@ -267,22 +270,22 @@ class TestBaseEngineerHelpers:
     def test_get_run_command_python(self, tmp_path):
         """Run command for Python."""
         eng = self._make_engineer(tmp_path, output_language="python")
-        assert eng._get_run_command() == "python api_client.py"
+        assert eng.running.command() == "python api_client.py"
 
     def test_get_run_command_javascript(self, tmp_path):
         """Run command for JavaScript."""
         eng = self._make_engineer(tmp_path, output_language="javascript")
-        assert eng._get_run_command() == "node api_client.js"
+        assert eng.running.command() == "node api_client.js"
 
     def test_get_run_command_typescript(self, tmp_path):
         """Run command for TypeScript."""
         eng = self._make_engineer(tmp_path, output_language="typescript")
-        assert eng._get_run_command() == "npx tsx api_client.ts"
+        assert eng.running.command() == "npx tsx api_client.ts"
 
     def test_get_run_command_go(self, tmp_path):
         """Run command for Go."""
         eng = self._make_engineer(tmp_path, output_language="go")
-        assert eng._get_run_command() == "go run api_client.go"
+        assert eng.running.command() == "go run api_client.go"
     def test_get_run_command_java(self, tmp_path):
         """Run command for Java points -f at this run's own (resolved,
         shell-quoted) pom.xml, not a bare relative path — the agent's cwd is
@@ -290,7 +293,7 @@ class TestBaseEngineerHelpers:
         python/node/npx, Maven hard-fails with no upward search if invoked
         from a directory with no pom.xml."""
         eng = self._make_engineer(tmp_path, output_language="java")
-        assert _split_run_command(eng._get_run_command()) == [
+        assert _split_run_command(eng.running.command()) == [
             "mvn", "-q", "-f", str(eng.scripts_dir.resolve() / "pom.xml"), "compile", "exec:exec",
         ]
 
@@ -300,7 +303,7 @@ class TestBaseEngineerHelpers:
         expansion — what the naive f'"{path}"' approach got wrong."""
         eng = self._make_engineer(tmp_path, output_language="java")
         eng.scripts_dir = Path("/tmp/weird$(rm -rf ~) dir")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         assert tokens[:2] == ["mvn", "-q"]
         assert tokens[3] == str(eng.scripts_dir.resolve() / "pom.xml")
 
@@ -312,7 +315,7 @@ class TestBaseEngineerHelpers:
         location."""
         eng = self._make_engineer(tmp_path, output_language="java")
         eng.scripts_dir = Path("relative_output/scripts/run123")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         pom_arg = tokens[3]
         assert Path(pom_arg).is_absolute()
         assert pom_arg == str(eng.scripts_dir.resolve() / "pom.xml")
@@ -322,7 +325,7 @@ class TestBaseEngineerHelpers:
         scripts_dir.parent.parent (see analyze_and_generate), and dotnet
         only looks for a project file in the current directory."""
         eng = self._make_engineer(tmp_path, output_language="csharp")
-        assert _split_run_command(eng._get_run_command()) == [
+        assert _split_run_command(eng.running.command()) == [
             "dotnet", "run", "--project", str(eng.scripts_dir.resolve() / "ApiClient.csproj"),
         ]
 
@@ -332,7 +335,7 @@ class TestBaseEngineerHelpers:
         expansion — what the naive f'"{path}"' approach got wrong."""
         eng = self._make_engineer(tmp_path, output_language="csharp")
         eng.scripts_dir = Path("/tmp/weird$(rm -rf ~) dir")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         assert tokens[:2] == ["dotnet", "run"]
         assert tokens[3] == str(eng.scripts_dir.resolve() / "ApiClient.csproj")
 
@@ -344,7 +347,7 @@ class TestBaseEngineerHelpers:
         location."""
         eng = self._make_engineer(tmp_path, output_language="csharp")
         eng.scripts_dir = Path("relative_output/scripts/run123")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         project_arg = tokens[3]
         assert Path(project_arg).is_absolute()
         assert project_arg == str(eng.scripts_dir.resolve() / "ApiClient.csproj")
@@ -355,7 +358,7 @@ class TestBaseEngineerHelpers:
         script lives, and shlex.quote() (not manual double-quoting) is what
         actually neutralizes shell metacharacters in an arbitrary output_dir."""
         eng = self._make_engineer(tmp_path, output_language="php")
-        assert _split_run_command(eng._get_run_command()) == [
+        assert _split_run_command(eng.running.command()) == [
             "php", str(eng.scripts_dir.resolve() / "api_client.php"),
         ]
 
@@ -367,7 +370,7 @@ class TestBaseEngineerHelpers:
         command substitution inside them)."""
         eng = self._make_engineer(tmp_path, output_language="php")
         eng.scripts_dir = Path("/tmp/weird$(rm -rf ~) dir")
-        command = eng._get_run_command()
+        command = eng.running.command()
         tokens = _split_run_command(command)
         assert tokens[0] == "php"
         assert tokens[1] == str(eng.scripts_dir.resolve() / "api_client.php")
@@ -380,7 +383,7 @@ class TestBaseEngineerHelpers:
         location."""
         eng = self._make_engineer(tmp_path, output_language="php")
         eng.scripts_dir = Path("relative_output/scripts/run123")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         script_arg = tokens[1]
         assert Path(script_arg).is_absolute()
         assert script_arg == str(eng.scripts_dir.resolve() / "api_client.php")
@@ -390,7 +393,7 @@ class TestBaseEngineerHelpers:
         parent.parent (see analyze_and_generate), not scripts_dir where the
         script lives."""
         eng = self._make_engineer(tmp_path, output_language="ruby")
-        assert _split_run_command(eng._get_run_command()) == [
+        assert _split_run_command(eng.running.command()) == [
             "ruby", str(eng.scripts_dir.resolve() / "api_client.rb"),
         ]
 
@@ -400,7 +403,7 @@ class TestBaseEngineerHelpers:
         expansion — what the naive f'"{path}"' approach got wrong."""
         eng = self._make_engineer(tmp_path, output_language="ruby")
         eng.scripts_dir = Path("/tmp/weird$(rm -rf ~) dir")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         assert tokens[0] == "ruby"
         assert tokens[1] == str(eng.scripts_dir.resolve() / "api_client.rb")
 
@@ -412,7 +415,7 @@ class TestBaseEngineerHelpers:
         location."""
         eng = self._make_engineer(tmp_path, output_language="ruby")
         eng.scripts_dir = Path("relative_output/scripts/run123")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         script_arg = tokens[1]
         assert Path(script_arg).is_absolute()
         assert script_arg == str(eng.scripts_dir.resolve() / "api_client.rb")
@@ -424,7 +427,7 @@ class TestBaseEngineerHelpers:
         all actually live."""
         eng = self._make_engineer(tmp_path, output_language="c")
         resolved = eng.scripts_dir.resolve()
-        assert _split_run_command(eng._get_run_command()) == [
+        assert _split_run_command(eng.running.command()) == [
             "cc", str(resolved / "api_client.c"), str(resolved / "cJSON.c"),
             "-lcurl", "-o", str(resolved / "api_client"), "&&", str(resolved / "api_client"),
         ]
@@ -437,7 +440,7 @@ class TestBaseEngineerHelpers:
         eng = self._make_engineer(tmp_path, output_language="c")
         eng.scripts_dir = Path("/tmp/weird$(rm -rf ~) dir")
         resolved = eng.scripts_dir.resolve()
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         assert tokens[:2] == ["cc", str(resolved / "api_client.c")]
         assert tokens[2] == str(resolved / "cJSON.c")
         assert tokens[3:6] == ["-lcurl", "-o", str(resolved / "api_client")]
@@ -454,7 +457,7 @@ class TestBaseEngineerHelpers:
         eng = self._make_engineer(tmp_path, output_language="c")
         eng.scripts_dir = Path("relative_output/scripts/run123")
         resolved = eng.scripts_dir.resolve()
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         assert Path(tokens[1]).is_absolute()
         assert tokens[1] == str(resolved / "api_client.c")
         assert tokens[2] == str(resolved / "cJSON.c")
@@ -466,8 +469,8 @@ class TestBaseEngineerHelpers:
         agent's cwd is scripts_dir.parent.parent (see analyze_and_generate),
         and api_client.psm1 isn't directly runnable, only importable."""
         eng = self._make_engineer(tmp_path, output_language="powershell")
-        expected_example = eng._quote_path(str(eng.scripts_dir.resolve() / "Example.ps1"))
-        assert eng._get_run_command() == f"pwsh -NoProfile -File {expected_example}"
+        expected_example = eng.running.quoted(str(eng.scripts_dir.resolve() / "Example.ps1"))
+        assert eng.running.command() == f"pwsh -NoProfile -File {expected_example}"
 
     def test_get_run_command_powershell_quotes_metacharacters(self, tmp_path):
         """A scripts_dir containing shell metacharacters must round-trip
@@ -475,7 +478,7 @@ class TestBaseEngineerHelpers:
         expansion — what the naive f'"{path}"' approach got wrong."""
         eng = self._make_engineer(tmp_path, output_language="powershell")
         eng.scripts_dir = tmp_path / "weird$(marker) dir"
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         assert tokens[:3] == ["pwsh", "-NoProfile", "-File"]
         assert tokens[3] == str(eng.scripts_dir.resolve() / "Example.ps1")
 
@@ -487,7 +490,7 @@ class TestBaseEngineerHelpers:
         location."""
         eng = self._make_engineer(tmp_path, output_language="powershell")
         eng.scripts_dir = Path("relative_output/scripts/run123")
-        tokens = _split_run_command(eng._get_run_command())
+        tokens = _split_run_command(eng.running.command())
         example_arg = tokens[3]
         assert Path(example_arg).is_absolute()
         assert example_arg == str(eng.scripts_dir.resolve() / "Example.ps1")
@@ -495,7 +498,7 @@ class TestBaseEngineerHelpers:
     def test_get_run_command_unknown(self, tmp_path):
         """Unknown language defaults to Python command."""
         eng = self._make_engineer(tmp_path, output_language="rust")
-        assert eng._get_run_command() == "python api_client.py"
+        assert eng.running.command() == "python api_client.py"
 
     def test_get_codegen_instructions_base_version_has_no_verification_instruction(self, tmp_path):
         """BaseEngineer's own version (shared by OpenCode/Copilot/Cursor,
@@ -516,8 +519,8 @@ class TestBaseEngineerHelpers:
         """Token round-trips alone cannot detect unsafe double-quoted substitutions."""
         eng = self._make_engineer(tmp_path, output_language=language)
         eng.scripts_dir = tmp_path / "client $(printf injected) `printf injected`"
-        monkeypatch.setattr("reverse_api.engines.base.sys.platform", "linux")
-        command = eng._get_run_command()
+        monkeypatch.setattr("reverse_api.engines.running.sys.platform", "linux")
+        command = eng.running.command()
         paths = [token for token in shlex.split(command) if str(tmp_path) in token]
         assert paths
         for path in paths:
@@ -525,21 +528,15 @@ class TestBaseEngineerHelpers:
 
     def test_quote_path_posix(self, monkeypatch):
         """POSIX platforms use shlex.quote (single quotes for spaces)."""
-        from reverse_api.engines import base as be
 
-        monkeypatch.setattr(be.sys, "platform", "linux")
-        from reverse_api.engines.base import BaseEngineer
-
-        assert BaseEngineer._quote_path("/tmp/my dir/pom.xml") == "'/tmp/my dir/pom.xml'"
+        monkeypatch.setattr(engines_running.sys, "platform", "linux")
+        assert RunCommand.quoted("/tmp/my dir/pom.xml") == "'/tmp/my dir/pom.xml'"
 
     def test_quote_path_windows(self, monkeypatch):
         """Windows uses list2cmdline double-quoting that cmd.exe/PowerShell parse."""
-        from reverse_api.engines import base as be
 
-        monkeypatch.setattr(be.sys, "platform", "win32")
-        from reverse_api.engines.base import BaseEngineer
-
-        assert BaseEngineer._quote_path(r"C:\Users\John Smith\pom.xml") == '"C:\\Users\\John Smith\\pom.xml"'
+        monkeypatch.setattr(engines_running.sys, "platform", "win32")
+        assert RunCommand.quoted(r"C:\Users\John Smith\pom.xml") == '"C:\\Users\\John Smith\\pom.xml"'
 
 
 class TestBaseEngineerBuildPrompt:
@@ -667,7 +664,7 @@ class TestBaseEngineerBuildPrompt:
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
             with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
                 with patch("reverse_api.engines.base.MessageStore") as mock_ms:
-                    with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
+                    with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
                         mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
                         mock_session_manager.return_value.get_run.return_value = None
                         eng = ConcreteEngineer(
@@ -705,35 +702,35 @@ class TestBaseEngineerSync:
     def test_start_sync_disabled(self, tmp_path):
         """Start sync does nothing when disabled."""
         eng = self._make_engineer(tmp_path, enable_sync=False)
-        eng.start_sync()
-        assert eng.sync_watcher is None
+        eng.sync.start()
+        assert eng.sync.watcher is None
 
     def test_stop_sync_no_watcher(self, tmp_path):
         """Stop sync is safe with no watcher."""
         eng = self._make_engineer(tmp_path)
-        eng.stop_sync()  # Should not raise
+        eng.sync.stop()  # Should not raise
 
     def test_stop_sync_with_error(self, tmp_path):
         """Stop sync handles errors gracefully."""
         eng = self._make_engineer(tmp_path)
         mock_watcher = MagicMock()
         mock_watcher.stop.side_effect = Exception("stop failed")
-        eng.sync_watcher = mock_watcher
-        eng.stop_sync()  # Should not raise
-        assert eng.sync_watcher is None
+        eng.sync.watcher = mock_watcher
+        eng.sync.stop()  # Should not raise
+        assert eng.sync.watcher is None
 
     def test_get_sync_status_no_watcher(self, tmp_path):
         """Sync status returns None with no watcher."""
         eng = self._make_engineer(tmp_path)
-        assert eng.get_sync_status() is None
+        assert eng.sync.status() is None
 
     def test_get_sync_status_with_watcher(self, tmp_path):
         """Sync status returns watcher status."""
         eng = self._make_engineer(tmp_path)
         mock_watcher = MagicMock()
         mock_watcher.get_status.return_value = {"active": True}
-        eng.sync_watcher = mock_watcher
-        status = eng.get_sync_status()
+        eng.sync.watcher = mock_watcher
+        status = eng.sync.status()
         assert status == {"active": True}
 
     def test_start_sync_enabled(self, tmp_path):
@@ -744,16 +741,16 @@ class TestBaseEngineerSync:
         eng = self._make_engineer(tmp_path, enable_sync=True)
         eng.scripts_dir = scripts_dir
 
-        with patch("reverse_api.engines.base.generate_folder_name", return_value="test_project"):
-            with patch("reverse_api.engines.base.get_available_directory", return_value=tmp_path / "local" / "test_project"):
-                with patch("reverse_api.engines.base.FileSyncWatcher") as mock_watcher_cls:
+        with patch("reverse_api.engines.syncing.generate_folder_name", return_value="test_project"):
+            with patch("reverse_api.engines.syncing.get_available_directory", return_value=tmp_path / "local" / "test_project"):
+                with patch("reverse_api.engines.syncing.FileSyncWatcher") as mock_watcher_cls:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
 
-                    eng.start_sync()
-                    eng._naming.join()
+                    eng.sync.start()
+                    eng.sync._naming.join()
 
-                    assert eng.sync_watcher is mock_watcher
+                    assert eng.sync.watcher is mock_watcher
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
                     mock_watcher.start.assert_called_once()
 
@@ -776,14 +773,14 @@ class TestBaseEngineerSync:
                         output_mode="docs",
                     )
 
-        with patch("reverse_api.engines.base.generate_folder_name", return_value="test_docs"):
-            with patch("reverse_api.engines.base.get_available_directory", return_value=tmp_path / "local" / "test_docs"):
-                with patch("reverse_api.engines.base.FileSyncWatcher") as mock_watcher_cls:
+        with patch("reverse_api.engines.syncing.generate_folder_name", return_value="test_docs"):
+            with patch("reverse_api.engines.syncing.get_available_directory", return_value=tmp_path / "local" / "test_docs"):
+                with patch("reverse_api.engines.syncing.FileSyncWatcher") as mock_watcher_cls:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
-                    eng.start_sync()
-                    eng._naming.join()
-                    assert eng.sync_watcher is not None
+                    eng.sync.start()
+                    eng.sync._naming.join()
+                    assert eng.sync.watcher is not None
 
 
 class TestSyncFolderNaming:
@@ -813,16 +810,16 @@ class TestSyncFolderNaming:
             return "jobs_api"
 
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", slow_name)
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", slow_name)
 
-        eng.start_sync()
-        assert eng.sync_watcher is None  # the run goes on while the model answers
+        eng.sync.start()
+        assert eng.sync.watcher is None  # the run goes on while the model answers
         (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
         named.set()
-        eng.stop_sync()
+        eng.sync.stop()
 
         assert (tmp_path / "scripts" / "jobs_api" / "api_client.py").read_text() == "print('jobs')\n"
-        assert eng.sync_watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
+        assert eng.sync.watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
@@ -830,16 +827,16 @@ class TestSyncFolderNaming:
 
         named = threading.Event()
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
-        monkeypatch.setattr("reverse_api.engines.base.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
+        monkeypatch.setattr("reverse_api.engines.syncing.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
 
-        eng.start_sync()
-        naming = eng._naming
-        eng.stop_sync()
+        eng.sync.start()
+        naming = eng.sync._naming
+        eng.sync.stop()
         named.set()
         naming.join(5)
 
-        assert eng.sync_watcher is None and not (tmp_path / "scripts").exists()
+        assert eng.sync.watcher is None and not (tmp_path / "scripts").exists()
 
     def test_a_turn_ending_while_the_folder_is_named_does_not_wait_for_it(self, tmp_path, monkeypatch):
         import threading
@@ -847,14 +844,14 @@ class TestSyncFolderNaming:
 
         named = threading.Event()
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
 
-        eng.start_sync()
+        eng.sync.start()
         started = time.monotonic()
-        eng.flush_sync()  # what the follow-up prompt does, on the run's event loop
+        eng.sync.flush()  # what the follow-up prompt does, on the run's event loop
         assert time.monotonic() - started < 0.5
         named.set()
-        eng.stop_sync()
+        eng.sync.stop()
         assert eng.local_scripts_dir == tmp_path / "scripts" / "jobs_api"
 
     def test_a_copy_that_cannot_be_made_is_reported_and_the_run_goes_on(self, tmp_path, monkeypatch):
@@ -862,12 +859,12 @@ class TestSyncFolderNaming:
         eng.names_folder_with_claude = False
         (tmp_path / "scripts").write_text("a file where the folder would go")
 
-        eng.start_sync()
-        eng._naming.join()
+        eng.sync.start()
+        eng.sync._naming.join()
 
-        assert eng.sync_watcher is None and eng.local_scripts_dir is None
+        assert eng.sync.watcher is None and eng.local_scripts_dir is None
         assert "could not be copied to ./scripts" in eng.ui.sync_error.call_args.args[0]
-        eng.stop_sync()
+        eng.sync.stop()
 
     def test_stopping_does_not_wait_for_a_folder_that_is_slow_to_open(self, tmp_path, monkeypatch):
         import threading
@@ -875,8 +872,8 @@ class TestSyncFolderNaming:
 
         opening, opened = threading.Event(), threading.Event()
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", lambda prompt, **kw: "jobs_api")
-        monkeypatch.setattr("reverse_api.engines.base.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", lambda prompt, **kw: "jobs_api")
+        monkeypatch.setattr("reverse_api.engines.syncing.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
         watcher = MagicMock()
 
         def slow_open(name):
@@ -884,29 +881,29 @@ class TestSyncFolderNaming:
             opened.wait(5)
             return watcher, tmp_path / "scripts" / name
 
-        monkeypatch.setattr(eng, "_open_watcher", slow_open)
-        eng.start_sync()
-        naming = eng._naming
+        monkeypatch.setattr(eng.sync, "open_watcher", slow_open)
+        eng.sync.start()
+        naming = eng.sync._naming
         opening.wait(5)
         started = time.monotonic()
-        eng.stop_sync()
+        eng.sync.stop()
         assert time.monotonic() - started < 1
         opened.set()
         naming.join(5)
         watcher.stop.assert_called_once()  # opened once the run had stopped: closed at once
-        assert eng.sync_watcher is None
+        assert eng.sync.watcher is None
 
     @pytest.mark.parametrize("prompt", ["获取职位", "✨ ✨", "con", "NUL"])
     def test_a_prompt_that_makes_no_usable_name_gets_the_run_s(self, tmp_path, monkeypatch, prompt):
         eng = self._engineer(tmp_path, monkeypatch)
         eng.names_folder_with_claude = False
         eng.prompt = prompt
-        eng.start_sync()
-        eng._naming.join()
+        eng.sync.start()
+        eng.sync._naming.join()
         try:
             assert eng.local_scripts_dir == tmp_path / "scripts" / "run_r1"
         finally:
-            eng.stop_sync()
+            eng.sync.stop()
 
     def test_opencode_names_its_folder_from_the_prompt_without_a_model(self, tmp_path, monkeypatch):
         from reverse_api.engines.opencode.engineer import OpenCodeEngineer
@@ -926,9 +923,9 @@ class TestSyncFolderNaming:
 
         monkeypatch.setattr("reverse_api.runs.naming._generate_folder_name_async", no_model)
 
-        eng.start_sync()
-        eng._naming.join()
+        eng.sync.start()
+        eng.sync._naming.join()
         try:
             assert eng.local_scripts_dir == tmp_path / "scripts" / "the_jobs_api"
         finally:
-            eng.stop_sync()
+            eng.sync.stop()
