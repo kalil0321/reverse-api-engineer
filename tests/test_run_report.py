@@ -96,6 +96,9 @@ def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change
         ("none", ("page_end", "Contact us  Imprint  Follow us on LinkedIn", None), True),
         ("none", ("page_end", "1 2 3 ... 9  Contact us", None), None),
         ("none", ("page_end", "Mehr anzeigen  Kontakt", None), None),
+        ("none", ("page_end", "Page 1 of 2", None), None),
+        ("none", ("page_end", "1 2  Contact us", None), None),
+        ("none", ("page_end", "Showing 1–10 of 90", None), None),
         ("page", ("page_end", "Contact us", None), None),
         ("cursor", ("end_marker", "hasNextPage: false", None), True),
         ("page", None, None),
@@ -114,6 +117,7 @@ def test_a_list_is_complete_only_with_something_to_show_for_it(tmp_path, paging,
     [
         {"count": 40, "site_total": 40, "total_source": None},  # its own count again
         {"count": 60, "site_total": 40, "total_source": "nbHits"},  # some came twice
+        {"count": 10, "repeated": 10, "site_total": 20, "total_source": "20 jobs"},  # page 2 gave page 1 again
         {"count": 40, "site_total": 40, "total_source": "nbHits", "check": {"method": "past_the_end", "source": "/page/8", "count": 3}},
     ],
 )
@@ -122,7 +126,14 @@ def test_a_total_alone_does_not_settle_what_other_facts_contradict(tmp_path, ite
     assert report and report["items"]["complete"] is None and len(warnings) == 1
 
 
-@pytest.mark.parametrize("items", [{"count": "90", "site_total": "90"}, {"count": 61, "repeated": 29, "site_total": 90}])
+@pytest.mark.parametrize(
+    "items",
+    [
+        {"count": "90", "site_total": "90"},
+        {"count": 61, "repeated": 5, "site_total": 66},
+        {"count": 10, "repeated": 1, "site_total": 10},
+    ],
+)
 def test_a_total_settles_it_when_quoted_or_when_the_site_repeats_items(tmp_path, items):
     report, warnings = read(tmp_path, {**REPORT, "items": {**items, "total_source": "nbHits", "complete": True}, "fields": {}})
     assert report and report["items"]["complete"] is True and warnings == []

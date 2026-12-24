@@ -10,7 +10,7 @@ The goal is a client that gets the right result with the simplest requests the s
 
 Go straight to the browser when the mission needs the user's session, a login, a form or any action on the page. When the first request comes back without the data, still look through 2 and 3 with what it showed before you open the browser; when it is refused, open the browser at once.
 
-**A request that changes something** (a message, an order, a booking, an account) happens as many times as the mission says, no more. Do not replay one to understand it or to test the client: read it from the browser's traffic, or stop before the last step, and say in the README what was not run.
+**A request that changes something** (a message, an order, a booking, an account) happens as many times as the mission says, no more. Do not replay one to understand it or to test the client: read it from the browser's traffic, or stop before the last step, and say in the README what was not run. This comes before the testing steps below: for such a client, test only the requests that read.
 
 **Before you settle on a source,** check it against the page a visitor sees: the same items, the same number, the fields the mission names. A smaller or older copy (a feed of the latest ones, a homepage extract, a suggestion endpoint with a cap) is not the source.
 

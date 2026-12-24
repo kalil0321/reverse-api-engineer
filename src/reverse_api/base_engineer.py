@@ -259,13 +259,17 @@ class BaseEngineer(ABC):
         """Whether the agent can open the site itself; engineer mode only has the capture."""
         return False
 
+    def _page_seen(self) -> bool:
+        """Whether the agent can speak of the page as a browser shows it."""
+        return True
+
     def _browser_summary(self) -> dict[str, Any] | None:
         """How the run's browser did; engineer mode has none."""
         return None
 
     def run_notes(self) -> RunNotes:
         """What the finished run says about itself, read before its work_dir goes."""
-        report, warnings = read_report(self._report_path, self.scripts_dir) if self._report_path else (None, [])
+        report, warnings = read_report(self._report_path, self.scripts_dir, page_seen=self._page_seen()) if self._report_path else (None, [])
         browser = self._browser_summary()
         if browser and browser["error"]:
             browser["error"] = shown_error(browser["error"], self.scripts_dir)

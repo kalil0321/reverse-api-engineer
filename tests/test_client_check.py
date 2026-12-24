@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -131,3 +132,46 @@ async def test_claude_hears_it_from_its_own_tool(tmp_path):
     ready(eng)
     second = await tool.handler({})
     assert "is_error" not in second and [e["event"] for e in events] == ["client_executed"]
+
+
+def test_the_end_of_a_page_nobody_opened_is_not_a_proof(tmp_path, scripts):
+    seen = False
+    items = {"count": 6, "complete": True, "check": {"method": "page_end", "source": "Your application  Contact", "count": None}}
+    path = write(tmp_path, pagination={"type": "none"}, items=items, fields={})
+    check = ClientCheck(scripts / "api_client.py", path, has_browser=True, page_seen=lambda: seen)
+    asked = check.left_to_do()
+    assert asked and "has not used its browser" in asked and "/page/2" not in asked
+    assert check.left_to_do() is None, "asked once"
+    report, warnings = read_report(path, scripts, page_seen=False)
+    assert report and report["items"]["complete"] is None and [w["code"] for w in warnings] == ["completeness_unverified"]
+    seen = True
+    assert ClientCheck(scripts / "api_client.py", path, has_browser=True, page_seen=lambda: seen).left_to_do() is None
+
+
+@pytest.mark.parametrize("provider,seen", [("auto", False), ("chrome-mcp", False), ("agent-browser", True)])
+def test_a_browser_counts_as_used_once_a_call_worked(tmp_path, provider, seen):
+    eng = build("claude", tmp_path, provider)
+    assert eng._page_seen() is seen
+    eng._browser_log.record("mcp__chrome-devtools__new_page", False, "Pages")
+    assert eng._page_seen()
+
+
+async def test_a_client_that_was_never_written_is_never_recorded(tmp_path):
+    eng = build("claude", tmp_path, "auto")
+    events: list[dict[str, Any]] = []
+    eng._json_event_sink = events.append
+    tool = eng._build_verification_tool()
+    answers = [await tool.handler({}) for _ in range(3)]
+    assert all(answer["is_error"] for answer in answers) and events == []
+
+
+@pytest.mark.parametrize("written,interactive,asked", [(False, False, 1), (True, False, 0), (False, True, 0)])
+async def test_a_run_that_stops_without_a_report_is_asked_for_it(tmp_path, written, interactive, asked):
+    eng = build("claude", tmp_path, "auto")
+    if written:
+        ready(eng)
+    eng.interactive = interactive
+    client = AsyncMock()
+    eng._process_streaming_response = AsyncMock(return_value={"usage": {"after": 2}})
+    result = await eng._missing_report(client, {"usage": {"after": 1}})
+    assert client.query.await_count == asked and result["usage"]["after"] == 1 + asked

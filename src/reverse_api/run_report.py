@@ -17,9 +17,10 @@ REPORT_OUTCOMES = ("ok", "partial", "empty", "not_found", "blocked")
 ACCESS_NEEDS = ("http", "browser_tls", "session", "browser")
 DETAIL_SOURCES = ("list", "endpoint", "page")
 CHECK_METHODS = ("past_the_end", "end_marker", "second_source", "page_end")
-# In the text after a list, a pager or a button that loads more.
+# In the text after a list: a pager, a range of a total, or a button that loads more.
 _PAGER_RE = re.compile(
-    r"(?i)(?<!\d)1[\s|,·]+2[\s|,·]+(?:3|…|\.\.\.)|[›»→]"
+    r"(?i)(?<!\d)1[\s|,·]+2(?!\d)|[›»→]"
+    r"|\b(?:page|seite|página|pagina)\s+\d|\d\s*[-–/]\s*\d+\s+(?:of|von|de|sur|di|van)\s+\d"
     r"|\b(?:next|load more|show more|see more|view more|weiter|nächste|mehr (?:laden|anzeigen)|suivante?|voir plus|charger plus"
     r"|siguiente|ver más|cargar más|successiv[ao]|avanti|carica altr[io]|próxim[ao]|volgende)\b"
 )
@@ -43,13 +44,13 @@ _CHROME_TOOLS = frozenset(
         "list_network_requests", "get_network_request",
     }
 )  # fmt: skip
-_BROWSER_SERVERS = ("chrome-devtools", "chrome_devtools", "playwright", "rae-browser")
+BROWSER_SERVERS = ("chrome-devtools", "chrome_devtools", "playwright", "rae-browser")
 
 
 def _is_browser_tool(name: str) -> bool:
     low = name.lower()
     last = re.split(r"__|[./:]", low)[-1]
-    return last.startswith("browser_") or last in _CHROME_TOOLS or any(server in low for server in _BROWSER_SERVERS)
+    return last.startswith("browser_") or last in _CHROME_TOOLS or any(server in low for server in BROWSER_SERVERS)
 
 
 @dataclass
@@ -147,7 +148,12 @@ def _texts_of(value: Any) -> list[str]:
     return [text for item in value[:_MAX_LIST] if (text := _text(item))] if isinstance(value, list) else []
 
 
-def _items(raw: dict[str, Any], paging: Any) -> dict[str, Any]:
+def _matches_total(count: int, repeated: int, total: int, page_size: int | None) -> bool:
+    """A site may count an item it lists twice. A whole page of repeats is something else: the next page was not reached."""
+    return count == total or (count + repeated == total and repeated < (page_size or count / 5))
+
+
+def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
     """The counts of a list. ``complete`` is true only with something to show for it: the agent's word is not enough."""
     count, total, complete, given = _count(raw.get("count")), _count(raw.get("site_total")), raw.get("complete"), raw.get("check")
     total_source, repeated = _text(raw.get("total_source")), _count(raw.get("repeated"))
@@ -156,12 +162,13 @@ def _items(raw: dict[str, Any], paging: Any) -> dict[str, Any]:
         check = {"method": method, "source": _text(given.get("source")), "count": _count(given.get("count"))}
     if complete is True:
         paged = isinstance(paging, dict) and _choice(paging.get("type"), PAGED) is not None
-        proofs = [count is not None and count + (repeated or 0) == total] if total is not None and total_source else []
+        size = _count(paging.get("page_size")) if isinstance(paging, dict) else None
+        proofs = [_matches_total(count or 0, repeated or 0, total, size)] if total is not None and total_source else []
         if check and check["source"]:
             if check["method"] == "past_the_end":
                 proofs.append(check["count"] == 0 and paged)
             elif check["method"] == "page_end":
-                proofs.append(not paged and not _PAGER_RE.search(str(check["source"])))
+                proofs.append(page_seen and not paged and not _PAGER_RE.search(str(check["source"])))
             elif check["method"] == "second_source":
                 proofs.append(check["count"] == count)
             else:
@@ -202,7 +209,7 @@ def _robots(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalized(raw: dict[str, Any]) -> dict[str, Any]:
+def _normalized(raw: dict[str, Any], page_seen: bool) -> dict[str, Any]:
     """The report's fields, always the same keys, None or empty where the agent gave nothing usable."""
     calls = raw["endpoints"] if isinstance(raw.get("endpoints"), list) else []
     endpoints = [
@@ -229,7 +236,7 @@ def _normalized(raw: dict[str, Any]) -> dict[str, Any]:
         "auth": _text(raw.get("auth")),
         "access": access,
         "pagination": _bounded(raw["pagination"]) if isinstance(raw.get("pagination"), dict) else None,
-        "items": _items(items, raw.get("pagination")) if items else None,
+        "items": _items(items, raw.get("pagination"), page_seen) if items else None,
         "item": _item(raw.get("item")),
         "detail": detail,
         "fields": {
@@ -294,8 +301,9 @@ def _quality_warnings(report: dict[str, Any]) -> list[dict[str, str]]:
     return found
 
 
-def read_report(path: Path, scripts_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
-    """The agent's report with the warnings it calls for. One that holds a credential is dropped whole."""
+def read_report(path: Path, scripts_dir: Path, *, page_seen: bool = True) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """The agent's report with the warnings it calls for. One that holds a credential is dropped whole. ``page_seen`` is
+    false when the run's browser was not used: what the agent says of the rendered page then shows nothing."""
     try:
         if path.is_symlink() or not path.is_file():
             return None, [_warning("report_missing", "the agent wrote no report on this run")]
@@ -306,7 +314,7 @@ def read_report(path: Path, scripts_dir: Path) -> tuple[dict[str, Any] | None, l
         raw = json.loads(content.decode("utf-8-sig"))
         if not isinstance(raw, dict):
             raise ValueError("not an object")
-        report = _normalized(without_secrets(raw, scripts_dir))  # before any text is cut, which could hide part of one
+        report = _normalized(without_secrets(raw, scripts_dir), page_seen)  # before any text is cut, which could hide part of one
         text = json.dumps(report, ensure_ascii=False, indent=1)
     except (OSError, ValueError, RecursionError):
         return None, [_warning("report_unreadable", "the agent's report is not the JSON object it was asked for")]

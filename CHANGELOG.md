@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
 - With Claude, a browser that does not start is reported as failed instead of unused, and has 90 seconds to start (`MCP_TIMEOUT` changes it).
 - Runs no longer share temporary files: each has a folder of its own, deleted when it ends.
-- With Claude and Codex, rae reads the client and the report when the agent says it is done, and sends it back once for what is missing: an unproven list, unclean values, a credential in the code.
+- With Claude and Codex, rae reads the client and the report when the agent says it is done, and sends it back once for what is missing: an unproven list, unclean values, a credential in the code. With Claude, a run that stops without its report is asked for it, so a blocked site says why.
 - The agent's first call to `report_client_verified` no longer fails when it gives no summary.
 
 ## [0.19.0] - 2026-12-23

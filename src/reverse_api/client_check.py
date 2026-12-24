@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from .run_report import read_report
@@ -36,22 +37,30 @@ _ADVICE = {
 
 _LOOK_IN_BROWSER = (
     "Read the rendered page as text from its last item to its end, with a snapshot or the page's innerText rather than"
-    " selectors or words you guess. Bare numbers such as 1 2 3, or arrows, are paging."
+    " selectors or words you guess. Bare numbers such as 1 2 3, or arrows, are paging. If the browser does not work, read the"
+    " raw page the same way, and look for another proof than `page_end`."
 )
 _LOOK_IN_CAPTURE = (
     "Read what surrounds the items in the captured response: a total, a page count, a cursor, a next link; and the page's own HTML"
     " when the capture has it."
 )
+_PAGE_NOT_OPENED = (
+    "The report's `page_end` check is about the page as a browser shows it, and this run has not used its browser: the raw HTML can"
+    " hold only the first items. Open the page, wait for the list, count its items and compare with the client's, then read the text"
+    " after the last one. If the browser does not work, leave `complete` null."
+)
 
 
 class ClientCheck:
-    """One per run: each thing is asked for once, so that an agent which cannot do better is not held for ever."""
+    """One per run: each flaw is named once, so that an agent which cannot do better is not held for ever. Without a client
+    there is nothing to record, however often it asks."""
 
-    def __init__(self, client: Path, report_path: Path | None, *, has_browser: bool) -> None:
+    def __init__(self, client: Path, report_path: Path | None, *, has_browser: bool, page_seen: Callable[[], bool] = lambda: True) -> None:
         self.client = client
         self.scripts_dir = client.parent
         self.look = _LOOK_IN_BROWSER if has_browser else _LOOK_IN_CAPTURE
         self.report_path = report_path
+        self.page_seen = page_seen
         self._asked: set[str] = set()
         self._secret_rounds = 0
 
@@ -68,9 +77,6 @@ class ClientCheck:
 
     def _client(self) -> list[str]:
         if not self.client.is_file():
-            if "client_missing" in self._asked:
-                return []
-            self._asked.add("client_missing")
             return [f"There is no client at {self.client}. Save it there: that is the file the user is given."]
         if self._secret_rounds >= _SECRET_ROUNDS:
             return []
@@ -89,7 +95,20 @@ class ClientCheck:
     def _report(self) -> list[str]:
         if self.report_path is None:
             return []
-        _, warnings = read_report(self.report_path, self.scripts_dir)
-        new = [w for w in warnings if w["code"] in _ADVICE and w["code"] not in self._asked]
+        seen = self.page_seen()
+        report, warnings = read_report(self.report_path, self.scripts_dir, page_seen=seen)
+        advice = dict(_ADVICE)
+        check = ((report or {}).get("items") or {}).get("check")
+        if not seen and check and check["method"] == "page_end" and "page_not_opened" not in self._asked:
+            # A second question on the same list: the first may be what brought this answer.
+            advice["completeness_unverified"] = _PAGE_NOT_OPENED
+            self._asked.discard("completeness_unverified")
+            self._asked.add("page_not_opened")
+        new = [w for w in warnings if w["code"] in advice and w["code"] not in self._asked]
         self._asked.update(w["code"] for w in new)
-        return [_ADVICE[w["code"]].format(path=self.report_path, look=self.look, message=w["message"][:1].upper() + w["message"][1:]) for w in new]
+
+        def said(warning: dict[str, str]) -> str:
+            message = warning["message"][:1].upper() + warning["message"][1:]
+            return advice[warning["code"]].format(path=self.report_path, look=self.look, message=message)
+
+        return [said(warning) for warning in new]

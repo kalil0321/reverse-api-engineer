@@ -38,6 +38,11 @@ from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECOR
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
 logging.getLogger("claude_agent_sdk._internal.transport.subprocess_cli").setLevel(logging.WARNING)
 
+_REPORT_MISSING = (
+    "This run has no report yet. Write it now to {path}, as described above, with the outcome as it is: `blocked`, `not_found` or"
+    " `partial` with its reason when there is no working client. Change nothing else, and do not try the site again."
+)
+
 
 class ClaudeEngineer(BaseEngineer):
     """Uses Claude Agent SDK to analyze HAR files and generate Python API scripts."""
@@ -129,7 +134,9 @@ class ClaudeEngineer(BaseEngineer):
         analyze_and_generate starts one.
         """
         already_reported = False
-        check = ClientCheck(self.scripts_dir / self._get_client_filename(), self._report_path, has_browser=self._has_browser())
+        check = ClientCheck(
+            self.scripts_dir / self._get_client_filename(), self._report_path, has_browser=self._has_browser(), page_seen=self._page_seen
+        )
         turn = asyncio.Lock()
 
         @tool(TOOL, DESCRIPTION, INPUT_SCHEMA)
@@ -346,6 +353,19 @@ class ClaudeEngineer(BaseEngineer):
     async def _first_turn_ended(self, client: ClaudeSDKClient) -> None:
         return None
 
+    async def _missing_report(self, client: ClaudeSDKClient, last_result: dict[str, Any]) -> dict[str, Any]:
+        """Asks for the report of a run that stopped without one, as a blocked agent does; its reason is worth the turn."""
+        if self._report_path is None or self._report_path.exists() or self._over_budget():
+            return last_result
+        ask = _REPORT_MISSING.format(path=self._report_path)
+        self.message_store.save_prompt(ask)
+        try:
+            await client.query(ask)
+            return await self._process_streaming_response(client) or last_result
+        except Exception as e:  # the run ends with what the first turn did
+            self._failure_hint(self._report_failure(e))
+            return last_result
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Runs the conversation with Claude: the brief, then follow-ups in the same session."""
         self.ui.header(self.run_id, self.prompt, self.model, self.sdk, mode=self.mode)
@@ -390,6 +410,7 @@ class ClaudeEngineer(BaseEngineer):
                 await self._first_turn_ended(client)
                 if last_result is None:
                     return None
+                last_result = await self._missing_report(client, last_result)
 
                 while True:
                     follow_up = await self._prompt_follow_up()

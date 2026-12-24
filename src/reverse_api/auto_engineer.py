@@ -16,7 +16,7 @@ from .copilot_engineer import CopilotEngineer
 from .engineer import ClaudeEngineer
 from .opencode_engineer import OpenCodeEngineer
 from .opencode_runtime import is_local_url
-from .verification_mcp import SERVER
+from .run_report import BROWSER_SERVERS
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
         try:
             status = await asyncio.wait_for(client.get_mcp_status(), timeout=5)
             for server in status["mcpServers"]:
-                if server["name"] != SERVER and server["status"] == "failed":
+                if server["name"] in BROWSER_SERVERS and server["status"] == "failed":
                     self._browser_log.never_started(str(server.get("error") or "its server did not connect"))
         except Exception:
             logger.debug("no MCP status from Claude", exc_info=True)
