@@ -232,6 +232,10 @@ class TestAutoTemplates:
         assert "Analyze the HAR file" not in text
         assert "full traffic when closing" not in text
 
+    def test_every_browser_is_told_to_leave_a_check_meant_for_a_person(self):
+        text = load("auto/system", browser_tool_label="agent-browser", language_name="Python", codegen_instructions="", output_files="")
+        assert "never click or solve one" in text
+
     def test_auto_system_summary_mentions_the_recording_only_when_it_failed(self):
         text = load("auto/system", browser_tool_label="MCP", language_name="Python", codegen_instructions="", output_files="")
         assert "any caveats about the API or the client" in text

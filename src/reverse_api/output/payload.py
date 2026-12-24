@@ -11,6 +11,7 @@ from typing import IO, Any, Protocol, TextIO
 
 from rich.console import Console
 
+from ..checks.report import names_a_secret_header
 from ..checks.secrets import format_findings, scan_output_dir
 from ..paths import get_har_dir
 
@@ -163,7 +164,10 @@ def _missing_client_error(result: dict) -> str | None:
     """A run can end without an SDK error yet write no client, e.g. when the agent stops on a browser it cannot reach."""
     script_path = result.get("script_path")
     if script_path and not Path(script_path).is_file():
-        return f"the agent finished without writing a client at {script_path}"
+        reason = (result.get("report") or {}).get("reason")
+        if reason and names_a_secret_header(reason):  # what follows could be a cookie too short to be masked
+            reason = None
+        return f"the agent finished without writing a client at {script_path}" + (f": {reason}" if reason else "")
     return None
 
 
@@ -202,7 +206,7 @@ def _build_agent_payload(
         final_error_obj = "agent capture produced no run"
     error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
-        final_error_obj, error_kind_hint = missing, "engine_failure"
+        final_error_obj, error_kind_override = missing, "engine_failure"  # the agent's words do not choose it
     if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
         final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)
@@ -254,7 +258,7 @@ def _build_engineer_payload(
         final_error_obj = "engineering produced no result"
     error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
-        final_error_obj, error_kind_hint = missing, "engine_failure"
+        final_error_obj, error_kind_override = missing, "engine_failure"  # the agent's words do not choose it
     if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
         final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)

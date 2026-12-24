@@ -13,7 +13,7 @@
 - Handle auth refresh so the script doesn't go stale: if you see a token refresh endpoint, OAuth refresh flow, or login endpoint in the traffic, implement automatic re-authentication when a request returns 401/403. If cookies have expiry, re-fetch them before they expire
 
 **Bot detection:**
-- If you encounter bot detection or anti-scraping measures, first try `httpcloak` to cloak your HTTP fingerprint (TLS, HTTP/2, header order)
+- If the site refuses plain requests, use `httpcloak`, which imitates a browser's fingerprint (TLS, HTTP/2, header order)
 - If `httpcloak` cannot bypass the protection, fall back to making fetch requests through the browser via Playwright CDP
 - As a last resort, use full Playwright browser automation
 
@@ -23,3 +23,4 @@
 
 Save the script to: `{scripts_dir}/{client_filename}`
 Save documentation to: `{scripts_dir}/README.md`
+Save the packages the client imports beyond the standard library, one a line, to: `{scripts_dir}/requirements.txt`

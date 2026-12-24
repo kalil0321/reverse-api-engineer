@@ -141,6 +141,7 @@ reverse-api-engineer run <run_id> --file api_client.py \
 | Field | Holds |
 |---|---|
 | `outcome`, `reason` | `ok`, `partial`, `empty`, `not_found` (the site does not have what was asked) or `blocked`, and why |
+| `blocked_by` | When `blocked`: `dns`, `timeout`, `refused`, `challenge` (a check meant for a person, such as a captcha), `login` or `other`. After `refused` or `challenge`, a run without `--headless`, in your own Chrome, may get through |
 | `endpoints` | `{method, url, body, purpose}` of each call the client makes, as an example that worked |
 | `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
 | `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |

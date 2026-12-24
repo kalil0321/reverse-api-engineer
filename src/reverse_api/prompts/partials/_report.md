@@ -1,9 +1,10 @@
 
 
-**Run report:** a program reads the outcome of this run. Once the client is checked, write `{report_path}`, a single JSON object with these keys:
+**Run report:** a program reads the outcome of this run. Once the client is checked, or when you stop without one, write `{report_path}`, a single JSON object with these keys:
 - `endpoints`: list of `{{"method", "url", "body", "purpose"}}`, the ones the client calls, each as an example request that worked: its full URL with its query, and its body as text or null
 - `outcome`: "ok"; "partial" when the client misses some of what was asked; "empty" when the site has it but lists nothing now; "not_found" when the site does not have what was asked; "blocked" when it kept you out
 - `reason`: one short sentence when `outcome` is not "ok", else null
+- `blocked_by`: null unless `outcome` is "blocked", else what kept you out: "dns" (its name does not resolve), "timeout" (no answer), "refused" (a 403 or a page that denies access), "challenge" (a check meant for a person), "login" or "other"
 - `platform`: `{{"vendor", "tenant", "url"}}`: the product behind the site when you recognize it ("rexx systems", "Greenhouse", "Shopify"), from the hosts, scripts and requests you saw; this site's id on it, as it stands in those addresses or requests, never the company's name, null when you saw none; and the address of its board or store there. Null when you recognize no product
 - `auth`: "none", or what the client needs, in a few words
 - `access`: `{{"needs", "note"}}`: the least that worked in a request you made: "http" (plain requests), "browser_tls" (a client that imitates a browser's TLS), "session" (a cookie or token; say in `note` where it comes from) or "browser" (a real one)

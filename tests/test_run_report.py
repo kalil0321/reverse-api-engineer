@@ -23,6 +23,7 @@ REPORT: dict[str, Any] = {
     "endpoints": [{"method": "post", "url": "https://jobs.example.com/", "body": "offset=0", "purpose": "the job list"}],
     "outcome": "ok",
     "reason": None,
+    "blocked_by": None,
     "platform": {"vendor": "rexx systems", "tenant": "lups", "url": "https://lups.example.com"},
     "auth": "none",
     "access": {"needs": "http", "note": None},
@@ -178,7 +179,7 @@ def test_a_report_of_the_wrong_shapes_keeps_its_keys(tmp_path):
     report, _ = read(tmp_path, {"endpoints": [1, {"url": 5}], "items": [], "fields": {"a": 1}, "sample": {}, "notes": [3], "pagination": "none",
                                 "outcome": "great", "access": {"needs": 1}, "other_sources": [5], "robots": []})
     assert report == {
-        "outcome": None, "reason": None, "endpoints": [], "platform": None, "auth": None, "access": None, "pagination": None,
+        "outcome": None, "reason": None, "blocked_by": None, "endpoints": [], "platform": None, "auth": None, "access": None, "pagination": None,
         "items": None, "item": None, "detail": None,
         "fields": {}, "sample": [], "other_sources": [], "robots": None, "notes": [],
     }  # fmt: skip
@@ -507,3 +508,12 @@ def test_a_session_quoted_to_explain_a_refusal_is_masked(tmp_path):
     report, _ = read(tmp_path, {**REPORT, "outcome": "blocked", "reason": reason, "notes": ["cookie: from the home page, renewed daily"]})
     assert report and session not in json.dumps(report) and "lang=de" in report["reason"]
     assert report["notes"] == ["cookie: from the home page, renewed daily"]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "said", "kept"),
+    [("blocked", "challenge", "challenge"), ("blocked", "a wall", "other"), ("blocked", None, "other"), ("ok", "timeout", None)],
+)
+def test_what_kept_the_run_out_is_one_of_a_few_words(tmp_path, outcome, said, kept):
+    report, _ = read(tmp_path, {**REPORT, "outcome": outcome, "blocked_by": said})
+    assert report and report["blocked_by"] == kept

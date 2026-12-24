@@ -14,6 +14,7 @@ from .secrets import text_holds_secret, without_secrets
 
 REPORT_FILENAME = "report.json"
 REPORT_OUTCOMES = ("ok", "partial", "empty", "not_found", "blocked")
+BLOCKED_BY = ("dns", "timeout", "refused", "challenge", "login", "other")
 ACCESS_NEEDS = ("http", "browser_tls", "session", "browser")
 DETAIL_SOURCES = ("list", "endpoint", "page")
 CHECK_METHODS = ("past_the_end", "end_marker", "second_source", "page_end")
@@ -112,6 +113,10 @@ class RunNotes:
 
     def fields(self) -> dict[str, Any]:
         return {"report": self.report, "browser": self.browser, "warnings": self.warnings}
+
+
+def names_a_secret_header(text: str) -> bool:
+    return _SECRET_HEADER_RE.search(text) is not None
 
 
 def shown_error(error: str, scripts_dir: Path) -> str:
@@ -278,8 +283,9 @@ def _normalized(raw: dict[str, Any], page_seen: bool) -> dict[str, Any]:
     others = raw["other_sources"] if isinstance(raw.get("other_sources"), list) else []
     robots = raw["robots"] if isinstance(raw.get("robots"), dict) else {}
     return {
-        "outcome": _choice(raw.get("outcome"), REPORT_OUTCOMES),
+        "outcome": (outcome := _choice(raw.get("outcome"), REPORT_OUTCOMES)),
         "reason": _text(raw.get("reason")),
+        "blocked_by": (_choice(raw.get("blocked_by"), BLOCKED_BY) or "other") if outcome == "blocked" else None,
         "endpoints": endpoints,
         "platform": _record({"vendor": platform} if isinstance(platform, str) else platform, "vendor", "tenant", "url"),
         "auth": _text(raw.get("auth")),
