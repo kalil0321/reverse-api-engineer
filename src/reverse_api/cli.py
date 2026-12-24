@@ -214,16 +214,21 @@ def _refuse_isolated(
         sys.exit(1)
 
 
-def _choose_effort(level: str, model: str | None, *, isolated: bool) -> str | None:
+def _choose_effort(level: str | None, model: str | None, *, isolated: bool) -> str | None:
     """Sets the effort of this process's runs, or says why ``--effort level`` cannot apply."""
     from . import context, effort
     from .model_choices import default_model_for_configured_sdk
+    from .sdks import sdk_for
 
+    effort.forget()
+    if level is None:
+        return None
     if isolated:
         return "--effort does not work with an isolated run, whose local model has no effort setting"
-    refused = effort.refusal(context.config_manager.get("sdk", "claude"), model or default_model_for_configured_sdk(), level)
+    sdk = sdk_for(context.config_manager.get("sdk", "claude")).name
+    refused = effort.refusal(sdk, model or default_model_for_configured_sdk(), level)
     if refused is None:
-        effort.choose(level)
+        effort.choose(sdk, level)
     return refused
 
 
@@ -398,12 +403,12 @@ def agent(
     from .utils import normalize_url
 
     _set_process_title()
-    isolated = isolated or _swallowed(prompt, url, model, output_dir)
+    isolated = isolated or _swallowed(prompt, url, model, output_dir, effort)
     if url:
         url = normalize_url(url)
 
     policy = _isolation_policy(isolated)
-    if effort and (refused := _choose_effort(effort, model, isolated=policy is not None)):
+    if refused := _choose_effort(effort, model, isolated=policy is not None):
         _misuse(
             refused,
             as_json=as_json or dry_run,
@@ -655,12 +660,12 @@ def engineer(
     )
 
     _set_process_title()
-    isolated = isolated or _swallowed(run_id, prompt, model, output_dir)
+    isolated = isolated or _swallowed(run_id, prompt, model, output_dir, effort)
     policy = _isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
     shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
-    if effort and (refused := _choose_effort(effort, model, isolated=policy is not None)):
+    if refused := _choose_effort(effort, model, isolated=policy is not None):
         _misuse(
             refused,
             as_json=as_json or dry_run,
@@ -868,7 +873,7 @@ def batch(
         click.echo(f"error: {refusal['error']}", err=True)
         sys.exit(2)
 
-    if effort and (refused := _choose_effort(effort, model, isolated=False)):
+    if refused := _choose_effort(effort, model, isolated=False):
         click.echo(f"error: {refused}", err=True)
         sys.exit(2)
 

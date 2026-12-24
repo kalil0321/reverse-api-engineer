@@ -10,17 +10,23 @@ LEVELS = {
     "antigravity": ("minimal", "low", "medium", "high", "xhigh"),
 }
 
-_chosen: str | None = None
+_chosen: dict[str, str] = {}
+"""By setting: a session can go on to another SDK, whose levels are not the same."""
 
 
-def choose(level: str | None) -> None:
-    """The effort of this process's runs, over the saved one; None goes back to it."""
-    global _chosen
-    _chosen = level
+def choose(sdk: str, level: str) -> None:
+    """The effort of this process's runs on ``sdk``, over the saved one."""
+    _chosen[SETTINGS[sdk]] = level
+
+
+def forget(*settings: str) -> None:
+    """Goes back to what is saved, for these settings or for all."""
+    for setting in settings or tuple(_chosen):
+        _chosen.pop(setting, None)
 
 
 def chosen_for(setting: str) -> str | None:
-    return _chosen if setting in SETTINGS.values() else None
+    return _chosen.get(setting)
 
 
 def _levels(sdk: str, model: str) -> tuple[str, ...]:
@@ -29,11 +35,14 @@ def _levels(sdk: str, model: str) -> tuple[str, ...]:
         return ()
     if sdk == "claude" and model.startswith(("claude-sonnet-4", "claude-opus-4-6")):  # xhigh came with Opus 4.7
         return tuple(level for level in levels if level != "xhigh")
+    if sdk == "claude" and model.startswith("claude-opus-4-5"):
+        return levels[:3]
     return levels
 
 
 def refusal(sdk: str, model: str | None, level: str) -> str | None:
-    """Why ``--effort level`` cannot apply to that model; None when it can. Codex itself checks what each model offers."""
+    """Why ``--effort level`` cannot apply to that model; None when it can. Codex and Gemini know
+    which of their levels each model offers, and refuse the others themselves."""
     levels = _levels(sdk, model or "")
     if level in levels:
         return None

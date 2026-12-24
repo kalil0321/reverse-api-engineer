@@ -272,7 +272,7 @@ class ConfigManager:
 
     def update(self, settings: dict[str, Any]) -> None:
         """Update multiple settings and save."""
-        if any(effort.chosen_for(key) for key in settings):
-            effort.choose(None)  # an effort picked in the session takes over from the command line's
+        if settings:
+            effort.forget(*settings)  # an effort picked in the session takes over from the command line's
         self.config.update(settings)
         self.save(dict(settings))

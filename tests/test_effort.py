@@ -21,6 +21,7 @@ from reverse_api.utils import build_sdk_effort
         ("claude", "claude-sonnet-4-6", "max", True),
         ("claude", "claude-sonnet-4-6", "xhigh", False),
         ("claude", "claude-haiku-4-5", "high", False),
+        ("claude", "claude-opus-4-5-20251101", "max", False),
         ("codex", None, "ultra", True),
         ("antigravity", "gemini-4-hydrogen", "max", False),
         ("cursor", "composer-2.5", "high", False),
@@ -55,10 +56,11 @@ def test_batch_hands_the_effort_to_each_run():
 
 
 def test_an_effort_picked_in_the_session_takes_over():
-    effort.choose("max")
+    effort.choose("claude", "max")
     assert context.config_manager.get("claude_effort") == "max"
     context.config_manager.set("sdk", "claude")
     assert context.config_manager.get("claude_effort") == "max", "another setting leaves it alone"
+    assert context.config_manager.get("codex_effort") is None, "nor does it reach another SDK"
     context.config_manager.set("claude_effort", "high")
     assert context.config_manager.get("claude_effort") == "high"
 
@@ -66,3 +68,16 @@ def test_an_effort_picked_in_the_session_takes_over():
 @pytest.mark.parametrize("model,code", [("claude-opus-5-6", 0), ("claude-sonnet-5", 0), ("gpt-5", 2), ("claude", 2), ("--json", 2)])
 def test_any_claude_model_can_be_named(model, code):
     assert CliRunner().invoke(main, ["agent", "-p", "jobs", "--dry-run", f"--model={model}"]).exit_code == code
+
+
+def test_an_empty_level_is_refused_and_a_command_leaves_nothing_to_the_next():
+    invoke = CliRunner().invoke
+    assert invoke(main, ["agent", "-p", "jobs", "--dry-run", "--effort="]).exit_code == 2
+    assert invoke(main, ["agent", "-p", "jobs", "--dry-run", "-m", "claude-opus-5-5", "--effort", "max"]).exit_code == 0
+    invoke(main, ["agent", "-p", "jobs", "--dry-run"])
+    assert context.config_manager.get("claude_effort") is None
+
+
+def test_the_flag_does_not_swallow_isolated():
+    result = CliRunner().invoke(main, ["agent", "-p", "jobs", "--json", "--effort", "--isolated"])
+    assert result.exit_code != 0 and "isolated" in json.loads(result.stdout)["error"]
