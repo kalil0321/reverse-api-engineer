@@ -1160,6 +1160,9 @@ class TestSettings:
         config.update({"claude_code_model": "claude-opus-5-5", "claude_effort": "xhigh"})
         session.preferences.save_setting("claude_code_model", "claude-opus-4-6")
         assert session.st.effort == config.get("claude_effort") == "high"
+        config.set("claude_effort", "xhigh")
+        session.preferences.save_setting("generate_cli", not config.get("generate_cli"))
+        assert config.get("claude_effort") == "xhigh"
 
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
@@ -2902,6 +2905,8 @@ def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
         ("Bash", {"command": f"agent-browser --session a fill @e1 '{TYPED}'"}),
         ("Bash", {"command": f'agent-browser find label "Pass word" fill "a;{TYPED}" && ls'}),
         ("Bash", {"command": f"cd x; agent-browser type '#pw' it's{TYPED}"}),
+        ("Bash", {"command": f'agent-browser batch "fill @e1 {TYPED}"'}),
+        ("Bash", {"command": f"agent-browser fill @e1 a\\&{TYPED}"}),
     ],
 )
 def test_the_terminal_never_shows_what_the_agent_typed(name, args):
@@ -2941,7 +2946,7 @@ def test_commands_that_type_nothing_are_shown_whole():
 
     for command in ("agent-browser open https://a.dev && ls", "python fill it.py", "agent-browser snapshot -i"):
         assert shown_command(command) == command
-    assert shown_command("agent-browser fill @e1 x && ls") == "agent-browser fill … && ls"
+    assert shown_command("agent-browser fill @e1 x && ls") == "agent-browser fill …"
 
 
 def test_code_blocks_keep_the_terminal_background():

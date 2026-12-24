@@ -1,5 +1,5 @@
 """What the terminal may show of a tool call. The text typed in a page with a tool made for it is left out: it can be a
-password. A script the agent writes is shown as it is."""
+password. A script the agent writes, and what a shell command answers, are shown as they are."""
 
 from __future__ import annotations
 
@@ -14,8 +14,7 @@ _SHOWN = ("url", "path", "file_path", "command", "query", "pattern", "browserTab
 
 TYPING_TOOLS = ("fill", "fill_form", "type_text", "browser_type", "browser_fill_form", "browser_press_sequentially")
 
-_QUOTED = r""""(?:\\.|[^"\\])*\"|'[^']*'"""
-_SHELL_TYPING = re.compile(rf"(\bagent-browser\b(?:{_QUOTED}|[^;&|\"'])*?\s(?:fill|type|inserttext)\s+)(?:{_QUOTED}|[^;&|])+")
+_SHELL_TYPING = re.compile(r"""[\s"'](?:fill|type|inserttext)\s""")
 
 
 def types_text(tool_name: str) -> bool:
@@ -24,8 +23,10 @@ def types_text(tool_name: str) -> bool:
 
 
 def shown_command(command: str) -> str:
-    """The shell command without the text agent-browser types."""
-    return _SHELL_TYPING.sub(r"\1… ", command).rstrip()
+    """The shell command, cut where agent-browser starts to type: what follows may be the text, however it is quoted."""
+    start = command.find("agent-browser")
+    typing = _SHELL_TYPING.search(command, start) if start >= 0 else None
+    return f"{command[: typing.end()].rstrip()} …" if typing else command
 
 
 def mcp_summary(given: dict[str, Any]) -> str:

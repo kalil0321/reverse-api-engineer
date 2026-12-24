@@ -27,6 +27,14 @@ class CursorStreamUI(ClaudeUI):
             self._eng._cursor_feed_thinking(text)
 
 
+def call_failed(result: Any) -> bool:
+    """Whether a completed call holds an error: an MCP tool's failure is in its result, not in the call's status."""
+    if not isinstance(result, dict):
+        return False
+    value = result.get("value")
+    return result.get("status") == "error" or (isinstance(value, dict) and value.get("isError") is True)
+
+
 class CursorEngineer(BaseEngineer):
     """Reverse engineering using Cursor's TypeScript agent SDK (Node subprocess)."""
 
@@ -171,8 +179,8 @@ class CursorEngineer(BaseEngineer):
                 self.message_store.save_tool_start(name, args)
             else:
                 name = self._cursor_mcp_names.pop(call_id, name) if call_id else name
-                is_err = status == "error"
                 res = event.get("result")
+                is_err = status == "error" or call_failed(res)
                 out = str(res) if res is not None else None
                 self.ui.tool_result(name, is_err, out, call_id=call_id)
                 self.message_store.save_tool_result(name, is_err, out)
