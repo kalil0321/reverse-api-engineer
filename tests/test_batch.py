@@ -222,6 +222,8 @@ def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
         ({"status": "error", "error_kind": "network", "error": "x"}, "error"),
         ({"status": "ok", "report": {"outcome": "blocked", "reason": "captcha"}}, "blocked"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "incomplete_items", "message": "40 of 71"}]}, "partial"),
+        ({"status": "error", "error": "no client", "report": {"outcome": "blocked", "reason": "403 for all"}}, "blocked"),
+        ({"status": "error", "error": "no client", "report": {"outcome": "ok"}}, "error"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "completeness_unverified", "message": "6"}]}, "unverified"),
         ({"status": "ok", "report": None, "warnings": [{"code": "browser_failed", "message": "x"}]}, "partial"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "html_in_values", "message": "x"}]}, "ok"),

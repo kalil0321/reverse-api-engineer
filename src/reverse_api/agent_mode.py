@@ -72,6 +72,9 @@ class AgentMode(BaseEngineer):
         self._browser_log = BrowserLog()
         self.message_store.on_tool_result = self._browser_log.record
 
+    def _has_browser(self) -> bool:
+        return True
+
     def _browser_summary(self) -> dict[str, Any] | None:
         return None if self.agent_provider == "agent-browser" else self._browser_log.summary()
 

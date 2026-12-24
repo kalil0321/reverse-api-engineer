@@ -25,7 +25,7 @@ REPORT: dict[str, Any] = {
     "auth": "none",
     "access": {"needs": "http", "note": None},
     "pagination": {"type": "offset", "param": "offset", "page_size": 6},
-    "items": {"count": 71, "limited": False, "site_total": 71, "total_source": "the page's heading", "complete": True, "check": None},
+    "items": {"count": 71, "repeated": None, "limited": False, "site_total": 71, "total_source": "the heading", "complete": True, "check": None},
     "item": {"id_field": "id", "url_template": "https://jobs.example.com/{id}"},
     "detail": {"source": "page", "request": "GET https://jobs.example.com/12"},
     "fields": {"title": {"filled": 71, "wrong": 0, "note": None}, "town": {"filled": 70, "wrong": 0, "note": "one job names none"}},
@@ -93,6 +93,10 @@ def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change
         ("page", ("second_source", None, 40), None),
         ("page", ("looked", "the page", 40), None),
         ("unknown", ("past_the_end", "GET /?page=2", 0), None),
+        ("none", ("page_end", "Contact us  Imprint  Follow us on LinkedIn", None), True),
+        ("none", ("page_end", "1 2 3 ... 9  Contact us", None), None),
+        ("none", ("page_end", "Mehr anzeigen  Kontakt", None), None),
+        ("page", ("page_end", "Contact us", None), None),
         ("cursor", ("end_marker", "hasNextPage: false", None), True),
         ("page", None, None),
     ],
@@ -116,6 +120,12 @@ def test_a_list_is_complete_only_with_something_to_show_for_it(tmp_path, paging,
 def test_a_total_alone_does_not_settle_what_other_facts_contradict(tmp_path, items):
     report, warnings = read(tmp_path, {**REPORT, "items": {**items, "complete": True}})
     assert report and report["items"]["complete"] is None and len(warnings) == 1
+
+
+@pytest.mark.parametrize("items", [{"count": "90", "site_total": "90"}, {"count": 61, "repeated": 29, "site_total": 90}])
+def test_a_total_settles_it_when_quoted_or_when_the_site_repeats_items(tmp_path, items):
+    report, warnings = read(tmp_path, {**REPORT, "items": {**items, "total_source": "nbHits", "complete": True}, "fields": {}})
+    assert report and report["items"]["complete"] is True and warnings == []
 
 
 @pytest.mark.parametrize("template", ["{url}", "https://jobs.example.com/list", ""])

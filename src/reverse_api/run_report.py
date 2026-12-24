@@ -16,7 +16,13 @@ REPORT_FILENAME = "report.json"
 REPORT_OUTCOMES = ("ok", "partial", "empty", "not_found", "blocked")
 ACCESS_NEEDS = ("http", "browser_tls", "session", "browser")
 DETAIL_SOURCES = ("list", "endpoint", "page")
-CHECK_METHODS = ("past_the_end", "end_marker", "second_source")
+CHECK_METHODS = ("past_the_end", "end_marker", "second_source", "page_end")
+# In the text after a list, a pager or a button that loads more.
+_PAGER_RE = re.compile(
+    r"(?i)(?<!\d)1[\s|,·]+2[\s|,·]+(?:3|…|\.\.\.)|[›»→]"
+    r"|\b(?:next|load more|show more|see more|view more|weiter|nächste|mehr (?:laden|anzeigen)|suivante?|voir plus|charger plus"
+    r"|siguiente|ver más|cargar más|successiv[ao]|avanti|carica altr[io]|próxim[ao]|volgende)\b"
+)
 PAGED = ("page", "offset", "cursor")
 ROBOTS_STATUSES = ("read", "none", "unreadable")
 _MAX_REPORT_BYTES = 256 * 1024
@@ -117,6 +123,8 @@ def _text(value: Any) -> str | None:
 
 
 def _count(value: Any) -> int | None:
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,15}", value.strip()):  # agents often quote a number
+        value = int(value)
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**53 else None
 
 
@@ -137,16 +145,18 @@ def _texts_of(value: Any) -> list[str]:
 def _items(raw: dict[str, Any], paging: Any) -> dict[str, Any]:
     """The counts of a list. ``complete`` is true only with something to show for it: the agent's word is not enough."""
     count, total, complete, given = _count(raw.get("count")), _count(raw.get("site_total")), raw.get("complete"), raw.get("check")
-    total_source = _text(raw.get("total_source"))
+    total_source, repeated = _text(raw.get("total_source")), _count(raw.get("repeated"))
     check = None
     if isinstance(given, dict) and (method := _choice(given.get("method"), CHECK_METHODS)):
         check = {"method": method, "source": _text(given.get("source")), "count": _count(given.get("count"))}
     if complete is True:
         paged = isinstance(paging, dict) and _choice(paging.get("type"), PAGED) is not None
-        proofs = [count is not None and count == total] if total is not None and total_source else []
+        proofs = [count is not None and count + (repeated or 0) == total] if total is not None and total_source else []
         if check and check["source"]:
             if check["method"] == "past_the_end":
                 proofs.append(check["count"] == 0 and paged)
+            elif check["method"] == "page_end":
+                proofs.append(not paged and not _PAGER_RE.search(str(check["source"])))
             elif check["method"] == "second_source":
                 proofs.append(check["count"] == count)
             else:
@@ -154,6 +164,7 @@ def _items(raw: dict[str, Any], paging: Any) -> dict[str, Any]:
         complete = True if count and proofs and all(proofs) else None
     return {
         "count": count,
+        "repeated": repeated,
         "limited": raw.get("limited") is True,
         "site_total": total,
         "total_source": total_source,
@@ -253,7 +264,7 @@ def _quality_warnings(report: dict[str, Any]) -> list[dict[str, str]]:
     more = check["count"] if check and check["method"] == "past_the_end" else None
     if count == 0:
         found.append(_warning("no_items", "the client returned no items"))
-    elif count is not None and total is not None and count < total and not items["limited"]:
+    elif count is not None and total is not None and count + (items["repeated"] or 0) < total and not items["limited"]:
         found.append(_warning("incomplete_items", f"the client returned {count} of the {total} items the site has"))
     elif more and not items["limited"]:
         found.append(_warning("incomplete_items", f"the page after the last one had {more} more items"))

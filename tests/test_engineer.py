@@ -1053,6 +1053,7 @@ class TestReportClientVerifiedTool:
                 eng = ClaudeEngineer(**defaults)
                 eng.scripts_dir = tmp_path / "scripts"
                 eng.scripts_dir.mkdir(parents=True, exist_ok=True)
+                (eng.scripts_dir / "api_client.py").write_text("print(1)\n")
                 return eng
 
     @pytest.mark.asyncio

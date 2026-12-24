@@ -292,7 +292,9 @@ class CodexEngineer(BaseEngineer):
         """A new thread with rae's instructions, or the run's saved thread when resuming."""
         from openai_codex import ApprovalMode, Sandbox
 
-        servers = {**self._browser_servers(), verification_mcp.SERVER: verification_mcp.server_config(self.scripts_dir, self._report_path)}
+        client = self.scripts_dir / self._get_client_filename()
+        verify = verification_mcp.server_config(client, self._report_path, has_browser=self._has_browser())
+        servers = {**self._browser_servers(), verification_mcp.SERVER: verify}
         options: dict[str, Any] = {
             # Like rae's other backends the agent runs unsandboxed: toolchains write caches outside the
             # workspace and agent-browser starts Chrome from the shell. Nothing is then left to approve.

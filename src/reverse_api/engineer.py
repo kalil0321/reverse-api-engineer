@@ -129,16 +129,18 @@ class ClaudeEngineer(BaseEngineer):
         analyze_and_generate starts one.
         """
         already_reported = False
-        check = ClientCheck(self.scripts_dir, self._report_path)
+        check = ClientCheck(self.scripts_dir / self._get_client_filename(), self._report_path, has_browser=self._has_browser())
+        turn = asyncio.Lock()
 
         @tool(TOOL, DESCRIPTION, INPUT_SCHEMA)
         async def report_client_verified(args: dict[str, Any]) -> dict[str, Any]:
             nonlocal already_reported
-            if already_reported:
-                return {"content": [{"type": "text", "text": ALREADY_RECORDED}]}
-            if left := await asyncio.to_thread(check.left_to_do):
-                return {"content": [{"type": "text", "text": left}], "is_error": True}
-            already_reported = True
+            async with turn:  # two calls at once must not both be the first
+                if already_reported:
+                    return {"content": [{"type": "text", "text": ALREADY_RECORDED}]}
+                if left := await asyncio.to_thread(check.left_to_do):
+                    return {"content": [{"type": "text", "text": left}], "is_error": True}
+                already_reported = True
             # Deliberately no manual message_store/UI logging here — the
             # generic ToolUseBlock/ToolResultBlock handling in
             # _process_streaming_response already logs every tool call,

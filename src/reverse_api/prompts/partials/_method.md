@@ -5,17 +5,19 @@ The goal is a client that gets the right result with the simplest requests the s
 1. **The page itself, by a plain request.** Fetch the address and read what came: data in the HTML, JSON embedded in it (`__NEXT_DATA__`, `__NUXT__`, `application/json` or `application/ld+json` scripts, a `window.… =` state)
 2. **What the site publishes for programs:** a feed, a sitemap, an API its pages or robots.txt name
 3. **The product behind it.** When the hosts, scripts or markup show a known one (a shop, a job board, a CMS, a search service), try that product's public API with this site's id
-4. **The requests its pages make,** seen in the browser: load the page, do what a visitor would do (search, filter, next page, open an item), and read which requests carry the data. Replay one outside the browser before you build on it
+4. **The requests its pages make,** seen in the browser: load the page, do what a visitor would do (search, filter, next page, open an item), and read which requests carry the data. Replay one that only reads outside the browser before you build on it
 5. **The site's JavaScript,** when a request carries a value you cannot explain (a signature, a hash, a token): find where it is computed or read, and have the client do the same each time it runs
 
-Go straight to the browser when the mission needs the user's session, a login, a form or any action on the page, and when a plain request is refused or comes back without the data.
+Go straight to the browser when the mission needs the user's session, a login, a form or any action on the page. When the first request comes back without the data, still look through 2 and 3 with what it showed before you open the browser; when it is refused, open the browser at once.
+
+**A request that changes something** (a message, an order, a booking, an account) happens as many times as the mission says, no more. Do not replay one to understand it or to test the client: read it from the browser's traffic, or stop before the last step, and say in the README what was not run.
 
 **Before you settle on a source,** check it against the page a visitor sees: the same items, the same number, the fields the mission names. A smaller or older copy (a feed of the latest ones, a homepage extract, a suggestion endpoint with a cap) is not the source.
 
-**For a list, find its end:**
+**For a list, find its end,** unless the mission asks for only a part of it:
 - Read the rendered page as text from the last item down: page numbers, arrows, "more", a total. Do not search only for words or class names you guess
 - Ask for a second page and compare the items, not only the status: a site may ignore an unknown parameter, repeat the last page, or cap the page size without saying so
-- Read every page until one brings nothing new, and count distinct ids
+- Read every page until one brings nothing new, count distinct ids, and compare with the total when the site gives one. A page that repeats is where to stop reading, not proof that you have everything
 
 **When something fails,** find out why before you try again: read the body of the refusal, compare your request with the browser's header by header. After three different attempts at the same obstacle, take the next source, or say what blocks and stop.
 

@@ -80,7 +80,7 @@ NON_INTERACTIVE_ASK_USER_MESSAGE = (
 REPORT_CLIENT_VERIFIED_INSTRUCTION = (
     "\n\nOnce you have confirmed the generated client actually works via a "
     "real live execution against the target, call the `report_client_verified` "
-    "tool exactly once to report that. Call it only after a genuine successful "
+    "tool to report that. Call it only after a genuine successful "
     "run you have actually observed — never before, and never speculatively. "
     "If a run report was asked for, write it first: the tool reads it. When the tool "
     "answers that something is left to do, do it and call the tool again."
@@ -254,6 +254,10 @@ class BaseEngineer(ABC):
     def _report_path(self) -> Path | None:
         """Where the agent writes its report on the run, which only a program reads; None when it is not asked for one."""
         return self.work_dir / REPORT_FILENAME if self.output_mode == "client" and not self.interactive else None
+
+    def _has_browser(self) -> bool:
+        """Whether the agent can open the site itself; engineer mode only has the capture."""
+        return False
 
     def _browser_summary(self) -> dict[str, Any] | None:
         """How the run's browser did; engineer mode has none."""

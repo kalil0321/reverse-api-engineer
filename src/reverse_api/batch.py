@@ -89,10 +89,13 @@ def finished_jobs(results: str) -> Counter[tuple[str, str, str]]:
 
 def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     """A run's result in one word, with why when it is not ok: the agent's own word, unless the numbers say otherwise."""
-    if payload["status"] == "error":
-        return "budget" if payload.get("error_kind") == "budget_exceeded" else "error", payload.get("error")
     report = payload.get("report") or {}
     said, reason = report.get("outcome"), report.get("reason")
+    if payload["status"] == "error":
+        if payload.get("error_kind") == "budget_exceeded":
+            return "budget", payload.get("error")
+        # A site that refuses everyone, or has nothing of the kind, leaves no client to write.
+        return (str(said), reason or payload.get("error")) if said in ("blocked", "not_found") else ("error", payload.get("error"))
     if said not in (None, "ok"):
         return str(said), reason
     warnings: dict[str, str] = {w["code"]: w["message"] for w in payload.get("warnings") or []}
