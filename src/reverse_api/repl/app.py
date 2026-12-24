@@ -33,7 +33,7 @@ from .menus import ALIASES, COMMANDS, EFFORT_NOTES, MODES, PICKER_COMMANDS, Menu
 from .past import PastRuns
 from .preferences import Preferences
 from .screen import KEYS, Screen
-from .state import EFFORTS, Picker, SessionState
+from .state import Picker, SessionState
 from .style import DIM, THEME, width
 from .transcript import (
     Raw,
@@ -160,7 +160,7 @@ class Session:
             view.command(cmd)
             view.notice(st.no_effort_reason)
         elif cmd == "/effort":
-            self.menus.open_picker("how hard the agent thinks", [(e, e, EFFORT_NOTES[e]) for e in EFFORTS], st.effort_label, self.menus.set_effort)
+            self.menus.open_picker("how hard the agent thinks", [(e, e, EFFORT_NOTES[e]) for e in st.efforts], st.effort_label, self.menus.set_effort)
         elif cmd == "/mode":
             self.menus.open_picker("choose a mode", [(m, m, d) for m, d in MODES.items()], st.mode, self.menus.set_mode)
         elif cmd == "/engineer":

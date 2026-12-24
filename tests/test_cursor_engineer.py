@@ -404,3 +404,23 @@ async def test_a_cancelled_turn_stops_the_bridge_at_once(har_path: Path) -> None
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(turn, timeout=2.0)
     assert procs[0].terminated
+
+
+async def test_an_mcp_call_is_named_after_the_servers_own_tool(har_path: Path) -> None:
+    eng = CursorEngineer(run_id="mcpname", har_path=har_path, prompt="p", output_dir=str(har_path.parent), interactive=False)
+    eng.ui = MagicMock()
+    given = {"providerIdentifier": "playwright", "toolName": "browser_navigate", "args": {"url": "https://a.dev"}}
+    call = {"type": "tool_call", "name": "mcp", "callId": "c1"}
+    await eng._dispatch_stream_event({**call, "status": "running", "args": given})
+    await eng._dispatch_stream_event({**call, "status": "completed", "result": "ok"})
+    start, result = (m["content"] for m in eng.message_store.load() if m["type"].startswith("tool_"))
+    assert start["name"] == result["name"] == "mcp__playwright__browser_navigate"
+    assert start["input"] == {"url": "https://a.dev"}
+
+
+@pytest.mark.parametrize("result", [{"status": "error", "error": "no page"}, {"status": "success", "value": {"isError": True}}])
+async def test_an_mcp_call_that_failed_in_its_result_is_a_failure(har_path: Path, result: dict) -> None:
+    eng = CursorEngineer(run_id="mcpfail", har_path=har_path, prompt="p", output_dir=str(har_path.parent), interactive=False)
+    eng.ui = MagicMock()
+    await eng._dispatch_stream_event({"type": "tool_call", "name": "mcp", "callId": "c1", "status": "completed", "result": result})
+    assert [m["content"]["is_error"] for m in eng.message_store.load() if m["type"] == "tool_result"] == [True]

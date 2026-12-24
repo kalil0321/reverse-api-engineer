@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from prompt_toolkit.buffer import Buffer
 
 from ..runs import context, engineering
-from .state import EFFORTS, Picker, model_label
+from .state import Picker, model_label
 
 if TYPE_CHECKING:
     from .app import Session
@@ -135,6 +135,13 @@ class Menus:
         st.model = value
         context.config_manager.set("claude_code_model", value)
         self.session.view.event("model", old, model_label(value), "from the next run" if st.run_open else "")
+        self.fit_effort()
+
+    def fit_effort(self) -> None:
+        """After a change of model: a level it does not take becomes high, as Claude Code itself would do."""
+        st = self.session.st
+        if st.effort and st.has_effort and st.effort not in st.efforts:
+            self.set_effort("high")
 
     def set_effort(self, value: str | None) -> None:
         if not value or value == self.session.st.effort_label:
@@ -186,7 +193,8 @@ class Menus:
     def cycle_effort(self) -> None:
         if not self.session.st.has_effort:
             return
-        level = EFFORTS.index(self.session.st.effort_label) if self.session.st.effort_label in EFFORTS else 2
-        value = EFFORTS[(level + 1) % len(EFFORTS)]
+        efforts = self.session.st.efforts
+        level = efforts.index(self.session.st.effort_label) if self.session.st.effort_label in efforts else 2
+        value = efforts[(level + 1) % len(efforts)]
         self.session.st.effort = value
         context.config_manager.set("claude_effort", value)

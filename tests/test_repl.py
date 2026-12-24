@@ -1138,6 +1138,36 @@ class TestSettings:
         loads[0]()  # the models arrive after esc
         assert session.st.picker.title.startswith("settings")
 
+    @pytest.mark.parametrize(
+        "model,levels",
+        [("claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]), ("claude-sonnet-4-6", ["low", "medium", "high", "max"])],
+    )
+    def test_effort_offers_only_what_the_claude_model_takes(self, settings_session, model, levels):
+        session, config = settings_session
+        session.st.sdk, session.st.model, session.st.effort = "claude", model, "high"
+        session.run_command("/effort")
+        assert [value for value, *_ in session.st.picker.items] == levels
+        session.menus.cycle_effort()
+        assert config.get("claude_effort") == levels[levels.index("high") + 1]
+
+    def test_a_model_without_the_chosen_effort_gets_one_it_takes(self, settings_session):
+        session, config = settings_session
+        session.st.sdk, session.st.model, session.st.effort = "claude", "claude-opus-5-5", "xhigh"
+        session.menus.set_model("claude-opus-5")
+        assert session.st.effort == "xhigh"
+        session.menus.set_model("claude-opus-4-6")
+        assert session.st.effort == config.get("claude_effort") == "high"
+        config.update({"claude_code_model": "claude-opus-5-5", "claude_effort": "xhigh"})
+        session.preferences.save_setting("claude_code_model", "claude-opus-4-6")
+        assert session.st.effort == config.get("claude_effort") == "high"
+        config.set("claude_effort", "xhigh")
+        session.preferences.save_setting("generate_cli", not config.get("generate_cli"))
+        assert config.get("claude_effort") == "xhigh"
+        session.preferences.save_setting("sdk", "codex")
+        assert config.get("claude_effort") == "xhigh"
+        session.preferences.save_setting("sdk", "claude")
+        assert config.get("claude_effort") == "high"
+
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
         monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
@@ -2855,6 +2885,7 @@ TYPED = "typed-" + secrets.token_hex(6)  # what the agent types, made up for eac
         ("fill", {"pageId": 1, "uid": "e12", "value": TYPED}, "e12"),
         ("browser_type", {"element": "Password textbox", "ref": "e3", "text": TYPED}, "Password textbox"),
         ("fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}, "a form"),
+        ("browser_fill_form", {"fields": [{"ref": "e1", "value": TYPED}]}, "a form"),
         ("type_text", {"text": TYPED}, "a field"),
         ("press_key", {"key": "Enter"}, "Enter"),
     ],
@@ -2865,6 +2896,61 @@ def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
     verb, target, *_ = describe(name, args)
     assert (verb, target) == ("type", shown) and TYPED not in target
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("mcp__playwright__browser_type", {"element": "Password", "ref": "e3", "text": TYPED}),
+        ("mcp__chrome-devtools__fill", {"uid": "e1", "value": TYPED}),
+        ("mcp__chrome-devtools__fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}),
+        ("mcp__other__send", {"arguments": '{"text": "' + TYPED + '"}'}),
+        ("browser_type", {"element": "Password", "text": TYPED}),
+        ("Bash", {"command": f"agent-browser --session a fill @e1 '{TYPED}'"}),
+        ("Bash", {"command": f'agent-browser find label "Pass word" fill "a;{TYPED}" && ls'}),
+        ("Bash", {"command": f"cd x; agent-browser type '#pw' it's{TYPED}"}),
+        ("Bash", {"command": f'agent-browser batch "fill @e1 {TYPED}"'}),
+        ("Bash", {"command": f"agent-browser fill @e1 a\\&{TYPED}"}),
+    ],
+)
+def test_the_terminal_never_shows_what_the_agent_typed(name, args):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from reverse_api.ui.inputs import types_text
+    from reverse_api.ui.opencode import OpenCodeUI
+    from reverse_api.ui.terminal import ClaudeUI
+
+    for display in (ClaudeUI, OpenCodeUI):
+        ui = display()
+        ui.console = Console(file=StringIO(), width=300)
+        ui.tool_start(name, args)
+        if types_text(name):
+            ui.tool_result(name, False, f"await page.locator('#pw').fill('{TYPED}');")
+            ui.tool_result(name, True, f"fill('{TYPED}') timed out")
+        assert TYPED not in ui.console.file.getvalue()
+
+
+def test_the_session_never_shows_what_the_agent_typed(session):
+    from reverse_api.repl.describe import describe
+
+    _, transcript, _, bridge = session
+    ui = LedgerUI(bridge)
+    ui.tool_start("mcp__playwright__browser_type", {"element": "Password", "text": TYPED})
+    ui.tool_result("mcp__playwright__browser_type", False, f"await page.locator('#pw').fill('{TYPED}');")
+    ui.tool_result("mcp__playwright__browser_type", True, f"fill('{TYPED}') timed out")
+    assert TYPED not in plain(transcript)
+    for name, args in (("mystery_tool", {"text": TYPED, "secret": TYPED}), ("Bash", {"command": f"agent-browser fill @e1 {TYPED}"})):
+        assert TYPED not in str(describe(name, args))
+
+
+def test_commands_that_type_nothing_are_shown_whole():
+    from reverse_api.ui.inputs import shown_command
+
+    for command in ("agent-browser open https://a.dev && ls", "python fill it.py", "agent-browser snapshot -i"):
+        assert shown_command(command) == command
+    assert shown_command("agent-browser fill @e1 x && ls") == "agent-browser fill …"
 
 
 def test_code_blocks_keep_the_terminal_background():

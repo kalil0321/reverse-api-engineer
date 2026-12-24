@@ -180,29 +180,7 @@ _LITELLM_MODEL_MAP = {
 
 
 def _get_pricing_from_litellm(model_id: str) -> dict[str, float] | None:
-    """Try to get pricing from LiteLLM package.
-
-    This function attempts to fetch pricing data from the LiteLLM library,
-    which maintains pricing for 100+ LLM models. This is used as a fallback
-    when a model is not found in the local MODEL_PRICING dictionary.
-
-    Args:
-        model_id: Model identifier to look up
-
-    Returns:
-        Dictionary with pricing per million tokens in the format:
-        {
-            "input": float,
-            "output": float,
-            "cache_creation": float,
-            "cache_read": float,
-            "reasoning": float,
-        }
-        Returns None if:
-        - LiteLLM is not installed
-        - Model is not found in LiteLLM's database
-        - An error occurs during lookup
-    """
+    """LiteLLM's prices per million tokens, or None when it is not installed or does not know the model."""
     try:
         # Import LiteLLM - may fail if not installed as optional dependency
         from litellm import model_cost

@@ -20,6 +20,7 @@ from rich.console import Console
 
 from ..engines.claude.options import predates_effort
 from ..runs.usage import usage_tokens
+from ..ui.inputs import types_text
 from .bar import KIND_VERB
 from .code import language_for
 from .describe import HIDDEN_TOOLS, LOOK_TOOLS, PLAN_TOOLS, TASK_TOOLS, describe, short_name
@@ -321,8 +322,12 @@ class LedgerUI:
             self.b.verified = True  # the card promises a client that ran, so only a confirmed report counts
         text = str(output or "").strip()
         lines = text.splitlines()
+        if types_text(name):  # Playwright answers with the code it ran, the typed text included
+            lines = []
         if is_error:
             self.view.receipt(lines or ["failed"], error=True)
+        elif types_text(name):
+            return
         elif name in QUIET_RESULTS:
             return
         elif name in LOOK_TOOLS:

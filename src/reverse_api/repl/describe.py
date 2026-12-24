@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ..ui.inputs import TYPING_TOOLS, shown_command
 from .view import VERB_COL
 
 # Tools that are plumbing for the agent, not steps worth showing.
@@ -49,7 +50,7 @@ ALIASES = {
 OPENCODE_MCP = re.compile(r"^(?:playwright|chrome-devtools)-(?:ses_[A-Za-z0-9]+_|[0-9a-f]{12}(?:-\d+-[0-9a-f]{6})?_)?")
 
 # The arguments that best say what a tool we have no wording for works on, most telling first.
-TARGET_KEYS = ("url", "file_path", "filePath", "path", "query", "text", "pattern", "command", "description", "name", "id")
+TARGET_KEYS = ("url", "file_path", "filePath", "path", "query", "pattern", "command", "description", "name", "id")
 
 
 def short_name(tool_name: str) -> str:
@@ -72,8 +73,9 @@ def describe_other(name: str, args: dict[str, Any]) -> tuple[str, str, str, str 
     words = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name.removeprefix("browser_")).replace("_", " ").lower().split() or ["tool"]
     verb, rest = (" ".join(words), []) if len(" ".join(words)) <= VERB_COL else (words[0][:VERB_COL], words[1:])
     values = [args[k] for k in TARGET_KEYS if isinstance(args.get(k), (str, int, float)) and not isinstance(args.get(k), bool)]
-    values = values or [v for v in args.values() if isinstance(v, (str, int, float)) and not isinstance(v, bool)]
-    target = " · ".join(part for part in (" ".join(rest), first_line(values[0]) if values else "") if part)
+    values = values or [v for v in args.values() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    shown = first_line(values[0]) if values else ", ".join(args)  # any other text can be what the agent typed
+    target = " · ".join(part for part in (" ".join(rest), shown) if part)
     return verb, first_line(target), "other", None, None
 
 
@@ -100,9 +102,9 @@ def describe_browser(name: str, args: dict[str, Any]) -> tuple[str, str, str, st
         return "click", first_line(args.get("element") or args.get("uid") or args.get("ref") or "element"), "read", None, None
     if name in ("press_key", "browser_press_key"):
         return "type", first_line(args.get("key") or "a key"), "read", None, None
-    if name in ("fill", "fill_form", "browser_type", "type_text"):
+    if name in TYPING_TOOLS:
         # What the agent types can be a password: the step names the field, never the text.
-        field = args.get("element") or args.get("uid") or args.get("ref") or ("a form" if name == "fill_form" else "a field")
+        field = args.get("element") or args.get("uid") or args.get("ref") or ("a form" if name.endswith("fill_form") else "a field")
         return "type", first_line(field), "read", None, None
     if name in ("evaluate_script", "browser_evaluate", "browser_run_code", "browser_run_code_unsafe"):
         return "script", first_line(args.get("function") or args.get("script") or args.get("code") or "page script"), "read", None, None
@@ -141,7 +143,7 @@ def describe(name: str, args: dict[str, Any]) -> tuple[str, str, str, str | None
     if name == "Read":
         return "read", Path(path).name if path else "file", "read", None, path
     if name == "Bash":
-        return "run", first_line(args.get("command") or args.get("description") or "command"), "run", None, None
+        return "run", first_line(shown_command(str(args.get("command") or args.get("description") or "command"))), "run", None, None
     if name in ("Glob", "Grep"):
         return "search", first_line(args.get("pattern") or args.get("globPattern") or args.get("query") or ""), "read", None, None
     if name == "readLints":

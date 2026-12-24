@@ -8,21 +8,9 @@ from typing import Any
 
 from ...paths import get_config_path
 
-# Claude Code's default auto-compaction leaves less headroom than a single
-# max-size tool result (Read caps at ~25k tokens), so a large HAR read landing
-# between the compact check and the next API request can jump straight past
-# the hard context limit — after which every request, including the compaction
-# request itself, fails with "Prompt is too long"
-# (github.com/kalil0321/reverse-api-engineer issues/93).
-#
-# Per https://code.claude.com/docs/en/env-vars, CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-# lowers the compaction threshold, but only when Claude Code compacts
-# *proactively* — which for local sessions on newer models requires
-# CLAUDE_CODE_AUTO_COMPACT_WINDOW to be set (otherwise compaction waits for
-# the model's context limit: exactly the deadlock-prone behavior). The window
-# value is capped at the model's actual context window, so a large value
-# means "the model's full window" on every model. 85% keeps at least ~30k
-# tokens of headroom on a 200k window.
+# Compact early: a large read of the capture can otherwise jump past the context limit, after which every request
+# fails, the compaction itself included. The percentage only counts when a window is set, and the window is capped at
+# the model's own, so this value means "all of it" on every model. https://code.claude.com/docs/en/env-vars
 AUTOCOMPACT_PCT = "85"
 AUTOCOMPACT_WINDOW = "1000000"
 

@@ -54,7 +54,7 @@ BROWSER_SERVERS = ("chrome-devtools", "chrome_devtools", "playwright", "rae-brow
 _PAGE_READS = frozenset(
     {
         "take_snapshot", "take_screenshot", "evaluate_script", "wait_for", "browser_snapshot", "browser_take_screenshot",
-        "browser_evaluate", "browser_run_code", "browser_wait_for", "browser_navigate", "browser_click",
+        "browser_evaluate", "browser_run_code", "browser_run_code_unsafe", "browser_wait_for", "browser_navigate", "browser_click",
     }
 )  # fmt: skip
 
@@ -65,6 +65,8 @@ def _last_name(name: str) -> str:
 
 def _is_browser_tool(name: str) -> bool:
     low, last = name.lower(), _last_name(name)
+    if low.startswith("mcp__"):  # the server is named, so another one's take_screenshot is not the browser's
+        return any(server in low.split("__")[1] for server in BROWSER_SERVERS)
     return last.startswith("browser_") or last in _CHROME_TOOLS or any(server in low for server in BROWSER_SERVERS)
 
 
@@ -82,7 +84,9 @@ class BrowserLog:
             return
         if not is_error:
             self.worked += 1
-            self.page_read = self.page_read or _last_name(name) in _PAGE_READS
+            last = _last_name(name)
+            # OpenCode joins the server's name and the tool's with an underscore, Copilot with a dash.
+            self.page_read = self.page_read or any(last == read or last.endswith((f"_{read}", f"-{read}")) for read in _PAGE_READS)
             return
         self.failed += 1
         if self.first_error is None:

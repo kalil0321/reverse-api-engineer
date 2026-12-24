@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..engines.claude.options import predates_effort
+from ..engines.effort import levels_of
 from ..ui.theme import MODE_COLORS
 from .style import (
     PINK,
@@ -92,6 +93,11 @@ class SessionState:
     @property
     def effort_label(self) -> str:
         return self.effort or default_effort(self.model)
+
+    @property
+    def efforts(self) -> list[str]:
+        """The levels the selected Claude model takes."""
+        return list(levels_of("claude", self.model or ""))
 
     @property
     def has_effort(self) -> bool:

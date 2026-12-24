@@ -114,38 +114,7 @@ class ClaudeEngineer(BaseEngineer):
         return PermissionResultAllow(updated_input=input_data)
 
     def _build_verification_tool(self) -> SdkMcpTool[dict[str, Any]]:
-        """The report_client_verified SdkMcpTool itself (handler + schema),
-        separate from _build_verification_mcp_server's server-wrapping step
-        purely so tests can call `.handler(args)` directly — create_sdk_mcp_
-        server hands back an opaque MCP `Server` instance with no easy way
-        to reach back into an individual tool's handler for a unit test.
-
-        So the agent can explicitly report a real, observed live-
-        verification success, instead of the caller trying to infer that
-        after the fact from the agent's own Bash tool-call text.
-
-        Replaces the previous approach entirely (see engines/base.py's
-        REPORT_CLIENT_VERIFIED_INSTRUCTION for the full history: eight
-        rounds of automated review kept finding new ways a Bash command
-        could *look* like a real client execution without being one).
-        Suggested directly by the upstream maintainer on the PR this
-        shipped in — a deliberate tool call closes that whole bug class by
-        construction rather than risking a ninth parsing edge case.
-
-        Built fresh per call (not a module-level singleton): the inner
-        tool function is a closure over `self`, so it needs this specific
-        engineer instance's `_emit_json_event`/`scripts_dir`/
-        `_get_client_filename`, not a shared one. The same closure also
-        holds `already_reported`, a per-session (not per-instance) guard —
-        flagged by automated review: the tool's own description already
-        tells the agent to call it exactly once, but that's prompt text
-        only, not enforced, so a misbehaving or confused agent calling it
-        twice would otherwise emit two client_executed records for one
-        job. A closure-local flag is enough here (no need to touch
-        __init__/self for state that only needs to last one session) —
-        rebuilt fresh alongside the rest of this tool every time
-        analyze_and_generate starts one.
-        """
+        """The tool the agent calls once its client has run for real. Built for each session, which records it once."""
         already_reported = False
         check = ClientCheck(
             self.scripts_dir / self._get_client_filename(), self._report_path, has_browser=self._has_browser(), page_seen=self._page_seen
@@ -161,34 +130,20 @@ class ClaudeEngineer(BaseEngineer):
                 if left := await asyncio.to_thread(check.left_to_do):
                     return {"content": [{"type": "text", "text": left}], "is_error": True}
                 already_reported = True
-            # Deliberately no manual message_store/UI logging here — the
-            # generic ToolUseBlock/ToolResultBlock handling in
-            # _process_streaming_response already logs every tool call,
-            # this one included, the same way it does for Bash/Read/etc.
+            # The response loop already shows and logs this call, as any other tool's.
             self._client_verified()
             return {"content": [{"type": "text", "text": RECORDED}]}
 
         return report_client_verified
 
     def _build_verification_mcp_server(self) -> McpSdkServerConfig:
-        """In-process MCP server exposing report_client_verified — see
-        _build_verification_tool's own docstring for the full reasoning."""
+        """The in-process server that offers the verification tool."""
         return create_sdk_mcp_server(
             name=SERVER, tools=[self._build_verification_tool()]
         )
 
     def _get_codegen_instructions(self) -> str:
-        """BaseEngineer's own codegen instructions, plus the
-        report_client_verified tool-call instruction — scoped to this
-        Claude-SDK-specific override (inherited by ClaudeAutoEngineer too)
-        rather than living in the shared base method, since that tool only
-        exists for this backend. Flagged by automated review: appending it
-        in BaseEngineer directly meant OpenCode/Copilot/Cursor sessions
-        were also being told to call a tool that was never registered in
-        their environment. Docs mode still gets no suffix — BaseEngineer's
-        own version already returns before any run_command-related content
-        would apply, so there's nothing to append here either.
-        """
+        """The shared instructions, plus the one to call the verification tool, which not every engine has."""
         instructions = super()._get_codegen_instructions()
         if self.output_mode == "docs":
             return instructions

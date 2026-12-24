@@ -27,6 +27,14 @@ class CursorStreamUI(ClaudeUI):
             self._eng._cursor_feed_thinking(text)
 
 
+def call_failed(result: Any) -> bool:
+    """Whether a completed call holds an error: an MCP tool's failure is in its result, not in the call's status."""
+    if not isinstance(result, dict):
+        return False
+    value = result.get("value")
+    return result.get("status") == "error" or (isinstance(value, dict) and value.get("isError") is True)
+
+
 class CursorEngineer(BaseEngineer):
     """Reverse engineering using Cursor's TypeScript agent SDK (Node subprocess)."""
 
@@ -59,6 +67,7 @@ class CursorEngineer(BaseEngineer):
         # fill in; track which call_ids we've already announced so the UI and
         # json-stream emit exactly one tool_start per logical call.
         self._cursor_started_calls: set[str] = set()
+        self._cursor_mcp_names: dict[str, str] = {}  # call id -> the server's own tool
 
     @staticmethod
     def _cursor_coerce_args(raw: Any) -> dict[str, Any]:
@@ -98,6 +107,7 @@ class CursorEngineer(BaseEngineer):
         # interrupted before a tool's terminal event can't leave stale IDs that
         # suppress tool_start on a later turn (and so the set can't grow forever).
         self._cursor_started_calls.clear()
+        self._cursor_mcp_names.clear()
 
     def _cursor_feed_thinking(self, fragment: str) -> None:
         self._cursor_thinking_acc += fragment
@@ -148,6 +158,12 @@ class CursorEngineer(BaseEngineer):
                 # Live todo board reflects the latest snapshot on every delta;
                 # this is a TUI-only render and never reaches the json-stream.
                 self._cursor_emit_todo_ui(name, args)
+                if name == "mcp" and isinstance(args.get("toolName"), str):  # Cursor's one tool for every MCP server
+                    name = f"mcp__{args.get('providerIdentifier') or 'server'}__{args['toolName']}"
+                    inner = args.get("args")
+                    args = inner if isinstance(inner, dict) else {}
+                    if call_id:
+                        self._cursor_mcp_names[call_id] = name
                 # Announce the tool exactly once, on the first running delta.
                 if call_id and call_id in self._cursor_started_calls:
                     return
@@ -162,8 +178,9 @@ class CursorEngineer(BaseEngineer):
                 self.ui.tool_start(name, args, call_id=call_id)
                 self.message_store.save_tool_start(name, args)
             else:
-                is_err = status == "error"
+                name = self._cursor_mcp_names.pop(call_id, name) if call_id else name
                 res = event.get("result")
+                is_err = status == "error" or call_failed(res)
                 out = str(res) if res is not None else None
                 self.ui.tool_result(name, is_err, out, call_id=call_id)
                 self.message_store.save_tool_result(name, is_err, out)
