@@ -187,7 +187,7 @@ class TestConversation:
         await eng.analyze_and_generate()
         assert fake.started is None and fake.resumed is not None and fake.resumed[0] == "thread-0"
         assert "developer_instructions" not in fake.resumed[1]
-        assert fake.messages == ["now add pagination"]
+        assert fake.messages == ["now add pagination" + eng._work_dir_note()]
 
     async def test_without_a_sign_in_no_thread_starts(self, tmp_path, fake_codex):
         fake = fake_codex([], account=None)

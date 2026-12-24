@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import math
 import os
 import signal
 import socket
@@ -17,6 +16,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +63,8 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
         if own is not None and not isinstance(own, str):
             raise ValueError(f"the prompt of line {number} is not a string")
         goal = (own or prompt or "").strip()
+        if "\0" in url + goal:
+            raise ValueError(f"line {number} holds a null character")
         if not goal:
             raise ValueError(f"line {number} has no prompt: give one with --prompt, or in the line")
         address = normalize_url(url.strip())
@@ -72,16 +74,16 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
     return jobs
 
 
-def finished_jobs(results: str) -> set[tuple[str, str, str]]:
-    """The jobs an earlier batch's results have an answer for; those that failed or never started are not among them."""
-    done = set()
+def finished_jobs(results: str) -> Counter[tuple[str, str, str]]:
+    """The jobs an earlier batch succeeded on, with how often; those that failed or never started are not among them."""
+    done: Counter[tuple[str, str, str]] = Counter()
     for line in results.splitlines():
         try:
             row = json.loads(line)
         except ValueError:  # cut short when its batch was killed
             continue
         if isinstance(row, dict) and row.get("event") == "result" and row.get("status") == "ok" and isinstance(row.get("input"), dict):
-            done.add(Job(str(row.get("url")), str(row.get("prompt")), row["input"]).key)
+            done[Job(str(row.get("url")), str(row.get("prompt")), row["input"]).key] += 1
     return done
 
 
@@ -103,6 +105,10 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
 _UNITS = 10_000  # to the dollar: whole ones, so that the shares of a batch never add up to more than its budget
 
 
+def _units(usd: float, rounding: str) -> int:
+    return int((Decimal(str(usd)) * _UNITS).to_integral_value(rounding))
+
+
 @dataclass
 class Budget:
     """Shares ``total`` USD between the runs. A run's share is held while it runs, so runs going at the same time cannot
@@ -120,18 +126,18 @@ class Budget:
         self.waiting -= 1
         if self.total is None:
             return self.per_run
-        share = max(0, round(self.total * _UNITS) - self._spent - sum(self._held.values())) // max(left, 1)
+        share = max(0, _units(self.total, ROUND_FLOOR) - self._spent - sum(self._held.values())) // max(left, 1)
         if share < _UNITS // 100:  # under a cent, too little for a model call
             return 0.0
         if self.per_run is not None:
-            share = min(share, round(self.per_run * _UNITS))
+            share = min(share, max(1, _units(self.per_run, ROUND_FLOOR)))
         self._held[index] = share
         return share / _UNITS
 
     def settle(self, index: int, cost: float | None) -> None:
         """A run that did not say what it cost is taken to have spent its share."""
         held = self._held.pop(index, 0)
-        self._spent += held if cost is None else math.ceil(cost * _UNITS)
+        self._spent += held if cost is None else _units(cost, ROUND_CEILING)
 
 
 @dataclass(frozen=True)
@@ -156,7 +162,7 @@ def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
     if options.output_dir:
         command.append(f"--output-dir={options.output_dir}")
     if max_cost is not None:
-        command.append(f"--max-cost={max_cost:.6g}")
+        command.append(f"--max-cost={max_cost!r}")
     return command
 
 
@@ -175,26 +181,47 @@ def _read_payload(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) and payload.get("status") in ("ok", "error") else None
 
 
-def _descendants(pid: int) -> list[int]:
-    """The processes started by ``pid``, and by those: a run keeps some, such as an OpenCode server, in groups of their own."""
+def _processes() -> dict[int, tuple[int, str]]:
+    """Each process with its parent and its start time, which tells it from a later one given the same id."""
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=5).stdout
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart="], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
-        return []
-    children: dict[int, list[int]] = {}
-    for line in listed.splitlines():
-        child, parent = map(int, line.split())
-        children.setdefault(parent, []).append(child)
-    found, todo = [], [pid]
+        return {}
+    rows = (line.split(None, 2) for line in listed.splitlines())
+    return {int(pid): (int(parent), start) for pid, parent, start in rows}
+
+
+def _descendants(pid: int) -> dict[int, str]:
+    """The processes started by ``pid``, and by those, with their start times: a run keeps some, such as an OpenCode
+    server, in groups of their own."""
+    processes = _processes()
+    found: dict[int, str] = {}
+    todo = [pid]
     while todo:
-        todo.extend(started := children.get(todo.pop(), []))
-        found.extend(started)
+        parent = todo.pop()
+        started = {child: start for child, (above, start) in processes.items() if above == parent}
+        found |= started
+        todo.extend(started)
     return found
+
+
+async def _end(processes: dict[int, str]) -> None:
+    """Ends these processes: asked first, then forced after three seconds."""
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        for _ in range(12):
+            alive = _processes() if processes else {}
+            processes = {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
+            if not processes:
+                return
+            for pid in processes:
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signum)
+            await asyncio.sleep(0.25)
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
     """Asks the run to stop as Ctrl-C would, so that it saves what it did, then stops all it started."""
-    hung: list[int] = []
+    hung: dict[int, str] = {}
     if proc.returncode is None:
         with contextlib.suppress(OSError):
             if sys.platform == "win32":
@@ -204,11 +231,10 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
         try:
             await asyncio.wait_for(proc.wait(), timeout=STOP_GRACE)
         except TimeoutError:
-            hung = [] if sys.platform == "win32" else _descendants(proc.pid)
+            hung = {} if sys.platform == "win32" else _descendants(proc.pid)
     await stop_process_tree(proc)
-    for pid in hung:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
+    if sys.platform != "win32":
+        await _end(hung)
 
 
 def _own_opencode_url() -> str | None:
@@ -240,6 +266,7 @@ class Batch:
         self.results: dict[int, dict[str, Any]] = {}
         self._running: set[asyncio.subprocess.Process] = set()
         self._own_servers = _own_opencode_url() is not None  # asked before any run starts one
+        self._addresses: set[str] = set()
 
     def _finish(self, index: int, payload: dict[str, Any], seconds: float, log_path: Path | None) -> None:
         job = self.jobs[index]
@@ -279,8 +306,13 @@ class Batch:
             self._finish(index, self._failure(job, "not started: the batch has spent its budget", "budget_exceeded"), 0.0, None)
             return
         env = os.environ.copy()
-        if self._own_servers and (url := _own_opencode_url()):
-            env["OPENCODE_BASE_URL"] = url
+        if self._own_servers:
+            # A port is free again until the run's server takes it: no other run gets the same one meanwhile.
+            while (url := _own_opencode_url()) in self._addresses:
+                pass
+            if url:
+                self._addresses.add(url)
+                env["OPENCODE_BASE_URL"] = url
         out, log_path = self.folder / f"{index:04d}.json", self.folder / f"{index:04d}.log"
         started = time.monotonic()
         code: int | None = None
@@ -364,6 +396,7 @@ def run_batch(
     """Runs every job and returns the summary, which it also emits last. Ctrl-C stops the runs and keeps their results."""
     folder = base / "batch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     folder.mkdir(parents=True)
+    (folder / "results.jsonl").touch()
     batch = Batch(jobs, options, folder, emit, log)
     interrupted = False
     # A shell starts a background job with SIGINT ignored, and children inherit that: they could not be asked to stop.

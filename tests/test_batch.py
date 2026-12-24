@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -66,7 +67,13 @@ def test_the_file_takes_urls_and_objects():
     ]
 
 
-@pytest.mark.parametrize("text", ["", "# only\n", '{"url": 5}', '{"url": "https://a.example"', "https://a.example b", '{"prompt": "x"}'])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "", "# only\n", '{"url": 5}', '{"url": "https://a.example"', "https://a.example b", '{"prompt": "x"}',
+        '{"url": "https://a.example", "prompt": "a\\u0000b"}',
+    ],
+)
 def test_a_bad_file_is_misuse(tmp_path, text):
     assert run(tmp_path, text)[0] == 2
 
@@ -118,11 +125,20 @@ def test_budget_holds_what_runs_may_still_spend():
     assert budget.share(3) == 0.0
 
 
-@pytest.mark.parametrize(("total", "runs"), [(0.03, 3), (0.05, 3), (1.0, 7)])
+@pytest.mark.parametrize(("total", "runs"), [(0.03, 3), (0.05, 3), (1.0, 7), (200.0198, 2), (0.07, 7)])
 def test_shares_never_add_up_to_more_than_the_budget(total, runs):
     budget = Budget(total=total, per_run=None, waiting=runs)
     shares = [budget.share(i) or 0.0 for i in range(runs)]
     assert all(share >= 0.01 for share in shares) and round(sum(shares), 6) <= total
+    passed = [batch._command(Job("https://a.example", "p"), Options(None, None, True, 1, None, total), share)[-1] for share in shares]
+    assert [float(option.removeprefix("--max-cost=")) for option in passed] == shares
+
+
+def test_what_is_left_after_exact_costs_is_not_lost_to_rounding():
+    budget = Budget(total=0.08, per_run=0.07, waiting=2)
+    budget.share(0)
+    budget.settle(0, 0.07)
+    assert budget.share(1) == 0.01
 
 
 def test_runs_that_would_each_start_opencode_get_an_address_of_their_own(monkeypatch):
@@ -209,3 +225,33 @@ def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
 )
 def test_the_outcome_is_the_agents_unless_the_numbers_disagree(payload, outcome):
     assert outcome_of(payload)[0] == outcome
+
+
+def test_a_site_listed_twice_is_skipped_as_often_as_it_succeeded(tmp_path, child):
+    _, first, _ = run(tmp_path, "https://a.example")
+    results = first[-1]["results_path"]
+    _, second, _ = run(tmp_path, "https://a.example\nhttps://a.example", "--resume", results)
+    assert len(second) == 2 and second[-1]["skipped"] == 1
+    _, third, _ = run(tmp_path, "https://a.example", "--resume", results)
+    assert len(third) == 1 and third[-1]["status"] == "ok" and Path(third[-1]["results_path"]).read_text() == ""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+async def test_a_hung_run_takes_down_what_it_started_elsewhere(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch, "STOP_GRACE", 0.5)
+    deaf = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"
+    code = (
+        "import signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {deaf!r}], start_new_session=True, stdout=subprocess.PIPE)\n"
+        "p.stdout.readline(); print(p.pid, flush=True); time.sleep(60)"
+    )
+    proc = await asyncio.create_subprocess_exec(sys.executable, "-c", code, stdout=asyncio.subprocess.PIPE, start_new_session=True)
+    assert proc.stdout is not None
+    pid = int(await proc.stdout.readline())
+    await batch._stop(proc)
+    for _ in range(40):  # init reaps it
+        if pid not in batch._processes():
+            break
+        await asyncio.sleep(0.05)
+    assert pid not in batch._processes()

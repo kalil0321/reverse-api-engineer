@@ -162,11 +162,16 @@ class BaseEngineer(ABC):
         self._report_workspace()
         self._emit_json_event({"event": "client_executed", "script_path": str(self.scripts_dir / self._get_client_filename())})
 
+    def _work_dir_note(self) -> str:
+        return f"\n\n(Temporary files now go in `{self.work_dir}`, which exists and is deleted when this run ends.)"
+
     async def _opening_message(self, brief: str) -> str | None:
         """The first message of the run: its brief, or when resuming, the user's next message."""
         message = await self._prompt_follow_up() if self.resume_session else brief
         if message:
             self.message_store.save_prompt(message, opening=True)
+            if self.resume_session:  # the conversation names the work folder of its earlier run, which is gone
+                message += self._work_dir_note()
         return message
 
     def __init__(
@@ -227,7 +232,7 @@ class BaseEngineer(ABC):
         self._json_event_sink: Any = None
         # Scratch space, removed when the run ends (runner.run_engine): named for this engine alone, as a run id can be
         # engineered twice at once.
-        self.work_dir = (get_base_output_dir(output_dir) / "tmp" / f"{run_id}-{uuid.uuid4().hex[:8]}").absolute()
+        self.work_dir = (get_base_output_dir(output_dir) / f"tmp-{run_id}-{uuid.uuid4().hex[:8]}").absolute()
 
     # USD the run may spend before it is stopped, on an SDK that reports its cost as it goes (Sdk.caps_cost).
     max_cost: float | None = None

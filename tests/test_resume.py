@@ -33,7 +33,7 @@ class TestCursor:
             out = await eng.analyze_and_generate()
         assert out is not None and "script_path" in out
         first = eng._one_turn.await_args_list[0]
-        assert first.args[0] == "now add pagination" and first.kwargs["resume_agent_id"] == "agent-1"
+        assert first.args[0] == "now add pagination" + eng._work_dir_note() and first.kwargs["resume_agent_id"] == "agent-1"
 
     @pytest.mark.asyncio
     async def test_a_new_run_sends_the_brief_and_records_the_agent(self, har_path, tmp_path):
@@ -514,8 +514,8 @@ async def test_a_resumed_agent_browser_run_is_told_its_new_session_and_har(tmp_p
 
     sent = await eng._opening_message("the brief")
 
-    assert sent is not None and sent.endswith("now add pagination")
+    assert sent is not None and sent.endswith("now add pagination" + eng._work_dir_note())
     new_har = tmp_path / "har" / "run1-1766300000" / "recording.har"
     assert ("AGENT_BROWSER_SESSION=rae-run1-1766300000" in sent and str(new_har) in sent) is told
-    assert sent == "now add pagination" or told
+    assert sent.startswith("now add pagination") or told
     eng.message_store.save_prompt.assert_called_once_with("now add pagination", opening=True)

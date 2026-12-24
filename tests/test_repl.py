@@ -1502,7 +1502,7 @@ class TestResume:
         with patch("reverse_api.engineer.ClaudeSDKClient", side_effect=make):
             out = asyncio.run(eng.analyze_and_generate())
         assert made[0].options.resume == "s-1"
-        assert queries == ["now add pagination"], "the run's brief is not sent again"
+        assert [q.split("\n\n(Temporary")[0] for q in queries] == ["now add pagination"], "the run's brief is not sent again"
         assert out is not None and out["usage"]["estimated_cost_usd"] == pytest.approx(0.25), "only this stretch's cost"
 
     def test_ending_a_resumed_run_before_a_message_is_not_an_error(self, tmp_path):

@@ -321,4 +321,4 @@ class TestCopilotAgentRun:
         assert session == "copilot-1"
         args = again["mcp_servers"]["playwright"]["args"]
         assert args[args.index("--run-id") + 1].startswith(f"{run_id}-")
-        assert copilot_sdk.sent[-1] == "add auth"
+        assert copilot_sdk.sent[-1].startswith("add auth\n\n(Temporary files")

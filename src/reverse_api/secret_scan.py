@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 _EXCLUDED_FILENAMES = frozenset({".env", ".gitignore"})
@@ -476,6 +478,46 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
         SecretFinding(path=Path(masker(str(path))), line=line, reason=f"value from .env ({masker(key)})" if key else reason)
         for path, line, key, reason in found
     ]
+
+
+def _fields_masked(text: str) -> str:
+    """A request's body or address with the value of each field named like a credential replaced."""
+    address, mark, query = text.partition("?") if "://" in text.partition("?")[0] else ("", "", text)
+    try:
+        data = json.loads(query)
+    except ValueError:
+        pairs = [part.partition("=") for part in query.split("&")]
+        return address + mark + "&".join(
+            f"{name}{eq}***" if eq and _reads_as_credential(name) and value else f"{name}{eq}{value}" for name, eq, value in pairs
+        )
+
+    def masked(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: "***" if isinstance(item, (str, int)) and item and _reads_as_credential(str(key)) else masked(item)
+                for key, item in value.items()
+            }
+        return [masked(item) for item in value] if isinstance(value, list) else value
+
+    hidden = masked(data)
+    return address + mark + json.dumps(hidden, ensure_ascii=False) if hidden != data else text
+
+
+def without_secrets(value: Any, scripts_dir: Path) -> Any:
+    """JSON data with the values of ``scripts_dir/.env`` replaced in every text, and those of credential fields in the
+    requests it quotes (its ``url``, ``body`` and ``request`` texts)."""
+    secrets = [secret for _, secret in _load_env_secrets(scripts_dir)]
+
+    def clean(item: Any, name: str = "") -> Any:
+        if isinstance(item, str):
+            for secret in secrets:
+                item = item.replace(secret, "***")
+            return _fields_masked(item) if name in ("url", "body", "request") else item
+        if isinstance(item, dict):
+            return {key: clean(inner, key) for key, inner in item.items()}
+        return [clean(inner) for inner in item] if isinstance(item, list) else item
+
+    return clean(value)
 
 
 def text_holds_secret(text: str, scripts_dir: Path) -> bool:

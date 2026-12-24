@@ -183,7 +183,8 @@ class SessionManager:
 
         with contextlib.suppress(OSError):
             self.history_path.parent.mkdir(parents=True, exist_ok=True)
-        # Another process saving between the read and the replacement would lose its run.
+        # Another process saving between the read and the replacement would lose its run. Without the lock it saves all
+        # the same: some network filesystems have none.
         with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
             self._save()
 

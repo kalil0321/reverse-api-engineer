@@ -610,7 +610,8 @@ class OpenCodeEngineer(BaseEngineer):
         except httpx.HTTPError as e:
             self._last_error = format_error(e)
             debug_log(f"Event stream failed: {self._last_error}")
-        if self._prompted:
+        # A budget can run out before OpenCode has answered the prompt it is already working on.
+        if self._prompted or self.budget_exceeded:
             await self._stop_work()
 
     def _arrived(self, item: str | BaseException | None) -> None:
@@ -1032,7 +1033,10 @@ class OpenCodeEngineer(BaseEngineer):
         return False
 
     def _update_usage(self) -> None:
-        """The turn's usage: what the run's sessions report, less what each had before this turn."""
+        """The turn's usage: what the run's sessions report, less what each had before this turn. Left unknown, not zero,
+        while none has reported any."""
+        if not self._session_totals:
+            return
         totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write", "cost"), 0.0)
         for sid, usage in self._session_totals.items():
             before = self._baselines.get(sid, {})

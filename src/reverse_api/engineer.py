@@ -356,8 +356,7 @@ class ClaudeEngineer(BaseEngineer):
             mcp_servers={**self._browser_servers(), "verification": self._build_verification_mcp_server()},
             allowed_tools=self._allowed_tools(),
             permission_mode=self.permission_mode,
-            # Claude Code counts the session's total, what a reopened one had already spent included.
-            max_budget_usd=None if self.max_cost is None else self.max_cost + self.cost_before,
+            max_budget_usd=self.max_cost,  # Claude Code counts this run's spending, not what a reopened session had spent
             can_use_tool=self._handle_tool_permission,
             cwd=str(self.scripts_dir.parent.parent),
             model=self.model,

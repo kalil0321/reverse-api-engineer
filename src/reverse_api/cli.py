@@ -427,6 +427,9 @@ def agent(
     interactive = not no_interactive
     # A folder the user chose, or the path in the JSON result, is where the client is: no second copy in ./scripts.
     limits = {"max_cost": max_cost, "local_copy": not machine_output and output_dir is None}
+    from . import context
+
+    saved_in = output_dir or context.config_manager.get("output_dir")
 
     if interactive and _in_terminal():
         open_session(
@@ -484,7 +487,7 @@ def agent(
                 json_event_sink=sink,
                 **limits,
             )
-            payload = _build_agent_payload(result, prompt=prompt, url=url, output_dir=output_dir)
+            payload = _build_agent_payload(result, prompt=prompt, url=url, output_dir=saved_in)
         except KeyboardInterrupt as e:
             payload = _build_agent_payload(
                 {}, prompt=prompt, url=url, output_dir=output_dir, error=e
@@ -815,7 +818,7 @@ def batch(
         )
     try:
         listed = read_jobs(file.read(), prompt)
-        done = finished_jobs(resume.read()) if resume else set()
+        done = finished_jobs(resume.read() if resume else "")
     except ValueError as e:  # UnicodeDecodeError included
         click.echo(f"error: {e}", err=True)
         sys.exit(2)
@@ -827,7 +830,12 @@ def batch(
         sys.stdout.write(json.dumps(line) + "\n")
         sys.stdout.flush()
 
-    jobs = [job for job in listed if job.key not in done]
+    jobs = []
+    for job in listed:
+        if done[job.key]:
+            done[job.key] -= 1  # a site listed twice is skipped as often as it succeeded
+        else:
+            jobs.append(job)
     summary = run_batch(
         jobs,
         Options(model, output_dir, headless, parallel, max_cost, max_total_cost, model or default_model_for_configured_sdk() or None),

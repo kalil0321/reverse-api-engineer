@@ -84,6 +84,8 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
         with _reported_errors(engineer) as errors:
             outcome = _run(engineer, errors)
         outcome = replace(outcome, notes=engineer.run_notes(), usage=dict(engineer.usage_metadata), over_budget=engineer.budget_exceeded)
+        if outcome.result and outcome.usage:  # a later turn that failed was paid for too
+            outcome = replace(outcome, result={**outcome.result, "usage": outcome.usage})
         if outcome.over_budget and outcome.stopped is None:  # a turn that finished before the budget ran out is no success
             outcome = replace(outcome, result=None, failure=engineer._budget_error())
         if outcome.over_budget and (client := engineer.scripts_dir / engineer._get_client_filename()).is_file():
@@ -92,8 +94,6 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
     finally:
         engineer._run_ended()
         shutil.rmtree(engineer.work_dir, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            engineer.work_dir.parent.rmdir()  # the shared parent, once no other run uses it
 
 
 def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .secret_scan import text_holds_secret
+from .secret_scan import text_holds_secret, without_secrets
 
 REPORT_FILENAME = "report.json"
 REPORT_OUTCOMES = ("ok", "partial", "empty", "not_found", "blocked")
@@ -23,6 +23,8 @@ _MAX_SAMPLE = 3
 _MAX_DEPTH = 6
 
 _HTML_RE = re.compile(r"</?[a-zA-Z][a-zA-Z0-9]{0,15}(?:\s[^<>]{0,200})?/?>|&(?:[a-zA-Z]{2,10}|#\d{1,6}|#x[0-9a-fA-F]{1,5});")
+
+_SECRET_HEADER_RE = re.compile(r"(?i)\b(?:(?:set-)?cookie|(?:proxy-)?authorization|x-[\w-]*(?:token|key|auth|session)[\w-]*)[\"']?\s*[:=]")
 
 # Tool names of chrome-devtools-mcp, for SDKs that report a tool without its server's name.
 _CHROME_TOOLS = frozenset(
@@ -81,7 +83,9 @@ def shown_error(error: str, scripts_dir: Path) -> str:
     from .opencode_runtime import redact_urls
 
     shown = redact_urls(error)
-    return "the browser's error held a credential, so it is left out" if text_holds_secret(shown, scripts_dir) else shown[:300]
+    if _SECRET_HEADER_RE.search(shown) or text_holds_secret(shown, scripts_dir):
+        return "the browser's error held a credential, so it is left out"
+    return shown[:300]
 
 
 def _warning(code: str, message: str) -> dict[str, str]:
@@ -232,7 +236,7 @@ def read_report(path: Path, scripts_dir: Path) -> tuple[dict[str, Any] | None, l
         raw = json.loads(content.decode("utf-8-sig"))
         if not isinstance(raw, dict):
             raise ValueError("not an object")
-        report = _normalized(raw)
+        report = _normalized(without_secrets(raw, scripts_dir))  # before any text is cut, which could hide part of one
         text = json.dumps(report, ensure_ascii=False, indent=1)
     except (OSError, ValueError, RecursionError):
         return None, [_warning("report_unreadable", "the agent's report is not the JSON object it was asked for")]

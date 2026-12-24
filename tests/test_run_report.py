@@ -97,10 +97,24 @@ def test_a_report_of_the_wrong_shapes_keeps_its_keys(tmp_path):
     }  # fmt: skip
 
 
-def test_a_report_with_a_credential_is_left_out(tmp_path):
+def test_a_report_with_a_credential_of_its_own_is_left_out(tmp_path):
+    assert read(tmp_path, {**REPORT, "notes": [f"Authorization: Bearer {fake_secret('a1B2c3')}{fake_secret()}"]}) == (None, ["secret_in_report"])
+
+
+@pytest.mark.parametrize("shape", ['{{"user": "me", "password": "{0}"}}', "user=me&password={0}"])
+def test_credentials_in_an_example_request_are_masked(tmp_path, shape):
+    secret = fake_secret()
+    call = {"method": "POST", "url": f"https://x.example/login?lang=en&token={secret}", "body": shape.format(secret), "purpose": "sign in"}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call]})
+    assert report and warnings == [] and secret not in json.dumps(report)
+    assert report["endpoints"][0]["url"].endswith("lang=en&token=***") and "me" in report["endpoints"][0]["body"]
+
+
+def test_an_env_value_is_masked_even_where_the_text_is_cut(tmp_path):
     secret = fake_secret("s3ss")
     (tmp_path / ".env").write_text(f"SESSION_TOKEN={secret}\n")
-    assert read(tmp_path, {**REPORT, "notes": [f"sent {secret}"]}) == (None, ["secret_in_report"])
+    report, _ = read(tmp_path, {**REPORT, "notes": ["x" * 990 + secret]})
+    assert report and secret[:6] not in json.dumps(report)
 
 
 def test_a_link_is_not_read(tmp_path):
@@ -186,7 +200,7 @@ def test_the_report_and_a_dead_browser_reach_the_json_result(tmp_path, monkeypat
     assert payload["report"]["items"]["count"] == 71
     assert payload["browser"] == {"status": "failed", "calls": 1, "error": "The browser is already running"}
     assert [w["code"] for w in payload["warnings"]] == ["browser_failed"]
-    assert not seen["dir"].exists() and not seen["dir"].parent.exists()
+    assert not seen["dir"].exists()
     assert seen["sync"] is False and not (tmp_path / "scripts").exists()
 
 
@@ -274,6 +288,49 @@ def test_a_browser_error_never_shows_a_credential(tmp_path):
     notes = eng.run_notes()
     assert notes.browser and secret[:4] not in json.dumps(notes.fields())
     assert notes.browser["error"] == "the browser's error held a credential, so it is left out"
+
+
+def test_a_browser_error_never_shows_a_cookie(tmp_path):
+    eng = build("claude", tmp_path, "chrome-mcp")
+    secret = fake_secret()
+    eng.message_store.save_tool_result("new_page", True, f"request failed, sent Cookie: session={secret}; theme=dark")
+    assert secret not in json.dumps(eng.run_notes().fields())
+
+
+async def test_a_reopened_session_is_told_its_new_work_folder(tmp_path, monkeypatch):
+    eng = build("opencode", tmp_path, "auto")
+    eng.resume_session = "s1"
+
+    async def typed() -> str:
+        return "add paging"
+
+    monkeypatch.setattr(eng, "_prompt_follow_up", typed)
+    message = await eng._opening_message("brief")
+    assert message and message.startswith("add paging") and str(eng.work_dir) in message
+
+
+def test_a_failed_later_turn_counts_in_the_runs_cost(tmp_path):
+    class Engineer(ClaudeEngineer):
+        async def analyze_and_generate(self) -> dict[str, Any] | None:
+            self.usage_metadata = {"estimated_cost_usd": 0.4}
+            return {"script_path": "x", "usage": {"estimated_cost_usd": 0.2}}
+
+    eng = Engineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    assert run_engine(eng).result == {"script_path": "x", "usage": {"estimated_cost_usd": 0.4}}
+
+
+async def test_opencode_usage_that_never_came_is_unknown(tmp_path, monkeypatch):
+    from tests.fake_opencode import FakeOpenCode, failed
+
+    FakeOpenCode(turn=[failed("no")]).install(monkeypatch)
+    eng = build("opencode", tmp_path, "agent-browser")
+
+    async def nothing(client: Any) -> None:
+        eng._update_usage()
+
+    monkeypatch.setattr(eng, "_final_usage", nothing)
+    assert await eng.analyze_and_generate() is None
+    assert "estimated_cost_usd" not in eng.usage_metadata
 
 
 def test_two_runs_of_one_id_do_not_share_a_work_folder(tmp_path):
