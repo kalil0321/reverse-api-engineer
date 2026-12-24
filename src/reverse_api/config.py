@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import effort
+
 DEFAULT_OPENCODE_PROVIDER = "opencode"
 DEFAULT_OPENCODE_MODEL = "big-pickle"
 
@@ -261,15 +263,16 @@ class ConfigManager:
         os.replace(temporary, path)
 
     def get(self, key: str, default: Any = None) -> Any:
-        """Get a configuration value."""
-        return self.config.get(key, default)
+        """Get a configuration value; an effort chosen for this process comes before the saved one."""
+        return effort.chosen_for(key) or self.config.get(key, default)
 
     def set(self, key: str, value: Any) -> None:
         """Set a configuration value and save."""
-        self.config[key] = value
-        self.save({key: value})
+        self.update({key: value})
 
     def update(self, settings: dict[str, Any]) -> None:
         """Update multiple settings and save."""
+        if any(effort.chosen_for(key) for key in settings):
+            effort.choose(None)  # an effort picked in the session takes over from the command line's
         self.config.update(settings)
         self.save(dict(settings))

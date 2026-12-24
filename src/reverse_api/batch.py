@@ -154,6 +154,7 @@ class Options:
     max_total_cost: float | None
     model_name: str | None = None
     """The model the runs use, chosen here or in the settings; None when the SDK picks it."""
+    effort: str | None = None
 
 
 def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
@@ -165,6 +166,8 @@ def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
         command.append(f"--model={options.model}")
     if options.output_dir:
         command.append(f"--output-dir={options.output_dir}")
+    if options.effort:
+        command.append(f"--effort={options.effort}")
     if max_cost is not None:
         command.append(f"--max-cost={max_cost!r}")
     return command
