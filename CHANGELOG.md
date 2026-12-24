@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/effort` in a session offers only the levels the selected Claude model takes, and a model without the chosen level gets `high`.
 - The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
+- Antigravity SDK runs keep their history short and wait out Gemini's rate limits (429) and overloads (503), which ended free tier runs (#273).
 
 ## [0.19.0] - 2026-12-23
 
