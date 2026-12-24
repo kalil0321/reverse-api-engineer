@@ -16,6 +16,7 @@ from reverse_api.runs import context
 @pytest.mark.parametrize(
     "sdk,model,level,works",
     [
+        ("claude", "claude-opus-5-6", "xhigh", True),
         ("claude", "claude-opus-5-5", "xhigh", True),
         ("claude", "claude-opus-5-5", "low", True),
         ("claude", "claude-opus-5-5", "ultra", False),

@@ -20,6 +20,7 @@ class TestModelPricing:
         """All Claude models are in pricing."""
         assert "claude-sonnet-4-6" in MODEL_PRICING
         assert "claude-opus-4-6" in MODEL_PRICING
+        assert "claude-opus-5-6" in MODEL_PRICING
         assert "claude-haiku-4-5" in MODEL_PRICING
 
     def test_has_gemini_models(self):
@@ -180,6 +181,7 @@ class TestLitellmModelMap:
         """Map includes Claude model variations."""
         assert "claude-sonnet-4-6" in _LITELLM_MODEL_MAP
         assert "claude-opus-4-6" in _LITELLM_MODEL_MAP
+        assert "claude-opus-5-6" in _LITELLM_MODEL_MAP
         assert "claude-haiku-4-5" in _LITELLM_MODEL_MAP
 
     def test_map_has_gemini_models(self):

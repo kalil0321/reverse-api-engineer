@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
 - **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` SDK on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
 - `--model` takes any Claude model id, not only the ones it lists.
+- **Claude Opus 5.6** (`claude-opus-5-6`) in the model pickers, with its price and its default effort, `medium`.
 - **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, a list nothing shows to be complete, wrong or mostly empty fields). A list counts as complete only when the site's total, the page after the last one or a second source shows it.
 - The agent checks the values its client returns, not only that it runs: one thing per field, no HTML, and for a list the empty and repeated values and the count against the site's total.
 - A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
@@ -32,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/effort` in a session offers only the levels the selected Claude model takes, and a model without the chosen level gets `high`.
 - The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
+- Antigravity SDK runs keep their history short and wait out Gemini's rate limits (429) and overloads (503), which ended free tier runs (#273).
 - `/settings` no longer saves a **chrome browser url** that is not an address, such as a prompt pasted there by mistake, and a run with one already saved says so without printing it.
 
 ## [0.19.0] - 2026-12-23
