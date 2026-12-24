@@ -344,13 +344,14 @@ class ClaudeUI(LiveHooks):
         self.console.print(f"  [dim]![/dim] [yellow]sync error:[/yellow] {escape(message)}")
 
 
-# Out of the pickers, still accepted from config and --model. Sonnet 4.6 stays the default model.
+# Out of the pickers, still accepted from config and --model.
 RETIRED_MODEL_IDS = ["claude-sonnet-4-6", "claude-haiku-4-5"]
 
 
 def get_model_choices() -> list[dict]:
     """Get available model choices for questionary."""
     return [
+        {"name": "Sonnet 5.6 [Balanced]", "value": "claude-sonnet-5-6"},
         {"name": "Sonnet 5.5 [Balanced]", "value": "claude-sonnet-5-5"},
         {"name": "Opus 4.6 [Power]", "value": "claude-opus-4-6"},
         {"name": "Opus 5.5 [Power]", "value": "claude-opus-5-5"},

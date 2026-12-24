@@ -403,8 +403,9 @@ class TestViewHelpers:
     def test_model_labels_and_default_effort(self):
         assert model_label("claude-sonnet-5-5") == "sonnet 5.5"
         assert model_label("gpt-5") == "gpt-5"
-        assert default_effort("claude-opus-5-6") == "medium"
+        assert default_effort("claude-opus-5-6") == default_effort("claude-sonnet-5-6") == "medium"
         assert default_effort("claude-opus-5-5") == "medium"
+        assert default_effort("claude-sonnet-5-6[1m]") == "medium"
         assert default_effort("claude-haiku-5-5") == "medium"
         assert default_effort("claude-sonnet-5-5") == "high"
 
@@ -2220,6 +2221,8 @@ class TestEffortIsClaudeOnly:
         st = session.st
         st.sdk, st.model = "claude", "claude-opus-5-5"
         assert st.has_effort and st.effort_label == "medium" and "⌃e" in "".join(text for _, text in session.view.bar.status())
+        st.run_model, st.run_sdk = "claude-sonnet-4-6", "claude"  # a resumed run keeps its model
+        assert " high " in "".join(text for _, text in session.view.bar.status())
         st.model = "claude-haiku-4-5"
         assert not st.has_effort
 

@@ -22,6 +22,13 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
         "cache_read": 0.10,
         "reasoning": 10.00,
     },
+    "claude-sonnet-5-6": {
+        "input": 2.00,
+        "output": 10.00,
+        "cache_creation": 2.50,
+        "cache_read": 0.10,
+        "reasoning": 10.00,
+    },
     "claude-opus-5-5": {
         "input": 4.00,
         "output": 20.00,
@@ -161,6 +168,10 @@ _LITELLM_MODEL_MAP = {
         "claude-sonnet-5-5",
         "anthropic.claude-sonnet-5-5",
     ],
+    "claude-sonnet-5-6": [
+        "claude-sonnet-5-6",
+        "anthropic.claude-sonnet-5-6",
+    ],
     "claude-opus-5-5": [
         "claude-opus-5-5",
         "anthropic.claude-opus-5-5",
@@ -237,7 +248,8 @@ def get_model_pricing(model_id: str) -> dict[str, float] | None:
         Pricing dictionary with keys: input, output, cache_creation, cache_read, reasoning
         Returns None if model not found
     """
-    if model_id is not None and model_id in MODEL_PRICING:
+    model_id = (model_id or "").removesuffix("[1m]")  # Claude Code's name for the 1M context: same price
+    if model_id in MODEL_PRICING:
         return MODEL_PRICING[model_id]
     elif litellm_pricing := _get_pricing_from_litellm(model_id):
         return litellm_pricing
@@ -270,7 +282,8 @@ def calculate_cost(
     Returns:
         Total cost in USD
     """
-    if model_id is not None and model_id in MODEL_PRICING:
+    model_id = (model_id or "").removesuffix("[1m]")
+    if model_id in MODEL_PRICING:
         pricing = MODEL_PRICING[model_id]
     elif model_id and (litellm_pricing := _get_pricing_from_litellm(model_id)):
         pricing = litellm_pricing
