@@ -229,7 +229,7 @@ class SessionTracker:
             self.engineer.message_store.save_tool_start(name, tool_input)
         elif kind == "session.tool.success":
             if self.engineer._sandbox:
-                self.engineer._sandbox.saved(data.get("metadata"))
+                self.engineer._sandbox.saved({"content": data.get("content"), "metadata": data.get("metadata")})
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             output = content_text(data.get("content"))
             self.engineer.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))

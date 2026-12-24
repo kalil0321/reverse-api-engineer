@@ -122,11 +122,12 @@ class OpenCodeSandbox(Confines):
         if len(given) != 1 or not isinstance(given[0], dict) or given[0].get("shell") != self._shell or not given[0].get("policies"):
             raise OpenCodeSetupError("--sandbox: this OpenCode does not start with rae's settings alone, so nothing would hold its commands")
 
-    def saved(self, metadata: Any) -> None:
-        """Lets the agent read an answer too long for the conversation, where OpenCode says it saved it."""
-        path = str(metadata.get("outputPath") or "") if isinstance(metadata, dict) else ""
-        if re.fullmatch(r".+/opencode/(tool-output/tool_|shell/[0-9a-f]{40}/sh_)[^/]+", path) and ".." not in Path(path).parts:
-            self.readable.append(resolved(path, self.cwd))
+    def saved(self, answer: dict[str, Any]) -> None:
+        """Lets the agent read an answer too long for the conversation, where OpenCode says it saved it. The names of
+        these files cannot be guessed, so no other session's can be asked for."""
+        data = Path(os.environ.get("XDG_DATA_HOME") or self.home / ".local" / "share") / "opencode"
+        names = r"/(?:tool-output/tool_[0-9A-Za-z]{20,}(?:\.\w+)?|shell/[0-9a-f]{40}/sh_[0-9A-Za-z]{20,}\.out)"
+        self.readable += [resolved(path, self.cwd) for path in re.findall(re.escape(str(data)) + names, json.dumps(answer, ensure_ascii=False))]
 
     async def refusal(self, action: str, resources: list[str], given: dict[str, Any] | None) -> str | None:
         """Why what OpenCode asks about is refused; None when it may go on. ``given`` is the tool's input, when it is known."""

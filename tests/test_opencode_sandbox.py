@@ -71,13 +71,17 @@ def test_what_a_tool_may_do(held, home, action, resources, given, allowed):
     assert (refused is None) is allowed, refused
 
 
-def test_a_long_answer_can_be_read_where_opencode_saved_it(held, home):
-    saved = str(home / "data/opencode/tool-output/tool_2a99c7d5d001RWQR")
-    login = str(home / "data/opencode/auth.json")
-    for path in (saved, login, str(home / "data/opencode/tool-output/tool_/../../auth.json")):
-        held.saved({"outputPath": path})
-    assert asyncio.run(held.refusal("read", [saved], {"path": saved})) is None
-    assert asyncio.run(held.refusal("read", [login], {"path": login}))
+def test_a_long_answer_can_be_read_where_opencode_saved_it(held, home, monkeypatch):
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    data = home / ".local/share/opencode"
+    kept = [str(data / "tool-output/tool_2a99c7d5d001RWQRE7aY6vMQgv"), str(data / f"shell/{'9f' * 20}/sh_2a9aba06b001Sg4GdK3dk6Hd52.out")]
+    others = [str(data / "auth.json"), str(data / "shell"), str(home / "private/note.txt")]
+    text = f"1\n2\nfull output saved to {' '.join([kept[1], *others])}"
+    held.saved({"content": [{"type": "text", "text": text}], "metadata": {"outputPath": kept[0]}})
+    for path in kept:
+        assert asyncio.run(held.refusal("read", [path], {"path": path})) is None
+    for path in others:
+        assert asyncio.run(held.refusal("read", [path], {"path": path}))
 
 
 def test_the_server_goes_by_raes_settings_alone(held, home, monkeypatch):
