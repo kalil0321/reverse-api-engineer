@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
 - Antigravity SDK runs keep their history short and wait out Gemini's rate limits (429) and overloads (503), which ended free tier runs (#273).
+- `/settings` no longer saves a **chrome browser url** that is not an address, such as a prompt pasted there by mistake, and a run with one already saved says so without printing it.
+- Isolated runs keep a page's unnamed JSON scripts apart, such as its JSON-LD blocks, instead of showing the model only the last one (#276).
 
 ## [0.19.0] - 2026-12-23
 

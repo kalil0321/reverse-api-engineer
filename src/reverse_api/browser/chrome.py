@@ -38,6 +38,7 @@ BROWSER_URL_SETUP = (
     "start that Chrome with --remote-debugging-port, fix chrome_browser_url or RAE_CHROME_BROWSER_URL, "
     "or run with --headless"
 )
+INVALID_BROWSER_URL = "the Chrome browser url is not a DevTools address such as http://127.0.0.1:9222"
 
 
 @dataclass(frozen=True)
@@ -115,9 +116,23 @@ def chrome_browser_url(config_get: Callable[..., Any] | None = None) -> str | No
         except Exception:
             return None
     url = str(value or "").strip()
-    if not url:
-        return None
+    return _with_scheme(url) if url else None
+
+
+def _with_scheme(url: str) -> str:
     return url if "://" in url else f"http://{url}"
+
+
+def is_browser_url(value: str) -> bool:
+    """Whether ``value`` can be a DevTools address: http or https, a host, a port that exists, and no spaces."""
+    url = _with_scheme(value.strip())
+    if any(char.isspace() for char in url):  # urlsplit drops line breaks, and takes spaces in a host
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0
+    except ValueError:  # a port over 65535 or not a number, or a broken IPv6 address
+        return False
 
 
 def devtools_url(url: str) -> str:
@@ -161,6 +176,8 @@ def chrome_connect_args(headless: bool, browser_url: str | None = None) -> list[
 
 def check_browser_url(url: str, timeout: float = 3.0) -> AutoConnectStatus:
     """Report whether a DevTools endpoint answers ``/json/version``, without opening a page."""
+    if not is_browser_url(url):  # the value is left out: it can be a whole prompt, pasted in the wrong place
+        return AutoConnectStatus(False, INVALID_BROWSER_URL, BROWSER_URL_SETUP)
     target = devtools_url(url)
     endpoint = target.rstrip("/") + "/json/version"
     try:

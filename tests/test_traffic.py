@@ -16,6 +16,7 @@ import pytest
 
 from reverse_api.isolation import credentials as isolation_credentials
 from reverse_api.isolation import names as isolation_names
+from reverse_api.isolation import scripts as isolation_scripts
 from reverse_api.isolation import shaper as isolation_shaper
 from reverse_api.isolation import traffic
 from reverse_api.isolation.names import merge
@@ -577,6 +578,171 @@ class TestBodies:
         e = entry("GET", "https://a.example/s", body="{}")
         e["request"]["queryString"] = [{"name": "page", "value": "2"}]
         assert only(observe([e]))["query"] == {"page": "integer"}
+
+
+class TestHtmlScriptMerge:
+    @staticmethod
+    def page(*scripts: tuple[str | None, Any], url: str = "https://a.example/item") -> dict[str, Any]:
+        tags = []
+        for sid, data in scripts:
+            id_attr = f' id="{sid}"' if sid is not None else ""
+            kind_attr = "application/ld+json" if sid is None else "application/json"
+            tags.append(f'<script{id_attr} type="{kind_attr}">{json.dumps(data)}</script>')
+        return entry("GET", url, mime="text/html", body=f"<html><body>{''.join(tags)}</body></html>")
+
+    def test_multiple_anonymous_scripts_stay_distinct_and_merge_across_observations(self):
+        obs1 = self.page((None, {"@type": "Organization", "name": "Acme"}), (None, {"@type": "Product", "price": 10}))
+        obs2 = self.page(
+            (None, {"@type": "Organization", "name": "Acme", "url": "https://a.example"}),
+            (None, {"@type": "Product", "price": 12.5}),
+        )
+        obs3 = self.page(
+            (None, {"@type": "Organization", "name": "Acme", "founded": 2020}),
+            (None, {"@type": "Product", "price": 10, "inStock": True}),
+        )
+
+        two = only(observe([obs1, obs2]))["response_body"]["embedded_json"]
+        assert two == [
+            {"id": None, "schema": {"<key>": "string", "name": "string", "url": "url"}},
+            {"id": None, "schema": {"<key>": "string", "price": "integer|number"}},
+        ]
+
+        three = only(observe([obs1, obs2, obs3]))["response_body"]["embedded_json"]
+        assert three == [
+            {"id": None, "schema": {"<key>": "string", "name": "string", "url": "url", "founded": "integer"}},
+            {"id": None, "schema": {"<key>": "string", "price": "integer|number", "inStock": "boolean"}},
+        ]
+
+    def test_multiple_redacted_id_scripts_stay_distinct_and_merge_across_observations(self):
+        obs1 = self.page(("user-123456", {"user": "alice"}), ("order-654321", {"orderId": 1}))
+        obs2 = self.page(("user-999999", {"user": "bob", "active": True}), ("order-888888", {"orderId": 2, "total": 9.5}))
+
+        embedded = only(observe([obs1, obs2]))["response_body"]["embedded_json"]
+        assert embedded == [
+            {"id": "<id>", "schema": {"user": "string", "active": "boolean"}},
+            {"id": "<id>", "schema": {"orderId": "integer", "total": "number"}},
+        ]
+
+    def test_duplicate_named_script_ids_merge_on_single_and_multiple_observations(self):
+        obs1 = self.page(
+            ("state", {"a": 1}),
+            ("state", {"b": "x"}),
+            ("s1", {"v": 1}),
+            ("s2", {"v": 2}),
+            ("s3", {"v": 3}),
+            ("s4", {"v": 4}),
+        )
+        single = only(observe([obs1]))["response_body"]
+        assert single["embedded_json"] == [
+            {"id": "state", "schema": {"a": "integer", "b": "string"}},
+            {"id": "s1", "schema": {"v": "integer"}},
+            {"id": "s2", "schema": {"v": "integer"}},
+            {"id": "s3", "schema": {"v": "integer"}},
+            {"id": "s4", "schema": {"v": "integer"}},
+        ]
+        assert traffic._merge_field("response_body", single, single) == single
+
+        obs2 = self.page(("state", {"c": True}))
+        merged = only(observe([obs1, obs2]))["response_body"]["embedded_json"]
+        assert merged[0] == {"id": "state", "schema": {"a": "integer", "b": "string", "c": "boolean"}}
+        assert len(merged) == isolation_names.MAX_SCRIPTS
+
+    def test_html_parameter_collapsing_works_with_duplicate_and_anonymous_scripts(self):
+        duplicate_entries = [
+            self.page(("state", {"a": 1}), ("state", {"b": "x"}), url="https://a.example/users/alice"),
+            self.page(("state", {"a": 1}), ("state", {"b": "x"}), url="https://a.example/users/alice"),
+            self.page(("state", {"a": 1}), ("state", {"b": "x"}), url="https://a.example/users/bob"),
+            self.page(("state", {"a": 1}), ("state", {"b": "x"}), url="https://a.example/users/carol"),
+        ]
+        assert [(o["url"], o["count"]) for o in observe(duplicate_entries)["observations"]] == [("https://a.example/users/{segment}", 4)]
+
+        anon_entries = [
+            self.page((None, {"org": "Acme"}), (None, {"price": 10}), url="https://a.example/users/alice"),
+            self.page((None, {"org": "Acme"}), (None, {"price": 10}), url="https://a.example/users/alice"),
+            self.page((None, {"org": "Acme"}), (None, {"price": 10}), url="https://a.example/users/bob"),
+            self.page((None, {"org": "Acme"}), (None, {"price": 10}), url="https://a.example/users/carol"),
+        ]
+        out = only(observe(anon_entries))
+        assert out["url"] == "https://a.example/users/{segment}" and out["count"] == 4
+        assert out["response_body"]["embedded_json"] == [
+            {"id": None, "schema": {"org": "string"}},
+            {"id": None, "schema": {"price": "integer"}},
+        ]
+
+    def test_reordered_anonymous_scripts_do_not_become_mixed(self):
+        obs1 = self.page((None, {"name": "Acme"}), (None, [{"price": 1}]))
+        obs2 = self.page((None, [{"price": 1}]), (None, {"name": "Acme"}))
+        assert only(observe([obs1, obs2]))["response_body"]["embedded_json"] == [
+            {"id": None, "schema": {"name": "string"}},
+            {"id": None, "schema": [{"price": "integer"}]},
+        ]
+
+        obs3 = self.page((None, [{"price": 2.5}]), (None, {"name": "Acme", "url": "https://a.example"}))
+        assert only(observe([obs1, obs3]))["response_body"]["embedded_json"] == [
+            {"id": None, "schema": {"name": "string", "url": "url"}},
+            {"id": None, "schema": [{"price": "integer|number"}]},
+        ]
+
+    def test_missing_anonymous_script_does_not_pollute_unrelated_schema(self):
+        obs1 = self.page((None, {"name": "Acme"}), (None, {"price": 1}))
+        obs2 = self.page((None, {"price": 2.5}))
+        assert only(observe([obs1, obs2]))["response_body"]["embedded_json"] == [
+            {"id": None, "schema": {"name": "string"}},
+            {"id": None, "schema": {"price": "integer|number"}},
+        ]
+
+    def test_json_ld_scripts_that_share_only_their_type_stay_apart(self):
+        context = "https://schema.org"
+        obs1 = self.page((None, {"@context": context, "@type": "Organization", "legalName": "Acme"}))
+        obs2 = self.page((None, {"@context": context, "@type": "BreadcrumbList", "itemListElement": []}))
+        schemas = [script["schema"] for script in only(observe([obs1, obs2]))["response_body"]["embedded_json"]]
+        assert ["legalName" in s for s in schemas] == [True, False] and ["itemListElement" in s for s in schemas] == [False, True]
+
+    def test_missing_anonymous_list_script_matches_by_element_keys(self):
+        obs1 = self.page((None, [{"name": "Acme"}]), (None, [{"price": 1}]))
+        obs2 = self.page((None, [{"price": 2.5}]))
+        assert only(observe([obs1, obs2]))["response_body"]["embedded_json"] == [
+            {"id": None, "schema": [{"name": "string"}]},
+            {"id": None, "schema": [{"price": "integer|number"}]},
+        ]
+
+    @pytest.mark.parametrize(
+        "alice,others",
+        [
+            ([["a", "b"], ["a", "b"]], [["b", "a"], ["a", "b"]]),
+            ([["ab", "ac"], ["c", "bc"], ["c", "bc"]], [["ab", "ac"], ["c", "bc"]]),
+        ],
+    )
+    def test_the_order_of_scripts_and_a_page_seen_again_do_not_show_a_username(self, alice, others):
+        def seen(name, pages):
+            return [self.page(*((None, dict.fromkeys(keys, 1)) for keys in page), url=f"https://a.example/users/{name}") for page in pages]
+
+        entries = [*seen("alice", alice), *seen("bob", others), *seen("carol", others)]
+        assert only(observe(entries))["url"] == "https://a.example/users/{segment}"
+
+    def test_the_order_of_scripts_does_not_change_how_many_there_are(self):
+        first = [{"id": None, "schema": {"a": "integer"}}, {"id": None, "schema": {"a": "integer", "b": "integer"}}]
+        page = [{"id": None, "schema": dict.fromkeys("abc", "integer")}, {"id": None, "schema": {"b": "integer"}}]
+        assert len(isolation_scripts.merge_scripts(first, page)) == len(isolation_scripts.merge_scripts(first, page[::-1]))
+
+    def test_max_scripts_cap_merges_existing_and_adds_none(self, monkeypatch):
+        monkeypatch.setattr(isolation_scripts, "MAX_SCRIPTS", 3)
+        obs1 = self.page(("s0", {"a": 1}), (None, {"d": 1}), (None, {"e": 1}))
+        obs2 = self.page(
+            (None, {"d": 2}),
+            (None, {"e": 2, "extraAnon": True}),
+            ("s0", {"a": 2, "extraNamed": "ok"}),
+            ("s_new", {"ignored": 1}),
+            (None, {"tooMany": 1}),
+        )
+
+        embedded = only(observe([obs1, obs2]))["response_body"]["embedded_json"]
+        assert len(embedded) == 3
+        assert embedded == [
+            {"id": "s0", "schema": {"a": "integer", "extraNamed": "string"}},
+            {"id": None, "schema": {"d": "integer", "tooMany": "integer"}},
+            {"id": None, "schema": {"e": "integer", "extraAnon": "boolean"}},
+        ]
 
 
 class TestHostileInput:
