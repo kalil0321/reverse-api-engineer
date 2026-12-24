@@ -252,9 +252,10 @@ class TurnStream:
     def failed(self) -> bool:
         """Records why this turn failed, if it did; True then. Every execution since the prompt's delivery counts:
         rae may learn the prompt's id only after a failed execution and a later one."""
-        if self.engineer._prompt_id in self.engineer._cancelled and self.engineer._prompt_id not in self.engineer._delivered and not self.engineer._stopping:
-            self.engineer._withdrawn = True
-            self.engineer._last_error = "OpenCode cancelled the prompt before the agent got it: another client of that server may have done it."
+        engineer = self.engineer
+        if engineer._prompt_id in engineer._cancelled and engineer._prompt_id not in engineer._delivered and not engineer._stopping:
+            engineer._withdrawn = True
+            engineer._last_error = "OpenCode cancelled the prompt before the agent got it: another client of that server may have done it."
             return True
         after = self.engineer._delivered.get(self.engineer._prompt_id) if self.engineer._prompt_id is not None else None
         if after is None:

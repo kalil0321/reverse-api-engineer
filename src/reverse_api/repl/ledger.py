@@ -20,11 +20,13 @@ from rich.console import Console
 
 from ..engines.claude.options import predates_effort
 from ..runs.usage import usage_tokens
+from .bar import KIND_VERB
+from .code import language_for
 from .describe import HIDDEN_TOOLS, LOOK_TOOLS, PLAN_TOOLS, TASK_TOOLS, describe, short_name
 from .state import default_effort
 from .style import THEME, width
 from .transcript import Raw, TranscriptWriter
-from .view import KIND_VERB, LedgerView, language_for
+from .view import LedgerView
 
 QUIET_RESULTS = {"Write", "Edit", "MultiEdit", "report_client_verified"}
 

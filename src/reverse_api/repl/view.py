@@ -5,13 +5,11 @@ from __future__ import annotations
 import math
 import re
 import threading
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from markdown_it import MarkdownIt
-from prompt_toolkit.formatted_text import FormattedText
 from rich.console import Group, RenderableType
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -22,24 +20,19 @@ from rich.text import Text
 
 from .. import __version__
 from ..runs.usage import recorded_cost, usage_tokens
+from .bar import KIND_TINT, InputBar
+from .code import LANGUAGE_NAMES, first_definition
 from .logo import LOGO_COLS, logo_rows
-from .state import EFFORTS, SessionState, model_label
+from .state import SessionState, model_label
 from .style import (
     AMBER,
-    CHIP_INK,
-    CHIP_LAVENDER,
-    CHIP_YELLOW,
     CODE_THEME,
     DIM,
-    GAUGE_EMPTY,
     HAIRLINE,
     INK,
     INK_SOFT,
     MINT,
     PASTEL_OTHER,
-    PASTEL_READ,
-    PASTEL_RUN,
-    PASTEL_WRITE,
     PINK,
     RECEIPT_HL,
     height,
@@ -54,54 +47,7 @@ INDENT = 6 + VERB_COL
 CODE_PREVIEW = 8
 OUTPUT_PREVIEW = 3
 NOTE_LINES = 3
-MENU_ROWS = 10
 TOP_PADDING = 1
-FLAP = "abcdefghijklmnopqrstuvwxyz"
-KIND_TINT = {"read": PASTEL_READ, "write": PASTEL_WRITE, "run": PASTEL_RUN, "other": PASTEL_OTHER}
-KIND_VERB = {"read": "reading the site", "write": "writing the client", "run": "testing the client", "other": "thinking"}
-LANGUAGES = {
-    ".py": "python",
-    ".js": "javascript",
-    ".mjs": "javascript",
-    ".ts": "typescript",
-    ".go": "go",
-    ".java": "java",
-    ".cs": "csharp",
-    ".php": "php",
-    ".rb": "ruby",
-    ".c": "c",
-    ".h": "c",
-    ".psm1": "powershell",
-    ".ps1": "powershell",
-    ".md": "markdown",
-    ".json": "json",
-    ".sh": "bash",
-}
-LANGUAGE_NAMES = {"csharp": "c#", "javascript": "javascript", "typescript": "typescript", "powershell": "powershell"}
-
-
-def language_for(path: str | Path) -> str:
-    return LANGUAGES.get(Path(str(path)).suffix.lower(), "text")
-
-
-def first_definition(source: str) -> int:
-    """1-based line of the first function or class, where code says the most."""
-    pattern = (
-        r"\s*(async\s+def|def|class|function|func|export\s+(default\s+)?(async\s+)?function|export\s+class"
-        r"|public\s+(static\s+)?(class|async|function))\b"
-    )
-    for n, line in enumerate(source.splitlines(), 1):
-        if re.match(pattern, line):
-            return n
-    skip = ("import ", "from ", "require(", "using ", "#include", "package ", "//", "#", "<?php")
-    lines = source.splitlines()
-    i = 0
-    if lines and lines[0].lstrip().startswith(('"""', "'''")):
-        quote = lines[0].lstrip()[:3]
-        i = 1 if lines[0].count(quote) >= 2 else next((n + 1 for n in range(1, len(lines)) if quote in lines[n]), 0)
-    while i < len(lines) and (not lines[i].strip() or lines[i].lstrip().startswith(skip)):
-        i += 1
-    return i + 1 if i < len(lines) else 1
 
 
 class AgentMarkdown(Markdown):
@@ -154,13 +100,12 @@ class LedgerView:
     def __init__(self, st: SessionState, transcript: Transcript) -> None:
         self.st = st
         self.t = transcript
-        self._verb: str | None = None
-        self._verb_at = 0.0
         # A message being revealed, and what arrived after it: engines write from their thread,
         # the app reveals on its frames, so both go through this lock.
         self._lock = threading.RLock()
         self._live: dict[str, Any] | None = None
         self._pending: list[tuple[RenderableType | Raw, RenderableType | Raw | None]] = []
+        self.bar = InputBar(self)
 
     # writing to the transcript
 
@@ -532,115 +477,10 @@ class LedgerView:
 
     # the bar
 
-    def flap(self, verb: str) -> str:
-        """The verb, flipping in letter by letter like a split-flap board when the step changes."""
-        if verb != self._verb:
-            self._verb, self._verb_at = verb, time.time()
-        settled = int((time.time() - self._verb_at) / 0.035)
-        tick = int(time.time() * 30)
-        return "".join(ch if i < settled or ch == " " else FLAP[(tick + i * 7) % len(FLAP)] for i, ch in enumerate(verb))
 
-    def spinner(self) -> list[tuple[str, str]]:
-        """A tape from the site to the client with packets running along it: a website turning into an API."""
-        st = self.st
-        tint = KIND_TINT.get(st.kind, PASTEL_OTHER)
-        source, sink, clock = st.host or "the site", st.client_name or "your API", st.elapsed()
-        head = [("", "\n"), (f"fg:{INK} italic", f" {self.flap(st.verb)}"), ("", " " * max(2, 22 - len(st.verb)))]
-        track = max(8, width() - sum(len(t) for _, t in head) - len(source) - len(sink) - len(clock) - 6)
-        offset = int(time.time() * 9)
-        tape = [(f"fg:{tint} bold", "▪") if (i - offset) % 7 == 0 else (f"fg:{HAIRLINE}", "┄") for i in range(track)]
-        out = head + [(f"fg:{INK_SOFT}", source), ("", " ")] + tape + [("", " "), (f"fg:{INK_SOFT}", sink), (f"fg:{DIM}", f"   {clock}")]
-        for q in st.queue:
-            out += [("", "\n"), (f"fg:{DIM}", "   queued › "), (f"fg:{INK_SOFT}", q)]
-        return out + [("", "\n")]  # a blank row between the tape and the input
 
-    def seam(self) -> list[tuple[str, str]]:
-        """The line above the input, a fieldset legend: the mode on the left, the model on the right.
 
-        In engineer mode the run it works on follows the mode, unless another run is open.
-        """
-        st = self.st
-        left = [(f"fg:{HAIRLINE}", " ┄┄ "), (f"fg:{st.accent} italic", st.mode), ("", " ")]
-        right = [("", " "), (f"fg:{INK_SOFT}", st.live_model_label), (f"fg:{HAIRLINE}", " ┄┄")]
-        used = sum(len(t) for _, t in left) + sum(len(t) for _, t in right)
-        target = st.engineer_target
-        other_run_open = st.run_open and st.run_id is not None and st.run_id != (target[0] if target else None)
-        if st.mode == "engineer" and not other_run_open:
-            if target is None:
-                about = [(f"fg:{DIM}", "· no run with a HAR yet ")]
-            else:
-                room = width() - used - len(target[0]) - 8
-                prompt = first_words(target[1], room) if room >= 12 else ""
-                about = [(f"fg:{DIM}", f"· {target[0]} "), (f"fg:{INK_SOFT}", f"{prompt} " if prompt else "")]
-            left, used = left + about, used + sum(len(t) for _, t in about)
-        return left + [(f"fg:{HAIRLINE}", "┄" * max(1, width() - used - 1))] + right
 
-    def seam_under(self) -> list[tuple[str, str]]:
-        return [(f"fg:{HAIRLINE}", " " + "┄" * (width() - 2))]
 
-    def marker(self) -> list[tuple[str, str]]:
-        return [(f"fg:{AMBER if self.st.question else self.st.accent} bold", " › ")]
 
-    @staticmethod
-    def pill(color: str, body: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        """A pastel chip with rounded half-block ends, like a small post-it."""
-        return [(f"fg:{color}", "▐")] + [(f"{style} bg:{color}", text) for style, text in body] + [(f"fg:{color}", "▌")]
 
-    def status(self) -> FormattedText:
-        st = self.st
-        level = EFFORTS.index(st.effort_label) if st.effort_label in EFFORTS else 2
-        gauge = [
-            (f"fg:{CHIP_INK}", " "),
-            (f"fg:{PINK} bold", "▰" * (level + 1)),
-            (f"fg:{GAUGE_EMPTY}", "▱" * (len(EFFORTS) - level - 1)),
-            (f"fg:{CHIP_INK}", f" {st.effort_label} "),
-        ]
-        left: list[tuple[str, str]] = [("", "   ")]
-        if st.has_effort:
-            left += self.pill(CHIP_LAVENDER, gauge) + [(f"fg:{DIM}", " ⌃e  ")]
-        if st.cost:
-            left += self.pill(CHIP_YELLOW, [(f"fg:{CHIP_INK} bold", f" {money(st.cost)} ")]) + [("", "  ")]
-        if st.flash and time.time() < st.flash[1]:
-            hint = [(f"fg:{PASTEL_WRITE}", f"{st.flash[0]} ")]
-        elif st.scroll:
-            hint = [(f"fg:{AMBER}", "end ↓ back to the latest ")]
-        elif st.question is not None:
-            hint = [(f"fg:{AMBER}", "type your answer · esc skips ")]
-        elif st.running:
-            hint = [(f"fg:{DIM}", "esc stops · enter queues ")]
-        elif st.waiting:
-            hint = [(f"fg:{DIM}", "type a follow-up · /new starts over" + (" · ⌃o expand " if st.folded else " "))]
-        else:
-            hint = [(f"fg:{DIM}", "/ commands" + (" · ⌃o expand " if st.folded else " "))]
-        used = sum(len(t) for _, t in left) + sum(len(t) for _, t in hint)
-        run = f"· run {st.run_id} " if st.run_id else ""
-        if run and used + 1 + len(run) <= width():  # left out rather than cut off
-            hint, used = hint + [(f"fg:{DIM}", run)], used + len(run)
-        return FormattedText(left + [("", " " * max(1, width() - used))] + hint)
-
-    def menu(
-        self, rows: list[tuple[str, str, bool, bool]], title: str | None = None, limit: int = MENU_ROWS, empty: str = "no matching command"
-    ) -> FormattedText:
-        """A list under the input: (label, description, selected, current)."""
-        st = self.st
-        out: list[tuple[str, str]] = []
-        if title:
-            out += [(f"fg:{DIM} italic", f"   {title}")]
-        label_w = max((len(r[0]) for r in rows), default=0) + 3
-        selected_at = next((i for i, r in enumerate(rows) if r[2]), 0)
-        start = max(0, min(selected_at - limit // 2, len(rows) - limit))
-        hidden = max(0, len(rows) - limit)
-        rows = rows[start : start + limit]
-        for label, desc, selected, current in rows:
-            if out:
-                out += [("", "\n")]
-            if selected:
-                out += [(f"fg:{st.accent} bold", " › "), (f"fg:{INK} bold", f"{label:<{label_w}}"), (f"fg:{INK_SOFT}", desc)]
-            else:
-                out += [("", "   "), (f"fg:{INK_SOFT}", f"{label:<{label_w}}"), (f"fg:{DIM}", desc)]
-            out += [(f"fg:{st.accent}", "  ●" if current else "")]
-        if not rows:
-            out += [(f"fg:{DIM}", f"   {empty}")]
-        if hidden:
-            out += [("", "\n"), (f"fg:{DIM}", f"   {hidden} more · ↑↓")]
-        return FormattedText(out)
