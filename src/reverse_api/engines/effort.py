@@ -29,7 +29,8 @@ def chosen_for(setting: str) -> str | None:
     return _chosen.get(setting)
 
 
-def _levels(sdk: str, model: str) -> tuple[str, ...]:
+def levels_of(sdk: str, model: str) -> tuple[str, ...]:
+    """The levels rae knows this model takes."""
     levels = LEVELS.get(sdk, ())
     if sdk == "claude" and model.startswith("claude-haiku-4"):
         return ()
@@ -43,7 +44,7 @@ def _levels(sdk: str, model: str) -> tuple[str, ...]:
 def refusal(sdk: str, model: str | None, level: str) -> str | None:
     """Why ``--effort level`` cannot apply to that model; None when it can. Codex and Gemini know
     which of their levels each model offers, and refuse the others themselves."""
-    levels = _levels(sdk, model or "")
+    levels = levels_of(sdk, model or "")
     if level in levels:
         return None
     name = model or sdk if sdk in LEVELS else f"sdk {sdk}"

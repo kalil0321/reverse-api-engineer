@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from prompt_toolkit.buffer import Buffer
 
 from ..runs import context, engineering
-from .state import EFFORTS, Picker, model_label
+from .state import Picker, model_label
 
 if TYPE_CHECKING:
     from .app import Session
@@ -186,7 +186,8 @@ class Menus:
     def cycle_effort(self) -> None:
         if not self.session.st.has_effort:
             return
-        level = EFFORTS.index(self.session.st.effort_label) if self.session.st.effort_label in EFFORTS else 2
-        value = EFFORTS[(level + 1) % len(EFFORTS)]
+        efforts = self.session.st.efforts
+        level = efforts.index(self.session.st.effort_label) if self.session.st.effort_label in efforts else 2
+        value = efforts[(level + 1) % len(efforts)]
         self.session.st.effort = value
         context.config_manager.set("claude_effort", value)

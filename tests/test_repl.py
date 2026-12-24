@@ -1138,6 +1138,18 @@ class TestSettings:
         loads[0]()  # the models arrive after esc
         assert session.st.picker.title.startswith("settings")
 
+    @pytest.mark.parametrize(
+        "model,levels",
+        [("claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]), ("claude-sonnet-4-6", ["low", "medium", "high", "max"])],
+    )
+    def test_effort_offers_only_what_the_claude_model_takes(self, settings_session, model, levels):
+        session, config = settings_session
+        session.st.sdk, session.st.model, session.st.effort = "claude", model, "high"
+        session.run_command("/effort")
+        assert [value for value, *_ in session.st.picker.items] == levels
+        session.menus.cycle_effort()
+        assert config.get("claude_effort") == levels[levels.index("high") + 1]
+
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
         monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
