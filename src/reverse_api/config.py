@@ -74,6 +74,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "hermes_provider": (str, type(None)),
     "copilot_silence_limit": (int, float, type(None)),
     "opencode_silence_limit": (int, float, type(None)),
+    "manual_browser": (str, type(None)),
     "output_dir": (str, type(None)),
     "generate_cli": (bool,),
     "generate_mcp": (bool,),
@@ -110,6 +111,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # DevTools endpoint of a running Chrome for headed chrome-mcp runs, e.g. "http://127.0.0.1:9222".
     # None auto-connects to the local Chrome. RAE_CHROME_BROWSER_URL overrides it.
     "chrome_browser_url": None,
+    # What manual capture records: "rae" (a Chrome of rae's own) or "mine" (a new window of yours). None asks the first time.
+    "manual_browser": None,
     "agent_browser_notes": "",  # extra instructions merged into agent-browser prompt / RAE_AGENT_BROWSER_NOTES env
     "agent_browser_npx_package": "agent-browser@0.45.1",
     "antigravity_model": "gemini-4-hydrogen",  # Model for Google Antigravity SDK (Gemini)

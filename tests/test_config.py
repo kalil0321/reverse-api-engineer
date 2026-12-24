@@ -199,6 +199,7 @@ class TestDefaultConfig:
             "real_time_sync",
             "generate_cli",
             "generate_mcp",
+            "manual_browser",
             "sdk",
         }
         assert set(DEFAULT_CONFIG.keys()) == expected_keys
