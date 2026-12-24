@@ -2488,9 +2488,6 @@ class TestPortedScreens:
         assert "└ in" in plain(t) and str(tmp_path) in text and "provider refused" in text
 
     def test_esc_ends_the_browsing_and_keeps_the_capture(self, app_session, tmp_path, monkeypatch):
-        pytest.importorskip("playwright")  # ships in the [manual] extra only
-        pytest.importorskip("playwright_stealth")
-
         session, _history = app_session
         stopped: list[bool] = []
         session.bridge.on_stop = lambda: stopped.append(True)
@@ -2510,50 +2507,21 @@ class TestPortedScreens:
                 return tmp_path / "recording.har"
 
         monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
+        monkeypatch.setattr(capture, "_manual_browser", lambda _session: "rae")
+        monkeypatch.setattr(capture, "_require_browser", lambda _own_chrome: None)
         with patch("reverse_api.browser.manual.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
             result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
 
     def test_the_manual_browser_sets_no_signal_handler_in_the_session(self, tmp_path, monkeypatch):
-        pytest.importorskip("playwright")  # ships in the [manual] extra only
-        pytest.importorskip("playwright_stealth")
         from reverse_api.browser import manual as browser
 
         monkeypatch.setattr(bridge_mod, "_bridge", MagicMock())
-        b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
-        with patch.object(browser.signal, "signal") as set_handler, patch.object(browser, "sync_playwright", side_effect=RuntimeError("no browser")):
-            with pytest.raises(RuntimeError):
-                b.start()
+        monkeypatch.setattr(browser.ManualBrowser, "_record", MagicMock(side_effect=RuntimeError("no browser")))
+        with patch.object(browser.signal, "signal") as set_handler, pytest.raises(RuntimeError):
+            browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path)).start()
         set_handler.assert_not_called()
-
-    def test_a_stop_during_the_first_navigation_keeps_the_capture(self, tmp_path):
-        pytest.importorskip("playwright")  # ships in the [manual] extra only
-        pytest.importorskip("playwright_stealth")
-        from reverse_api.browser import manual as browser
-
-        b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
-        page = MagicMock()
-
-        def stalled(url, wait_until):
-            b.stop()  # esc while the page loads
-            raise TimeoutError("navigation timed out")
-
-        page.goto.side_effect = stalled
-        b._context = MagicMock(pages=[page])
-        b._browse(page, "https://example.com")
-        assert b.stopped
-
-    def test_a_browser_closed_by_the_user_is_not_a_stop(self, tmp_path):
-        pytest.importorskip("playwright")  # ships in the [manual] extra only
-        pytest.importorskip("playwright_stealth")
-        from reverse_api.browser import manual as browser
-
-        b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
-        b._context = MagicMock(pages=[])
-        b._browse(MagicMock(), "about:blank")
-        b.stop()  # esc while the HAR is written: the browsing had already ended
-        assert not b.stopped
 
     def test_opencode_parts_are_told_apart_by_their_id(self, session):
         _st, t, view, b = session

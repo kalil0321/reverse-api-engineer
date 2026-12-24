@@ -1,0 +1,435 @@
+"""Manual capture without a browser: which one is asked for, what is attached to, and how events become a HAR."""
+
+import asyncio
+import json
+import threading
+import time
+from concurrent.futures import Future
+from unittest.mock import MagicMock
+
+import click
+import pytest
+
+from reverse_api.browser import launch
+from reverse_api.browser.chrome import AutoConnectStatus
+from reverse_api.browser.devtools import DevToolsError
+from reverse_api.browser.har import Recorder
+from reverse_api.browser.window import WindowRecording
+from reverse_api.config import ConfigManager
+from reverse_api.runs import capture, context
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    config = ConfigManager(tmp_path / "config.json")
+    monkeypatch.setattr(context, "config_manager", config)
+    return config
+
+
+def answering(answer):
+    asked = Future()
+    if answer is not None:
+        asked.set_result(answer)
+    session = MagicMock(on_stop=None)
+    session.ask_user.return_value = asked
+    return session
+
+
+@pytest.mark.parametrize("answer", ["mine", "rae"])
+def test_the_browser_is_asked_for_once(config, answer):
+    session = answering(answer)
+    assert capture._manual_browser(session) == answer
+    assert capture._manual_browser(session) == answer and session.ask_user.call_count == 1
+    assert config.get("manual_browser") == answer and session.on_stop is None
+
+
+@pytest.mark.parametrize("answer", ["", "firefox"])
+def test_another_answer_uses_raes_browser_and_asks_again(config, answer):
+    session = answering(answer)
+    assert capture._manual_browser(session) == "rae"
+    assert config.get("manual_browser") is None
+
+
+def test_no_session_means_raes_browser(config):
+    assert capture._manual_browser(None) == "rae"
+
+
+def test_a_stop_at_the_question_starts_nothing(config, monkeypatch):
+    session = answering(None)
+    monkeypatch.setattr("reverse_api.repl.ledger.active", lambda: session)
+    threading.Timer(0.2, lambda: session.on_stop()).start()
+    assert capture.run_manual_capture(prompt="p") == {"error": "interrupted"}
+
+
+def test_the_users_chrome_must_accept_connections(config, monkeypatch):
+    refused = AutoConnectStatus(False, "Chrome remote debugging is not enabled")
+    monkeypatch.setattr("reverse_api.browser.chrome.check_chrome_connection", lambda get: ("x", refused))
+    with pytest.raises(click.ClickException, match="not enabled.*chrome://inspect"):
+        capture._require_browser(True)
+
+
+def test_without_chrome_the_message_names_the_extra(config, monkeypatch):
+    monkeypatch.setattr(launch, "chrome_program", lambda: None)
+    monkeypatch.setitem(__import__("sys").modules, "playwright.sync_api", None)
+    with pytest.raises(click.ClickException) as refused:
+        capture._require_browser(False)
+    assert "reverse-api-engineer[manual]" in refused.value.message and "playwright install chromium" in refused.value.message
+
+
+class FakeChrome:
+    """Answers commands and notes them. ``windows`` gives the window of each tab; the recorded one is window 2."""
+
+    def __init__(self, windows, slow_start=False):
+        self.windows, self.calls, self.slow_start = windows, [], slow_start
+        self.closed, self.failure = asyncio.Event(), None
+
+    async def open(self, timeout):
+        if self.slow_start:
+            await asyncio.sleep(timeout)
+
+    async def close(self):
+        pass
+
+    async def call(self, method, params=None, session=None, timeout=0):
+        self.calls.append((method, params, session))
+        return {
+            "Target.createTarget": {"targetId": "ours"},
+            "Target.attachToTarget": {"sessionId": f"s-{(params or {}).get('targetId')}"},
+            "Target.getTargets": {"targetInfos": [{"targetId": target, "type": "page"} for target in self.windows]},
+            "Browser.getWindowForTarget": {"windowId": self.windows.get((params or {}).get("targetId"))},
+            "Page.getFrameTree": {"frameTree": {"frame": {"id": "f", "url": "about:blank"}}},
+        }.get(method, {})
+
+    def named(self, wanted):
+        return {params["targetId"] for method, params, _ in self.calls if method == wanted}
+
+
+class Capture:
+    """A capture of the user's Chrome under way."""
+
+    def __init__(self, tmp_path, chrome):
+        self.recording = WindowRecording("ws://x", own_chrome=True)
+        self.recording.chrome = self.recording.recorder.chrome = self.chrome = chrome
+        self.har, self.stop = tmp_path / "r.har", threading.Event()
+
+    async def start(self):
+        self.done = asyncio.create_task(self.recording.record("https://a.example", self.har, self.stop, accept_within=30))
+        await asyncio.sleep(0.15)
+        return self
+
+    async def opens(self, *tabs):
+        for target, opener in tabs:
+            self.recording._event("Target.targetCreated", {"targetInfo": {"targetId": target, "type": "page", "url": "", "openerId": opener}}, None)
+        await asyncio.sleep(0.15)
+
+    def closes(self, target):
+        self.recording._event("Target.targetDestroyed", {"targetId": target}, None)
+
+    async def ends(self):
+        self.stop.set()
+        return await asyncio.wait_for(self.done, 5)
+
+
+async def test_only_the_recorded_window_is_attached_to(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "tab": 2, "private": 1, "popup": 3, "from-private": 4})).start()
+    await capture.opens(("tab", None), ("private", None), ("popup", "ours"), ("from-private", "private"))
+    assert chrome.named("Target.attachToTarget") == {"ours", "tab", "popup"}
+    capture.closes("ours")
+    await asyncio.sleep(0.5)
+    assert not capture.done.done()
+    assert await capture.ends() is True
+    assert chrome.named("Target.closeTarget") == {"tab", "popup"}
+    assert not any(method == "Browser.close" for method, *_ in chrome.calls), "the user's Chrome stays open"
+
+
+async def test_a_tab_that_a_popup_opens_in_the_users_window_is_left_alone(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "popup": 3, "private": 1, "stray": 1})).start()
+    await capture.opens(("popup", "ours"), ("stray", "popup"))
+    await capture.ends()
+    assert chrome.named("Target.attachToTarget") == {"ours", "popup"} == chrome.named("Target.closeTarget")
+
+
+async def test_a_tab_moved_to_the_users_window_is_no_longer_recorded(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "moved": 2, "private": 1})).start()
+    await capture.opens(("moved", None))
+    chrome.windows["moved"] = 1
+    await asyncio.sleep(0.9)
+    capture.recording._event("Network.requestWillBeSent", {"requestId": "1", "request": {"url": "https://bank.example"}}, "s-moved")
+    await capture.ends()
+    assert ("Target.detachFromTarget", {"sessionId": "s-moved"}, None) in chrome.calls
+    assert chrome.named("Target.closeTarget") == {"ours"} and "bank.example" not in capture.har.read_text(encoding="utf-8")
+
+
+async def test_what_a_moved_tab_did_before_it_was_noticed_is_dropped(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "moved": 2, "private": 1, "later": 5})).start()
+    await capture.opens(("moved", None))
+    chrome.windows["moved"] = 1
+    capture.recording._event("Target.targetInfoChanged", {"targetInfo": {"targetId": "moved", "url": "https://bank.example"}}, None)
+    request = {"requestId": "1", "request": {"url": "https://bank.example"}, "wallTime": time.time()}
+    capture.recording._event("Network.requestWillBeSent", request, "s-moved")
+    await asyncio.sleep(0.9)
+    await capture.opens(("later", "moved"))  # it is the user's again: so are its popups
+    await capture.ends()
+    assert "bank.example" not in capture.har.read_text(encoding="utf-8") and "later" not in chrome.named("Target.attachToTarget")
+
+
+async def test_a_tab_moved_while_the_others_are_closed_stays_open(tmp_path):
+    chrome = FakeChrome({"ours": 2, "moved": 2, "private": 1})
+    capture, plain = Capture(tmp_path, chrome), chrome.call
+
+    async def call(method, params=None, session=None, timeout=0):
+        if method == "Target.closeTarget":
+            chrome.windows["moved"] = 1
+        return await plain(method, params, session)
+
+    chrome.call = call
+    await capture.start()
+    await capture.opens(("moved", None))
+    await capture.ends()
+    assert chrome.named("Target.closeTarget") == {"ours"}
+
+
+async def test_a_window_whose_tabs_cannot_all_be_placed_is_not_recorded(tmp_path):
+    chrome = FakeChrome({"ours": 2, "popup": 3, "private": 1})
+    capture, plain = Capture(tmp_path, chrome), chrome.call
+
+    async def call(method, params=None, session=None, timeout=0):
+        if method == "Browser.getWindowForTarget" and params["targetId"] == "private":
+            raise DevToolsError("no answer")
+        return await plain(method, params, session)
+
+    chrome.call = call
+    await capture.start()
+    await capture.opens(("popup", "ours"))
+    await asyncio.sleep(0.6)
+    await capture.ends()
+    assert chrome.named("Target.attachToTarget") == {"ours"}
+
+
+async def test_a_popup_of_a_popup_is_recorded_when_both_come_at_once(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "a": 3, "b": 4})).start()
+    await capture.opens(("a", "ours"), ("b", "a"))
+    await capture.ends()
+    assert chrome.named("Target.attachToTarget") == {"ours", "a", "b"}
+
+
+async def test_a_stop_while_the_window_opens_closes_it(tmp_path):
+    chrome = FakeChrome({"ours": 2})
+    capture, plain = Capture(tmp_path, chrome), chrome.call
+
+    async def call(method, params=None, session=None, timeout=0):
+        if method == "Target.createTarget":
+            await asyncio.sleep(0.5)
+        return await plain(method, params, session)
+
+    chrome.call = call
+    await capture.start()
+    assert await capture.ends() is True and chrome.named("Target.closeTarget") == {"ours"}
+
+
+async def test_a_tab_opened_by_the_last_one_keeps_the_capture_going(tmp_path):
+    capture = await Capture(tmp_path, FakeChrome({"ours": 2, "next": 2})).start()
+    capture.closes("ours")
+    await capture.opens(("next", "ours"))
+    await asyncio.sleep(0.5)
+    assert not capture.done.done()
+    capture.closes("next")
+    assert await asyncio.wait_for(capture.done, 5) is False, "closing the window is no stop"
+    assert not capture.har.exists(), "nothing was recorded"
+
+
+async def test_a_tab_closed_while_chrome_answers_ends_the_capture(tmp_path):
+    chrome = FakeChrome({"ours": 2, "brief": 2})
+    capture, plain = Capture(tmp_path, chrome), chrome.call
+
+    async def call(method, params=None, session=None, timeout=0):
+        if method == "Target.attachToTarget" and params["targetId"] == "brief":
+            capture.closes("brief")
+        return await plain(method, params, session)
+
+    chrome.call = call
+    await capture.start()
+    await capture.opens(("brief", None))
+    capture.closes("ours")
+    await asyncio.wait_for(capture.done, 5)
+
+
+async def test_a_stop_while_chrome_asks_opens_nothing(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2}, slow_start=True)).start()
+    assert await capture.ends() is True
+    assert not chrome.calls and json.loads(capture.har.read_text(encoding="utf-8"))["log"]["entries"] == []
+
+
+async def test_a_tab_that_loaded_first_is_kept_and_named(tmp_path, capsys):
+    chrome = FakeChrome({"ours": 2, "popup": 3})
+    plain = chrome.call
+
+    async def loaded(method, params=None, session=None, timeout=0):
+        if session == "s-popup" and method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "f", "url": "https://b.example/in?code=x", "mimeType": "text/html"}}}
+        if method == "Page.getResourceContent":
+            return {"content": "<p>hi"}
+        return await plain(method, params, session)
+
+    chrome.call = loaded
+    capture = await Capture(tmp_path, chrome).start()
+    await capture.opens(("popup", "ours"))
+    await capture.ends()
+    (entry,) = json.loads(capture.har.read_text(encoding="utf-8"))["log"]["entries"]
+    assert entry["request"]["url"] == "https://b.example/in?code=x" and entry["response"]["content"]["text"] == "<p>hi"
+    assert "not known" in entry["comment"]
+    said = capsys.readouterr().out
+    assert "b.example" in said and "code=x" not in said
+
+
+async def test_redirects_late_headers_failures_and_messages_reach_the_har(tmp_path):
+    recorder = Recorder(FakeChrome({}))
+    await recorder.follow("s", "page", "https://a.example")
+
+    def sent(number, url, **more):
+        request = {"url": url, "method": "GET", "headers": {}}
+        recorder.event("Network.requestWillBeSent", {"requestId": number, "request": request, "timestamp": 1.0, "wallTime": 1e9, **more}, "s")
+
+    def headers(event, number, given):
+        recorder.event(f"Network.{event}ExtraInfo", {"requestId": number, "headers": given}, "s")
+
+    headers("requestWillBeSent", "1", {"Cookie": "a=1"})  # before the request it belongs to
+    sent("1", "https://a.example/old")
+    headers("responseReceived", "1", {"Set-Cookie": "b=2; Path=/\nc=3"})
+    sent("1", "https://a.example/new", redirectResponse={"status": 302, "headers": {}})
+    recorder.event("Network.responseReceived", {"requestId": "1", "response": {"status": 200, "headers": {}, "protocol": "h2"}}, "s")
+    headers("requestWillBeSent", "1", {"Cookie": "a=1; b=2"})  # after the answer
+    headers("responseReceived", "1", {"X": "y"})
+    sent("2", "https://a.example/down")
+    recorder.event("Network.loadingFailed", {"requestId": "2", "timestamp": 2.0, "errorText": "net::ERR_FAILED"}, "s")
+    recorder.event("Network.webSocketCreated", {"requestId": "3", "url": "wss://a.example/ws"}, "s")
+    recorder.event("Network.webSocketFrameReceived", {"requestId": "3", "timestamp": 3.0, "response": {"opcode": 1, "payloadData": "hi"}}, "s")
+    recorder.event("Network.requestWillBeSent", {"requestId": "4", "request": {"url": "https://b.example"}}, "another tab's")
+    recorder.save(tmp_path / "r.har")
+
+    entries = {e["request"]["url"]: e for e in json.loads((tmp_path / "r.har").read_text(encoding="utf-8"))["log"]["entries"]}
+    assert set(entries) == {"https://a.example/old", "https://a.example/new", "https://a.example/down", "wss://a.example/ws"}
+    old, new = entries["https://a.example/old"], entries["https://a.example/new"]
+    assert old["response"]["status"] == 302 and old["response"]["redirectURL"] == "https://a.example/new"
+    assert [c["name"] for c in old["response"]["cookies"]] == ["b", "c"] and [c["name"] for c in old["request"]["cookies"]] == ["a"]
+    assert [c["name"] for c in new["request"]["cookies"]] == ["a", "b"] and new["request"]["httpVersion"] == "HTTP/2"
+    assert new["response"]["headers"] == [{"name": "X", "value": "y"}]
+    assert entries["https://a.example/down"]["response"]["_failureText"] == "net::ERR_FAILED"
+    assert entries["wss://a.example/ws"]["_webSocketMessages"][0]["data"] == "hi"
+
+
+class Traffic:
+    """Events of one or more sessions of the same page, and the HAR they make."""
+
+    def __init__(self, chrome=None):
+        self.recorder = Recorder(chrome or FakeChrome({}))
+
+    async def follow(self, *sessions):
+        for session in sessions:
+            await self.recorder.follow(session, "page", "https://a.example")
+        return self
+
+    def __call__(self, event, number, session="s", **given):
+        self.recorder.event(f"Network.{event}", {"requestId": number, "timestamp": 1.0, "wallTime": 1e9, **given}, session)
+
+    def ask(self, number, url="https://a.example", session="s", **given):
+        self("requestWillBeSent", number, session, request={"url": url, "method": "POST", "headers": {}, **given.pop("request", {})}, **given)
+
+    async def entries(self, tmp_path):
+        await self.recorder.settle()
+        self.recorder.save(tmp_path / "r.har")
+        return json.loads((tmp_path / "r.har").read_text(encoding="utf-8"))["log"]["entries"]
+
+
+async def test_a_redirect_without_headers_of_its_own_does_not_take_the_next_ones(tmp_path):
+    traffic = await Traffic().follow("s")
+    traffic.ask("1", "https://a.example/old")
+    traffic("requestWillBeSentExtraInfo", "1", headers={"Cookie": "next=1"})
+    traffic.ask("1", "https://a.example/new", redirectResponse={"status": 307, "headers": {}}, redirectHasExtraInfo=False)
+    old, new = await traffic.entries(tmp_path)
+    assert old["request"]["cookies"] == [] and new["request"]["cookies"] == [{"name": "next", "value": "1"}]
+
+
+async def test_an_answer_kept_from_the_page_has_its_status(tmp_path):
+    traffic = await Traffic().follow("s")
+    traffic.ask("1")
+    traffic("responseReceivedExtraInfo", "1", statusCode=403, headers={"X": "y"})
+    traffic("loadingFailed", "1", errorText="net::ERR_FAILED")
+    traffic.ask("2")
+    traffic("responseReceivedExtraInfo", "2", statusCode=304, headers={})
+    traffic("responseReceived", "2", response={"status": 200, "headers": {"Content-Type": "application/json"}})
+    blocked, cached = await traffic.entries(tmp_path)
+    assert blocked["response"]["status"] == 403 and blocked["response"]["headers"] == [{"name": "X", "value": "y"}]
+    assert cached["response"]["status"] == 200 and cached["response"]["headers"][0]["value"] == "application/json"
+
+
+async def test_answers_still_coming_are_kept(tmp_path):
+    chrome = FakeChrome({})
+
+    async def call(method, params=None, session=None, timeout=0):
+        return {"bufferedData": "aGk="} if method == "Network.streamResourceContent" and params["requestId"] == "2" else {}
+
+    chrome.call = call
+    traffic = await Traffic(chrome).follow("s")
+    for number in ("1", "2"):
+        traffic.ask(number)
+        traffic("responseReceived", number, response={"status": 200, "headers": {}})
+    traffic("eventSourceMessageReceived", "1", eventName="token", data="a\nb")
+    events, stream = await traffic.entries(tmp_path)
+    assert events["response"]["content"]["text"] == "event: token\ndata: a\ndata: b\n\n"
+    assert stream["response"]["content"] == {"size": 2, "mimeType": "x-unknown", "text": "aGk=", "encoding": "base64"}
+
+
+async def test_a_frame_in_a_process_of_its_own_keeps_its_document(tmp_path):
+    chrome = FakeChrome({})
+
+    async def call(method, params=None, session=None, timeout=0):
+        return {"body": "é"} if (method, session) == ("Network.getResponseBody", "frame") else {}
+
+    chrome.call = call
+    traffic = await Traffic(chrome).follow("s", "frame")
+    traffic.ask("1", session="s")
+    traffic("responseReceived", "1", "frame", response={"status": 200, "headers": {}})
+    traffic("loadingFinished", "1", "frame")
+    (entry,) = await traffic.entries(tmp_path)
+    assert entry["request"]["method"] == "POST" and entry["response"]["content"]["text"] == "é" and entry["response"]["content"]["size"] == 2
+
+
+async def test_a_body_chrome_gives_in_pieces_and_the_time_of_a_message(tmp_path):
+    traffic = await Traffic().follow("s")
+    traffic.ask("1", request={"hasPostData": True, "postDataEntries": [{"bytes": "cT0="}, {"bytes": "MQ=="}]})
+    traffic("webSocketCreated", "2", url="wss://a.example")
+    traffic("webSocketWillSendHandshakeRequest", "2", request={"headers": {}})
+    traffic("webSocketFrameSent", "2", timestamp=3.5, response={"opcode": 1, "payloadData": "hi"})
+    sent, socket = await traffic.entries(tmp_path)
+    assert sent["request"]["postData"]["text"] == "q=1"
+    assert socket["_webSocketMessages"][0]["time"] == (1e9 + 2.5) * 1000
+
+
+def test_ctrl_c_is_given_back_after_a_capture(tmp_path, monkeypatch):
+    import signal
+
+    from reverse_api.browser.manual import ManualBrowser
+
+    before = signal.getsignal(signal.SIGINT)
+    monkeypatch.setattr(ManualBrowser, "_record", lambda self, url: self.har_path.write_text("{}") and False)
+    ManualBrowser("r1", "p", output_dir=str(tmp_path)).start()
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_chrome_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch):
+    monkeypatch.setenv("RAE_HOME", str(tmp_path))
+    for _ in range(2):  # the second one finds the kept profile free again
+        chrome = launch.OwnChrome(str(tmp_path / "missing"))
+        with pytest.raises(OSError), chrome:
+            pass
+        assert chrome._spare is None and chrome._lock.closed
+
+
+def test_a_capture_without_a_har_is_an_error(tmp_path, monkeypatch):
+    from reverse_api.browser.manual import ManualBrowser
+
+    monkeypatch.setattr(ManualBrowser, "_record", lambda self, url: False)
+    monkeypatch.setattr("signal.signal", lambda *_: None)
+    with pytest.raises(RuntimeError, match="before its traffic could be saved"):
+        ManualBrowser("r1", "p", output_dir=str(tmp_path)).start()

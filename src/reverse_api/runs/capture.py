@@ -10,6 +10,7 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable
+from concurrent.futures import CancelledError
 from typing import Any
 
 import click
@@ -31,6 +32,56 @@ from .records import has_client, keep_session_cost, resume_point, run_totals, se
 
 console = Console()
 
+_ALLOW_CHROME = (
+    "in your Chrome, open chrome://inspect/#remote-debugging, turn on remote debugging and start again, "
+    "or pick rae for the manual mode browser in /settings"
+)
+
+
+def _manual_browser(session: Any) -> str:
+    """``mine`` or ``rae``: the saved choice, else the user's answer in the session, saved in turn."""
+    from ..repl.settings import MANUAL_BROWSERS
+
+    saved = context.config_manager.get("manual_browser")
+    if saved in dict(MANUAL_BROWSERS):
+        return str(saved)
+    if session is None:
+        return "rae"
+    question = "which browser should manual mode record? /settings changes it later"
+    session.view.question(question)
+    asked = session.ask_user({"question": question, "options": list(MANUAL_BROWSERS)})
+    session.on_stop = asked.cancel
+    try:
+        answer = asked.result()
+    finally:
+        session.on_stop = None
+    session.view.answer(answer or "skipped")
+    if answer not in dict(MANUAL_BROWSERS):
+        return "rae"  # for this time: the next capture asks again
+    context.config_manager.set("manual_browser", answer)
+    return str(answer)
+
+
+def _require_browser(own_chrome: bool) -> None:
+    """Refuses a capture whose browser cannot open."""
+    from ..browser.chrome import check_chrome_connection
+    from ..browser.launch import chrome_program
+
+    if own_chrome:
+        _, status = check_chrome_connection(context.config_manager.get)
+        if not status.ok:
+            raise click.ClickException(f"{status.reason}; {_ALLOW_CHROME}")
+    elif chrome_program() is None:
+        try:
+            import playwright.sync_api  # noqa: F401
+            import playwright_stealth  # noqa: F401
+        except ImportError as exc:
+            raise click.ClickException(
+                "Manual mode found no Google Chrome. Install it, or use Playwright's browser:\n\n"
+                "    pip install 'reverse-api-engineer[manual]'\n"
+                "    playwright install chromium"
+            ) from exc
+
 
 def run_manual_capture(
     prompt: str | None = None,
@@ -44,31 +95,23 @@ def run_manual_capture(
     isolation.require("manual")
     output_dir = output_dir or context.config_manager.get("output_dir")
 
-    # Manual mode drives a local Playwright browser, which ships in the optional
-    # [manual] extra. Fail fast — before prompting the user or recording a run —
-    # so a base-only install never leaves a phantom "manual" run in history.
-    try:
-        from ..browser.manual import ManualBrowser
-    except ImportError as exc:
-        raise click.ClickException(
-            "Manual capture mode requires the Playwright browser stack, which is "
-            "not installed by default. Install it with:\n\n"
-            "    pip install 'reverse-api-engineer[manual]'\n"
-            "    playwright install chromium\n\n"
-            "(Agent mode does not need this.)"
-        ) from exc
-
     if not prompt:
         raise click.UsageError("a prompt is required")
+
+    from ..browser.manual import ManualBrowser
+    from ..repl.ledger import active
+
+    session = active()
+    try:
+        own_chrome = _manual_browser(session) == "mine"
+    except CancelledError:
+        return {"error": "interrupted"}
+    _require_browser(own_chrome)  # before a run is recorded, so none is left behind
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
     sdk = context.config_manager.get("sdk", "claude")
-
-    from ..repl.ledger import active
-
-    browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir)
-    session = active()
+    browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
     if session is not None:
         session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
     started = False

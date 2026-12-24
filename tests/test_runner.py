@@ -212,8 +212,6 @@ def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypat
 
 
 def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monkeypatch):
-    pytest.importorskip("playwright")
-    pytest.importorskip("playwright_stealth")
     from reverse_api.config import ConfigManager
     from reverse_api.runs.session import SessionManager
 
@@ -221,6 +219,7 @@ def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monk
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     browser = MagicMock(stopped=False)
     browser.start.return_value = tmp_path / "recording.har"
+    monkeypatch.setattr(capture, "_require_browser", lambda own_chrome: None)
     monkeypatch.setattr("reverse_api.browser.manual.ManualBrowser", lambda **_: browser)
     monkeypatch.setattr(capture, "run_engineer", lambda **_: {"error": "interrupted", "script_path": None})
 
@@ -231,8 +230,6 @@ def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monk
 
 
 def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tmp_path, monkeypatch):
-    pytest.importorskip("playwright")
-    pytest.importorskip("playwright_stealth")
     from reverse_api.config import ConfigManager
     from reverse_api.runs.session import SessionManager
 
@@ -248,6 +245,7 @@ def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tm
         def start(self, start_url=None):
             raise RuntimeError("launch failed")
 
+    monkeypatch.setattr(capture, "_require_browser", lambda own_chrome: None)
     monkeypatch.setattr("reverse_api.browser.manual.ManualBrowser", Browser)
 
     with pytest.raises(RuntimeError, match="launch failed"):
