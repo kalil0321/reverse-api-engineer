@@ -2,4 +2,4 @@
 {start_url}
 </start_url>
 
-Start the mission by opening this URL.
+The mission starts at this URL.
