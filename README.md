@@ -50,8 +50,8 @@ The secured cryptography dependency no longer supports Intel macOS or 32-bit Win
 Agent mode (the default) captures through Node.js browser tooling: browser MCP
 servers (Playwright or Chrome DevTools), which rae installs once per pinned version
 under `~/.reverse-api/node`, or the Vercel `agent-browser` CLI. It needs no extra
-Python packages. **Manual mode** drives a local
-Playwright browser, which ships in the optional `[manual]` extra:
+Python packages. **Manual mode** opens the Google Chrome you have installed. On a machine
+without it, the optional `[manual]` extra brings Playwright's browser:
 
 ```bash
 uv tool install "reverse-api-engineer[manual]"   # or: pip install "reverse-api-engineer[manual]"
@@ -86,6 +86,12 @@ Cycle modes with **Shift+Tab**:
 | `agent` | An AI agent drives capture autonomously (Playwright or Chrome MCP, or Vercel agent-browser CLI). |
 | `engineer` | Re-run generation on a previous capture (`engineer <run_id>`). In the session it works on your latest run with a HAR, named above the input; `/engineer` picks another. Needs a HAR, so it works on `auto`, `agent-browser` and manual runs, not chrome-mcp runs. |
 
+Manual mode records every tab and popup of its window, in the browser you choose the first time (`manual_browser` in the config, or `/settings`):
+- **rae**: a separate Chrome with a profile of its own, in `~/.reverse-api/chrome`. Sites you sign in to stay signed in for the next capture.
+- **mine**: a new window of your own Chrome, already signed in. rae attaches to that window's tabs and to the popups they open, not to your other windows. Turn on remote debugging once at `chrome://inspect/#remote-debugging`, and click Allow when Chrome asks. A tab opened there by a link can load before rae follows it: rae then says so, and reloading it records all of it.
+
+The recording holds the cookies and tokens of the sites you visit in that window.
+
 Agent mode providers:
 - **chrome-mcp** (default for new configs; an existing `config.json` keeps its provider): drives your real Chrome so you keep existing sessions/cookies. Needs Node.js 20.19+; headed runs also need Chrome 146+ open with auto-connect enabled at `chrome://inspect/#remote-debugging`, and someone at the machine to accept Chrome's connection prompt when the run starts. For headed runs, rae checks before launching that Chrome's remote debugging port is reachable (not the Chrome or Node version) and stops with setup steps if it isn't; `agent --dry-run` shows the same check. Headless runs skip it. `--headless` starts a separate headless Chrome without your sessions. For a Chrome on another machine or in a container, set `chrome_browser_url` (or `RAE_CHROME_BROWSER_URL`, or `/settings`) to its DevTools address, e.g. `http://172.17.0.1:9222`; rae attaches there instead of auto-connecting. No HAR file is saved, so `engineer <run_id>` cannot regenerate these runs; run `agent` again instead.
 - **auto**: Playwright MCP, records a HAR and needs no Chrome setup.
@@ -112,6 +118,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
   "antigravity_thinking_level": null,
   "claude_code_model": "claude-sonnet-5-6",
   "claude_setting_sources": [],
+  "manual_browser": null,
   "ollama_auto_start": true,
   "ollama_base_url": "http://127.0.0.1:11434",
   "opencode_auto_start": true,
@@ -294,7 +301,7 @@ uv sync
 uv run reverse-api-engineer
 ```
 
-Build: `./scripts/clean_build.sh`. Requires Python 3.11+ and an API key for agent mode. Manual mode additionally needs the `[manual]` extra plus `playwright install chromium`.
+Build: `./scripts/clean_build.sh`. Requires Python 3.11+ and an API key for agent mode. Manual mode needs Google Chrome, or the `[manual]` extra plus `playwright install chromium`.
 
 ## License
 
