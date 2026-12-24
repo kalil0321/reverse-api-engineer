@@ -257,14 +257,13 @@ async def test_a_hung_run_takes_down_what_it_started_elsewhere(tmp_path, monkeyp
     assert pid not in batch._processes()
 
 
-@pytest.mark.parametrize("wait", ["time.sleep(60)", "asyncio.run(asyncio.sleep(60))"])
-async def test_a_run_asked_to_stop_can_still_answer(wait):
-    """The same on Windows, where only Ctrl-Break reaches a run."""
+async def test_a_run_asked_to_stop_can_still_answer():
+    """The same on Windows, where only Ctrl-Break reaches a run. As every engine does, the run waits in asyncio."""
     code = (
-        "import asyncio, time\n"
+        "import asyncio\n"
         "from reverse_api.cli import _break_as_ctrl_c\n"
         "_break_as_ctrl_c(); print('up', flush=True)\n"
-        f"try: {wait}\n"
+        "try: asyncio.run(asyncio.sleep(60))\n"
         "except KeyboardInterrupt: print('answered', flush=True)"
     )
     proc = await asyncio.create_subprocess_exec(sys.executable, "-c", code, stdout=asyncio.subprocess.PIPE, **batch.NEW_PROCESS_GROUP)
