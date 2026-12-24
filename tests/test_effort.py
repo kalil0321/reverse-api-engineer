@@ -6,10 +6,11 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import context, effort
-from reverse_api.batch import Job, Options, _command
 from reverse_api.cli import main
-from reverse_api.utils import build_sdk_effort
+from reverse_api.cli.batch import Job, Options, _command
+from reverse_api.engines import effort
+from reverse_api.engines.claude.options import build_sdk_effort
+from reverse_api.runs import context
 
 
 @pytest.mark.parametrize(
@@ -36,7 +37,7 @@ def test_the_flag_sets_the_effort_of_the_run_and_is_not_saved(command):
     seen = []
     target = "run_agent_capture" if command[0] == "agent" else "run_engineer"
     context.config_manager.set("claude_effort", "medium")
-    with patch(f"reverse_api.cli.{target}", side_effect=lambda *a, **k: seen.append(build_sdk_effort("claude-opus-5-5"))):
+    with patch(f"reverse_api.cli.commands.{target}", side_effect=lambda *a, **k: seen.append(build_sdk_effort("claude-opus-5-5"))):
         CliRunner().invoke(main, [*command, "--json", "-m", "claude-opus-5-5", "--effort", "xhigh"])
     assert seen == [{"effort": "xhigh"}]
     assert json.loads(context.config_manager.config_path.read_text())["claude_effort"] == "medium"

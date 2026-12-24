@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx2 as httpx
 import pytest
 
-from reverse_api import ollama_runtime
+from reverse_api.engines.ollama import runtime as ollama_runtime
 from tests.fake_secrets import fake_secret
 
 SECRET, OTHER = fake_secret(), fake_secret()

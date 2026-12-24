@@ -10,9 +10,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import agent_browser, context
-from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+from reverse_api.browser import agentbrowser as agent_browser
+from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
 from reverse_api.config import PLAYWRIGHT_MCP_PACKAGE
+from reverse_api.runs import context
 
 SDKS = ["claude", "opencode", "copilot", "cursor", "codex"]
 
@@ -32,22 +33,22 @@ def build(sdk: str, tmp_path: Path, provider: str) -> Any:
         "sdk": sdk,
     }
     if sdk == "claude":
-        from reverse_api.auto_engineer import ClaudeAutoEngineer
+        from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
         return ClaudeAutoEngineer(model="claude-sonnet-4-6", **common)
     if sdk == "opencode":
-        from reverse_api.auto_engineer import OpenCodeAutoEngineer
+        from reverse_api.engines.opencode.agent import OpenCodeAutoEngineer
 
         return OpenCodeAutoEngineer(opencode_provider="anthropic", opencode_model="claude-opus-4-6", **common)
     if sdk == "copilot":
-        from reverse_api.auto_engineer import CopilotAutoEngineer
+        from reverse_api.engines.copilot.agent import CopilotAutoEngineer
 
         return CopilotAutoEngineer(copilot_model="gpt-5", **common)
     if sdk == "cursor":
-        from reverse_api.cursor_engineer import CursorAutoEngineer
+        from reverse_api.engines.cursor.agent import CursorAutoEngineer
 
         return CursorAutoEngineer(cursor_model="composer-2.5", **common)
-    from reverse_api.codex_engineer import CodexAutoEngineer
+    from reverse_api.engines.codex.agent import CodexAutoEngineer
 
     return CodexAutoEngineer(**common)
 
@@ -81,7 +82,7 @@ class Runtime:
             async def __aexit__(self, *exc: Any) -> bool:
                 return False
 
-        monkeypatch.setattr("reverse_api.engineer.ClaudeSDKClient", Client)
+        monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeSDKClient", Client)
 
     def _opencode(self, eng: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         import httpx2 as httpx
@@ -137,12 +138,12 @@ class Runtime:
             return {"error": "stop"}
 
         monkeypatch.setenv("CURSOR_API_KEY", "test-key")
-        monkeypatch.setattr("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", lambda: None)
+        monkeypatch.setattr("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", lambda: None)
         monkeypatch.setattr(eng, "_one_turn", one_turn)
 
     def _codex(self, eng: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         openai_codex = pytest.importorskip("openai_codex")
-        from reverse_api import codex_engineer
+        from reverse_api.engines.codex import engineer as codex_engineer
 
         runtime = self
 
@@ -232,7 +233,7 @@ async def test_agent_browser_setup_failing_stops_the_run_before_the_runtime_star
 
 
 def test_a_third_argument_is_not_taken_for_the_output_folder(tmp_path, monkeypatch):
-    from reverse_api.auto_engineer import ClaudeAutoEngineer
+    from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
     monkeypatch.chdir(tmp_path)  # were it taken, its folders would land here
     with pytest.raises(TypeError):
@@ -290,9 +291,9 @@ class TestCopilotAgentRun:
     def test_a_run_streams_its_tools_keeps_its_session_and_resumes_with_a_new_capture(self, tmp_path, monkeypatch, copilot_sdk):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
         from reverse_api.config import ConfigManager
-        from reverse_api.session import SessionManager
+        from reverse_api.runs.session import SessionManager
 
         config = ConfigManager(tmp_path / "config.json")
         config.config.update({"sdk": "copilot", "agent_provider": "auto", "real_time_sync": False})
@@ -314,7 +315,7 @@ class TestCopilotAgentRun:
         assert args[args.index("--run-id") + 1] == run_id
         assert history.get_run(run_id)["sdk_session"]["id"] == "copilot-1"
 
-        monkeypatch.setattr("reverse_api.base_engineer.BaseEngineer._prompt_follow_up", AsyncMock(return_value="add auth"))
+        monkeypatch.setattr("reverse_api.engines.base.BaseEngineer._prompt_follow_up", AsyncMock(return_value="add auth"))
         cli.resume_run(run_id)
 
         session, again = copilot_sdk.sessions[1]

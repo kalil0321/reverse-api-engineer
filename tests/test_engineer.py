@@ -1,12 +1,13 @@
-"""Tests for engineer.py - run_reverse_engineering dispatch."""
+"""Tests for engines/claude/engineer.py - run_reverse_engineering dispatch."""
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.base_engineer import OTHER_OPTION
-from reverse_api.engineer import APIReverseEngineer, ClaudeEngineer, run_reverse_engineering
+from reverse_api.engines.base import OTHER_OPTION
+from reverse_api.engines.claude.engineer import APIReverseEngineer, ClaudeEngineer
+from reverse_api.engines.runner import run_reverse_engineering
 
 
 class TestClaudeEngineerAlias:
@@ -25,13 +26,13 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.engineer.ClaudeEngineer") as mock_cls:
+        with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
             mock_instance.start_sync = MagicMock()
             mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", return_value={"test": True}):
+            with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value={"test": True}):
                 run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
@@ -45,13 +46,13 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.opencode_engineer.OpenCodeEngineer") as mock_cls:
+        with patch("reverse_api.engines.opencode.engineer.OpenCodeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
             mock_instance.start_sync = MagicMock()
             mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", return_value={"test": True}):
+            with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value={"test": True}):
                 run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
@@ -67,13 +68,13 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.hermes_engineer.HermesEngineer") as mock_cls:
+        with patch("reverse_api.engines.hermes.engineer.HermesEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
             mock_instance.start_sync = MagicMock()
             mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", return_value={"test": True}):
+            with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value={"test": True}):
                 run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
@@ -95,13 +96,13 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.engineer.ClaudeEngineer") as mock_cls:
+        with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
             mock_instance.start_sync = MagicMock()
             mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", return_value=None):
+            with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value=None):
                 run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
@@ -114,13 +115,13 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.engineer.ClaudeEngineer") as mock_cls:
+        with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
             mock_instance.start_sync = MagicMock()
             mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", side_effect=Exception("fail")):
+            with patch("reverse_api.engines.claude.engineer.asyncio.run", side_effect=Exception("fail")):
                 with pytest.raises(Exception, match="fail"):
                     run_reverse_engineering(
                         run_id="test123",
@@ -133,11 +134,11 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.engineer.ClaudeEngineer") as mock_cls:
+        with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
 
-            with patch("reverse_api.runner.asyncio.run", side_effect=KeyboardInterrupt):
+            with patch("reverse_api.engines.runner.asyncio.run", side_effect=KeyboardInterrupt):
                 result = run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
@@ -151,13 +152,13 @@ class TestRunReverseEngineering:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.engineer.ClaudeEngineer") as mock_cls:
+        with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
             mock_instance.start_sync = MagicMock()
             mock_instance.stop_sync = MagicMock()
 
-            with patch("reverse_api.engineer.asyncio.run", return_value=None):
+            with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value=None):
                 run_reverse_engineering(
                     run_id="test123",
                     har_path=har_path,
@@ -185,8 +186,8 @@ class TestAskUserInteractive:
     def _make_engineer(self, tmp_path):
         har_path = tmp_path / "test.har"
         har_path.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 return ClaudeEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -202,7 +203,7 @@ class TestAskUserInteractive:
         mock_select = MagicMock()
         mock_select.ask_async = AsyncMock(return_value=0)  # the first option's value
 
-        with patch("reverse_api.base_engineer.questionary.select", return_value=mock_select) as mock_sel:
+        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select) as mock_sel:
             answers = await eng._ask_user_interactive([{
                 "question": "Which option?",
                 "header": "Choice",
@@ -229,8 +230,8 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="my custom answer")
 
-        with patch("reverse_api.base_engineer.questionary.select", return_value=mock_select):
-            with patch("reverse_api.base_engineer.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select):
+            with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
                 answers = await eng._ask_user_interactive([{
                     "question": "Which option?",
                     "header": "",
@@ -247,7 +248,7 @@ class TestAskUserInteractive:
         mock_checkbox = MagicMock()
         mock_checkbox.ask_async = AsyncMock(return_value=[0, 1])
 
-        with patch("reverse_api.base_engineer.questionary.checkbox", return_value=mock_checkbox):
+        with patch("reverse_api.engines.base.questionary.checkbox", return_value=mock_checkbox):
             answers = await eng._ask_user_interactive([{
                 "question": "Which features?",
                 "header": "Features",
@@ -270,8 +271,8 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="custom extra")
 
-        with patch("reverse_api.base_engineer.questionary.checkbox", return_value=mock_checkbox):
-            with patch("reverse_api.base_engineer.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.base.questionary.checkbox", return_value=mock_checkbox):
+            with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
                 answers = await eng._ask_user_interactive([{
                     "question": "Which features?",
                     "header": "",
@@ -298,7 +299,7 @@ class TestAskUserInteractive:
         mock_select = MagicMock()
         mock_select.ask_async = AsyncMock(return_value=None)
 
-        with patch("reverse_api.base_engineer.questionary.select", return_value=mock_select):
+        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select):
             answers = await eng._ask_user_interactive([{
                 "question": "Which option?",
                 "header": "",
@@ -315,7 +316,7 @@ class TestAskUserInteractive:
         mock_checkbox = MagicMock()
         mock_checkbox.ask_async = AsyncMock(return_value=None)
 
-        with patch("reverse_api.base_engineer.questionary.checkbox", return_value=mock_checkbox):
+        with patch("reverse_api.engines.base.questionary.checkbox", return_value=mock_checkbox):
             answers = await eng._ask_user_interactive([{
                 "question": "Which features?",
                 "header": "",
@@ -332,7 +333,7 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="custom answer")
 
-        with patch("reverse_api.base_engineer.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
             answers = await eng._ask_user_interactive([{
                 "question": "Enter value?",
                 "header": "",
@@ -349,7 +350,7 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value=None)
 
-        with patch("reverse_api.base_engineer.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
             answers = await eng._ask_user_interactive([{
                 "question": "Enter value?",
                 "header": "",
@@ -369,8 +370,8 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="free answer")
 
-        with patch("reverse_api.base_engineer.questionary.select", return_value=mock_select):
-            with patch("reverse_api.base_engineer.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select):
+            with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
                 answers = await eng._ask_user_interactive([
                     {
                         "question": "Pick one?",
@@ -395,8 +396,8 @@ class TestHandleToolPermission:
     def _make_engineer(self, tmp_path):
         har_path = tmp_path / "test.har"
         har_path.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 return ClaudeEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -419,7 +420,7 @@ class TestHandleToolPermission:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="user answer")
 
-        with patch("reverse_api.base_engineer.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
             result = await eng._handle_tool_permission(
                 "AskUserQuestion",
                 {"questions": [{"question": "What?", "header": "", "multiSelect": False, "options": []}]},
@@ -430,12 +431,12 @@ class TestHandleToolPermission:
     @pytest.mark.asyncio
     async def test_ask_user_question_non_interactive_stub(self, tmp_path):
         """AskUserQuestion returns a fixed message when interactive=False."""
-        from reverse_api.base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE
+        from reverse_api.engines.base import NON_INTERACTIVE_ASK_USER_MESSAGE
 
         eng = self._make_engineer(tmp_path)
         eng.interactive = False
 
-        with patch("reverse_api.base_engineer.questionary.text") as mock_text:
+        with patch("reverse_api.engines.base.questionary.text") as mock_text:
             result = await eng._handle_tool_permission(
                 "AskUserQuestion",
                 {"questions": [{"question": "What?", "header": "", "multiSelect": False, "options": []}]},
@@ -451,8 +452,8 @@ class TestAskUserQuestions:
     def _make_engineer(self, tmp_path, *, interactive: bool = True):
         har_path = tmp_path / "test.har"
         har_path.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 eng = ClaudeEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -464,7 +465,7 @@ class TestAskUserQuestions:
 
     @pytest.mark.asyncio
     async def test_non_interactive_no_questionary(self, tmp_path):
-        from reverse_api.base_engineer import NON_INTERACTIVE_ASK_USER_MESSAGE
+        from reverse_api.engines.base import NON_INTERACTIVE_ASK_USER_MESSAGE
 
         eng = self._make_engineer(tmp_path, interactive=False)
         answers = await eng._ask_user_questions(
@@ -486,8 +487,8 @@ class TestClaudeEngineerAnalyzeAndGenerate:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore") as mock_ms:
                 mock_ms_instance = MagicMock()
                 mock_ms.return_value = mock_ms_instance
                 eng = ClaudeEngineer(**defaults)
@@ -548,7 +549,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -572,7 +573,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -643,7 +644,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
         eng.resume_session = resume
         words = "No conversation found with session ID: gone-session"
         error = ResultError(f"Claude Code returned an error result: {words}", data={"is_error": True, "result": words}, exit_code=1)
-        with patch("reverse_api.engineer.ClaudeSDKClient") as sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as sdk:
             sdk.return_value.__aenter__ = AsyncMock(side_effect=error)
             sdk.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await eng.analyze_and_generate() is None
@@ -660,7 +661,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         eng = self._make_engineer(tmp_path)
         eng.ui = MagicMock()
-        with patch("reverse_api.engineer.ClaudeSDKClient") as sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as sdk:
             sdk.return_value.__aenter__ = AsyncMock(side_effect=CLINotFoundError())
             sdk.return_value.__aexit__ = AsyncMock(return_value=False)
             assert await eng.analyze_and_generate() is None
@@ -682,7 +683,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -733,7 +734,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -750,7 +751,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
         """Exception during SDK use returns None."""
         eng = self._make_engineer(tmp_path)
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(side_effect=Exception("SDK error"))
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -770,7 +771,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -795,7 +796,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         follow_up_responses = iter(["refine the auth handling", None])
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -822,7 +823,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -842,7 +843,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(side_effect=RuntimeError("disconnect failed"))
 
@@ -870,7 +871,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -924,7 +925,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -939,8 +940,8 @@ class TestContextOverflowHandling:
     def _make_engineer(self, tmp_path):
         har_path = tmp_path / "test.har"
         har_path.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 return ClaudeEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -1013,7 +1014,7 @@ class TestContextOverflowHandling:
         mock_client = AsyncMock()
         with patch.object(eng, "_process_streaming_response", side_effect=fake_process):
             with patch.object(eng, "_prompt_follow_up", follow_ups):
-                with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+                with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                     mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                     mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1048,8 +1049,8 @@ class TestReportClientVerifiedTool:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 eng = ClaudeEngineer(**defaults)
                 eng.scripts_dir = tmp_path / "scripts"
                 eng.scripts_dir.mkdir(parents=True, exist_ok=True)
@@ -1148,7 +1149,7 @@ class TestReportClientVerifiedTool:
         """Must match REPORT_CLIENT_VERIFIED_INSTRUCTION's own reference to
         this exact tool name — the two are only connected by string
         agreement, nothing enforces it structurally."""
-        from reverse_api.base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION
+        from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
 
         eng = self._make_engineer(tmp_path, output_language="python")
         tool = eng._build_verification_tool()
@@ -1163,10 +1164,10 @@ class TestReportClientVerifiedTool:
 
     def test_get_codegen_instructions_appends_report_client_verified(self, tmp_path):
         """ClaudeEngineer's own override (the one place this actually
-        applies — see engineer.py's own comment on why it's not in the
+        applies — see claude/engineer.py's own comment on why it's not in the
         shared BaseEngineer method) appends the tool-call instruction for
         every non-docs language."""
-        from reverse_api.base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION
+        from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
 
         eng = self._make_engineer(tmp_path, output_language="python", output_mode="client")
         assert eng._get_codegen_instructions().endswith(REPORT_CLIENT_VERIFIED_INSTRUCTION)
@@ -1174,7 +1175,7 @@ class TestReportClientVerifiedTool:
     def test_get_codegen_instructions_docs_mode_has_no_verification_instruction(self, tmp_path):
         """Docs mode generates an OpenAPI spec document, not runnable code —
         nothing to live-verify, so it must not get the instruction."""
-        from reverse_api.base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION
+        from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
 
         eng = self._make_engineer(tmp_path, output_language="python", output_mode="docs")
         assert REPORT_CLIENT_VERIFIED_INSTRUCTION not in eng._get_codegen_instructions()
@@ -1183,7 +1184,7 @@ class TestReportClientVerifiedTool:
         """Confirms this isn't accidentally scoped to one language's own
         partial template — every partials/_language_*.md gets it the same
         way, since it's appended in Python after loading whichever one."""
-        from reverse_api.base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION
+        from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
 
         for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
             eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
@@ -1247,7 +1248,7 @@ class TestReportClientVerifiedTool:
 
         mock_client.receive_response = mock_receive
 
-        with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
             mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
             mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1266,8 +1267,8 @@ class TestSdkEnvWiring:
     def _make_engineer(self, tmp_path):
         har_path = tmp_path / "test.har"
         har_path.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 return ClaudeEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -1278,7 +1279,7 @@ class TestSdkEnvWiring:
     @pytest.mark.asyncio
     async def test_options_env_includes_autocompact_override(self, tmp_path, monkeypatch):
         """ClaudeAgentOptions receives the lowered auto-compact threshold."""
-        from reverse_api.utils import AUTOCOMPACT_PCT, AUTOCOMPACT_WINDOW
+        from reverse_api.engines.claude.options import AUTOCOMPACT_PCT, AUTOCOMPACT_WINDOW
 
         monkeypatch.delenv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", raising=False)
         monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
@@ -1292,8 +1293,8 @@ class TestSdkEnvWiring:
 
         mock_client.receive_response = empty_receive
 
-        with patch("reverse_api.engineer.ClaudeAgentOptions") as mock_options:
-            with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.engineer.ClaudeAgentOptions") as mock_options:
+            with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                 mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                 mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 
@@ -1317,9 +1318,9 @@ class TestSdkEnvWiring:
 
         mock_client.receive_response = empty_receive
 
-        with patch("reverse_api.utils.get_config_path", return_value=tmp_path / "config.json"):
-            with patch("reverse_api.engineer.ClaudeAgentOptions") as mock_options:
-                with patch("reverse_api.engineer.ClaudeSDKClient") as mock_sdk:
+        with patch("reverse_api.engines.claude.options.get_config_path", return_value=tmp_path / "config.json"):
+            with patch("reverse_api.engines.claude.engineer.ClaudeAgentOptions") as mock_options:
+                with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as mock_sdk:
                     mock_sdk.return_value.__aenter__ = AsyncMock(return_value=mock_client)
                     mock_sdk.return_value.__aexit__ = AsyncMock(return_value=False)
 

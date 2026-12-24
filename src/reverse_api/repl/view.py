@@ -22,8 +22,9 @@ from rich.table import Table
 from rich.text import Text
 
 from .. import __version__
-from ..theme import MODE_COLORS
-from ..utils import predates_effort, recorded_cost, usage_tokens
+from ..engines.claude.options import predates_effort
+from ..runs.usage import recorded_cost, usage_tokens
+from ..ui.theme import MODE_COLORS
 from .logo import LOGO_COLS, logo_rows
 from .style import (
     AMBER,

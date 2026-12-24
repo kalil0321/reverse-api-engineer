@@ -43,12 +43,13 @@ from prompt_toolkit.styles import Style
 from rich.console import Console, RenderableType
 from rich.text import Text
 
-from .. import capture, context, engineering, model_choices, run_records
-from ..messages import MessageStore
-from ..session import run_output_dir, run_sdk
-from ..utils import recorded_cost, usage_tokens
+from ..engines import models as model_choices
+from ..engines.messages import MessageStore
+from ..runs import capture, context, engineering, records
+from ..runs.session import run_output_dir, run_sdk
+from ..runs.usage import recorded_cost, usage_tokens
 from . import clipboard, settings
-from .bridge import Bridge, LedgerUI, activate, first_line, short_name
+from .ledger import Bridge, LedgerUI, activate, first_line, short_name
 from .style import DIM, INK, SKY, THEME, height, width
 from .transcript import (
     LINE_END,
@@ -206,7 +207,7 @@ class InputLexer(Lexer):
 
 class Session:
     def __init__(self) -> None:
-        from .. import cli
+        from ..cli import commands as cli
 
         self.cli = cli
         sdk = context.config_manager.get("sdk", "claude")
@@ -449,7 +450,7 @@ class Session:
                 view.command(cmd)
                 view.notice(f"the {st.sdk} model is set in /settings")
             else:
-                from ..tui import get_model_choices
+                from ..ui.terminal import get_model_choices
 
                 current = st.model
                 self.open_picker("choose a model", settings.choices("claude_code_model", get_model_choices(), current), current, self.set_model)
@@ -497,7 +498,7 @@ class Session:
             if arg:
                 self.resume(arg)
             else:
-                self.pick_run(cmd, "resume a run", self.resume, keep=run_records.resumable, empty="no run can be resumed yet · runs from now on can")
+                self.pick_run(cmd, "resume a run", self.resume, keep=records.resumable, empty="no run can be resumed yet · runs from now on can")
         else:
             view.notice(f"unknown command {cmd} · / lists them")
         self.invalidate()
@@ -529,7 +530,7 @@ class Session:
             self.save_setting(key, not cfg.get(key, True))
             self.open_settings(key)
         elif kind == "choice":
-            from ..tui import get_model_choices
+            from ..ui.terminal import get_model_choices
 
             current = cfg.get(key)
             items = settings.choices(key, get_model_choices(), current)
@@ -619,7 +620,8 @@ class Session:
         threading.Thread(target=load, name="rae-opencode-catalog", daemon=True).start()
 
     def pick_opencode_provider(self, catalog: dict[str, Any]) -> None:
-        from ..opencode_runtime import is_local_url, opencode_base_url
+        from ..engines.opencode.settings import opencode_base_url
+        from ..engines.opencode.urls import is_local_url
 
         cfg = context.config_manager
         # A server on another machine runs its own Ollama: its catalog says which models, not this machine.
@@ -654,7 +656,7 @@ class Session:
         p = self.loading("ollama model · looking for installed models")
 
         def load() -> None:
-            from ..ollama_runtime import ensure_ollama_models
+            from ..engines.ollama.runtime import ensure_ollama_models
 
             try:
                 models = asyncio.run(ensure_ollama_models()).compatible_models
@@ -683,7 +685,7 @@ class Session:
         p = self.loading(f"{title} · starting codex and reading its models", key)
 
         def load() -> None:
-            from ..codex_engineer import codex_models
+            from ..engines.codex.engineer import codex_models
 
             try:
                 models = asyncio.run(codex_models(context.config_manager.get("codex_home")))
@@ -793,7 +795,7 @@ class Session:
             self.view.notice(f"no run {run_id}")
             return
         self.view.run_details(run)
-        actions = [("resume", "resume", "continue its conversation")] if run_records.resumable(run) else []
+        actions = [("resume", "resume", "continue its conversation")] if records.resumable(run) else []
         actions += [("engineer", "re-engineer", "write its client again from the capture"), ("", "back", "")]
 
         def act(value: str | None) -> None:
@@ -814,7 +816,7 @@ class Session:
             self.view.notice("a run is in progress · esc stops it")
         elif run is None:
             self.view.notice(f"no run {run_id}")
-        elif not run_records.resumable(run):
+        elif not records.resumable(run):
             # Its conversation can still be read; there is just no session to continue it in.
 
             def show() -> None:
@@ -976,7 +978,7 @@ class Session:
             self.update_checked = True
 
             def check() -> None:
-                from ..utils import check_for_updates
+                from .updates import check_for_updates
 
                 message = check_for_updates()
                 if message:
@@ -1440,7 +1442,7 @@ def run_session(
     ``runner(prompt, model)`` starts the prompts typed later in ``mode`` with the options that still apply.
     ``target`` is the run engineer mode works on.
     """
-    from .. import isolation
+    from ..isolation import policy as isolation
 
     isolation.require("session")
     session = Session()

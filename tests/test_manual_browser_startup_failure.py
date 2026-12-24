@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("playwright")  # ships in the [manual] extra only
 
-from reverse_api.browser import ManualBrowser  # noqa: E402
+from reverse_api.browser.manual import ManualBrowser  # noqa: E402
 
 
 def _browser(tmp_path):
@@ -25,7 +25,7 @@ class TestStartupFailureCleanup:
         browser = _browser(tmp_path)
         fake_pw = MagicMock()
 
-        with patch("reverse_api.browser.sync_playwright") as sp, patch.object(
+        with patch("reverse_api.browser.manual.sync_playwright") as sp, patch.object(
             browser, "_start_with_real_chrome", side_effect=RuntimeError("bad URL")
         ):
             sp.return_value.start.return_value = fake_pw
@@ -46,8 +46,10 @@ class TestRealChromeTab:
         browser._playwright = MagicMock()
         browser._playwright.chromium.launch_persistent_context.return_value = context
 
-        with patch("reverse_api.browser.get_chrome_profile_dir", return_value=tmp_path), patch.object(browser, "_browse") as browse, patch.object(
-            browser, "close", return_value=browser.har_path
+        with (
+            patch("reverse_api.browser.manual.get_chrome_profile_dir", return_value=tmp_path),
+            patch.object(browser, "_browse") as browse,
+            patch.object(browser, "close", return_value=browser.har_path),
         ):
             browser._start_with_real_chrome("https://example.com")
 
@@ -62,8 +64,10 @@ class TestRealChromeTab:
         browser._playwright = MagicMock()
         browser._playwright.chromium.launch_persistent_context.return_value = context
 
-        with patch("reverse_api.browser.get_chrome_profile_dir", return_value=tmp_path), patch.object(browser, "_browse") as browse, patch.object(
-            browser, "close", return_value=browser.har_path
+        with (
+            patch("reverse_api.browser.manual.get_chrome_profile_dir", return_value=tmp_path),
+            patch.object(browser, "_browse") as browse,
+            patch.object(browser, "close", return_value=browser.har_path),
         ):
             browser._start_with_real_chrome(None)
 
@@ -74,7 +78,7 @@ class TestRealChromeTab:
         browser._playwright = MagicMock()
         browser._playwright.chromium.launch_persistent_context.side_effect = RuntimeError("channel chrome not installed")
 
-        with patch("reverse_api.browser.get_chrome_profile_dir", return_value=tmp_path), patch.object(
+        with patch("reverse_api.browser.manual.get_chrome_profile_dir", return_value=tmp_path), patch.object(
             browser, "_start_with_stealth_chromium", return_value=browser.har_path
         ) as stealth:
             assert browser._start_with_real_chrome("https://example.com") == browser.har_path

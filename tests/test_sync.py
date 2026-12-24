@@ -1,4 +1,4 @@
-"""Tests for sync.py - File synchronization."""
+"""Tests for runs/sync.py - File synchronization."""
 
 import os
 import shutil
@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 
-from reverse_api.sync import (
+from reverse_api.runs.sync import (
     FileSyncWatcher,
     SyncHandler,
     get_available_directory,
@@ -824,7 +824,7 @@ def test_sync_directory_once_skips_temporary_and_ignored_paths(tmp_path):
 
 
 def test_run_engineer_without_realtime_sync_copies_nested_files_and_skips_symlinks(tmp_path, monkeypatch):
-    from reverse_api import context, engineering
+    from reverse_api.runs import context, engineering
 
     monkeypatch.chdir(tmp_path)
     har = tmp_path / "recording.har"
@@ -843,7 +843,7 @@ def test_run_engineer_without_realtime_sync_copies_nested_files_and_skips_symlin
     context.config_manager.set("real_time_sync", False)
     fake_result = {"script_path": str(script_path), "usage": {}}
     with (
-        patch("reverse_api.engineer.run_reverse_engineering", return_value=fake_result),
+        patch("reverse_api.engines.runner.run_reverse_engineering", return_value=fake_result),
         patch.object(engineering, "generate_folder_name", return_value="nested_demo"),
     ):
         result = engineering.run_engineer(run_id="run1", har_path=har, prompt="nested demo", output_dir=str(tmp_path))

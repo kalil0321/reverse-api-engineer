@@ -10,7 +10,9 @@ import httpx2 as httpx
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import cli, context, isolated_engineer
+from reverse_api.cli import commands as cli
+from reverse_api.isolation import engineer as isolated_engineer
+from reverse_api.runs import context
 from tests.fake_secrets import fake_secret
 from tests.test_traffic import Canaries, entry
 

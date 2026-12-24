@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from reverse_api import verification_mcp
-from reverse_api.client_check import ClientCheck
-from reverse_api.verification_mcp import ALREADY_RECORDED, DESCRIPTION, RECORDED, TOOL, serve, server_config
+from reverse_api.checks import server as verification_mcp
+from reverse_api.checks.client import ClientCheck
+from reverse_api.checks.server import ALREADY_RECORDED, DESCRIPTION, RECORDED, TOOL, serve, server_config
 
 
 @pytest.fixture(autouse=True)

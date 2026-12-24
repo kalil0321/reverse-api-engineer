@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import context
-from reverse_api.sdks import SDKS
+from reverse_api.engines.registry import SDKS
+from reverse_api.runs import context
 from tests import test_agent_mode
 
 MODEL_OPTIONS = {
@@ -59,12 +59,12 @@ async def test_a_stop_during_a_follow_up_keeps_the_finished_turn(tmp_path, monke
         eng = SDKS["hermes"].engineer_class()(
             run_id="run1", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path), sdk="hermes", interactive=True
         )
-        monkeypatch.setattr("reverse_api.hermes_engineer.hermes_binary", lambda: "/usr/bin/hermes")
+        monkeypatch.setattr("reverse_api.engines.hermes.engineer.hermes_binary", lambda: "/usr/bin/hermes")
     else:
         eng = engine(mode, "cursor", tmp_path)
         eng.interactive = True
         monkeypatch.setenv("CURSOR_API_KEY", "test-key")
-        monkeypatch.setattr("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", lambda: None)
+        monkeypatch.setattr("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", lambda: None)
     eng.ui = MagicMock()
     (eng.scripts_dir / eng._get_client_filename()).write_text("print('jobs')\n")
     turns = [({"agentId": "a1"}, 10), (asyncio.CancelledError(), 25)]
@@ -198,9 +198,9 @@ def test_ctrl_c_in_an_agent_json_run_is_announced_once_on_stderr(tmp_path, monke
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
     from reverse_api.config import ConfigManager
-    from reverse_api.session import SessionManager
+    from reverse_api.runs.session import SessionManager
 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "auto", "real_time_sync": False})
@@ -210,7 +210,7 @@ def test_ctrl_c_in_an_agent_json_run_is_announced_once_on_stderr(tmp_path, monke
     async def ctrl_c(self: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer.analyze_and_generate", ctrl_c)
+    monkeypatch.setattr("reverse_api.engines.claude.agent.ClaudeAutoEngineer.analyze_and_generate", ctrl_c)
 
     result = CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path), "--json"])
 

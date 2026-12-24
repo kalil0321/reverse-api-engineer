@@ -40,13 +40,13 @@ def test_cli_starts_without_legacy_http_clients(tmp_path, option, expected):
 
         sys.meta_path.insert(0, BlockLegacyHttpClients())
 
-        utils = importlib.import_module('reverse_api.utils')
-        with patch.object(utils, 'get_app_dir', return_value=Path(sys.argv[1])):
+        paths = importlib.import_module('reverse_api.paths')
+        with patch.object(paths, 'get_app_dir', return_value=Path(sys.argv[1])):
             for module in (
-                'reverse_api.auto_engineer',
-                'reverse_api.ollama_runtime',
-                'reverse_api.opencode_engineer',
-                'reverse_api.opencode_runtime',
+                'reverse_api.engines.claude.agent',
+                'reverse_api.engines.ollama.runtime',
+                'reverse_api.engines.opencode.engineer',
+                'reverse_api.engines.opencode.server',
             ):
                 importlib.import_module(module)
 

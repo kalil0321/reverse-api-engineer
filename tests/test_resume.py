@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api import cli, context, model_choices, run_records
+from reverse_api.cli import commands as cli
+from reverse_api.engines import models as model_choices
+from reverse_api.engines.claude import options as claude_options
+from reverse_api.runs import context
+from reverse_api.runs import records as run_records
 
 
 @pytest.fixture
@@ -16,9 +20,9 @@ def har_path(tmp_path: Path) -> Path:
 
 
 def _cursor(har_path: Path, tmp_path: Path):
-    from reverse_api.cursor_engineer import CursorEngineer
+    from reverse_api.engines.cursor.engineer import CursorEngineer
 
-    with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+    with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
         return CursorEngineer(run_id="abc123", har_path=har_path, prompt="jobs", cursor_model="composer-2", sdk="cursor", verbose=False)
 
 
@@ -29,7 +33,10 @@ class TestCursor:
         eng.resume_session = "agent-1"
         eng._prompt_follow_up = AsyncMock(side_effect=["now add pagination", None])  # type: ignore[method-assign]
         eng._one_turn = AsyncMock(return_value={"ok": True, "agentId": "agent-1"})  # type: ignore[method-assign]
-        with patch.dict("os.environ", {"CURSOR_API_KEY": "k"}), patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with (
+            patch.dict("os.environ", {"CURSOR_API_KEY": "k"}),
+            patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None),
+        ):
             out = await eng.analyze_and_generate()
         assert out is not None and "script_path" in out
         first = eng._one_turn.await_args_list[0]
@@ -47,7 +54,10 @@ class TestCursor:
             return {"ok": True, "agentId": "agent-9"}
 
         eng._one_turn = AsyncMock(side_effect=one_turn)  # type: ignore[method-assign]
-        with patch.dict("os.environ", {"CURSOR_API_KEY": "k"}), patch("reverse_api.cursor_engineer._ensure_cursor_bridge_deps", return_value=None):
+        with (
+            patch.dict("os.environ", {"CURSOR_API_KEY": "k"}),
+            patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None),
+        ):
             await eng.analyze_and_generate()
         first = eng._one_turn.await_args_list[0]
         assert first.kwargs["resume_agent_id"] is None and "jobs" in first.args[0] and len(first.args[0]) > 200
@@ -56,9 +66,9 @@ class TestCursor:
 
 class TestCopilot:
     def _eng(self, har_path, tmp_path):
-        from reverse_api.copilot_engineer import CopilotEngineer
+        from reverse_api.engines.copilot.engineer import CopilotEngineer
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             return CopilotEngineer(run_id="abc123", har_path=har_path, prompt="jobs", copilot_model="gpt-5", sdk="copilot", verbose=False)
 
     @pytest.mark.asyncio
@@ -150,7 +160,7 @@ class TestCopilot:
 
 
 def test_tool_output_text_reads_results_and_wire_dicts():
-    from reverse_api.copilot_engineer import tool_output_text
+    from reverse_api.engines.copilot.engineer import tool_output_text
 
     assert tool_output_text({"textResultForLlm": "200 OK", "resultType": "success"}) == "200 OK"
     assert tool_output_text(MagicMock(text_result_for_llm="12 jobs")) == "12 jobs"
@@ -159,12 +169,12 @@ def test_tool_output_text_reads_results_and_wire_dicts():
 
 class TestOpenCode:
     def _eng(self, har_path, tmp_path):
-        from reverse_api.opencode_engineer import OpenCodeEngineer
+        from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 
         with (
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
-            patch("reverse_api.opencode_engineer.OpenCodeUI"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
+            patch("reverse_api.engines.opencode.engineer.OpenCodeUI"),
         ):
             return OpenCodeEngineer(run_id="abc123", har_path=har_path, prompt="jobs", output_dir=str(tmp_path))
 
@@ -274,7 +284,7 @@ class TestCli:
             "sdk_session": {"id": "agent-1", "mode": "engineer", "sdk": "cursor"},
         }
         history.get_run.return_value = run
-        with patch("reverse_api.engineer.run_reverse_engineering", return_value=None) as rre:
+        with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=None) as rre:
             cli.run_engineer("r1", resume=run)
         kwargs = rre.call_args.kwargs
         assert kwargs["sdk"] == "cursor" and kwargs["resume_session"] == "agent-1"
@@ -290,7 +300,7 @@ class TestCli:
         session = {"id": "thread-1", "mode": "engineer", "sdk": "codex", **({"model": saved_model} if saved_model else {})}
         run = {"run_id": "r1", "prompt": "jobs", "paths": {"har_dir": str(tmp_path)}, "usage": {}, "sdk_session": session}
         history.get_run.return_value = run
-        with patch("reverse_api.engineer.run_reverse_engineering", return_value=None) as rre:
+        with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=None) as rre:
             cli.run_engineer("r1", model=flag, resume=run)
         kwargs = rre.call_args.kwargs
         assert (kwargs["sdk"], kwargs["resume_session"], kwargs["codex_model"]) == ("codex", "thread-1", codex_model)
@@ -299,12 +309,12 @@ class TestCli:
         assert history.update_run.call_args.kwargs["sdk_session"]["model"] == (codex_model or "")
 
     def test_run_reverse_engineering_hands_the_session_to_any_engine(self, har_path):
-        from reverse_api.engineer import run_reverse_engineering
+        from reverse_api.engines.runner import run_reverse_engineering
 
         record = MagicMock()
         engine = MagicMock()
         engine.analyze_and_generate = AsyncMock(return_value={"script_path": "x"})
-        with patch("reverse_api.cursor_engineer.CursorEngineer", return_value=engine):
+        with patch("reverse_api.engines.cursor.engineer.CursorEngineer", return_value=engine):
             run_reverse_engineering(run_id="r1", har_path=har_path, prompt="p", sdk="cursor", resume_session="agent-1", on_session=record)
         assert engine.resume_session == "agent-1" and engine.on_session is record
 
@@ -329,7 +339,7 @@ def test_opencode_resume_runs_in_the_session(monkeypatch):
 
 class TestReviewedEdges:
     def test_an_empty_tool_result_shows_nothing(self):
-        from reverse_api.copilot_engineer import tool_output_text
+        from reverse_api.engines.copilot.engineer import tool_output_text
 
         assert tool_output_text(MagicMock(text_result_for_llm="")) is None
 
@@ -351,7 +361,7 @@ class TestReviewedEdges:
         monkeypatch.setattr(context, "config_manager", config)
         run_records.session_recorder("r1", "agent", "opencode", "big-pickle", None)("ses_1")
         assert history.update_run.call_args.kwargs["sdk_session"]["provider"] == "opencode"
-        from reverse_api.sdks import SDKS
+        from reverse_api.engines.registry import SDKS
 
         resumed = {"sdk_session": {"id": "s", "provider": "anthropic"}}
         assert SDKS["opencode"].options(config, "big-pickle", resumed)["opencode_provider"] == "anthropic"
@@ -361,9 +371,9 @@ class TestReviewedEdges:
         from claude_agent_sdk.types import ToolResultBlock
 
         eng = _cursor(har_path, tmp_path)  # any engine with a message store
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har_path, prompt="p", output_dir=str(tmp_path))
         eng._tool_names["t1"] = "Bash"
         eng.ui = MagicMock(shows_tool_results=False)
@@ -376,7 +386,7 @@ class TestReviewedEdges:
 
         from rich.console import Console
 
-        from reverse_api.opencode_engineer import format_error
+        from reverse_api.engines.opencode.engineer import format_error
 
         console = Console(file=StringIO(), no_color=True, width=200)
         console.print(format_error(ValueError("bad [bold]x[/] [/oops]")))
@@ -401,9 +411,9 @@ class TestReviewedResumeAgain:
     def test_esc_after_a_finished_turn_keeps_that_turns_result(self, har_path, tmp_path):
         import asyncio
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har_path, prompt="p", output_dir=str(tmp_path))
         eng._process_streaming_response = AsyncMock(return_value={"script_path": "x/api_client.py", "usage": {"input_tokens": 5}})  # type: ignore[method-assign]
         eng._prompt_follow_up = AsyncMock(side_effect=asyncio.CancelledError)  # type: ignore[method-assign]
@@ -411,16 +421,16 @@ class TestReviewedResumeAgain:
         client.return_value.__aenter__ = AsyncMock(return_value=client.return_value)
         client.return_value.__aexit__ = AsyncMock(return_value=False)
         client.return_value.query = AsyncMock()
-        with patch("reverse_api.engineer.ClaudeSDKClient", client), pytest.raises(asyncio.CancelledError) as stop:
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient", client), pytest.raises(asyncio.CancelledError) as stop:
             asyncio.run(eng.analyze_and_generate())
         assert stop.value.partial_result == {"script_path": "x/api_client.py", "usage": {"input_tokens": 5}}  # type: ignore[attr-defined]
 
     def test_long_tool_output_is_saved_with_a_marker(self, har_path, tmp_path):
         from claude_agent_sdk.types import ToolResultBlock
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har_path, prompt="p", output_dir=str(tmp_path))
         eng._tool_names["t1"] = "Bash"
         eng._record_tool_results([ToolResultBlock(tool_use_id="t1", content="x" * 20005, is_error=False)])
@@ -428,7 +438,7 @@ class TestReviewedResumeAgain:
         assert saved.endswith("[5 more characters not saved]") and saved.startswith("x" * 20000)
 
     def test_usage_goes_only_to_the_session_ui(self, har_path, tmp_path):
-        from reverse_api.repl.bridge import Bridge, LedgerUI
+        from reverse_api.repl.ledger import Bridge, LedgerUI
         from reverse_api.repl.transcript import Transcript
         from reverse_api.repl.view import LedgerView, SessionState
 
@@ -456,13 +466,13 @@ class TestStoppedEngineerRuns:
         return sm
 
     def test_a_run_stopped_before_its_first_turn_records_nothing(self, history):
-        with patch("reverse_api.engineer.run_reverse_engineering", return_value={"error": "interrupted"}):
+        with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"error": "interrupted"}):
             assert cli.run_engineer("r1") == {"error": "interrupted"}
         history.update_run.assert_not_called()
 
     def test_a_run_stopped_after_a_turn_keeps_that_turn(self, history):
         result = {"script_path": "/tmp/scripts/r1/api_client.py", "usage": {"input_tokens": 5}, "error": "interrupted"}
-        with patch("reverse_api.engineer.run_reverse_engineering", return_value=result):
+        with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=result):
             cli.run_engineer("r1")
         assert history.update_run.call_args.kwargs["paths"] == {"script_path": "/tmp/scripts/r1/api_client.py"}
 
@@ -470,7 +480,7 @@ class TestStoppedEngineerRuns:
 class TestReengineeredRunCost:
     @pytest.fixture
     def history(self, monkeypatch, tmp_path):
-        from reverse_api.session import SessionManager
+        from reverse_api.runs.session import SessionManager
 
         config = MagicMock()
         config.get.side_effect = lambda key, default=None: {"sdk": "claude", "real_time_sync": True}.get(key, default)
@@ -483,32 +493,31 @@ class TestReengineeredRunCost:
 
     def test_a_reengineer_adds_to_what_the_run_spent(self, history, tmp_path):
         result = {"script_path": str(tmp_path / "api_client.py"), "usage": {"estimated_cost_usd": 0.25, "input_tokens": 400}}
-        with patch("reverse_api.engineer.run_reverse_engineering", return_value=result):
+        with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=result):
             cli.run_engineer("r1", additional_instructions="add pagination")
             cli.run_engineer("r1", additional_instructions="add retries")
-        from reverse_api.session import SessionManager
+        from reverse_api.runs.session import SessionManager
 
         usage = SessionManager(tmp_path / "history.json").get_run("r1")["usage"]
         assert usage == {"estimated_cost_usd": pytest.approx(1.0), "input_tokens": 1800}
 
 
 def test_haiku_4_5_never_gets_an_effort():
-    from reverse_api import utils
 
     with patch("reverse_api.config.ConfigManager.get", return_value="high"):
-        assert utils.build_sdk_effort("claude-haiku-4-5") == {}
-        assert utils.build_sdk_effort("claude-haiku-5-5") == {"effort": "high"}
+        assert claude_options.build_sdk_effort("claude-haiku-4-5") == {}
+        assert claude_options.build_sdk_effort("claude-haiku-5-5") == {"effort": "high"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider,renamed,told", [("agent-browser", True, True), ("agent-browser", False, False), ("auto", True, False)])
 async def test_a_resumed_agent_browser_run_is_told_its_new_session_and_har(tmp_path, provider, renamed, told):
-    from reverse_api.auto_engineer import ClaudeAutoEngineer
+    from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
     eng = ClaudeAutoEngineer(run_id="run1", prompt="jobs", output_dir=str(tmp_path), agent_provider=provider, verbose=False)
     eng.resume_session = "session-1"
     if renamed:
-        eng.mcp_run_id = "run1-1766300000"  # what cli.py gives a resumed run's new browser stretch
+        eng.mcp_run_id = "run1-1766300000"  # what the cli gives a resumed run's new browser stretch
     eng.message_store = MagicMock()
     eng._prompt_follow_up = AsyncMock(return_value="now add pagination")  # type: ignore[method-assign]
 

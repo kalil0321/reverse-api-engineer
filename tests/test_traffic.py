@@ -14,8 +14,8 @@ from urllib.parse import quote, quote_plus
 
 import pytest
 
-from reverse_api import traffic
-from reverse_api.traffic import _Shaper, kind, merge, observe
+from reverse_api.isolation import traffic
+from reverse_api.isolation.traffic import _Shaper, kind, merge, observe
 from tests.fake_secrets import fake_secret
 
 

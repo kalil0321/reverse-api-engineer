@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api import agent_browser
+from reverse_api.browser import agentbrowser as agent_browser
 
 
 @pytest.fixture(autouse=True)
@@ -81,7 +81,7 @@ def test_npm_global_install_then_help():
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_fn):
         with patch.object(agent_browser.subprocess, "run", side_effect=npm_then_help) as run:
-            with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value="agent-browser@test"):
+            with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@test"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
     assert any("Installed upstream agent-browser" in n for n in st.notices)
@@ -107,7 +107,7 @@ def test_npm_missing_falls_back_npx():
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
         with patch.object(agent_browser.subprocess, "run", return_value=help_ok):
-            with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value="agent-browser@x"):
+            with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@x"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
     assert any("npm was not found" in n.lower() for n in st.notices)
@@ -120,9 +120,9 @@ def test_npx_package_env_overrides(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_prompt_fields_includes_shell_and_notes():
-    with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value="pkg@x"):
-        with patch("reverse_api.agent_browser.agent_browser_extra_notes", return_value="cloud hint"):
-            with patch("reverse_api.agent_browser.agent_browser_shell_invoker", return_value="agent-browser"):
+    with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="pkg@x"):
+        with patch("reverse_api.browser.agentbrowser.agent_browser_extra_notes", return_value="cloud hint"):
+            with patch("reverse_api.browser.agentbrowser.agent_browser_shell_invoker", return_value="agent-browser"):
                 fields = agent_browser.agent_browser_prompt_fields(run_id="run1", headless=True)
     assert fields["agent_browser_session"] == "rae-run1"
     assert fields["agent_browser_npx_package"] == "pkg@x"
@@ -132,7 +132,7 @@ def test_prompt_fields_includes_shell_and_notes():
 
 def test_extra_notes_env_overrides_config(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("RAE_AGENT_BROWSER_NOTES", "from env")
-    with patch("reverse_api.agent_browser._config_manager_snapshot", return_value={"agent_browser_notes": "from config"}):
+    with patch("reverse_api.browser.agentbrowser._config_manager_snapshot", return_value={"agent_browser_notes": "from config"}):
         assert agent_browser.agent_browser_extra_notes() == "from env"
 
 
@@ -152,7 +152,7 @@ def test_global_install_missing_path_falls_back_npx():
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
         with patch.object(agent_browser.subprocess, "run", side_effect=[MagicMock(returncode=0), help_ok]) as run:
-            with patch("reverse_api.agent_browser.agent_browser_npx_package", return_value="agent-browser@pin"):
+            with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@pin"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
     assert agent_browser.agent_browser_shell_invoker() == "npx -y agent-browser@pin"

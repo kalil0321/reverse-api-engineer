@@ -13,24 +13,25 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import capture, cli, context
+from reverse_api.cli import commands as cli
 from reverse_api.config import ConfigManager
-from reverse_api.session import SessionManager
+from reverse_api.runs import capture, context
+from reverse_api.runs.session import SessionManager
 
 ENGINES = {
-    ("engineer", "claude"): "reverse_api.engineer.ClaudeEngineer",
-    ("engineer", "opencode"): "reverse_api.opencode_engineer.OpenCodeEngineer",
-    ("engineer", "copilot"): "reverse_api.copilot_engineer.CopilotEngineer",
-    ("engineer", "cursor"): "reverse_api.cursor_engineer.CursorEngineer",
-    ("engineer", "codex"): "reverse_api.codex_engineer.CodexEngineer",
-    ("engineer", "hermes"): "reverse_api.hermes_engineer.HermesEngineer",
-    ("engineer", "antigravity"): "reverse_api.antigravity_engineer.AntigravityEngineer",
-    ("agent", "claude"): "reverse_api.auto_engineer.ClaudeAutoEngineer",
-    ("agent", "opencode"): "reverse_api.auto_engineer.OpenCodeAutoEngineer",
-    ("agent", "copilot"): "reverse_api.auto_engineer.CopilotAutoEngineer",
-    ("agent", "cursor"): "reverse_api.cursor_engineer.CursorAutoEngineer",
-    ("agent", "codex"): "reverse_api.codex_engineer.CodexAutoEngineer",
-    ("agent", "antigravity"): "reverse_api.antigravity_engineer.AntigravityAutoEngineer",
+    ("engineer", "claude"): "reverse_api.engines.claude.engineer.ClaudeEngineer",
+    ("engineer", "opencode"): "reverse_api.engines.opencode.engineer.OpenCodeEngineer",
+    ("engineer", "copilot"): "reverse_api.engines.copilot.engineer.CopilotEngineer",
+    ("engineer", "cursor"): "reverse_api.engines.cursor.engineer.CursorEngineer",
+    ("engineer", "codex"): "reverse_api.engines.codex.engineer.CodexEngineer",
+    ("engineer", "hermes"): "reverse_api.engines.hermes.engineer.HermesEngineer",
+    ("engineer", "antigravity"): "reverse_api.engines.antigravity.engineer.AntigravityEngineer",
+    ("agent", "claude"): "reverse_api.engines.claude.agent.ClaudeAutoEngineer",
+    ("agent", "opencode"): "reverse_api.engines.opencode.agent.OpenCodeAutoEngineer",
+    ("agent", "copilot"): "reverse_api.engines.copilot.agent.CopilotAutoEngineer",
+    ("agent", "cursor"): "reverse_api.engines.cursor.agent.CursorAutoEngineer",
+    ("agent", "codex"): "reverse_api.engines.codex.agent.CodexAutoEngineer",
+    ("agent", "antigravity"): "reverse_api.engines.antigravity.agent.AntigravityAutoEngineer",
 }
 
 CONFIG = {
