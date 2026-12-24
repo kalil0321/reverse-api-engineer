@@ -194,6 +194,22 @@ def check_browser_url(url: str, timeout: float = 3.0) -> AutoConnectStatus:
     return AutoConnectStatus(True, f"{info.get('Browser') or 'Chrome'} reachable at {url}{via}")
 
 
+def socket_at(url: str, timeout: float = 3.0) -> str:
+    """The WebSocket address of the Chrome whose DevTools answer at ``url``."""
+    with urllib.request.urlopen(devtools_url(url).rstrip("/") + "/json/version", timeout=timeout) as resp:  # noqa: S310 - configured, or rae's own
+        return str(json.loads(resp.read().decode("utf-8"))["webSocketDebuggerUrl"])
+
+
+def user_chrome_socket() -> str:
+    """The WebSocket address of the user's Chrome; call it once ``check_chrome_connection`` is ok. A Chrome that allows
+    remote debugging from its settings page answers no HTTP request: its file gives the port and the path."""
+    if url := chrome_browser_url():
+        return socket_at(url)
+    data_dir = chrome_user_data_dir()
+    port, path = ((data_dir or Path()) / "DevToolsActivePort").read_text(encoding="utf-8").split()[:2]
+    return f"ws://127.0.0.1:{port}{path}"
+
+
 def check_chrome_connection(config_get: Callable[..., Any] | None = None) -> tuple[str, AutoConnectStatus]:
     """Preflight for headed chrome-mcp: the check name and its status."""
     url = chrome_browser_url(config_get)

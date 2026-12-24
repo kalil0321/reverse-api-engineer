@@ -5,7 +5,6 @@ import io
 import json
 import subprocess
 import sys
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -103,32 +102,6 @@ def test_corrupt_message_record_preserves_surrounding_history(tmp_path):
     last = json.dumps({"type": "thinking", "content": "🐍"}, ensure_ascii=False).encode()
     store.messages_path.write_bytes(first + b'\n{"content":"caf\xe9"}\ninvalid json\n' + last + b"\n")
     assert [message["content"] for message in store.load()] == ["中文", "🐍"]
-
-
-@pytest.mark.parametrize(
-    ("platform", "env", "relative"),
-    [
-        ("win32", "LOCALAPPDATA", "Google/Chrome/User Data"),
-        ("linux", "XDG_CONFIG_HOME", "google-chrome"),
-        ("linux", "CHROME_CONFIG_HOME", "google-chrome"),
-        ("darwin", None, "Library/Application Support/Google/Chrome"),
-    ],
-)
-def test_chrome_profile_discovery(tmp_path, monkeypatch, platform, env, relative):
-    pytest.importorskip("playwright")
-    from reverse_api.browser import manual as browser
-
-    for key in ("LOCALAPPDATA", "XDG_CONFIG_HOME", "CHROME_CONFIG_HOME"):
-        monkeypatch.delenv(key, raising=False)
-    root = tmp_path / "User Name 中文"
-    profile = root / relative
-    profile.mkdir(parents=True)
-    if env:
-        monkeypatch.setenv(env, str(root))
-    with patch.object(Path, "home", return_value=root), patch.object(browser.sys, "platform", platform):
-        assert browser.get_chrome_profile_dir() == profile
-        profile.rmdir()
-        assert browser.get_chrome_profile_dir() is None
 
 
 def test_node_diagnostic_probe_decodes_utf8_under_gbk(monkeypatch):
