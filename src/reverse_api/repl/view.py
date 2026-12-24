@@ -7,7 +7,6 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +21,9 @@ from rich.table import Table
 from rich.text import Text
 
 from .. import __version__
-from ..engines.claude.options import predates_effort
 from ..runs.usage import recorded_cost, usage_tokens
-from ..ui.theme import MODE_COLORS
 from .logo import LOGO_COLS, logo_rows
+from .state import EFFORTS, SessionState, model_label
 from .style import (
     AMBER,
     CHIP_INK,
@@ -48,9 +46,9 @@ from .style import (
     rich_style,
     width,
 )
+from .text import escape_partial, first_words, hanging, k, link, money, readable, strip_markdown, terminal_safe
 from .transcript import Raw, Transcript
 
-EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 VERB_COL = 9
 INDENT = 6 + VERB_COL
 CODE_PREVIEW = 8
@@ -80,18 +78,6 @@ LANGUAGES = {
     ".sh": "bash",
 }
 LANGUAGE_NAMES = {"csharp": "c#", "javascript": "javascript", "typescript": "typescript", "powershell": "powershell"}
-
-
-def model_label(model: str | None) -> str:
-    """Short lowercase name for a model id: claude-sonnet-5-5 reads as sonnet 5.5."""
-    if not model:
-        return "default model"
-    m = re.match(r"claude-(sonnet|opus|haiku)-(\d+)-(\d+)", model)
-    return f"{m.group(1)} {m.group(2)}.{m.group(3)}" if m else model
-
-
-def default_effort(model: str | None) -> str:
-    return "medium" if model in ("claude-opus-5-5", "claude-haiku-5-5") else "high"
 
 
 def language_for(path: str | Path) -> str:
@@ -126,43 +112,6 @@ class AgentMarkdown(Markdown):
         self.parsed = MarkdownIt().enable("strikethrough").enable("table").disable(["html_inline", "html_block"]).parse(markup)
 
 
-# Flag emoji are pairs of regional indicators; terminals draw them wider than they are counted,
-# which leaves stray characters behind on redraw. Variation selectors, joiners and skin tones
-# cause the same drift, so text gets their plain form.
-_DRIFT = re.compile("[\U0001f1e6-\U0001f1ff]{2}\\s?|[\ufe0f\u200d\U0001f3fb-\U0001f3ff]")
-
-
-def terminal_safe(text: str) -> str:
-    return _DRIFT.sub("", text)
-
-
-ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-
-
-def readable(line: str) -> str:
-    """A line of tool output, or a word for it when it is bytes rather than text, such as a compressed body.
-    Terminal colors are text: a test runner's green PASS is not binary."""
-    text = ANSI.sub("", line)
-    odd = sum(1 for ch in text if ch == "\ufffd" or (ord(ch) < 32 and ch != "\t"))
-    return "(binary data)" if text and odd * 10 > len(text) else line
-
-
-def strip_markdown(text: str) -> str:
-    """Thinking summaries come as light Markdown; a margin note shows them as plain text."""
-    text = re.sub(r"\*\*(\S(?:.*?\S)?)\*\*", r"\1", text)  # only ** bold: __ is too often part of a name
-    return re.sub(r"(`|^#+\s+|^\s*[-*]\s+(?=\S))", "", text, flags=re.MULTILINE)
-
-
-def first_words(text: str, limit: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def escape_partial(text: str) -> str:
-    """Half-streamed Markdown, kept from opening a code block that has not closed yet."""
-    return text + "\n```" if text.count("```") % 2 else text
-
-
 def run_summary(run: dict[str, Any]) -> str:
     """One line for a past run in a picker: when, what was asked, what it cost."""
     when = str(run.get("timestamp", ""))[5:16].replace("T", " ")
@@ -170,15 +119,6 @@ def run_summary(run: dict[str, Any]) -> str:
     prompt = prompt if len(prompt) <= 44 else prompt[:43] + "…"
     cost = recorded_cost(run.get("usage")) or 0
     return f"{when}  {prompt:<44}  " + (money(cost) if cost else "")
-
-
-def link(text: str, target: Path | str) -> str:
-    """Clickable text; a relative path has no file URI, so it stays plain."""
-    if isinstance(target, Path):
-        if not target.is_absolute():
-            return escape(text)
-        target = target.as_uri()
-    return f"[link={target.replace('[', '%5B').replace(']', '%5D')}]{escape(text)}[/link]"
 
 
 class Deferred:
@@ -194,93 +134,6 @@ class Deferred:
         yield self._built
 
 
-@dataclass
-class Picker:
-    title: str
-    items: list[tuple[str, str, str]]  # value, label, description
-    current: str | None
-    on_pick: Callable[[str | None], None]
-    index: int = 0
-    question: bool = False  # an agent question, which ends with its run
-    multi: bool = False  # several options can be chosen, with space, before enter sends them
-    chosen: list[str] = field(default_factory=list)
-    typed: bool = False  # enter sends what was typed in the bar, when anything was
-    search: bool = False  # what is typed in the bar narrows the items
-    hint: str = ""  # shown in the empty bar: what typing does here
-
-
-@dataclass
-class SessionState:
-    mode: str = "agent"
-    sdk: str = "claude"
-    model: str | None = None
-    effort: str | None = None  # None: the model's default
-    run_id: str | None = None
-    running: bool = False  # the agent is working
-    waiting: bool = False  # a run is open and waits for a follow-up
-    verb: str = "thinking"
-    kind: str = "other"
-    started: float = 0.0
-    tokens: int = 0  # the open run's
-    cost: float = 0.0  # the session's spend
-    run_cost: float = 0.0  # the open run's, next to its tokens on the client card
-    step: int = 0
-    host: str = ""
-    client_name: str = ""
-    last_client: Path | None = None
-    queue: list[str] = field(default_factory=list)
-    scroll: int = 0  # lines scrolled up from the latest output
-    folded: bool = False  # some output was cut short, so ctrl+o has more to show
-    flash: tuple[str, float] | None = None  # a short confirmation for the status row, until its time
-    palette_index: int = 0
-    picker: Picker | None = None
-    question: Any = None  # a free-text question waiting for the next Enter
-    # The open run's own model, SDK and effort. They can differ from the selection above, which is
-    # what the next run starts with: a resumed run keeps its SDK, and /model mid-run waits for the next one.
-    run_model: str | None = None
-    run_sdk: str | None = None
-    run_effort: str | None = None
-    codex_effort: str | None = None  # None: the Codex model's default, which only its catalog knows
-    # The run engineer mode works on, (run id, prompt): the one chosen, else the latest with a HAR.
-    engineer_target: tuple[str, str] | None = None
-    engineer_chosen: bool = False
-
-    @property
-    def accent(self) -> str:
-        return MODE_COLORS.get(self.mode, PINK)
-
-    @property
-    def model_label(self) -> str:
-        return model_label(self.model)
-
-    @property
-    def effort_label(self) -> str:
-        return self.effort or default_effort(self.model)
-
-    @property
-    def has_effort(self) -> bool:
-        return self.sdk == "claude" and not predates_effort(self.model)
-
-    @property
-    def no_effort_reason(self) -> str:
-        if self.sdk == "claude":
-            return f"{model_label(self.model)} has no effort setting · /model picks one that does"
-        return f"effort is a claude setting · this session runs {self.sdk} {self.model_label}"
-
-    @property
-    def live_model_label(self) -> str:
-        """The model the next message goes to: the open run's, else the selected one."""
-        return model_label(self.run_model or self.model)
-
-    @property
-    def run_open(self) -> bool:
-        return self.running or self.waiting
-
-    def elapsed(self) -> str:
-        secs = int(time.time() - self.started) if self.started else 0
-        return f"{secs // 60}m{secs % 60:02d}s" if secs >= 60 else f"{secs}s"
-
-
 PLAN_STATUSES = {
     "pending": "pending",
     "todo": "pending",
@@ -293,23 +146,6 @@ PLAN_STATUSES = {
     "cancelled": "cancelled",
     "canceled": "cancelled",
 }
-
-
-def hanging(mark: Text, body: Text, margin: int) -> Table:
-    """A mark right-aligned in a margin of this width, and text that wraps under itself instead of the left edge."""
-    grid = Table.grid(padding=(0, 1))
-    grid.add_column(width=margin, justify="right")
-    grid.add_column(overflow="fold")  # a path or URL breaks across lines rather than losing its end
-    grid.add_row(mark, body)
-    return grid
-
-
-def k(n: float) -> str:
-    return f"{n / 1000:.1f}k" if n >= 1000 else str(int(n))
-
-
-def money(cost: float) -> str:
-    return "<$0.01" if 0 < cost < 0.005 else f"${cost:.2f}"
 
 
 class LedgerView:

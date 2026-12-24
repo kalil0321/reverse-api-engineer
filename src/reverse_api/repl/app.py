@@ -9,21 +9,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
-import os
 import re
 import signal
-import subprocess
 import sys
 import threading
 import time
 import warnings
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, cast
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 import click
 from prompt_toolkit.application import Application, run_in_terminal
@@ -49,7 +44,9 @@ from ..runs import capture, context, engineering, records
 from ..runs.session import run_output_dir, run_sdk
 from ..runs.usage import recorded_cost, usage_tokens
 from . import clipboard, settings
-from .ledger import Bridge, LedgerUI, activate, first_line, short_name
+from .describe import short_name
+from .ledger import Bridge, LedgerUI, activate
+from .state import EFFORTS, Picker, SessionState, model_label
 from .style import DIM, INK, SKY, THEME, height, width
 from .transcript import (
     LINE_END,
@@ -65,7 +62,8 @@ from .transcript import (
     selected_text,
     text_of,
 )
-from .view import EFFORTS, LedgerView, Picker, SessionState, model_label, run_summary
+from .view import LedgerView, run_summary
+from .words import host_in, open_target, run_durations, user_words
 
 MODES = {
     "agent": "the agent browses the site and writes the client",
@@ -115,73 +113,11 @@ HISTORY_RUNS = 20
 ESC_WAIT = 0.05  # seconds a lone Esc waits for a key that would make it Option+something
 # Commands that open a picker are echoed once a choice shows something, not when the picker opens.
 PICKER_COMMANDS = {"/model", "/effort", "/mode", "/engineer", "/history", "/resume", "/settings"}
-URL_IN_PROMPT = re.compile(r"https?://([^/\s]+)|\b((?:[\w-]+\.)+(?:com|io|co|ch|de|fr|uk|org|net|dev|ai|app|so|sh|eu|jobs))\b")
 
 
 def around(index: int, count: int) -> int:
     """A list's index that goes around: past the last item to the first, before the first to the last."""
     return index % count if count else 0
-
-
-def file_path(target: str) -> str:
-    """A file:// link as a local path: url2pathname turns /C:/x into C:\\x on Windows, and a host makes a UNC path."""
-    parsed = urlparse(target)
-    path = url2pathname(parsed.path)
-    if parsed.netloc and parsed.netloc != "localhost":
-        sep = "\\" if sys.platform == "win32" else "/"
-        path = f"{sep}{sep}{parsed.netloc}{path}"
-    return path
-
-
-def open_target(target: str) -> None:
-    """Open a clicked link: files with the system's default app, URLs in the browser."""
-    path = file_path(target) if target.startswith("file://") else target
-    if sys.platform == "win32":
-        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
-        return
-    opener = "open" if sys.platform == "darwin" else "xdg-open"
-    subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
-
-
-def host_in(prompt: str) -> str:
-    m = URL_IN_PROMPT.search(prompt)
-    return (m.group(1) or m.group(2) or "") if m else ""
-
-
-def user_words(prompt: Any) -> str:
-    """What the user asked: the mission inside an agent's brief, the instructions or prompt inside an engineer's,
-    else the message itself."""
-    text = str(prompt or "")
-    found = (
-        re.search(r"<mission>(.*?)</mission>", text, re.DOTALL)
-        or re.search(r"\nAdditional instructions:\n(.*?)(?:\n## |\Z)", text, re.DOTALL)
-        or re.search(r"<user_prompt>(.*?)</user_prompt>", text, re.DOTALL)
-    )
-    words = (found.group(1) if found else text).strip()
-    return words if len(words) <= 500 else first_line(words, 200)
-
-
-RUN_PAUSE = 600  # seconds between two messages past which the run was waiting or set aside, not working
-
-
-def run_durations(messages: list[dict[str, Any]]) -> list[float]:
-    """Seconds a run had worked by each of its saved messages, without the long pauses of a resumed run."""
-    total, last, worked = 0.0, None, []
-    for msg in messages:
-        try:
-            stamp: datetime | None = datetime.fromisoformat(str(msg.get("timestamp")))
-        except ValueError:
-            stamp = None
-        if stamp is not None and last is not None and 0 <= (gap := (stamp - last).total_seconds()) <= RUN_PAUSE:
-            total += gap
-        last = stamp or last
-        worked.append(total)
-    return worked
-
-
-def run_duration(messages: list[dict[str, Any]]) -> float:
-    worked = run_durations(messages)
-    return worked[-1] if worked else 0.0
 
 
 class InputLexer(Lexer):

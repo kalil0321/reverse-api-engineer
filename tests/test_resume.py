@@ -35,7 +35,7 @@ class TestCursor:
         eng._one_turn = AsyncMock(return_value={"ok": True, "agentId": "agent-1"})  # type: ignore[method-assign]
         with (
             patch.dict("os.environ", {"CURSOR_API_KEY": "k"}),
-            patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None),
+            patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
         ):
             out = await eng.analyze_and_generate()
         assert out is not None and "script_path" in out
@@ -56,7 +56,7 @@ class TestCursor:
         eng._one_turn = AsyncMock(side_effect=one_turn)  # type: ignore[method-assign]
         with (
             patch.dict("os.environ", {"CURSOR_API_KEY": "k"}),
-            patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None),
+            patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
         ):
             await eng.analyze_and_generate()
         first = eng._one_turn.await_args_list[0]
@@ -386,7 +386,7 @@ class TestReviewedEdges:
 
         from rich.console import Console
 
-        from reverse_api.engines.opencode.engineer import format_error
+        from reverse_api.engines.opencode.events import format_error
 
         console = Console(file=StringIO(), no_color=True, width=200)
         console.print(format_error(ValueError("bad [bold]x[/] [/oops]")))
@@ -439,8 +439,9 @@ class TestReviewedResumeAgain:
 
     def test_usage_goes_only_to_the_session_ui(self, har_path, tmp_path):
         from reverse_api.repl.ledger import Bridge, LedgerUI
+        from reverse_api.repl.state import SessionState
         from reverse_api.repl.transcript import Transcript
-        from reverse_api.repl.view import LedgerView, SessionState
+        from reverse_api.repl.view import LedgerView
 
         eng = _cursor(har_path, tmp_path)
         eng.ui = MagicMock(shows_tool_results=True)

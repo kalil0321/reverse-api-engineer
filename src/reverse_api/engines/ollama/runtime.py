@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import atexit
-import json
 import os
 import shutil
 import subprocess
 import threading
 import time
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -18,8 +16,8 @@ from urllib.parse import urlparse
 import httpx2 as httpx
 
 from ...paths import get_config_path
-from ..opencode.client import HTTP_RETRY_ATTEMPTS, is_transient_http_status, retry_backoff_delay, retry_stats
 from ..opencode.urls import display_url
+from .retry import attempts_suffix, request_with_retry_async
 
 DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 MIN_OPENCODE_CONTEXT = 65_536
@@ -79,65 +77,6 @@ class OllamaProviderSetup:
     model: OllamaModel
     runtime_context_length: int | None = None
     """The context Ollama runs the model with, when it says."""
-
-
-def retry_suffix(attempts: int, elapsed: float) -> str:
-    """`` after N attempts (Xs)`` when more than one attempt was made, else empty."""
-
-    return f" after {attempts} attempts ({elapsed:.1f}s)" if attempts > 1 else ""
-
-
-def attempts_suffix(response: object) -> str:
-    """`` after N attempts (Xs)`` recorded on a response by a retry wrapper, else empty."""
-
-    attempts, elapsed = retry_stats(response)
-    return retry_suffix(attempts, elapsed)
-
-
-def _transient(response: httpx.Response) -> bool:
-    status = getattr(response, "status_code", None)
-    return isinstance(status, int) and is_transient_http_status(status)
-
-
-def _record_attempts(response: httpx.Response, attempts: int, started: float) -> None:
-    extensions = getattr(response, "extensions", None)
-    if isinstance(extensions, dict):
-        extensions["rae_attempts"] = attempts
-        extensions["rae_elapsed"] = time.monotonic() - started
-
-
-def request_with_retry(send: Callable[[], httpx.Response], *, attempts: int | None = None) -> httpx.Response:
-    """Send a synchronous request, retrying transient status codes up to ``attempts`` total attempts."""
-
-    limit = HTTP_RETRY_ATTEMPTS if attempts is None else attempts
-    started = time.monotonic()
-    attempt = 1
-    while True:
-        response = send()
-        if attempt >= limit or not _transient(response):
-            _record_attempts(response, attempt, started)
-            return response
-        delay = retry_backoff_delay(attempt - 1, response)
-        response.close()
-        time.sleep(delay)
-        attempt += 1
-
-
-async def request_with_retry_async(send: Callable[[], Awaitable[httpx.Response]], *, attempts: int | None = None) -> httpx.Response:
-    """Send an asynchronous request, retrying transient status codes up to ``attempts`` total attempts."""
-
-    limit = HTTP_RETRY_ATTEMPTS if attempts is None else attempts
-    started = time.monotonic()
-    attempt = 1
-    while True:
-        response = await send()
-        if attempt >= limit or not _transient(response):
-            _record_attempts(response, attempt, started)
-            return response
-        delay = retry_backoff_delay(attempt - 1, response)
-        await response.aclose()
-        await asyncio.sleep(delay)
-        attempt += 1
 
 
 def _config_manager_snapshot() -> dict[str, Any]:
@@ -452,97 +391,6 @@ async def _running_models(client: httpx.AsyncClient, shown: str, model_name: str
         if not passing or time.monotonic() >= deadline:
             raise OllamaSetupError(f"Ollama at {shown} could not say which context it runs {model_name!r} with ({failure} from /api/ps).")
         await asyncio.sleep(0.25)
-
-
-def opencode_ollama_env(setup: OllamaProviderSetup) -> dict[str, str]:
-    """Inline OpenCode config, merged into the user's: the Ollama rae checked, and the context rae gave an Ollama it
-    started or that Ollama runs the model with, both smaller than what the models report.
-
-    The address is always given, so that an ``ollama`` provider in the user's own config cannot send the run to
-    another server offering a model of the same name.
-    """
-
-    settings = {"baseURL": f"{setup.status.base_url}/v1"}
-    # A model can carry its own address too, which would win over the provider's.
-    limits: dict[str, Any] = {model.name: {"settings": dict(settings)} for model in setup.status.compatible_models}
-    limits.setdefault(setup.model.name, {"settings": dict(settings)})
-    if setup.status.allocated_context_length is not None:
-        for model in setup.status.compatible_models:
-            context_length = min(model.context_length, setup.status.allocated_context_length)
-            limits[model.name]["limit"] = {"context": context_length, "output": min(context_length, 8192)}
-    if setup.runtime_context_length is not None:
-        # OpenCode plans for the model's own limit unless told the smaller one Ollama really gives it.
-        context_length = min(setup.model.context_length, setup.runtime_context_length)
-        limits[setup.model.name]["limit"] = {"context": context_length, "output": min(context_length, 8192)}
-
-    raw = os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip()
-    try:
-        config = json.loads(raw) if raw else {}
-    except json.JSONDecodeError as e:
-        raise OllamaSetupError(f"OPENCODE_CONFIG_CONTENT is not valid JSON: {e}") from e
-    if not isinstance(config, dict):
-        raise OllamaSetupError("OPENCODE_CONFIG_CONTENT must contain a JSON object.")
-    providers = config.setdefault("providers", {})
-    if not isinstance(providers, dict):
-        raise OllamaSetupError("OPENCODE_CONFIG_CONTENT field 'providers' must be a JSON object.")
-    ollama = providers.setdefault("ollama", {})
-    if not isinstance(ollama, dict):
-        raise OllamaSetupError("OPENCODE_CONFIG_CONTENT field 'providers.ollama' must be a JSON object.")
-    for field, values in (("settings", settings), ("models", limits)):
-        if not values:
-            continue
-        current = ollama.setdefault(field, {})
-        if not isinstance(current, dict):
-            raise OllamaSetupError(f"OPENCODE_CONFIG_CONTENT field 'providers.ollama.{field}' must be a JSON object.")
-        _merge(current, values)
-    return {"OPENCODE_CONFIG_CONTENT": json.dumps(config, separators=(",", ":"), sort_keys=True)}
-
-
-def _merge(mine: dict[str, Any], rae: dict[str, Any]) -> None:
-    """Puts rae's settings into the user's, keeping everything of theirs that rae does not set."""
-    for key, value in rae.items():
-        current = mine.get(key)
-        if isinstance(current, dict) and isinstance(value, dict):
-            _merge(current, value)
-        else:
-            mine[key] = value
-
-
-async def validate_opencode_ollama_provider(
-    client: httpx.AsyncClient,
-    model_name: str,
-    location: dict[str, str] | None = None,
-    *,
-    wait: float = 15.0,
-    base_url: str | None = None,
-) -> None:
-    """Waits for OpenCode to have found the selected Ollama model, which it does every so often, and checks that it
-    sends it to the Ollama rae checked: a server rae did not start may be configured for another one."""
-
-    from ..opencode.catalog import get_opencode_model_catalog
-
-    checked = (base_url or ollama_base_url()).rstrip("/")
-    deadline = time.monotonic() + wait
-    while True:
-        catalog = await get_opencode_model_catalog(client, location, wait=0)
-        ollama = next((p for p in catalog["providers"] if p.get("id") == "ollama"), None)
-        model = (ollama or {}).get("models", {}).get(model_name)
-        # A model named in config is listed before OpenCode has found how to reach it.
-        if isinstance(model, dict) and model.get("package"):
-            settings = model.get("settings")
-            address = str(settings.get("baseURL") or "") if isinstance(settings, dict) else ""
-            if address and address.rstrip("/").removesuffix("/v1") != checked:
-                raise OllamaSetupError(
-                    f"OpenCode sends ollama/{model_name} to {display_url(address)}, not to the Ollama rae checked at {display_url(checked)}. "
-                    "Stop that OpenCode server so rae can start its own, or set ollama_base_url to that Ollama."
-                )
-            return
-        if time.monotonic() >= deadline:
-            raise OllamaSetupError(
-                f"OpenCode does not list ollama/{model_name}. Check that OpenCode reaches Ollama at "
-                f"{display_url(checked)}, or stop the OpenCode server so rae can start one that does."
-            )
-        await asyncio.sleep(1.0)
 
 
 def stop_managed_ollama_server() -> None:

@@ -138,7 +138,7 @@ class Runtime:
             return {"error": "stop"}
 
         monkeypatch.setenv("CURSOR_API_KEY", "test-key")
-        monkeypatch.setattr("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", lambda: None)
+        monkeypatch.setattr("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", lambda: None)
         monkeypatch.setattr(eng, "_one_turn", one_turn)
 
     def _codex(self, eng: Any, monkeypatch: pytest.MonkeyPatch) -> None:

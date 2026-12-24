@@ -14,6 +14,7 @@ import pytest
 
 from reverse_api.engines.opencode import client as http_client
 from reverse_api.engines.opencode import engineer as opencode_engineer
+from reverse_api.engines.opencode import events as opencode_events
 from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 from tests.fake_opencode import MODELS as FAKE_MODELS
 from tests.fake_opencode import (
@@ -830,16 +831,16 @@ async def test_a_question_is_its_description_and_its_title_the_header(tmp_path, 
 
 
 def test_a_multiselect_label_with_a_comma_is_one_choice():
-    from reverse_api.engines.opencode.engineer import _form_value
+    from reverse_api.engines.opencode.events import form_value
 
     field = {
         "type": "multiselect",
         "options": [{"value": "par", "label": "Paris, France"}, {"value": "fr", "label": "France"}, {"value": "ber", "label": "Berlin"}],
     }
-    assert _form_value(field, "Paris, France") == ["par"]
-    assert _form_value(field, "Berlin, Paris, France") == ["ber", "par"]
-    assert _form_value(field, "France, Berlin") == ["fr", "ber"]
-    assert _form_value({**field, "custom": True}, "Berlin, Rome") == ["ber", "Rome"]
+    assert form_value(field, "Paris, France") == ["par"]
+    assert form_value(field, "Berlin, Paris, France") == ["ber", "par"]
+    assert form_value(field, "France, Berlin") == ["fr", "ber"]
+    assert form_value({**field, "custom": True}, "Berlin, Rome") == ["ber", "Rome"]
 
 
 async def test_reasoning_counts_as_the_run_working(tmp_path, monkeypatch):
@@ -1428,7 +1429,7 @@ async def test_a_stop_that_cannot_list_the_jobs_cancels_the_ones_it_heard_of_and
 
 
 async def test_a_failed_request_s_error_shows_and_saves_no_credentials(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(opencode_engineer, "DEBUG", True)
+    monkeypatch.setattr(opencode_events, "DEBUG", True)
     FakeOpenCode(routes={("POST", "/api/session"): httpx.Response(403, json={"_tag": "Forbidden"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
     eng.BASE_URL = f"https://person:{SECRET}@server.example"

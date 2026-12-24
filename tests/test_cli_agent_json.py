@@ -752,7 +752,7 @@ def test_provider_interrupt_output_modes(tmp_path, monkeypatch, sdk, output_flag
             else:
                 client.return_value.__aenter__ = AsyncMock(side_effect=interrupt_type)
         else:
-            stack.enter_context(patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None))
+            stack.enter_context(patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None))
             if after_result:
                 stack.enter_context(patch("reverse_api.engines.cursor.agent.CursorAutoEngineer._one_turn", new=AsyncMock(return_value={})))
                 stack.enter_context(patch(

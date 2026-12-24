@@ -344,7 +344,7 @@ def test_findings_never_show_a_value_in_a_file_name_or_a_dotenv_key(tmp_path: Pa
     client = _write_clean_client(scripts_dir)
     keyed, cookie = fake_secret("k"), fake_secret("c")
     (scripts_dir / ".env").write_text(
-        f"ACME_API_KEY={FAKE_SESSION}\n{FAKE_SESSION}_TOKEN={keyed}\nCookie: {cookie}={keyed}x\n",
+        f"ACME_API_KEY={FAKE_SESSION}\n{FAKE_SESSION}TOKEN={keyed}\nCookie: {cookie}={keyed}x\n",
         encoding="utf-8",
     )
     (scripts_dir / f"notes-{FAKE_SESSION}.md").write_text(f"{FAKE_SESSION}\n", encoding="utf-8")
@@ -605,7 +605,7 @@ def test_names_are_masked_once_per_scan_when_every_line_matches(tmp_path: Path) 
         folder = tmp_path / str(lines)
         folder.mkdir()
         first = fake_secret("first") + fake_secret("_")
-        others = "".join(f"ACME_K{i}_TOKEN={fake_secret('k')}\n" for i in range(lines))
+        others = "".join(f"ACME_K{i}TOKEN={fake_secret('k')}\n" for i in range(lines))
         (folder / ".env").write_text(f"ACME_FIRST_TOKEN={first}\n{others}", encoding="utf-8")
         client = folder / "api_client.py"
         client.write_text(f"{first}\n" * lines, encoding="utf-8")

@@ -109,7 +109,7 @@ def _hermes_check(config: Settings) -> dict[str, Any]:
 
 
 def _agy_check(config: Settings) -> dict[str, Any]:
-    from .agy.engineer import AGY_BIN_ENV, INSTALL_HINT, agy_binary
+    from .agy.program import AGY_BIN_ENV, INSTALL_HINT, agy_binary
 
     if agy_binary() is None:
         return {"name": "sdk:agy", "status": "error", "message": f"{INSTALL_HINT}, or set {AGY_BIN_ENV}"}

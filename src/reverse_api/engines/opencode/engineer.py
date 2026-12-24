@@ -7,31 +7,20 @@ follows the server's event stream until the session's execution ends.
 import asyncio
 import contextlib
 import json
-import os
-import re
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
 
 import httpx2 as httpx
-from rich.markup import escape
 
 from ...config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 from ...ui.opencode import OpenCodeUI
-from ..base import NON_INTERACTIVE_ASK_USER_MESSAGE, BaseEngineer
-from ..ollama.runtime import (
-    MIN_OPENCODE_CONTEXT,
-    OllamaProviderSetup,
-    OllamaSetupError,
-    opencode_ollama_env,
-    prepare_ollama_model,
-    validate_opencode_ollama_provider,
-)
+from ..base import BaseEngineer
+from ..ollama.opencode import opencode_ollama_env, validate_opencode_ollama_provider
+from ..ollama.runtime import MIN_OPENCODE_CONTEXT, OllamaProviderSetup, OllamaSetupError, prepare_ollama_model
 from .catalog import opencode_model_reference, validate_opencode_model
 from .client import (
     HTTP_RETRY_ATTEMPTS,
@@ -43,18 +32,11 @@ from .client import (
     retry_backoff_delay,
     retry_stats,
 )
+from .events import _dict, _questions, _refused, content_text, debug_log, form_value, format_duration, format_error, read_lines, usage_of
 from .redact import redact_urls
 from .server import ensure_opencode_server
 from .settings import TESTED_OPENCODE_VERSION, OpenCodeSetupError, opencode_base_url, opencode_silence_limit
-from .urls import display_url, is_local_url, url_spans
-
-# Enable debug mode with OPENCODE_DEBUG=1
-DEBUG = os.environ.get("OPENCODE_DEBUG", "0") == "1"
-
-# Retry messages that waiting cannot fix: OpenCode would retry them for as long as the turn runs.
-OUT_OF_CREDIT = re.compile(r"credit|billing|insufficient|usage exceeded|usage limit|exceeded your current quota|payment required", re.IGNORECASE)
-# Query parameters that name an error. Other query values are the request's own and say nothing of a refusal.
-_ERROR_CODE_PARAMS = frozenset({"code", "error", "error_code", "errorcode", "error_type", "reason", "type"})
+from .urls import display_url, is_local_url
 
 # A turn has no time limit, only a limit on silence: OpenCode sends events while the agent works.
 SILENCE_LIMIT = 600.0
@@ -84,93 +66,6 @@ _SESSION_EVENTS = (
 )
 
 
-def _format_duration(seconds: float) -> str:
-    if seconds >= 60:
-        return f"{seconds:.0f}s ({seconds / 60:.0f} minutes)"
-    return f"{seconds:.1f}s"
-
-
-def debug_log(msg: str) -> None:
-    """Print debug message if DEBUG mode is enabled."""
-    if DEBUG:
-        ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        print(f"[{ts}] [DEBUG] {redact_urls(msg)}")
-
-
-def format_error(e: Exception) -> str:
-    """Format exception with full details in a pretty, readable format."""
-    # What the error says can name the request's URL, which can carry a password or a token: it is redacted before
-    # any markup is added around it.
-    error_type = escape(type(e).__name__)
-    error_msg = escape(redact_urls(str(e)))
-
-    # Build comprehensive error message with pretty formatting
-    lines = []
-
-    # Main error line - always show error type and message
-    if error_msg:
-        lines.append(f"[bold red]✗ {error_type}[/bold red]")
-        lines.append(f"  {error_msg}")
-    else:
-        lines.append(f"[bold red]✗ {error_type}[/bold red] (no message)")
-
-    # Add additional context for specific exception types
-    if isinstance(e, httpx.HTTPStatusError):
-        if hasattr(e, "response") and e.response is not None:
-            try:
-                status_code = e.response.status_code
-                status_text = escape(redact_urls(e.response.reason_phrase or "Unknown"))
-                lines.append(f"\n[dim]HTTP Status:[/dim] [yellow]{status_code}[/yellow] {status_text}")
-                attempts, elapsed = retry_stats(e.response)
-                if attempts > 1:
-                    lines.append(f"[dim]Attempts:[/dim] {attempts} ({elapsed:.1f}s)")
-
-                # Try to parse JSON response for better formatting
-                try:
-                    response_json = e.response.json()
-                    import json
-
-                    response_text = redact_urls(json.dumps(response_json, indent=2)[:1000])  # Limit to 1000 chars
-                    lines.append("\n[dim]Response Body:[/dim]")
-                    # Split into lines and indent
-                    for line in response_text.split("\n"):
-                        lines.append(f"  [dim]{escape(line)}[/dim]")
-                except Exception:
-                    # Fall back to text if not JSON
-                    response_text = redact_urls(e.response.text[:500])
-                    if response_text:
-                        lines.append("\n[dim]Response Body:[/dim]")
-                        lines.append(f"  [dim]{escape(response_text)}[/dim]")
-            except Exception:
-                pass
-
-    elif isinstance(e, httpx.ConnectError):
-        lines.append("\n[dim]Unable to connect to OpenCode server[/dim]")
-        if error_msg and "Connection refused" not in error_msg:
-            lines.append(f"  [dim]{error_msg}[/dim]")
-
-    elif isinstance(e, httpx.ReadError):
-        lines.append("\n[dim]Connection was interrupted while reading response[/dim]")
-        if error_msg:
-            lines.append(f"  [dim]{error_msg}[/dim]")
-
-    elif isinstance(e, httpx.TimeoutException):
-        lines.append("\n[dim]Request timed out[/dim]")
-        if error_msg:
-            lines.append(f"  [dim]{error_msg}[/dim]")
-
-    # In debug mode, include traceback
-    if DEBUG:
-        import traceback
-
-        tb_str = redact_urls("".join(traceback.format_exception(type(e), e, e.__traceback__)))
-        lines.append("\n[dim]Traceback:[/dim]")
-        for line in tb_str.split("\n"):
-            lines.append(f"  [dim]{escape(line)}[/dim]")
-
-    return "\n".join(lines)
-
-
 class OpenCodeEngineer(BaseEngineer):
     """Uses OpenCode AI to analyze HAR files and generate Python API scripts."""
 
@@ -193,7 +88,8 @@ class OpenCodeEngineer(BaseEngineer):
 
         super().__init__(*args, **kwargs)
 
-        from ...repl.ledger import OpenCodeLedgerUI, active
+        from ...repl.ledger import active
+        from ...repl.opencode import OpenCodeLedgerUI
 
         # OpenCode's own events need their own UI: the session's when it is open, else the plain terminal's.
         bridge = active()
@@ -323,7 +219,7 @@ class OpenCodeEngineer(BaseEngineer):
         if self.resume_session:
             sid = str(self.resume_session)
             info = opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))
-            self._baselines[sid] = _usage_of(info)
+            self._baselines[sid] = usage_of(info)
             await self._known_subagents(client, sid)
             # A follow-up uses the model chosen now, as a new run would.
             (await opencode_request(client, "POST", f"/api/session/{sid}/model", json={"model": self._model_ref()})).raise_for_status()
@@ -562,7 +458,7 @@ class OpenCodeEngineer(BaseEngineer):
                         # close, the stream at the first quiet moment.
                         lines: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
                         self._lines = lines
-                        reader = asyncio.create_task(_read_lines(response, lines, self._arrived))
+                        reader = asyncio.create_task(read_lines(response, lines, self._arrived))
                         try:
                             while True:
                                 # A check falls due even under a steady flow of other sessions' events.
@@ -706,7 +602,7 @@ class OpenCodeEngineer(BaseEngineer):
             silent = now - self._last_activity
             attempts = max(self._attempts, 1)
             self._last_error = (
-                f"OpenCode sent nothing for {_format_duration(silent)} after {attempts} "
+                f"OpenCode sent nothing for {format_duration(silent)} after {attempts} "
                 f"{'attempt' if attempts == 1 else 'attempts'}; the turn was stopped."
             )
             return True
@@ -867,7 +763,7 @@ class OpenCodeEngineer(BaseEngineer):
                     pending.append(child_id)
                     self._child_sessions.add(child_id)
                     self._lineage[child_id] = True
-                    self._baselines[child_id] = _usage_of(_dict(child))
+                    self._baselines[child_id] = usage_of(_dict(child))
 
     def _ours(self) -> set[str]:
         return {str(self._session_id), *self._child_sessions} if self._session_id else set(self._child_sessions)
@@ -906,7 +802,7 @@ class OpenCodeEngineer(BaseEngineer):
             self._lineage[found] = ours
             if ours:
                 self._child_sessions.add(found)
-                self._baselines.setdefault(found, _usage_of(info))
+                self._baselines.setdefault(found, usage_of(info))
         return ours
 
     async def _on_event(self, client: httpx.AsyncClient, kind: str, data: dict[str, Any]) -> bool:  # noqa: C901 — one branch per event
@@ -964,17 +860,17 @@ class OpenCodeEngineer(BaseEngineer):
             self.message_store.save_tool_start(name, tool_input)
         elif kind == "session.tool.success":
             name = self._tool_names.get(str(data.get("id")), "tool")
-            output = _content_text(data.get("content"))
+            output = content_text(data.get("content"))
             self.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))
             self.message_store.save_tool_result(name, False, output)
         elif kind == "session.tool.failed":
             name = self._tool_names.get(str(data.get("id")), "tool")
             error = _dict(data.get("error"))
-            output = redact_urls(str(error.get("message") or _content_text(data.get("content")) or "Tool error"))
+            output = redact_urls(str(error.get("message") or content_text(data.get("content")) or "Tool error"))
             self.opencode_ui.tool_result(name, True, output, call_id=str(data.get("id")))
             self.message_store.save_tool_result(name, True, output)
         elif kind == "session.usage.updated":
-            self._session_totals[sid] = _usage_of(data)
+            self._session_totals[sid] = usage_of(data)
             self._update_usage()
             if self._over_budget():
                 self._last_error = self._budget_error()
@@ -1069,7 +965,7 @@ class OpenCodeEngineer(BaseEngineer):
         """The sessions' own totals once the turn is over: usage can be reported after an execution ends."""
         for sid in sorted(self._ours()):
             try:
-                self._session_totals[sid] = _usage_of(_dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))))
+                self._session_totals[sid] = usage_of(_dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))))
             except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
                 debug_log(f"Usage of {sid} unknown: {e}")
         self._update_usage()
@@ -1090,7 +986,7 @@ class OpenCodeEngineer(BaseEngineer):
             questions = _questions(form, askable)
             async with self._asking:
                 answers = await self._ask_user_questions(questions)
-            answer = {field["key"]: _form_value(field, answers.get(q["question"], "")) for field, q in zip(askable, questions, strict=True)}
+            answer = {field["key"]: form_value(field, answers.get(q["question"], "")) for field, q in zip(askable, questions, strict=True)}
             response = await opencode_request(client, "POST", f"{route}/reply", json={"answer": answer})
             if response.status_code >= 400:
                 await client.delete(route)
@@ -1202,25 +1098,6 @@ class OpenCodeEngineer(BaseEngineer):
         return session_id == self._session_id or session_id in self._child_sessions
 
 
-def _refused(error: dict[str, Any]) -> bool:
-    """A refusal that waiting cannot fix, lack of credit or quota: by its type, its words, or an error code a URL in it
-    carries. The rest of a URL, its other query values included, is the request's own."""
-    if error.get("type") == "provider.free-limit":
-        return True
-    message = str(error.get("message") or "")
-    words, codes, at = [], [], 0
-    for start, end in url_spans(message):
-        words.append(message[at:start])
-        try:
-            query = urlsplit(message[start:end]).query
-        except ValueError:
-            query = ""
-        codes += [value for name, value in parse_qsl(query) if name.casefold() in _ERROR_CODE_PARAMS]
-        at = end
-    words.append(message[at:])
-    return bool(OUT_OF_CREDIT.search(" ".join(["".join(words), *codes])))
-
-
 async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
     """Sends a cleanup request, and again once if it failed in a way that may pass. Why it failed, else None: what is
     already gone counts as done."""
@@ -1239,101 +1116,6 @@ async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
         if not is_transient_http_status(response.status_code):
             break
     return failure
-
-
-async def _read_lines(
-    response: httpx.Response, lines: asyncio.Queue[str | BaseException | None], arrived: Callable[[str | BaseException | None], None]
-) -> None:
-    """Puts each line of a stream in the queue, then None at its end, or the error that ended it."""
-    try:
-        async for line in response.aiter_lines():
-            arrived(line)
-            lines.put_nowait(line)
-    except Exception as e:  # noqa: BLE001  # handed to the reader of the queue
-        arrived(e)
-        lines.put_nowait(e)
-        return
-    lines.put_nowait(None)
-
-
-def _dict(value: object) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def _usage_of(record: dict[str, Any]) -> dict[str, float]:
-    """A session's usage so far, from its info or a usage event."""
-    tokens = _dict(record.get("tokens"))
-    cache = _dict(tokens.get("cache"))
-
-    def number(value: object) -> float:
-        return float(value) if isinstance(value, int | float) else 0.0
-
-    return {
-        "input": number(tokens.get("input")),
-        "output": number(tokens.get("output")),
-        "reasoning": number(tokens.get("reasoning")),
-        "cache_read": number(cache.get("read")),
-        "cache_write": number(cache.get("write")),
-        "cost": number(record.get("cost")),
-    }
-
-
-def _content_text(content: object) -> str:
-    """The text of a tool's result; files it returned are named."""
-    if not isinstance(content, list):
-        return ""
-    parts = []
-    for item in content:
-        if isinstance(item, dict) and item.get("type") == "text":
-            parts.append(str(item.get("text") or ""))
-        elif isinstance(item, dict) and item.get("type") == "file":
-            parts.append(f"[{item.get('name') or item.get('uri') or 'file'}]")
-    return "\n".join(parts)
-
-
-def _questions(form: dict[str, Any], fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One question per field, each worded differently: the answers come back keyed by the question."""
-    questions: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for field in fields:
-        # A field's title is a short header; its description, when there is one, is the question itself.
-        text = str(field.get("description") or field.get("title") or form.get("title") or field["key"])
-        base, n = text, 2
-        while text in seen:
-            text, n = f"{base} ({n})", n + 1
-        seen.add(text)
-        options = [o for o in field.get("options") or [] if isinstance(o, dict) and o.get("label")]
-        questions.append(
-            {
-                "question": text,
-                "header": str(field.get("title") or form.get("title") or ""),
-                "options": [{"label": str(o["label"]), "description": str(o.get("description") or "")} for o in options],
-                "multiSelect": field.get("type") == "multiselect",
-            }
-        )
-    return questions
-
-
-def _form_value(field: dict[str, Any], answer: str) -> str | list[str]:
-    """An answer in the field's terms: an option's value for its label, a list for a multiselect.
-
-    The answers to a multiselect come back as one string of labels joined by commas, and a label may hold a comma
-    itself, so the options are found by their labels, the longest first.
-    """
-    options = [(str(o.get("label")), str(o.get("value"))) for o in field.get("options") or [] if isinstance(o, dict) and o.get("label")]
-    by_label = dict(options)
-    if field.get("type") != "multiselect":
-        return by_label.get(answer, answer or NON_INTERACTIVE_ASK_USER_MESSAGE)
-    rest, chosen = f", {answer},", []
-    for label, value in sorted(options, key=lambda option: len(option[0]), reverse=True):
-        marker = f", {label},"
-        if marker in rest:
-            at = rest.index(marker)
-            chosen.append((at, value))
-            # Masked in place: the positions of the other labels, and the comma two labels share, stay.
-            rest = rest[:at] + "," + "\0" * (len(marker) - 2) + "," + rest[at + len(marker) :]
-    extra = [part.strip() for part in rest.replace("\0", "").split(",") if part.strip()] if field.get("custom") else []
-    return [value for _, value in sorted(chosen)] + extra
 
 
 def run_opencode_engineering(

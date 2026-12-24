@@ -64,7 +64,7 @@ async def test_a_stop_during_a_follow_up_keeps_the_finished_turn(tmp_path, monke
         eng = engine(mode, "cursor", tmp_path)
         eng.interactive = True
         monkeypatch.setenv("CURSOR_API_KEY", "test-key")
-        monkeypatch.setattr("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", lambda: None)
+        monkeypatch.setattr("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", lambda: None)
     eng.ui = MagicMock()
     (eng.scripts_dir / eng._get_client_filename()).write_text("print('jobs')\n")
     turns = [({"agentId": "a1"}, 10), (asyncio.CancelledError(), 25)]

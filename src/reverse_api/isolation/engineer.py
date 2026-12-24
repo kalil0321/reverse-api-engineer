@@ -25,15 +25,9 @@ from rich.console import Console
 from rich.markup import escape
 
 from .. import prompts
-from ..engines.ollama.runtime import (
-    HTTP_RETRY_ATTEMPTS,
-    attempts_suffix,
-    is_transient_http_status,
-    ollama_base_url,
-    request_with_retry,
-    retry_backoff_delay,
-    retry_suffix,
-)
+from ..engines.ollama.retry import attempts_suffix, request_with_retry, retry_suffix
+from ..engines.ollama.runtime import ollama_base_url
+from ..engines.opencode.client import HTTP_RETRY_ATTEMPTS, is_transient_http_status, retry_backoff_delay
 from ..paths import _validate_path_component, get_base_output_dir
 from ..runs import context
 from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS

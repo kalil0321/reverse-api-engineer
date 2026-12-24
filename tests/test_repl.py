@@ -19,9 +19,13 @@ from reverse_api.engines import models as model_choices
 from reverse_api.engines.codex.engineer import CodexModel
 from reverse_api.repl import ledger as bridge_mod
 from reverse_api.repl import updates
-from reverse_api.repl.ledger import Bridge, LedgerUI, describe, short_name
+from reverse_api.repl import words as repl_words
+from reverse_api.repl.describe import describe, short_name
+from reverse_api.repl.ledger import Bridge, LedgerUI
+from reverse_api.repl.state import SessionState, default_effort, model_label
+from reverse_api.repl.text import terminal_safe
 from reverse_api.repl.transcript import Raw, Selection, Transcript, TranscriptControl, TranscriptWriter, highlight, raw_lines, selected_text, text_of
-from reverse_api.repl.view import LedgerView, SessionState, default_effort, first_definition, model_label, terminal_safe
+from reverse_api.repl.view import LedgerView, first_definition
 from reverse_api.runs import capture, context, engineering
 
 
@@ -1239,7 +1243,7 @@ def test_long_diff_lines_and_binary_output_stay_readable(session, monkeypatch):
     lines = [line for line in plain(t).splitlines() if line.strip()]
     assert all(line.startswith(" " * 15) for line in lines), lines
     assert "(binary data)" in plain(t) and "\ufffd" not in plain(t)
-    from reverse_api.repl.view import readable
+    from reverse_api.repl.text import readable
 
     assert readable("\x1b[32mPASS\x1b[0m tests/test_api.py") == "\x1b[32mPASS\x1b[0m tests/test_api.py", "colors are text"
     ledger.diff("x" * 200, "y", "python")
@@ -1421,12 +1425,12 @@ class TestRunLifecycle:
         from reverse_api.repl import app
 
         monkeypatch.setattr(app.sys, "platform", "win32")
-        monkeypatch.setattr(app, "url2pathname", nturl2path.url2pathname)
-        assert app.file_path("file:///C:/Users/test/api_client.py") == "C:\\Users\\test\\api_client.py"
-        assert app.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
+        monkeypatch.setattr(repl_words, "url2pathname", nturl2path.url2pathname)
+        assert repl_words.file_path("file:///C:/Users/test/api_client.py") == "C:\\Users\\test\\api_client.py"
+        assert repl_words.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
         opened: list[str] = []
-        monkeypatch.setattr(app.os, "startfile", opened.append, raising=False)
-        app.open_target("file:///C:/Users/test/api_client.py")
+        monkeypatch.setattr(repl_words.os, "startfile", opened.append, raising=False)
+        repl_words.open_target("file:///C:/Users/test/api_client.py")
         assert opened == ["C:\\Users\\test\\api_client.py"]
 
 
@@ -1674,7 +1678,7 @@ class TestResume:
         assert "api_client.py ready" in text and "codex" in text and "claude" not in text.split("api_client.py ready")[1]
 
     def test_a_runs_duration_leaves_out_the_days_it_was_set_aside(self):
-        from reverse_api.repl.app import run_duration
+        from reverse_api.repl.words import run_duration
 
         stamps = ["2026-11-01T19:14:19", "2026-11-01T19:16:19", "2026-11-04T10:00:00", "2026-11-04T10:01:00"]
         assert run_duration([{"timestamp": s} for s in stamps]) == 180
@@ -1682,7 +1686,7 @@ class TestResume:
 
     def test_the_users_words_come_out_of_each_engines_brief(self):
         from reverse_api.prompts import load
-        from reverse_api.repl.app import user_words
+        from reverse_api.repl.words import user_words
 
         assert user_words("x <mission>all quotes</mission> y") == "all quotes"
         fields = dict.fromkeys(["har_path", "scripts_dir", "existing_client_guidance", "tag_mode_label", "run_id", "har_parent"], "x")
@@ -2177,7 +2181,7 @@ class TestEffortIsClaudeOnly:
 
 
 def test_tiny_costs_read_as_under_a_cent(session):
-    from reverse_api.repl.view import money
+    from reverse_api.repl.text import money
 
     st, _t, view, _b = session
     assert (money(0.004), money(0.0), money(0.07)) == ("<$0.01", "$0.00", "$0.07")
@@ -2338,7 +2342,7 @@ class TestReviewedSession:
         assert adaptive_thinking("claude-sonnet-4-6") and adaptive_thinking("claude-opus-5-5")
 
     def test_links_with_brackets_stay_whole(self, session):
-        from reverse_api.repl.view import link
+        from reverse_api.repl.text import link
 
         _st, t, view, _b = session
         markup = link("jobs", "https://example.com/jobs?filter[status]=open")
@@ -2347,7 +2351,7 @@ class TestReviewedSession:
         assert "jobs" in plain(t) and "]=open" not in plain(t)
 
     def test_reasoning_keeps_dunder_names(self):
-        from reverse_api.repl.view import strip_markdown
+        from reverse_api.repl.text import strip_markdown
 
         assert strip_markdown("**Plan** call __init__ in my_module") == "Plan call __init__ in my_module"
 
@@ -2423,7 +2427,7 @@ class TestReviewedAgain:
 class TestPortedScreens:
     def test_opencode_text_parts_stream_and_settle_before_each_step(self, session):
         _st, t, view, b = session
-        from reverse_api.repl.ledger import OpenCodeLedgerUI
+        from reverse_api.repl.opencode import OpenCodeLedgerUI
 
         ui = OpenCodeLedgerUI(b)
         ui.header("r1", "jobs", model="big-pickle", sdk="opencode", mode="engineer")
@@ -2440,7 +2444,7 @@ class TestPortedScreens:
 
     def test_an_opencode_client_without_a_card_says_where_it_is(self, session, tmp_path):
         _st, t, _view, b = session
-        from reverse_api.repl.ledger import OpenCodeLedgerUI
+        from reverse_api.repl.opencode import OpenCodeLedgerUI
 
         client = tmp_path / "api_client.py"
         client.write_text("x = 1\n")
@@ -2521,7 +2525,7 @@ class TestPortedScreens:
 
     def test_opencode_parts_are_told_apart_by_their_id(self, session):
         _st, t, view, b = session
-        from reverse_api.repl.ledger import OpenCodeLedgerUI
+        from reverse_api.repl.opencode import OpenCodeLedgerUI
 
         ui = OpenCodeLedgerUI(b)
         ui.update_text("Done", "Done", part_id="p1")
@@ -2835,7 +2839,7 @@ class TestInputKeys:
 
 
 def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
-    from reverse_api.repl.ledger import short_name
+    from reverse_api.repl.describe import short_name
 
     # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
     assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
@@ -2858,7 +2862,7 @@ TYPED = "typed-" + secrets.token_hex(6)  # what the agent types, made up for eac
     ],
 )
 def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
-    from reverse_api.repl.ledger import describe
+    from reverse_api.repl.describe import describe
 
     verb, target, *_ = describe(name, args)
     assert (verb, target) == ("type", shown) and TYPED not in target
