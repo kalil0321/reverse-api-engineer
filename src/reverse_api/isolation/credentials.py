@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import re
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urlsplit
@@ -30,15 +29,6 @@ def _spellings(value: str) -> set[str]:
         encoded = encode(raw).decode()
         spellings |= {encoded, encoded.rstrip("=")}
     return {s for s in spellings if s}
-
-
-# "facetKeys" lists the names of facets, where "apiKeys" lists keys.
-_KEYS_OF = re.compile(r"(?:api|app|access|account|client|license|private|public|service|user)[^a-z]*keys$", re.I)
-
-
-def _names_a_list(name: str) -> bool:
-    """Whether "keys" is all that makes a parameter's name a secret's: it then holds names, not credentials."""
-    return name.lower().endswith("keys") and not _KEYS_OF.search(name) and not secret_name(name[:-4])
 
 
 class _Credentials:
@@ -148,11 +138,9 @@ class _Credentials:
             self.everything(value)
             if isinstance(value, str) and len(value) <= MAX_BODY_CHARS and value.lstrip()[:1] in ("{", "["):
                 try:
-                    nested = json.loads(value)
+                    self.everything(json.loads(value))
                 except (ValueError, RecursionError):
-                    nested = None
-                if not (isinstance(nested, list) and _names_a_list(str(name))):
-                    self.everything(nested)
+                    pass
         self.text(value)
 
     def query_string(self, params: object) -> None:

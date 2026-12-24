@@ -10,7 +10,7 @@ import secrets
 import string
 import time
 from typing import Any
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote
 
 import pytest
 
@@ -825,11 +825,19 @@ class TestCredentialsWherever:
         out = json.dumps(observe([mirror, url_source, qs_source]))
         assert nested_url.lower() not in out.lower() and nested_qs.lower() not in out.lower()
 
-    @pytest.mark.parametrize("name,hidden", [("facetKeys", False), ("key%77ords", False), ("apiKeys", True), ("session_tokens", True)])
-    def test_a_list_of_names_in_a_query_is_not_a_secret(self, name, hidden):
+    @pytest.mark.parametrize(
+        "name,hidden",
+        [
+            ("facetKeys", False), ("sort_keys", False), ("key%77ords", False),
+            ("apiKeys", True), ("recoveryKeys", True), ("session_tokens", True),
+        ],
+    )  # fmt: skip
+    @pytest.mark.parametrize("shape", ["list", "plain", "nested"])
+    def test_a_list_of_names_in_a_query_is_not_a_secret(self, name, hidden, shape):
         listed = word()
+        value = {"list": json.dumps([listed]), "plain": listed, "nested": json.dumps({unquote(name): [listed]})}[shape]
         source = entry("GET", "https://a.example/s", body="{}")
-        source["request"]["queryString"] = [{"name": name, "value": json.dumps([listed])}]
+        source["request"]["queryString"] = [{"name": "variables" if shape == "nested" else name, "value": value}]
         urls = {o["url"] for o in observe([entry("GET", f"https://a.example/{listed}", body="{}"), source])["observations"]}
         assert (f"https://a.example/{listed}" not in urls) is hidden
 
