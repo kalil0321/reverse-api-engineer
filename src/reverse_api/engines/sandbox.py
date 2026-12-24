@@ -66,10 +66,16 @@ def site_refusal(url: str | None) -> dict[str, Any] | None:
 
 
 def refusal(
-    sdk: str, provider: str | None = None, *, own_chrome: bool = False, resume: dict[str, Any] | None = None
+    sdk: str,
+    provider: str | None = None,
+    *,
+    own_chrome: bool = False,
+    resume: dict[str, Any] | None = None,
+    language: str | None = None,
+    url: str | None = None,
 ) -> dict[str, Any] | None:
     """The error of a run that cannot be held in a sandbox; None when it may start. ``own_chrome`` is a run that
-    drives the user's Chrome, with everything it is signed in to."""
+    drives the user's Chrome, with everything it is signed in to; ``language`` is the client's, when it is known."""
     from .registry import SDKS
 
     if not SDKS[sdk].sandboxes:
@@ -81,6 +87,8 @@ def refusal(
         return _refused("--sandbox does not drive your own Chrome; add --headless, or set agent_provider to auto")
     if resume and not (resume.get("sdk_session") or {}).get("sandbox"):
         return _refused("this run did not start in a sandbox, so it cannot be reopened in one; start a new run")
+    if refused := (language_refusal(language) if language else None) or site_refusal(url):
+        return refused
     missing = _missing_programs()
     return _refused(missing, "config_invalid") if missing else None
 
@@ -92,5 +100,10 @@ def agent_refusal(config: Any, *, headless: bool, url: str | None = None) -> dic
     if not wanted(config):
         return None
     provider = config.get("agent_provider", "chrome-mcp")
-    refused = refusal(sdk_for(config.get("sdk", "claude")).name, provider, own_chrome=provider == "chrome-mcp" and not headless)
-    return refused or language_refusal(config.get("output_language", "python")) or site_refusal(url)
+    return refusal(
+        sdk_for(config.get("sdk", "claude")).name,
+        provider,
+        own_chrome=provider == "chrome-mcp" and not headless,
+        language=config.get("output_language", "python"),
+        url=url,
+    )

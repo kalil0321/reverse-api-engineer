@@ -179,6 +179,8 @@ def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
 def _cost(payload: dict[str, Any]) -> float | None:
     usage = payload.get("usage")
     cost = usage.get("total_cost_usd") if isinstance(usage, dict) else None
+    if cost is None and payload.get("error_kind") == "misuse":
+        return 0.0  # refused before it started
     return float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
 
 

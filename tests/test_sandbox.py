@@ -9,10 +9,11 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import main
-from reverse_api.cli.batch import Job, Options, _command
+from reverse_api.cli.batch import Job, Options, _command, _cost
 from reverse_api.engines import sandbox
 from reverse_api.engines.claude.engineer import ClaudeEngineer
 from reverse_api.engines.claude.sandbox import Sandbox
+from reverse_api.paths import get_scripts_dir
 from reverse_api.runs import context
 
 
@@ -219,3 +220,19 @@ def test_isolated_and_sandbox_do_not_mix():
 )  # fmt: skip
 def test_a_site_on_this_machine_is_refused_before_the_run(url, reached):
     assert (sandbox.site_refusal(url) is None) is reached
+
+
+@pytest.mark.parametrize("fresh,refused", [([], False), (["--fresh"], True)])
+def test_the_check_of_an_engineer_run_reads_the_language_of_its_client(tmp_path, fresh, refused):
+    context.config_manager.set("output_language", "go")
+    client = get_scripts_dir("abc123def456", str(tmp_path)) / "api_client.py"
+    client.parent.mkdir(parents=True, exist_ok=True)
+    client.write_text("")
+    command = ["engineer", "abc123def456", "--dry-run", "--sandbox", "-o", str(tmp_path), *fresh]
+    checks = {check["name"]: check["message"] for check in json.loads(CliRunner().invoke(main, command).stdout)["checks"]}
+    assert ("go clients" in checks["sandbox"]) is refused
+
+
+def test_a_run_refused_before_it_starts_costs_a_batch_nothing():
+    assert _cost({"status": "error", "error_kind": "misuse", "usage": {}}) == 0.0
+    assert _cost({"status": "error", "error_kind": "runtime", "usage": {}}) is None

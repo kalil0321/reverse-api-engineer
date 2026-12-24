@@ -231,9 +231,14 @@ def run_auto_capture(
 
     sandboxed = sandbox.wanted(context.config_manager, resume)
     if refusal := budget_refusal(sdk, max_cost) or (
-        sandbox.refusal(spec.name, agent_provider, own_chrome=agent_provider == "chrome-mcp" and not headless, resume=resume)
-        or (None if resume else sandbox.language_refusal(context.config_manager.get("output_language", "python")))
-        or sandbox.site_refusal(url)
+        sandbox.refusal(
+            spec.name,
+            agent_provider,
+            own_chrome=agent_provider == "chrome-mcp" and not headless,
+            resume=resume,
+            language=None if resume else context.config_manager.get("output_language", "python"),
+            url=url,
+        )
         if sandboxed
         else None
     ):
@@ -328,6 +333,10 @@ def run_auto_capture(
         )
 
         engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
+        # A resumed run keeps the language of its client, or takes the setting's when it has none.
+        if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
+            console.print(f" [red]error:[/red] {escape(refused['error'])}")
+            return refused
         engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed)
         if resume:
             engineer.resume_session, engineer.cost_before = resume_point(resume)
