@@ -212,6 +212,9 @@ def media_list(value: str) -> list[str]:
 # Common field words that only contain a secret's name, such as "auth" in "author". Any word not listed counts as a secret's.
 _PLAIN_WORDS = re.compile(r"authors?|keywords?|design(?:s|ers?)?|assign(?:ed|ees?|ments?)?|insights?|signals?|passengers?", re.I)
 
+# Parameters that list the names of fields to show or sort by.
+_FIELD_KEYS = re.compile(r"(?:facet|filter|sort|column|translation)s?[ _.-]?keys", re.I)
+
 _AUTHORIZATION = re.compile(r"authori[sz]a")
 
 _NOT_LETTER = re.compile(r"[^a-z]")
@@ -220,6 +223,8 @@ _NOT_LETTER = re.compile(r"[^a-z]")
 def secret_name(name: object) -> bool:
     """Whether a name says it holds a secret. Only whole words are plain: ``author_key`` and ``authorkey`` are secrets."""
     if not isinstance(name, str) or not _SECRET_NAME.search(name):  # most names stop here, before the slower split
+        return False
+    if _FIELD_KEYS.fullmatch(name):
         return False
     if _AUTHORIZATION.search(_NOT_LETTER.sub("", name.lower())):  # "authorization" split into words by case or a separator
         return True

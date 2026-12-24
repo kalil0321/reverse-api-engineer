@@ -7,7 +7,7 @@ import binascii
 import json
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qsl, quote, quote_plus, urlsplit
+from urllib.parse import parse_qsl, quote, quote_plus, unquote, unquote_plus, urlsplit
 
 from .names import (
     GRAPHQL_STRING_ARGUMENT,
@@ -40,7 +40,11 @@ class _Credentials:
         self.found: set[str] = set()
 
     def add(self, value: object) -> None:
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, int) and not isinstance(value, bool):
+            if value.bit_length() > 1024:
+                return
+            value = str(value)
+        elif isinstance(value, float):
             value = str(value)
         if isinstance(value, str):
             text = value.strip().strip('"').strip()
@@ -128,6 +132,30 @@ class _Credentials:
         elif secret_name(name):
             self.add(value)
 
+    def pair(self, name: object, value: object) -> None:
+        """A parameter of a query, both decoded."""
+        if secret_name(name):
+            self.everything(value)
+            if isinstance(value, str) and len(value) <= MAX_BODY_CHARS and value.lstrip()[:1] in ("{", "["):
+                try:
+                    self.everything(json.loads(value))
+                except (ValueError, RecursionError):
+                    pass
+        self.text(value)
+
+    def query_string(self, params: object) -> None:
+        """A HAR's own list of a query's parameters, which may be there when the URL has no query, and still encoded."""
+        for param in params if isinstance(params, list) else []:
+            if not isinstance(param, dict):
+                continue
+            name, value = param.get("name"), param.get("value")
+            if isinstance(name, str) and len(name) <= MAX_BODY_CHARS:
+                name = unquote_plus(name)
+            self.pair(name, value)
+            if isinstance(value, str) and len(value) <= MAX_BODY_CHARS:
+                for decoded in {unquote(value), unquote_plus(value)} - {value}:
+                    self.pair(name, decoded)
+
     def message(self, message: dict[str, Any]) -> None:
         headers = message.get("headers")
         for header in headers if isinstance(headers, list) else []:
@@ -158,10 +186,8 @@ class _Credentials:
             except ValueError:
                 query = ""
             for key, value in parse_qsl(query, keep_blank_values=True)[: MAX_NAMES * 16]:
-                if secret_name(key):
-                    self.add(value)
-                else:
-                    self.text(value)
+                self.pair(key, value)
+        self.query_string(message.get("queryString"))
 
 
 class _ScriptText(HTMLParser):

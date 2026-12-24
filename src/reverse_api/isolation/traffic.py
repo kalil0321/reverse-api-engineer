@@ -134,12 +134,13 @@ def observe(entries: Iterable[Any] | Any, *, origins: Iterable[str] | None = Non
         post = request.get("postData") if isinstance(request.get("postData"), dict) else None
         query = parts.query
         if not query and isinstance(request.get("queryString"), list):
-            pairs = [(q.get("name"), q.get("value")) for q in request["queryString"] if isinstance(q, dict)]
-            query = "&".join(
-                f"{quote(n.encode('utf-8', 'surrogatepass'))}={quote(v.encode('utf-8', 'surrogatepass'))}"
-                for n, v in pairs
-                if isinstance(n, str) and isinstance(v, str)
-            )
+            pairs: list[tuple[str, str]] = []
+            for q in request["queryString"]:
+                if isinstance(q, dict) and isinstance(q.get("name"), str) and isinstance(q.get("value"), str):
+                    pairs.append((q["name"], q["value"]))
+                    if len(pairs) >= MAX_NAMES * 4:
+                        break
+            query = "&".join(f"{quote(n.encode('utf-8', 'surrogatepass'))}={quote(v.encode('utf-8', 'surrogatepass'))}" for n, v in pairs)
         found: dict[str, Any] = {
             "query": shaper.query(query),
             "request_headers": request_headers,
