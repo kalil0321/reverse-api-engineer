@@ -81,7 +81,7 @@ class Preferences:
         cfg.update(values)
         self.reload_settings()
         self.session.view.event(settings.LABELS[key], old, settings.shown(cfg, key), "from the next run" if self.session.st.run_open else "")
-        if key == "claude_code_model":
+        if key in ("claude_code_model", "sdk"):
             self.session.menus.fit_effort()
         if key == "agent_provider" and value in settings.NOTES:
             self.session.view.notice(settings.NOTES[value])

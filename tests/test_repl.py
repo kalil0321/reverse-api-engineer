@@ -1163,6 +1163,10 @@ class TestSettings:
         config.set("claude_effort", "xhigh")
         session.preferences.save_setting("generate_cli", not config.get("generate_cli"))
         assert config.get("claude_effort") == "xhigh"
+        session.preferences.save_setting("sdk", "codex")
+        assert config.get("claude_effort") == "xhigh"
+        session.preferences.save_setting("sdk", "claude")
+        assert config.get("claude_effort") == "high"
 
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
