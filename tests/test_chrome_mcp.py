@@ -4,6 +4,7 @@ import json
 import socket
 from unittest.mock import patch
 
+import pytest
 from click.testing import CliRunner
 
 from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE, AutoConnectStatus, check_auto_connect
@@ -245,6 +246,49 @@ class TestBrowserUrl:
         assert f"127.0.0.1:{port}" in status.reason
         assert "chrome_browser_url" in status.message
         assert "auto-connect" not in status.message
+
+    @pytest.mark.parametrize(
+        "value,valid",
+        [
+            ("http://127.0.0.1:9222", True),
+            ("127.0.0.1:9222", True),
+            ("localhost:9222", True),
+            ("chrome:9222", True),
+            ("http://[::1]:9222", True),
+            ("https://chrome.example.com/devtools", True),
+            ("fetch all jobs", False),
+            ("Capture this site: https://example.com/ and list the jobs", False),
+            ("http://127.0.0.1:9222\nfetch all jobs", False),
+            ("ws://127.0.0.1:9222/devtools/browser/x", False),
+            ("http://127.0.0.1:99999", False),
+            ("http://127.0.0.1:0", False),
+            ("http://127.0.0.1:port", False),
+            ("http://[::1", False),
+            ("http://", False),
+        ],
+    )
+    def test_is_browser_url(self, value, valid):
+        from reverse_api.browser.chrome import is_browser_url
+
+        assert is_browser_url(value) is valid
+
+    def test_an_invalid_browser_url_is_refused_without_a_request_or_its_text(self):
+        from reverse_api.browser.chrome import check_browser_url
+
+        with patch("reverse_api.browser.chrome.urllib.request.urlopen") as urlopen:
+            status = check_browser_url("Capture this site: https://example.com/")
+        urlopen.assert_not_called()
+        assert not status.ok and "not a DevTools address" in status.reason
+        assert "example.com" not in status.message and "chrome_browser_url" in status.message
+
+    def test_a_run_with_an_invalid_browser_url_does_not_print_it(self, monkeypatch, capsys):
+        from reverse_api.runs import capture
+
+        monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "Capture this site: https://example.com/")
+        _, error = capture._chrome_mcp_preflight()
+        assert error is not None and error["error_kind"] == "config_invalid"
+        captured = capsys.readouterr()
+        assert "example.com" not in captured.out + captured.err + error["error"]
 
     def test_check_browser_url_reachable(self):
         import threading

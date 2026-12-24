@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ..browser.chrome import INVALID_BROWSER_URL, is_browser_url
 from ..engines import models as model_choices
 from ..runs import context
 from . import settings
@@ -37,7 +38,9 @@ class Preferences:
         cfg, kind, label = context.config_manager, settings.KINDS[key], settings.LABELS[key]
 
         def picked(value: str | None) -> None:
-            if value is not None:
+            if key == "chrome_browser_url" and value and not is_browser_url(value):
+                self.session.view.notice(f"not saved: {INVALID_BROWSER_URL}")
+            elif value is not None:
                 # "" clears the setting, not sets it: the default folder, the Hermes or agy default model, auto-connect.
                 cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url")
                 self.save_setting(key, None if key in cleared and not value else value)
