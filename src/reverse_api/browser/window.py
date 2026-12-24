@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 import time
 from pathlib import Path
@@ -45,8 +46,9 @@ class WindowRecording:
                 await asyncio.wait({starting}, timeout=0.1)
             if starting.done():
                 await starting
-                await self._browsed(stop)
-            stopped = stop.is_set() and not self.chrome.closed.is_set() and (not starting.done() or bool(self.tabs or self._arriving))
+                stopped = await self._browsed(stop)
+            else:
+                stopped = not self.chrome.closed.is_set()
             await self.recorder.settle()
             if starting.done():
                 await self._close()
@@ -62,7 +64,8 @@ class WindowRecording:
         await self.chrome.open(accept_within)
         await self._open(start_url)
 
-    async def _browsed(self, stop: threading.Event) -> None:
+    async def _browsed(self, stop: threading.Event) -> bool:
+        """Until the recorded tabs are closed, or ``stop``, which it tells by its result."""
         checked, empty_since = 0.0, None
         while not stop.is_set() and not self.chrome.closed.is_set():
             now = time.monotonic()
@@ -71,11 +74,12 @@ class WindowRecording:
             elif empty_since is None:
                 empty_since = now
             elif now - empty_since > 0.3:  # a tab opened by the one just closed is told of a moment later
-                return
+                return False
             if self.own_chrome and now - checked > 0.5:
                 await self._let_go()
                 checked = time.monotonic()
             await asyncio.sleep(0.1)
+        return not self.chrome.closed.is_set()
 
     async def _end(self, starting: asyncio.Task[None]) -> None:
         for task in (starting, *self._tasks):
@@ -95,7 +99,8 @@ class WindowRecording:
                 self.windows.add(window)
                 await self._attach(target)
             except BaseException:  # a stop included: no empty window is left behind
-                await asyncio.shield(self._close_tab(target))
+                if not self.windows or await self._ours(target):
+                    await asyncio.shield(self._close_tab(target))
                 raise
         else:
             await self.chrome.call(
@@ -127,7 +132,8 @@ class WindowRecording:
         session = (await self.chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
         if target in self._gone:  # closed while Chrome answered
             return
-        if self.own_chrome and not await self._in_ours(target, True):  # moved while Chrome answered
+        if self.own_chrome and not await self._ours(target):  # moved while Chrome answered
+            self._recorded.discard(target)
             await self._leave(target, session)
             return
         self.tabs[target] = session
@@ -157,13 +163,17 @@ class WindowRecording:
                     await asyncio.sleep(0.05)  # not in a window yet
         return None
 
-    async def _in_ours(self, target: str, from_ours: bool) -> bool:
-        """Whether a tab is in a recorded window. One that comes ``from_ours`` can also be in a window of its own, which
-        is then recorded too, but never in one that holds a tab of the user's: Chrome sends a popup's new tab there."""
+    async def _ours(self, target: str) -> bool:
+        """Whether a tab is in a recorded window: the one rae opened, or one a recorded tab opened."""
+        return await self._window(target) in self.windows
+
+    async def _arrives_in_ours(self, target: str, opener: str | None) -> bool:
+        """The same for a new tab. A popup's window becomes a recorded one, unless it holds a tab of the user's: Chrome
+        can send a popup's new tab there."""
         window = await self._window(target)
         if window is None or window in self.windows:
             return window is not None
-        if not from_ours:
+        if opener not in self._recorded or (opener in self.tabs and not await self._ours(opener)):
             return False
         pages = [t["targetId"] for t in (await self.chrome.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
         others = await asyncio.gather(*(self._window(page) for page in pages if page != target and page not in self._recorded))
@@ -176,7 +186,7 @@ class WindowRecording:
         """Attaches to a new tab of the user's Chrome once it is known to be in a recorded window."""
         try:
             async with self._one_by_one:
-                if not await self._in_ours(target, opener in self._recorded):
+                if not await self._arrives_in_ours(target, opener):
                     return
                 self._recorded.add(target)
             await self._attach(target)
@@ -187,16 +197,15 @@ class WindowRecording:
         """Stops recording the tabs the user has moved to another of their windows, and leaves them open."""
         since, self._last_check = self._last_check, time.time()
         for target, session in list(self.tabs.items()):
-            try:
-                if not await self._in_ours(target, True) and target not in self._gone:
-                    self.recorder.forget(target, since)
+            if not await self._ours(target) and target not in self._gone:
+                self.recorder.forget(target, since)
+                self.tabs.pop(target, None)
+                self._recorded.discard(target)
+                with contextlib.suppress(DevToolsError):
                     await self._leave(target, session)
-            except DevToolsError:
-                continue
+                print("a tab moved to another window is no longer recorded")
 
     async def _leave(self, target: str, session: str | None) -> None:
-        self.tabs.pop(target, None)
-        self._recorded.discard(target)
         await self.chrome.call("Target.detachFromTarget", {"sessionId": session})
 
     async def _close(self) -> None:
@@ -204,11 +213,9 @@ class WindowRecording:
         if self.own_chrome:
             await self._let_go()
             for target in list(self.tabs):
-                try:
-                    if await self._in_ours(target, True):
-                        await self._close_tab(target)
-                except DevToolsError:
-                    continue
+                if await self._ours(target):
+                    await self._close_tab(target)
+            await self._let_go()  # what was moved meanwhile
             return
         try:
             await self.chrome.call("Browser.close", timeout=3.0)

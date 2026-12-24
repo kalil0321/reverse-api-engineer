@@ -39,8 +39,8 @@ class Exchange:
     failure: str | None = None
     redirect: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
-    streamed: str = ""
-    """The server-sent events of an answer, for one that never ended."""
+    streamed: list[tuple[float, str]] = field(default_factory=list)
+    """The server-sent events of an answer and when they came, for one that never ended."""
     reported: bool = True
     """Whether Chrome reports its headers apart."""
     note: str = ""
@@ -110,6 +110,10 @@ class Recorder:
     def forget(self, page: str, since: float) -> None:
         """Takes nothing more from a page's sessions, and drops what it did ``since`` that time."""
         self.exchanges = [e for e in self.exchanges if e.page != page or e.wall < since]
+        for exchange in self.exchanges:
+            if exchange.page == page:
+                exchange.messages = [message for message in exchange.messages if message["time"] < since * 1000]
+                exchange.streamed = [event for event in exchange.streamed if event[0] < since]
         self.pages[page]["url"] = ""
         self._session_pages = {session: of for session, of in self._session_pages.items() if of != page}
 
@@ -124,6 +128,8 @@ class Recorder:
             content = await self.chrome.call("Page.getResourceContent", {"frameId": frame["id"], "url": url}, session)
         except DevToolsError:
             return url  # left since, or not a page that can be read
+        if session not in self._session_pages:
+            return None  # forgotten meanwhile
         exchange = Exchange(page, "Document", {"url": url, "method": "GET", "headers": {}}, wall=datetime.now(UTC).timestamp(), ended=0.0)
         exchange.response = {"url": url, "status": 200, "statusText": "", "headers": {}, "mimeType": frame.get("mimeType", "")}
         exchange.body, exchange.encoded, exchange.note = content.get("content"), bool(content.get("base64Encoded")), _UNSEEN
@@ -199,7 +205,7 @@ class Recorder:
         if exchange := self._last(key):
             name = f"event: {given['eventName']}\n" if given.get("eventName") not in (None, "", "message") else ""
             lines = "".join(f"data: {line}\n" for line in str(given.get("data") or "").split("\n"))
-            exchange.streamed += f"{name}{lines}\n"
+            exchange.streamed.append((time.time(), f"{name}{lines}\n"))
 
     def on_loadingFinished(self, key: tuple[str, str], given: dict[str, Any]) -> None:
         if exchange := self._last(key):
@@ -295,7 +301,7 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
     version = _PROTOCOLS.get(protocol.lower(), protocol or "HTTP/1.1")
     sent = exchange.sent or _pairs(request.get("headers") or {})
     received = exchange.received or _pairs(response.get("headers") or {})
-    body = exchange.body if exchange.body is not None else exchange.streamed or None
+    body = exchange.body if exchange.body is not None else "".join(text for _, text in exchange.streamed) or None
     total = max(0.0, ((exchange.ended or exchange.started) - exchange.started) * 1000) if exchange.started else 0.0
     waited = max(0.0, float((response.get("timing") or {}).get("receiveHeadersEnd") or 0.0))
     entry: dict[str, Any] = {

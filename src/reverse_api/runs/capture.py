@@ -206,7 +206,7 @@ def _session_browser_note(agent_provider: str, headless: bool, browser_url: str 
 
 def _chrome_mcp_preflight() -> tuple[str | None, dict[str, Any] | None]:
     """Headed chrome-mcp: ``(browser_url, None)`` when Chrome is reachable, else the run's error result."""
-    from ..browser.chrome import check_auto_connect, check_browser_url, chrome_browser_url
+    from ..browser.chrome import check_auto_connect, check_browser_url, chrome_browser_url, is_browser_url
 
     browser_url = chrome_browser_url(context.config_manager.get)
     if browser_url:
@@ -215,7 +215,8 @@ def _chrome_mcp_preflight() -> tuple[str | None, dict[str, Any] | None]:
             return browser_url, None
         console.print()
         console.print(" [dim]chrome devtools mcp (browser url)[/dim]")
-        console.print(f" [dim]chrome_browser_url is {browser_url}: start that Chrome with remote debugging,[/dim]")
+        if is_browser_url(browser_url):
+            console.print(f" [dim]chrome_browser_url is {browser_url}: start that Chrome with remote debugging,[/dim]")
         console.print(" [dim]fix chrome_browser_url in ~/.reverse-api/config.json or RAE_CHROME_BROWSER_URL, or run with --headless[/dim]")
         console.print()
         console.print(f" [red]error:[/red] {connection.reason}")

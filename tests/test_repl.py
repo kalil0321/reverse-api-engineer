@@ -924,6 +924,17 @@ class TestSettings:
         pick(session.st, "")
         assert config.get("chrome_browser_url") is None
 
+    def test_a_prompt_typed_as_the_chrome_browser_url_is_not_saved(self, settings_session):
+        session, config = settings_session
+        config.set("chrome_browser_url", "http://127.0.0.1:9222")
+        session.run_command("/settings")
+        pick(session.st, "chrome_browser_url")
+        session.buf.text = "Capture this site: https://example.com/"
+        session.menus.choose()
+        assert config.get("chrome_browser_url") == "http://127.0.0.1:9222"
+        assert "not saved" in plain(session.transcript)
+        assert session.st.picker.title.startswith("settings")
+
     def test_esc_in_a_choice_goes_back_to_the_list(self, settings_session):
         session, config = settings_session
         session.run_command("/settings")

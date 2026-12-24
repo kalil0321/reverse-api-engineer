@@ -173,6 +173,38 @@ async def test_what_a_moved_tab_did_before_it_was_noticed_is_dropped(tmp_path):
     assert "bank.example" not in capture.har.read_text(encoding="utf-8") and "later" not in chrome.named("Target.attachToTarget")
 
 
+async def test_the_window_a_tab_is_moved_to_never_becomes_a_recorded_one(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "moved": 2, "private": 1})).start()
+    await capture.opens(("moved", None))
+    chrome.windows.update(moved=1, late=1)
+    del chrome.windows["private"]  # its last tab of the user's is closed: the window is theirs all the same
+    await capture.opens(("popup", "moved"), ("late", None))
+    await asyncio.sleep(0.8)
+    await capture.ends()
+    assert chrome.named("Target.attachToTarget") == {"ours", "moved"} and chrome.named("Target.closeTarget") == {"ours"}
+
+
+async def test_what_a_socket_says_after_the_move_is_dropped(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "moved": 2, "private": 1})).start()
+    await capture.opens(("moved", None))
+    event, now = capture.recording._event, time.time()
+    event("Network.webSocketCreated", {"requestId": "1", "url": "wss://a.example"}, "s-moved")
+    event("Network.webSocketWillSendHandshakeRequest", {"requestId": "1", "request": {}, "wallTime": now - 9, "timestamp": 1.0}, "s-moved")
+    for text, at in (("before", 2.0), ("after", 11.0)):
+        event("Network.webSocketFrameReceived", {"requestId": "1", "timestamp": at, "response": {"payloadData": text}}, "s-moved")
+    chrome.windows["moved"] = 1
+    await asyncio.sleep(0.8)
+    await capture.ends()
+    assert "before" in (saved := capture.har.read_text(encoding="utf-8")) and "after" not in saved
+
+
+async def test_a_stop_just_after_the_last_tab_is_a_stop(tmp_path):
+    capture = await Capture(tmp_path, FakeChrome({"ours": 2})).start()
+    capture.closes("ours")
+    await asyncio.sleep(0.15)
+    assert await capture.ends() is True
+
+
 async def test_a_tab_moved_while_the_others_are_closed_stays_open(tmp_path):
     chrome = FakeChrome({"ours": 2, "moved": 2, "private": 1})
     capture, plain = Capture(tmp_path, chrome), chrome.call

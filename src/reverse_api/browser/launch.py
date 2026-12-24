@@ -22,14 +22,15 @@ _STARTS_WITHIN = 30.0
 
 def chrome_program() -> str | None:
     """The Chrome installed on this machine."""
+    places: list[Path] = []
     if sys.platform == "darwin":
         places = [root / "Google Chrome.app/Contents/MacOS/Google Chrome" for root in (Path("/Applications"), Path.home() / "Applications")]
     elif sys.platform == "win32":
         roots = [os.environ.get(name) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
         places = [Path(root) / "Google/Chrome/Application/chrome.exe" for root in roots if root]
     else:
-        found = (shutil.which(name) for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"))
-        return next((path for path in found if path), None)
+        names = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+        places = [Path(found) for name in names if (found := shutil.which(name))]
     return next((str(place) for place in places if place.is_file()), None)
 
 
