@@ -15,6 +15,8 @@ import pytest
 from reverse_api.engines.opencode import client as http_client
 from reverse_api.engines.opencode import engineer as opencode_engineer
 from reverse_api.engines.opencode import events as opencode_events
+from reverse_api.engines.opencode import sessions as opencode_sessions
+from reverse_api.engines.opencode import stream as opencode_stream
 from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 from tests.fake_opencode import MODELS as FAKE_MODELS
 from tests.fake_opencode import (
@@ -726,7 +728,7 @@ async def test_a_turn_is_not_over_while_opencode_still_lists_the_session_as_runn
 
 
 async def test_usage_reported_after_the_execution_ends_is_counted(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.2)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.2)
     FakeOpenCode(turn=[started(), usage(input=100), succeeded(), pause(0.05), usage(input=230, cost=0.0)]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -876,7 +878,7 @@ async def test_a_server_that_cannot_say_what_runs_is_not_taken_as_idle(tmp_path,
 
 async def test_a_stream_closed_while_the_session_still_runs_is_a_failure(tmp_path, monkeypatch):
     fake = FakeOpenCode(turn=[running(SESSION), started(), succeeded()], hold=False).install(monkeypatch)
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.5)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.5)
     eng = make(tmp_path, monkeypatch)
 
     assert await eng.analyze_and_generate() is None
@@ -1109,7 +1111,7 @@ async def test_a_stream_closed_while_settling_needs_two_quiet_answers(tmp_path, 
         calls["n"] += 1  # quiet at first, then the agent is working again
         return httpx.Response(200, json={"data": {} if calls["n"] == 1 else {SESSION: {"type": "running"}}})
 
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.2)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.2)
     turn = [started(), succeeded(), pause(0.25)]
     fake = FakeOpenCode(turn=turn, hold=False, routes={("GET", "/api/session/active"): active}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1151,7 +1153,7 @@ async def test_a_stop_while_the_prompt_is_being_sent_stops_what_it_started(tmp_p
 
 
 async def test_a_failure_that_comes_in_during_the_last_check_is_not_taken_for_success(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened = asyncio.Event()
     turn = [started(), succeeded(), gate(opened), started(), failed("the subagent's result broke the agent")]
     fake = FakeOpenCode(turn=turn).install(monkeypatch)
@@ -1173,8 +1175,8 @@ async def test_a_route_the_server_lacks_ends_the_turn_at_once_with_what_it_answe
 
 
 async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     FakeOpenCode(routes={("GET", "/api/session/active"): httpx.Response(503)}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -1185,8 +1187,8 @@ async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeyp
 
 @pytest.mark.parametrize("active", [None, [], "ses_other", 5])
 async def test_an_active_sessions_answer_that_is_not_an_object_is_not_taken_as_idle(tmp_path, monkeypatch, active):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     routes = {("GET", "/api/session/active"): httpx.Response(200, json={"data": active})}
     FakeOpenCode(turn=[started(), succeeded()], routes=routes).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1313,7 +1315,7 @@ async def test_a_failed_turn_is_cleaned_up_once(tmp_path, monkeypatch):
 
 
 async def test_a_busy_stream_during_the_last_check_does_not_hold_the_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened = asyncio.Event()
     checks = {"n": 0}
 
@@ -1339,7 +1341,7 @@ async def test_a_busy_stream_during_the_last_check_does_not_hold_the_turn(tmp_pa
 
 
 async def test_a_stream_that_breaks_during_the_last_check_fails_the_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened = asyncio.Event()
     fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), broken(httpx.ReadError("stream cut"))]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1364,8 +1366,8 @@ async def test_a_failure_before_the_prompts_answer_counts_even_after_a_later_suc
 
 
 async def test_a_state_check_failing_again_long_after_the_first_does_not_end_a_working_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     checks = {"n": 0}
 
     def active(request: httpx.Request) -> httpx.Response:
@@ -1473,7 +1475,7 @@ async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model
 
 @pytest.mark.parametrize("end", ["failed", "broken"])
 async def test_an_end_that_comes_in_while_the_last_check_takes_its_events_is_not_lost(tmp_path, monkeypatch, end):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened, late = asyncio.Event(), asyncio.Event()
     ending = [started(), failed("it broke late")] if end == "failed" else [broken(httpx.ReadError("cut late"))]
     fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), *chatter(5), gate(late), *ending]).install(monkeypatch)
@@ -1519,8 +1521,8 @@ async def test_credentials_in_a_tool_failure_or_a_retry_are_neither_shown_nor_sa
 
 
 async def test_an_active_session_that_stays_unreadable_ends_the_turn_within_the_retry_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     FakeOpenCode(active={"ses_unknown"}, routes={("GET", "/api/session/ses_unknown"): httpx.Response(503)}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -1566,8 +1568,8 @@ async def test_a_quota_error_whose_only_sign_is_in_a_url_query_still_stops_the_t
 
 
 async def test_a_running_subagent_keeps_the_turn_open_whatever_unreadable_session_is_listed_first(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     child = "ses_child"
     active = {"ses_unknown", child}  # the unreadable one comes first
 
@@ -1590,7 +1592,7 @@ async def test_a_running_subagent_keeps_the_turn_open_whatever_unreadable_sessio
 
 
 async def test_a_subagent_s_fatal_retry_that_comes_in_during_the_last_check_is_not_lost(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened, late = asyncio.Event(), asyncio.Event()
     child = "ses_child"
     fatal = event(
@@ -1640,7 +1642,7 @@ async def test_a_word_in_a_url_s_query_is_no_quota_refusal(tmp_path, monkeypatch
 
 
 async def test_other_sessions_retrying_all_the_time_do_not_hold_a_finished_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
 
     async def slow_unknown(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.05)

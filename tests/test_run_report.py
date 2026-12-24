@@ -408,9 +408,9 @@ async def test_opencode_usage_that_never_came_is_unknown(tmp_path, monkeypatch):
     eng = build("opencode", tmp_path, "agent-browser")
 
     async def nothing(client: Any) -> None:
-        eng._update_usage()
+        eng.sessions.update_usage()
 
-    monkeypatch.setattr(eng, "_final_usage", nothing)
+    monkeypatch.setattr(eng.sessions, "final_usage", nothing)
     assert await eng.analyze_and_generate() is None
     assert "estimated_cost_usd" not in eng.usage_metadata
 
@@ -442,14 +442,14 @@ async def test_what_opencode_reports_last_counts_against_the_budget(tmp_path, mo
     fake = FakeOpenCode(turn=[started(), usage(cost=seen), succeeded()]).install(monkeypatch)
     eng = build("opencode", tmp_path, "agent-browser")
     eng.max_cost = 0.5
-    real = eng._final_usage
+    real = eng.sessions.final_usage
 
     async def late(client: Any) -> None:
         for session in fake.sessions.values():
             session["cost"] = final
         await real(client)
 
-    monkeypatch.setattr(eng, "_final_usage", late)
+    monkeypatch.setattr(eng.sessions, "final_usage", late)
     assert await eng.analyze_and_generate() is None
     assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == final
 

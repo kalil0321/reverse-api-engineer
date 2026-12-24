@@ -6,10 +6,8 @@ follows the server's event stream until the session's execution ends.
 
 import asyncio
 import contextlib
-import json
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -23,47 +21,26 @@ from ..ollama.opencode import opencode_ollama_env, validate_opencode_ollama_prov
 from ..ollama.runtime import MIN_OPENCODE_CONTEXT, OllamaProviderSetup, OllamaSetupError, prepare_ollama_model
 from .catalog import opencode_model_reference, validate_opencode_model
 from .client import (
-    HTTP_RETRY_ATTEMPTS,
-    is_transient_http_status,
     opencode_client,
     opencode_data,
     opencode_location,
     opencode_request,
-    retry_backoff_delay,
-    retry_stats,
 )
-from .events import _dict, _questions, _refused, content_text, debug_log, form_value, format_duration, format_error, read_lines, usage_of
+from .events import _dict, debug_log, format_error, usage_of
 from .redact import redact_urls
 from .server import ensure_opencode_server
+from .sessions import SessionTracker
 from .settings import TESTED_OPENCODE_VERSION, OpenCodeSetupError, opencode_base_url, opencode_silence_limit
+from .stopping import TurnStop, _cleanup
+from .stream import TurnStream
 from .urls import display_url, is_local_url
 
 # A turn has no time limit, only a limit on silence: OpenCode sends events while the agent works.
 SILENCE_LIMIT = 600.0
 CONNECT_WAIT = 10.0
-# How long the run's sessions must stay quiet before the turn counts as over: a parent that has finished
-# starts again when one of its background subagents reports back.
-SETTLE = 1.5
 # How long rae waits for the configured model on a server already running; one it just started gets three times as
 # long, as its providers list their models over the first seconds.
 MODEL_WAIT = 5.0
-CLEANUP_RETRY = 0.5  # a cleanup request that failed is sent again once, this long after
-# How long the run's state may stay unreadable, for reasons that may pass, before the turn fails.
-STATE_RETRY_LIMIT = 60.0
-
-# Events that name the session they belong to under ``sessionID``.
-_SESSION_EVENTS = (
-    "session.execution.",
-    "session.tool.",
-    "session.text.",
-    "session.reasoning.",
-    "session.step.",
-    "session.usage.updated",
-    "session.retry.scheduled",
-    "session.inbox.",
-    "session.compaction.ended",
-    "permission.asked",
-)
 
 
 class OpenCodeEngineer(BaseEngineer):
@@ -101,16 +78,12 @@ class OpenCodeEngineer(BaseEngineer):
         self._directory: str | None = None  # the session's own, which a reopened session keeps
         self._server_version = ""
         self._child_sessions: set[str] = set()  # subagents run in sessions opened under ours, at any depth
-        self._lineage: dict[str, bool] = {}  # other sessions seen: whether each descends from ours
         self._tool_names: dict[str, str] = {}  # call id -> tool, named before the call's input is complete
-        self._texts: dict[str, str] = {}  # "<message id>:<ordinal>" -> the text so far
-        self._session_totals: dict[str, dict[str, float]] = {}  # each session's usage so far, OpenCode's own count
         self._baselines: dict[str, dict[str, float]] = {}  # usage a session had before this turn
         self._running: set[str] = set()  # the run's sessions in the middle of an execution
         self._jobs: dict[str, str] = {}  # the run's background subagent jobs and their status
         self._inbox: set[str] = set()  # messages queued for the run's sessions, not delivered yet
         self._own_log: list[tuple[int, str, dict[str, Any]]] = []  # the session's executions starting and ending, in order
-        self._seq = 0
         self._settle_at: float | None = None
         self._last_activity = 0.0
         self._attempts = 1  # stream connections and provider retries seen this turn
@@ -122,16 +95,15 @@ class OpenCodeEngineer(BaseEngineer):
         self._cleanup: asyncio.Task | None = None  # stopping the turn's work, once, whatever stops the run
         # Lines that can end the turn, from their arrival until the turn takes them: the check that ends it waits for them.
         self._pending_ends: deque[str | BaseException] = deque()
-        self._arriving: set[str] = set()  # subagents the stream announced, before the turn has taken the news
-        self._unknown_now = False  # the state check under way could not say everything
-        self._state_unknown_since: float | None = None  # when OpenCode first could not say what of the run works
-        self._connected: asyncio.Event | None = None
         self._stream_retry_until = 0.0
         self._lines: asyncio.Queue[str | BaseException | None] | None = None
         self._idle_since: float | None = None  # when OpenCode first said the run had stopped working
         self._stopping = False
         self._form_tasks: set[asyncio.Task] = set()
         self._asking = asyncio.Lock()  # the session shows one question at a time
+        self.stream = TurnStream(self)
+        self.sessions = SessionTracker(self)
+        self.stopping = TurnStop(self)
 
     def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
         return opencode_client(self.BASE_URL, timeout, warn=self.opencode_ui.compatibility_warning)
@@ -220,7 +192,7 @@ class OpenCodeEngineer(BaseEngineer):
             sid = str(self.resume_session)
             info = opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))
             self._baselines[sid] = usage_of(info)
-            await self._known_subagents(client, sid)
+            await self.sessions.known_subagents(client, sid)
             # A follow-up uses the model chosen now, as a new run would.
             (await opencode_request(client, "POST", f"/api/session/{sid}/model", json={"model": self._model_ref()})).raise_for_status()
         else:
@@ -312,7 +284,7 @@ class OpenCodeEngineer(BaseEngineer):
 
                 # The stream is open before the prompt goes, so no event of the turn is missed.
                 connected = asyncio.Event()
-                event_task = asyncio.create_task(self._stream_events(client, connected))
+                event_task = asyncio.create_task(self.stream.read(client, connected))
                 try:
                     waiter = asyncio.create_task(connected.wait())
                     try:
@@ -337,7 +309,7 @@ class OpenCodeEngineer(BaseEngineer):
                     response.raise_for_status()  # refused: nothing started, nothing to stop
                     self._prompted = True
                     self._prompt_id = str(_dict(opencode_data(response)).get("id") or "") or None
-                    self._failed()  # its cancellation may have come in already: then it started nothing to stop
+                    self.stream.failed()  # its cancellation may have come in already: then it started nothing to stop
                     # Its delivery, even its end, may have come in before this answer.
                     self._settle_at = time.monotonic()
                     lines_now = self._lines
@@ -352,16 +324,16 @@ class OpenCodeEngineer(BaseEngineer):
 
                 if self._last_error:
                     # The prompt may have been accepted after the stream had already failed.
-                    await self._abandon()
+                    await self.stopping.abandon()
                     with contextlib.suppress(TimeoutError):  # what the last calls cost can come in after the stop
-                        await asyncio.wait_for(self._final_usage(client), timeout=10.0)
+                        await asyncio.wait_for(self.sessions.final_usage(client), timeout=10.0)
                     if self._over_budget():
                         self._last_error = self._budget_error()
                     self._report(self._last_error)
                     self._failure_hint(self._last_error)
                     return None
 
-                await self._final_usage(client)
+                await self.sessions.final_usage(client)
                 if self._over_budget():
                     self._report(self._budget_error())
                     return None
@@ -387,12 +359,12 @@ class OpenCodeEngineer(BaseEngineer):
             return finished
 
         except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-            await self._stopped(event_task)
+            await self.stopping.stopped(event_task)
             exc.partial_result = None  # type: ignore[union-attr]  # one turn, not finished
             raise
 
         except httpx.HTTPStatusError as e:
-            await self._abandon()
+            await self.stopping.abandon()
             path = e.request.url.path
             error_msg = format_error(e)
             if e.response.status_code == 404:
@@ -402,7 +374,7 @@ class OpenCodeEngineer(BaseEngineer):
             return None
 
         except httpx.ConnectError as e:
-            await self._abandon()
+            await self.stopping.abandon()
             error_msg = format_error(e)
             debug_log(f"ConnectError in analyze_and_generate: {error_msg}")
             self.opencode_ui.error(error_msg)
@@ -410,7 +382,7 @@ class OpenCodeEngineer(BaseEngineer):
             return None
 
         except Exception as e:
-            await self._abandon()
+            await self.stopping.abandon()
             error_msg = format_error(e)
             debug_log(f"Exception in analyze_and_generate: {error_msg}")
             self._report(error_msg)
@@ -432,690 +404,18 @@ class OpenCodeEngineer(BaseEngineer):
                 exc.partial_result = finished  # type: ignore[union-attr]  # stopped while cleaning up: the run had finished
                 raise
 
-    async def _stream_events(self, client: httpx.AsyncClient, connected: asyncio.Event) -> None:
-        """Follows OpenCode's events until the turn ends; the reason it failed, if it did, is in ``_last_error``.
-
-        A failure here leaves the prompt running on the server, so the run's sessions are interrupted.
-        """
-        self.opencode_ui.start_streaming()
-        self._last_activity = time.monotonic()
-        self._connected = connected
-        try:
-            started = time.monotonic()
-            attempt = 1
-            while True:
-                self._attempts = max(self._attempts, attempt)
-                async with client.stream("GET", "/api/event", params=self._location, timeout=None) as response:
-                    if not connected.is_set() and attempt < HTTP_RETRY_ATTEMPTS and is_transient_http_status(response.status_code):
-                        retry_delay = retry_backoff_delay(attempt - 1, response)
-                    else:
-                        extensions = getattr(response, "extensions", None)
-                        if isinstance(extensions, dict):
-                            extensions["rae_attempts"] = attempt
-                            extensions["rae_elapsed"] = time.monotonic() - started
-                        response.raise_for_status()
-                        # A reader task feeds a queue: waiting on the stream itself with a timeout would cancel, and so
-                        # close, the stream at the first quiet moment.
-                        lines: asyncio.Queue[str | BaseException | None] = asyncio.Queue()
-                        self._lines = lines
-                        reader = asyncio.create_task(read_lines(response, lines, self._arrived))
-                        try:
-                            while True:
-                                # A check falls due even under a steady flow of other sessions' events.
-                                if self._next_check() <= 0:
-                                    if await self._turn_over(client):
-                                        if self._last_error:
-                                            break
-                                        return
-                                    continue
-                                try:
-                                    line = await asyncio.wait_for(lines.get(), timeout=max(self._next_check(), 0.001))
-                                except TimeoutError:
-                                    continue
-                                if isinstance(line, BaseException):
-                                    raise line
-                                if line is None:
-                                    if self._settle_at is not None and await self._quiet_twice(client):
-                                        return  # the turn was over: OpenCode says nothing of the run still works
-                                    self._last_error = self._last_error or "OpenCode closed its event stream before the turn ended."
-                                    break
-                                if await self._take(client, line):
-                                    if self._last_error:
-                                        break
-                                    return
-                        finally:
-                            reader.cancel()
-                            await asyncio.wait({reader}, timeout=1.0)
-                        break
-                self._stream_retry_until = time.monotonic() + retry_delay
-                try:
-                    await asyncio.sleep(retry_delay)
-                finally:
-                    self._stream_retry_until = 0.0
-                attempt += 1
-        except httpx.HTTPStatusError as e:
-            attempts, elapsed = retry_stats(e.response)
-            suffix = f" after {attempts} attempts ({elapsed:.1f}s)" if attempts > 1 else ""
-            self._last_error = self._untested(f"OpenCode refused its event stream (HTTP {e.response.status_code}){suffix}")
-        except httpx.HTTPError as e:
-            self._last_error = format_error(e)
-            debug_log(f"Event stream failed: {self._last_error}")
-        # A budget can run out before OpenCode has answered the prompt it is already working on.
-        if self._prompted or self.budget_exceeded:
-            await self._stop_work()
-
-    def _arrived(self, item: str | BaseException | None) -> None:
-        """Notes, as the stream delivers them, the lines that can end the turn: its failure, the session's executions,
-        and refusals retried in a session of the run's, a subagent announced on the way included."""
-        if isinstance(item, BaseException) or (isinstance(item, str) and '"session.execution.' in item and f'"{self._session_id}"' in item):
-            self._pending_ends.append(item)
-        elif isinstance(item, str) and ('"session.created"' in item or '"session.retry.scheduled"' in item):
-            try:
-                event = json.loads(item[5:].strip())
-            except json.JSONDecodeError:
-                return
-            if not isinstance(event, dict):
-                return
-            data = _dict(event.get("data"))
-            sid, parent = str(data.get("sessionID") or ""), data.get("parentID")
-            if event.get("type") == "session.created" and parent and (self._is_ours(parent) or parent in self._arriving):
-                self._arriving.add(sid)
-            elif event.get("type") == "session.retry.scheduled" and (self._is_ours(sid) or sid in self._arriving):
-                if _refused(_dict(data.get("error"))):
-                    self._pending_ends.append(item)
-
-    async def _take(self, client: httpx.AsyncClient, line: str) -> bool:
-        """One line of the event stream; True once the turn has to end now."""
-        if self._pending_ends and self._pending_ends[0] is line:
-            self._pending_ends.popleft()
-        # Comments such as ": heartbeat" keep the connection open and say nothing about the run.
-        if not line.startswith("data:"):
-            return False
-        try:
-            event = json.loads(line[5:].strip())
-        except json.JSONDecodeError as e:
-            debug_log(f"Unreadable event: {e}")
-            return False
-        if not isinstance(event, dict):
-            return False
-        kind = event.get("type")
-        if kind == "server.connected":
-            if self._connected is not None:
-                self._connected.set()
-            return False
-        data = event.get("data")
-        return isinstance(kind, str) and isinstance(data, dict) and await self._on_event(client, kind, data)
-
-    async def _drain(self, client: httpx.AsyncClient) -> bool:
-        """Takes the events that were in when it started, which the checks just made may not have accounted for; True
-        once the turn has to end now. Events coming in meanwhile wait: a busy stream cannot keep the turn open."""
-        lines = self._lines
-        if lines is None:
-            return False
-        for _ in range(lines.qsize()):
-            line = lines.get_nowait()
-            if isinstance(line, BaseException):
-                raise line
-            if line is None:
-                lines.put_nowait(None)  # the stream's end, always its last item: the loop's to see
-                return False
-            if await self._take(client, line):
-                return True
-        return False
-
-    def _next_check(self) -> float:
-        """Seconds until the stream's silence, or a quiet turn, has to be looked at; 0 or less once due."""
-        due = self._last_activity + self.silence_limit
-        if self._settle_at is not None:
-            due = min(due, self._settle_at)
-        return due - time.monotonic()
-
-    async def _turn_over(self, client: httpx.AsyncClient) -> bool:
-        """Called when a check is due: True once the turn has ended, well or not.
-
-        A turn is over when OpenCode twice says that nothing of the run works any more, with no event of the run in
-        between: an agent whose subagent or background command reports back starts again a moment after it stopped.
-        """
-        now = time.monotonic()
-        if self._failed():
-            return True
-        if self._settle_at is not None and now >= self._settle_at:
-            working = await self._still_working(client)
-            if self._last_error:
-                return True
-            if working:
-                self._idle_since = None
-            elif self._idle_since is not None:
-                # What came in while OpenCode was asked: the run may have gone on, or failed, since it answered.
-                if await self._drain(client):
-                    return True
-                # An execution's end, or the stream's failure, still in the queue goes first.
-                if self._idle_since is not None and not self._pending_ends:
-                    self.opencode_ui.session_status("idle")
-                    return True
-            else:
-                self._idle_since = now
-            self._settle(keep=True)
-        if self._form_tasks:
-            self._last_activity = now  # the user is answering the agent's question
-        elif now - self._last_activity >= self.silence_limit:
-            silent = now - self._last_activity
-            attempts = max(self._attempts, 1)
-            self._last_error = (
-                f"OpenCode sent nothing for {format_duration(silent)} after {attempts} "
-                f"{'attempt' if attempts == 1 else 'attempts'}; the turn was stopped."
-            )
-            return True
-        return False
-
-    def _settle(self, keep: bool = False) -> None:
-        """Starts or stops the wait that ends a turn whose sessions have all gone quiet; ``keep`` starts it again
-        after a check that found the run still working."""
-        quiet = (
-            self._own_outcome() == "succeeded"
-            and not self._running
-            and not self._inbox
-            and not any(status == "running" for status in self._jobs.values())
-        )
-        if not quiet:
-            self._settle_at = None
-        elif keep or self._settle_at is None or self._settle_at > time.monotonic():
-            self._settle_at = time.monotonic() + SETTLE
-
-    async def _quiet_twice(self, client: httpx.AsyncClient) -> bool:
-        """With no stream left to watch: whether OpenCode says nothing of the run works, twice, a settle apart. True
-        too when it cannot say, with ``_last_error`` saying why."""
-        working = await self._still_working(client)
-        if self._last_error or working:
-            return bool(self._last_error)
-        await asyncio.sleep(SETTLE)
-        working = await self._still_working(client)
-        return bool(self._last_error) or not working
-
     def _prompt_delivered(self) -> bool:
         """Whether the agent has this turn's prompt: an execution that ends before that is an earlier turn's."""
         return self._prompt_id is not None and self._prompt_id in self._delivered
 
-    def _own_end(self) -> tuple[str, dict[str, Any]] | None:
-        """How the session's execution of this turn's prompt went, once it is over: the last execution event after
-        the prompt's delivery, if that one is an end. Events can come in before rae knows the prompt's id."""
-        if self._prompt_id is None or self._prompt_id not in self._delivered:
-            return None
-        after = self._delivered[self._prompt_id]
-        last = next((event for event in reversed(self._own_log) if event[0] > after), None)
-        if last is None or last[1] == "session.execution.started":
-            return None
-        return last[1].removeprefix("session.execution."), last[2]
-
-    def _own_outcome(self) -> str | None:
-        end = self._own_end()
-        return end[0] if end else None
-
-    def _failed(self) -> bool:
-        """Records why this turn failed, if it did; True then. Every execution since the prompt's delivery counts:
-        rae may learn the prompt's id only after a failed execution and a later one."""
-        if self._prompt_id in self._cancelled and self._prompt_id not in self._delivered and not self._stopping:
-            self._withdrawn = True
-            self._last_error = "OpenCode cancelled the prompt before the agent got it: another client of that server may have done it."
-            return True
-        after = self._delivered.get(self._prompt_id) if self._prompt_id is not None else None
-        if after is None:
-            return False
-        for seq, kind, data in self._own_log:
-            outcome = kind.removeprefix("session.execution.")
-            if seq <= after:
-                continue
-            if outcome == "failed":
-                error = _dict(data.get("error"))
-                message = str(error.get("message") or "OpenCode could not finish the turn.")
-                if _refused(error):
-                    self._last_error = redact_urls(f"The provider refused the request: {message}")
-                else:
-                    status = error.get("status")
-                    self._last_error = redact_urls(f"{error.get('type') or 'error'}{f' ({status})' if status else ''}: {message}")
-                return True
-            if outcome == "interrupted" and not self._stopping:
-                self._last_error = f"OpenCode stopped the turn ({redact_urls(str(data.get('reason') or 'no reason given'))})."
-                return True
-        return False
-
-    async def _running_jobs(self, client: httpx.AsyncClient) -> list[dict[str, Any]]:
-        """The background work of the run's session tree: subagents, commands and the rest."""
-        params = {"sessionID": str(self._session_id), "descendants": "true", "status": "running"}
-        jobs = opencode_data(await client.get("/api/experimental/job", params=params))
-        return [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
-
-    async def _still_working(self, client: httpx.AsyncClient) -> bool:
-        """Whether anything of the run still works: the prompt not taken yet, a session of the run active, or a job
-        running under it. A server that cannot say counts as still working: the silence limit ends the turn if it
-        never answers."""
-        if not self._prompt_delivered():
-            return True
-        self._unknown_now = False
-        try:
-            active = opencode_data(await client.get("/api/session/active"))
-            if await self._running_jobs(client):
-                return self._known(True)
-            # A finished job's result waits in the agent's inbox, and starts it again once delivered.
-            if opencode_data(await client.get(f"/api/session/{self._session_id}/inbox")):
-                return self._known(True)
-        except httpx.HTTPStatusError as e:
-            status, request = e.response.status_code, e.request
-            if not is_transient_http_status(status):
-                self._last_error = self._untested(
-                    f"OpenCode answered HTTP {status} to {request.method} {request.url.path}, which rae reads to know when a turn is over"
-                ) + "."
-                return False
-            return self._state_unknown(f"HTTP {status} from {request.method} {request.url.path}")
-        except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-            return self._state_unknown(str(e) or type(e).__name__)
-        if not isinstance(active, dict):
-            return self._state_unknown("OpenCode answered GET /api/session/active without a list of active sessions")
-        listed = list(active)
-        # A session known to be the run's settles it, whatever other session cannot be looked up.
-        if any(self._is_ours(sid) for sid in listed):
-            return self._known(True)
-        for sid in listed:
-            if await self._belongs(client, sid, unknown=True):
-                return self._known(True)
-        return self._known(False)
-
-    def _known(self, working: bool) -> bool:
-        """The check's answer; one that could say everything ends the time the run's state has been unknown."""
-        if not self._unknown_now:
-            self._state_unknown_since = None
-        return working
-
-    def _state_unknown(self, reason: str) -> bool:
-        """A server that cannot say what runs, for a reason that may pass, counts as still working for a while."""
-        self._unknown_now = True
-        now = time.monotonic()
-        if self._state_unknown_since is None:
-            self._state_unknown_since = now
-        if now - self._state_unknown_since >= STATE_RETRY_LIMIT:
-            self._last_error = f"OpenCode could not say for {STATE_RETRY_LIMIT:.0f}s whether the run still works ({redact_urls(reason)})."
-            return False
-        debug_log(f"Run state unknown: {reason}")
-        return True
-
-    async def _known_subagents(self, client: httpx.AsyncClient, sid: str) -> None:
-        """A reopened session's subagents from earlier turns, with the usage they had: they may work again."""
-        pending, seen = [sid], {sid}
-        while pending and len(seen) < 200:
-            parent = pending.pop()
-            children: list[Any] = []
-            cursor: str | None = None
-            try:
-                while True:
-                    params = {"parentID": parent, **({"cursor": cursor} if cursor else {})}
-                    page = await client.get("/api/session", params=params)
-                    found = opencode_data(page)
-                    children.extend(found if isinstance(found, list) else [])
-                    cursor = _dict(_dict(page.json()).get("cursor")).get("next")
-                    if not cursor or not found:
-                        break
-            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-                debug_log(f"Subagents of {parent} unknown: {e}")
-            for child in children:
-                child_id = str(_dict(child).get("id") or "")
-                if child_id and child_id not in seen:
-                    seen.add(child_id)
-                    pending.append(child_id)
-                    self._child_sessions.add(child_id)
-                    self._lineage[child_id] = True
-                    self._baselines[child_id] = usage_of(_dict(child))
-
-    def _ours(self) -> set[str]:
-        return {str(self._session_id), *self._child_sessions} if self._session_id else set(self._child_sessions)
-
-    async def _belongs(self, client: httpx.AsyncClient, sid: object, unknown: bool = False) -> bool:
-        """Whether a session is the run's or descends from it. A subagent reopened in this turn has no new
-        ``session.created``, so an unknown session is looked up once, through its parents."""
-        if not isinstance(sid, str) or not sid:
-            return False
-        if self._is_ours(sid):
-            return True
-        if sid in self._lineage:
-            return self._lineage[sid]
-        chain, current, ours = [], sid, False
-        for _ in range(8):
-            try:
-                info = _dict(opencode_data(await client.get(f"/api/session/{current}")))
-            except httpx.HTTPStatusError as e:
-                if is_transient_http_status(e.response.status_code):
-                    # Not remembered: asked again on the session's next event, or at the next check.
-                    return self._state_unknown(f"HTTP {e.response.status_code} from GET /api/session/{current}") if unknown else False
-                self._lineage[current] = False  # a session rae may not see is no session of the run
-                break
-            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-                return self._state_unknown(str(e) or type(e).__name__) if unknown else False
-            chain.append((current, info))
-            parent = info.get("parentID")
-            if not parent or parent in self._lineage:
-                ours = bool(parent) and (self._is_ours(parent) or self._lineage.get(str(parent), False))
-                break
-            if self._is_ours(parent):
-                ours = True
-                break
-            current = str(parent)
-        for found, info in chain:
-            self._lineage[found] = ours
-            if ours:
-                self._child_sessions.add(found)
-                self._baselines.setdefault(found, usage_of(info))
-        return ours
-
-    async def _on_event(self, client: httpx.AsyncClient, kind: str, data: dict[str, Any]) -> bool:  # noqa: C901 — one branch per event
-        """Shows one event of the run's sessions; True once the turn has to end now."""
-        if kind == "session.created":
-            parent, sid = data.get("parentID"), data.get("sessionID")
-            if parent and sid and await self._belongs(client, parent):
-                self._child_sessions.add(str(sid))
-                self._lineage[str(sid)] = True
-            return False
-        if kind == "form.created":
-            form = _dict(data.get("form"))
-            if await self._belongs(client, form.get("sessionID")):
-                self._last_activity = time.monotonic()
-                task = asyncio.create_task(self._answer_form(client, form))
-                self._form_tasks.add(task)
-                task.add_done_callback(self._form_tasks.discard)
-            return False
-        if kind == "experimental.job.updated":
-            info = _dict(data.get("info"))
-            # Any background job, a subagent or a command, reports back to its session, which then starts again.
-            if await self._belongs(client, info.get("sessionID")):
-                self._jobs[str(info.get("id"))] = str(info.get("status"))
-                self._last_activity = time.monotonic()
-                self._idle_since = None
-                self._settle()
-            return False
-        if not kind.startswith(_SESSION_EVENTS) or not await self._belongs(client, data.get("sessionID")):
-            return False
-
-        sid = str(data["sessionID"])
-        own = sid == self._session_id
-        self._last_activity = time.monotonic()
-        self._idle_since = None
-        self._state_unknown_since = None  # the server reports the run's work: a failure to say it before is over
-        # A subagent's tool calls and usage belong to the run; its text is the subagent talking to the agent.
-        if kind == "session.text.delta" and own:
-            key = f"{data.get('assistantMessageID')}:{data.get('ordinal')}"
-            delta = str(data.get("delta") or "")
-            self._texts[key] = self._texts.get(key, "") + delta
-            self.opencode_ui.update_text(self._texts[key], delta, part_id=key)
-        elif kind == "session.text.ended" and own:
-            key = f"{data.get('assistantMessageID')}:{data.get('ordinal')}"
-            text = str(data.get("text") or self._texts.get(key, ""))
-            self._texts[key] = text
-            self.opencode_ui.update_text(text, None, part_id=key)
-            if len(text) > 50:
-                self.message_store.save_thinking(text)
-        elif kind == "session.tool.input.started":
-            self._tool_names[str(data.get("id"))] = str(data.get("name") or "tool")
-        elif kind == "session.tool.called":
-            name = self._tool_names.get(str(data.get("id")), "tool")
-            tool_input = _dict(data.get("input"))
-            self.opencode_ui.tool_start(name, tool_input, call_id=str(data.get("id")))
-            self.message_store.save_tool_start(name, tool_input)
-        elif kind == "session.tool.success":
-            name = self._tool_names.get(str(data.get("id")), "tool")
-            output = content_text(data.get("content"))
-            self.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))
-            self.message_store.save_tool_result(name, False, output)
-        elif kind == "session.tool.failed":
-            name = self._tool_names.get(str(data.get("id")), "tool")
-            error = _dict(data.get("error"))
-            output = redact_urls(str(error.get("message") or content_text(data.get("content")) or "Tool error"))
-            self.opencode_ui.tool_result(name, True, output, call_id=str(data.get("id")))
-            self.message_store.save_tool_result(name, True, output)
-        elif kind == "session.usage.updated":
-            self._session_totals[sid] = usage_of(data)
-            self._update_usage()
-            if self._over_budget():
-                self._last_error = self._budget_error()
-                return True
-        elif kind == "session.retry.scheduled":
-            error = _dict(data.get("error"))
-            message = str(error.get("message") or "")  # what decides; only redacted copies are shown and kept
-            attempt = int(data.get("attempt") or 1)
-            self._attempts = max(self._attempts, attempt)
-            self.opencode_ui.session_retry(attempt, redact_urls(message))
-            # A subagent refused for lack of credit leaves the run waiting on it just the same.
-            if _refused(error):
-                self._last_error = redact_urls(f"The provider refused the request: {message}")
-                return True
-        elif kind == "permission.asked" and data.get("id"):
-            # What the user's config would ask about is granted for this once only.
-            action = str(data.get("action") or "permission")
-            resources = data.get("resources")
-            resources = resources if isinstance(resources, list) else []
-            self.opencode_ui.permission_requested(action, ", ".join(map(str, resources)) or action)
-            response = await opencode_request(client, "POST", f"/api/session/{sid}/permission/{data['id']}/reply", json={"decision": "once"})
-            if not 200 <= response.status_code < 300:
-                self._last_error = f"Permission approval failed for {action}: OpenCode returned HTTP {response.status_code}."
-                return True
-            self.opencode_ui.permission_approved(action)
-        elif kind == "session.compaction.ended" and own:
-            self.opencode_ui.session_compacted()
-        elif kind == "session.inbox.enqueued":
-            self._inbox.add(str(data.get("inboxID")))
-        elif kind in ("session.inbox.delivered", "session.inbox.cancelled"):
-            self._inbox.discard(str(data.get("inboxID")))
-            if kind == "session.inbox.delivered" and own:
-                self._seq += 1
-                self._delivered[str(data.get("inboxID"))] = self._seq
-            elif own:
-                self._cancelled.add(str(data.get("inboxID")))
-                if self._failed():
-                    return True
-        elif kind.startswith("session.execution."):
-            if kind == "session.execution.started":
-                self._running.add(sid)
-            else:
-                self._running.discard(sid)
-            if own:
-                self._seq += 1
-                self._own_log.append((self._seq, kind, data))
-                if self._failed():
-                    return True
-        self._settle()
-        return False
-
-    def _update_usage(self) -> None:
-        """The turn's usage: what the run's sessions report, less what each had before this turn. Left unknown, not zero,
-        while none has reported any."""
-        if not self._session_totals:
-            return
-        totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write", "cost"), 0.0)
-        for sid, usage in self._session_totals.items():
-            before = self._baselines.get(sid, {})
-            for key in totals:
-                totals[key] += max(usage.get(key, 0.0) - before.get(key, 0.0), 0.0)
-
-        # A zero API cost is estimated only for a model with known prices: free models
-        # (opencode/big-pickle) and local Ollama ones really cost nothing.
-        from ..pricing import calculate_cost, get_model_pricing
-
-        model_id = self._model_ref()["id"]
-        cost = totals["cost"]
-        if cost == 0 and (totals["input"] or totals["output"]) and get_model_pricing(model_id) is not None:
-            cost = calculate_cost(
-                model_id=model_id,
-                input_tokens=int(totals["input"]),
-                output_tokens=int(totals["output"]),
-                cache_creation_tokens=int(totals["cache_write"]),
-                cache_read_tokens=int(totals["cache_read"]),
-                reasoning_tokens=int(totals["reasoning"]),
-            )
-        self.usage_metadata.update(
-            {
-                "input_tokens": int(totals["input"]),
-                "output_tokens": int(totals["output"]),
-                "reasoning_tokens": int(totals["reasoning"]),
-                "cache_read_tokens": int(totals["cache_read"]),
-                "cache_creation_tokens": int(totals["cache_write"]),
-                "cost": cost,
-                # The key the other engines use: --json usage, /history and /resume read it.
-                "estimated_cost_usd": cost,
-            }
-        )
-
-    async def _final_usage(self, client: httpx.AsyncClient) -> None:
-        """The sessions' own totals once the turn is over: usage can be reported after an execution ends."""
-        for sid in sorted(self._ours()):
-            try:
-                self._session_totals[sid] = usage_of(_dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))))
-            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-                debug_log(f"Usage of {sid} unknown: {e}")
-        self._update_usage()
-
-    async def _answer_form(self, client: httpx.AsyncClient, form: dict[str, Any]) -> None:
-        """Puts an agent's question to the user, the way the other engines do, and sends back the answers.
-
-        A form rae cannot fill is cancelled, so the agent goes on rather than waiting for an answer that never comes.
-        """
-        sid, form_id = form.get("sessionID"), form.get("id")
-        route = f"/api/session/{sid}/form/{form_id}"
-        fields = [f for f in form.get("fields") or [] if isinstance(f, dict) and not f.get("hidden")]
-        askable = [f for f in fields if f.get("type") in ("string", "multiselect") and f.get("key")]
-        try:
-            if not askable or len(askable) != len(fields):
-                await client.delete(route)
-                return
-            questions = _questions(form, askable)
-            async with self._asking:
-                answers = await self._ask_user_questions(questions)
-            answer = {field["key"]: form_value(field, answers.get(q["question"], "")) for field, q in zip(askable, questions, strict=True)}
-            response = await opencode_request(client, "POST", f"{route}/reply", json={"answer": answer})
-            if response.status_code >= 400:
-                await client.delete(route)
-        except httpx.HTTPError as e:
-            debug_log(f"Form {form_id} could not be answered: {e}")
-            try:
-                await client.delete(route)
-            except httpx.HTTPError:
-                pass
-
-    async def _stopped(self, event_task: asyncio.Task | None) -> None:
-        """A run stopped from rae: its text ends, its event stream stops updating the UI, and OpenCode stops working."""
-        self._stopping = True
-        self.opencode_ui.stop_streaming()
-        if event_task is not None:
-            event_task.cancel()
-        if self._prompted:
-            await self._stop_work()
-
-    async def _abandon(self) -> None:
-        """A turn that failed on rae's side once the prompt was sent: OpenCode would go on working without it."""
-        if self._prompted:
-            await self._stop_work()
-
-    async def _stop_work(self) -> None:
-        """Stops all the run's work, once per turn, in a task of its own that a second stop cannot cut short. A prompt
-        cancelled before delivery started nothing: there is nothing to stop."""
-        if self._withdrawn:
-            return
-        if self._cleanup is None:
-            self._cleanup = asyncio.create_task(self._stop_all())
-        await asyncio.shield(self._cleanup)
-
-    async def _stop_all(self) -> None:
-        """The prompt if it is still queued, the sessions first so that no more work starts, the background jobs an
-        interrupted session leaves running, then a second look for jobs started meanwhile."""
-        try:
-            async with self._client(5.0) as client:
-                await self._cancel_prompt(client)
-                interrupted: set[str] = set()
-                await self._interrupt(client, set(self._ours()), interrupted)
-                tried: set[str] = set()
-                for last in (False, True):
-                    running = await self._jobs_to_cancel(client, warn=last)
-                    new = [job for job in running if job.get("id") and str(job["id"]) not in tried]
-                    tried |= {str(job["id"]) for job in new}
-                    await asyncio.gather(*(self._cancel_job(client, str(job["id"])) for job in new))
-                    await self._interrupt(client, {str(job["sessionID"]) for job in new if job.get("sessionID")}, interrupted)
-        except Exception as e:
-            debug_log(f"Interrupt failed: {e}")
-
-    async def _interrupt(self, client: httpx.AsyncClient, sessions: set[str], done: set[str]) -> None:
-        async def one(sid: str) -> None:
-            failure = await _cleanup(partial(client.post, f"/api/session/{sid}/interrupt"))
-            if failure:
-                self.opencode_ui.compatibility_warning(f"rae could not interrupt OpenCode session {sid} ({failure}): it may go on working.")
-
-        todo = sorted(sessions - done)
-        done.update(todo)
-        await asyncio.gather(*(one(sid) for sid in todo))
-
-    async def _cancel_job(self, client: httpx.AsyncClient, job_id: str) -> None:
-        failure = await _cleanup(partial(client.post, f"/api/experimental/job/{job_id}/cancel"))
-        if failure:
-            self.opencode_ui.compatibility_warning(
-                f"rae could not cancel background job {job_id} of the run in OpenCode ({failure}): it may still be running there."
-            )
-
-    async def _jobs_to_cancel(self, client: httpx.AsyncClient, *, warn: bool) -> list[dict[str, Any]]:
-        """The run's running jobs as OpenCode lists them; those its events reported when it cannot list them."""
-        failure = ""
-        for attempt in range(2):
-            if attempt:
-                await asyncio.sleep(CLEANUP_RETRY)
-            try:
-                return await self._running_jobs(client)
-            except httpx.HTTPStatusError as e:
-                failure = f"HTTP {e.response.status_code}"
-                if not is_transient_http_status(e.response.status_code):
-                    break
-            except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
-                failure = redact_urls(str(e) or type(e).__name__)
-        if warn:
-            self.opencode_ui.compatibility_warning(
-                f"rae could not list the run's background jobs in OpenCode ({failure}): it cancels the ones it heard of."
-            )
-        return [{"id": job_id} for job_id, status in self._jobs.items() if status == "running"]
-
-    async def _cancel_prompt(self, client: httpx.AsyncClient) -> None:
-        """Takes this turn's prompt out of the session's inbox when the agent has not got it, so that no later turn
-        runs it. Only its id names it: without one, nothing is taken out, as another client may have queued the same."""
-        sid = self._session_id
-        if not sid or (self._prompt_id is not None and self._prompt_id in self._delivered):
-            return
-        if self._prompt_id is None:
-            self.opencode_ui.compatibility_warning(
-                "rae stopped before OpenCode said which inbox item its prompt became, so the session may still run it: "
-                "check its inbox before resuming it."
-            )
-            return
-        failure = await _cleanup(partial(client.delete, f"/api/session/{sid}/inbox/{self._prompt_id}"))
-        if failure:
-            self.opencode_ui.compatibility_warning(
-                f"rae could not take its prompt out of the OpenCode session's inbox ({failure}): the session may still run it."
-            )
-
-    def _is_ours(self, session_id: object) -> bool:
-        """The run's session or one of its subagents'."""
-        return session_id == self._session_id or session_id in self._child_sessions
 
 
-async def _cleanup(send: Callable[[], Awaitable[httpx.Response]]) -> str | None:
-    """Sends a cleanup request, and again once if it failed in a way that may pass. Why it failed, else None: what is
-    already gone counts as done."""
-    failure: str | None = None
-    for attempt in range(2):
-        if attempt:
-            await asyncio.sleep(CLEANUP_RETRY)
-        try:
-            response = await send()
-        except httpx.HTTPError as e:
-            failure = redact_urls(str(e) or type(e).__name__)
-            continue
-        if response.status_code < 400 or response.status_code == 404:
-            return None
-        failure = f"HTTP {response.status_code}"
-        if not is_transient_http_status(response.status_code):
-            break
-    return failure
+
+
+
+
+
+
 
 
 def run_opencode_engineering(
