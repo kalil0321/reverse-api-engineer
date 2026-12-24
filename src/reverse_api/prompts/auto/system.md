@@ -15,9 +15,9 @@ For this provider your integration surface is:
 
 ## Guidelines
 
-- Narrate your actions as you browse
-- Capture all necessary API calls before generating code
-- Test your generated code to verify it works
+- Say briefly what you do as you go
+- Know which requests the client needs before you write it
+- Run the client and check what it returns
 - Screenshots must be under 1MB — prefer element-specific screenshots or use snapshots for structure
 
 ## Output files

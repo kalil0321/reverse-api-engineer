@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from reverse_api import node_packages
-from reverse_api.agent_mode import BrowserServer
+from reverse_api.engines.agent import BrowserServer
+from reverse_api.system import node as node_packages
 
 INSTALL_LATER = node_packages._install_later  # the real one: tests otherwise never start an install
 NODE = "/opt/node/bin/node"
@@ -84,7 +84,7 @@ def test_the_install_runs_in_a_process_of_its_own_that_cannot_import_from_the_wo
     INSTALL_LATER(SPEC, root)
 
     command, options = started[0]
-    assert command == [sys.executable, "-P", "-m", "reverse_api.node_packages", SPEC, str(root)]
+    assert command == [sys.executable, "-P", "-m", "reverse_api.system.node", SPEC, str(root)]
     assert options["cwd"] == root.parent and (options.get("start_new_session") or options.get("creationflags"))
     assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
     for _ in range(100):
@@ -227,8 +227,8 @@ def test_a_server_on_another_machine_goes_through_npx(app_dir, node):
 
 @pytest.mark.parametrize("base_url,starts", [("http://127.0.0.1:4096", NODE), ("http://gpu-box:4096", "npx")])
 def test_opencode_starts_rae_s_copy_only_on_its_own_machine(app_dir, node, tmp_path, base_url, starts):
-    from reverse_api.auto_engineer import OpenCodeAutoEngineer
-    from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+    from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
+    from reverse_api.engines.opencode.agent import OpenCodeAutoEngineer
 
     version = CHROME_DEVTOOLS_MCP_PACKAGE.rsplit("@", 1)[1]
     write_package(copy_root(app_dir, CHROME_DEVTOOLS_MCP_PACKAGE), "chrome-devtools-mcp", "bin/cli.js", version=version)
@@ -241,13 +241,13 @@ def test_opencode_starts_rae_s_copy_only_on_its_own_machine(app_dir, node, tmp_p
 
 
 def test_a_resumed_opencode_stretch_registers_its_browser_server_under_its_own_name(app_dir, tmp_path):
-    from reverse_api.auto_engineer import OpenCodeAutoEngineer
+    from reverse_api.engines.opencode.agent import OpenCodeAutoEngineer
 
     eng = OpenCodeAutoEngineer(
         run_id="run1", prompt="the jobs api", output_dir=str(tmp_path), agent_provider="chrome-mcp", headless=True,
         interactive=False, sdk="opencode", opencode_provider="anthropic", opencode_model="claude-opus-4-6",
     )
-    eng.mcp_run_id = "run1-1766300000-a1b2c3"  # what cli.py gives a resumed stretch
+    eng.mcp_run_id = "run1-1766300000-a1b2c3"  # what the cli gives a resumed stretch
     eng._get_opencode_mcp_config()
     assert eng.mcp_name == "chrome-devtools-run1-1766300000-a1b2c3"
 

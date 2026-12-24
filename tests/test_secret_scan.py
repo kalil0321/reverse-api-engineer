@@ -11,9 +11,10 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.cli import agent, engineer
-from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
-from reverse_api.secret_scan import format_findings, scan_output_dir
+from reverse_api.checks.secrets import format_findings, scan_output_dir
+from reverse_api.cli.agent import agent
+from reverse_api.cli.engineer import engineer
+from reverse_api.output.payload import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 
 from .fake_secrets import fake_secret
 
@@ -330,7 +331,7 @@ def test_a_scanner_failure_reports_no_exception_text(tmp_path: Path, monkeypatch
     def fail(script_path: object) -> list:
         raise ValueError(f"netloc 'rae:{secret}@host' contains invalid characters")
 
-    monkeypatch.setattr("reverse_api.json_output.scan_output_dir", fail)
+    monkeypatch.setattr("reverse_api.output.payload.scan_output_dir", fail)
     client = _write_clean_client(tmp_path / "scripts" / "r1")
 
     for payload in _payloads(client):
@@ -344,7 +345,7 @@ def test_findings_never_show_a_value_in_a_file_name_or_a_dotenv_key(tmp_path: Pa
     client = _write_clean_client(scripts_dir)
     keyed, cookie = fake_secret("k"), fake_secret("c")
     (scripts_dir / ".env").write_text(
-        f"ACME_API_KEY={FAKE_SESSION}\n{FAKE_SESSION}_TOKEN={keyed}\nCookie: {cookie}={keyed}x\n",
+        f"ACME_API_KEY={FAKE_SESSION}\n{FAKE_SESSION}TOKEN={keyed}\nCookie: {cookie}={keyed}x\n",
         encoding="utf-8",
     )
     (scripts_dir / f"notes-{FAKE_SESSION}.md").write_text(f"{FAKE_SESSION}\n", encoding="utf-8")
@@ -570,8 +571,8 @@ def test_a_missing_client_is_an_engine_failure_before_any_scan(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("command", "args", "target", "result"),
     [
-        (agent, ["-p", "capture acme"], "reverse_api.cli.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
-        (engineer, ["r1"], "reverse_api.cli.run_engineer", {}),
+        (agent, ["-p", "capture acme"], "reverse_api.cli.runs.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
+        (engineer, ["r1"], "reverse_api.cli.runs.run_engineer", {}),
     ],
 )
 def test_the_cli_fails_a_run_whose_client_leaks_a_secret(tmp_path: Path, flag: str, command, args, target, result) -> None:
@@ -605,7 +606,7 @@ def test_names_are_masked_once_per_scan_when_every_line_matches(tmp_path: Path) 
         folder = tmp_path / str(lines)
         folder.mkdir()
         first = fake_secret("first") + fake_secret("_")
-        others = "".join(f"ACME_K{i}_TOKEN={fake_secret('k')}\n" for i in range(lines))
+        others = "".join(f"ACME_K{i}TOKEN={fake_secret('k')}\n" for i in range(lines))
         (folder / ".env").write_text(f"ACME_FIRST_TOKEN={first}\n{others}", encoding="utf-8")
         client = folder / "api_client.py"
         client.write_text(f"{first}\n" * lines, encoding="utf-8")

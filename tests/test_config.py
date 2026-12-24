@@ -179,6 +179,7 @@ class TestDefaultConfig:
             "agy_model",
             "hermes_model",
             "isolated",
+            "sandbox",
             "allowed_origins",
             "isolated_model",
             "hermes_provider",
@@ -241,7 +242,7 @@ def test_list_defaults_are_not_shared_between_configs(tmp_path):
 def test_every_npx_package_rae_runs_is_an_exact_release():
     import re
 
-    from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+    from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
     from reverse_api.config import DEFAULT_CONFIG, PLAYWRIGHT_MCP_PACKAGE
 
     packages = [
@@ -294,7 +295,7 @@ def test_every_setting_read_without_a_check_has_a_declared_type():
 
 @pytest.mark.parametrize("saved", [{"isolated": "yes"}, {"allowed_origins": "https://app.example.com"}, {"isolated_model": 5}])
 def test_an_isolation_setting_of_another_type_reaches_the_policy_and_refuses_it(config_path, capsys, saved):
-    from reverse_api.isolation import IsolationError, resolve
+    from reverse_api.isolation.policy import IsolationError, resolve
 
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(json.dumps({"isolated": True, **saved}))

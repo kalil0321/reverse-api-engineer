@@ -1,0 +1,1 @@
+If the first browser call fails with "Could not connect to Chrome", stop and report that the user must enable remote debugging at chrome://inspect/#remote-debugging. If it times out waiting for the browser connection, Chrome is most likely waiting for the user to accept its connection prompt: stop and report that.

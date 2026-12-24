@@ -12,8 +12,12 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx2 as httpx
 import pytest
 
-from reverse_api import opencode_engineer, opencode_runtime
-from reverse_api.opencode_engineer import OpenCodeEngineer
+from reverse_api.engines.opencode import client as http_client
+from reverse_api.engines.opencode import engineer as opencode_engineer
+from reverse_api.engines.opencode import events as opencode_events
+from reverse_api.engines.opencode import sessions as opencode_sessions
+from reverse_api.engines.opencode import stream as opencode_stream
+from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 from tests.fake_opencode import MODELS as FAKE_MODELS
 from tests.fake_opencode import (
     SESSION,
@@ -156,7 +160,7 @@ async def test_a_reopened_session_counts_only_this_turn_and_takes_the_model_chos
 
     assert fake.sent("POST", "/api/session") == []
     assert fake.sent("POST", f"/api/session/{SESSION}/model") == [{"model": {"providerID": "opencode", "id": "big-pickle"}}]
-    assert fake.sent("POST", f"/api/session/{SESSION}/prompt") == [{"text": "now the pagination"}]
+    assert fake.sent("POST", f"/api/session/{SESSION}/prompt") == [{"text": "now the pagination" + eng._work_dir_note()}]
     assert (eng.usage_metadata["input_tokens"], eng.usage_metadata["output_tokens"], eng.usage_metadata["cost"]) == (500, 50, 1.0)
 
 
@@ -550,7 +554,7 @@ async def test_a_password_protected_server_on_another_machine_runs_the_model_its
 
 
 async def test_an_ollama_model_written_with_its_provider_gets_rae_s_ollama_checks(tmp_path, monkeypatch):
-    from reverse_api.ollama_runtime import OllamaSetupError
+    from reverse_api.engines.ollama.runtime import OllamaSetupError
 
     fake = FakeOpenCode().install(monkeypatch)
     prepare = AsyncMock(side_effect=OllamaSetupError("Ollama checked"))
@@ -600,7 +604,7 @@ async def test_the_engine_reaches_a_server_on_this_machine_without_the_environme
     [("http://gpu-box:4096", True), ("https://gpu-box", False), ("http://127.0.0.1:4096", False)],
 )
 async def test_a_password_sent_over_plain_http_to_another_machine_is_warned_about_once(tmp_path, monkeypatch, base_url, warned):
-    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    monkeypatch.setattr(http_client, "_WARNED_PLAIN", set())
     FakeOpenCode().install(monkeypatch)
     monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
     for _ in range(2):
@@ -724,7 +728,7 @@ async def test_a_turn_is_not_over_while_opencode_still_lists_the_session_as_runn
 
 
 async def test_usage_reported_after_the_execution_ends_is_counted(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.2)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.2)
     FakeOpenCode(turn=[started(), usage(input=100), succeeded(), pause(0.05), usage(input=230, cost=0.0)]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -829,16 +833,16 @@ async def test_a_question_is_its_description_and_its_title_the_header(tmp_path, 
 
 
 def test_a_multiselect_label_with_a_comma_is_one_choice():
-    from reverse_api.opencode_engineer import _form_value
+    from reverse_api.engines.opencode.events import form_value
 
     field = {
         "type": "multiselect",
         "options": [{"value": "par", "label": "Paris, France"}, {"value": "fr", "label": "France"}, {"value": "ber", "label": "Berlin"}],
     }
-    assert _form_value(field, "Paris, France") == ["par"]
-    assert _form_value(field, "Berlin, Paris, France") == ["ber", "par"]
-    assert _form_value(field, "France, Berlin") == ["fr", "ber"]
-    assert _form_value({**field, "custom": True}, "Berlin, Rome") == ["ber", "Rome"]
+    assert form_value(field, "Paris, France") == ["par"]
+    assert form_value(field, "Berlin, Paris, France") == ["ber", "par"]
+    assert form_value(field, "France, Berlin") == ["fr", "ber"]
+    assert form_value({**field, "custom": True}, "Berlin, Rome") == ["ber", "Rome"]
 
 
 async def test_reasoning_counts_as_the_run_working(tmp_path, monkeypatch):
@@ -874,7 +878,7 @@ async def test_a_server_that_cannot_say_what_runs_is_not_taken_as_idle(tmp_path,
 
 async def test_a_stream_closed_while_the_session_still_runs_is_a_failure(tmp_path, monkeypatch):
     fake = FakeOpenCode(turn=[running(SESSION), started(), succeeded()], hold=False).install(monkeypatch)
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.5)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.5)
     eng = make(tmp_path, monkeypatch)
 
     assert await eng.analyze_and_generate() is None
@@ -1107,7 +1111,7 @@ async def test_a_stream_closed_while_settling_needs_two_quiet_answers(tmp_path, 
         calls["n"] += 1  # quiet at first, then the agent is working again
         return httpx.Response(200, json={"data": {} if calls["n"] == 1 else {SESSION: {"type": "running"}}})
 
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.2)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.2)
     turn = [started(), succeeded(), pause(0.25)]
     fake = FakeOpenCode(turn=turn, hold=False, routes={("GET", "/api/session/active"): active}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1149,7 +1153,7 @@ async def test_a_stop_while_the_prompt_is_being_sent_stops_what_it_started(tmp_p
 
 
 async def test_a_failure_that_comes_in_during_the_last_check_is_not_taken_for_success(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened = asyncio.Event()
     turn = [started(), succeeded(), gate(opened), started(), failed("the subagent's result broke the agent")]
     fake = FakeOpenCode(turn=turn).install(monkeypatch)
@@ -1171,8 +1175,8 @@ async def test_a_route_the_server_lacks_ends_the_turn_at_once_with_what_it_answe
 
 
 async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     FakeOpenCode(routes={("GET", "/api/session/active"): httpx.Response(503)}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -1183,8 +1187,8 @@ async def test_a_run_state_that_stays_unreadable_ends_the_turn(tmp_path, monkeyp
 
 @pytest.mark.parametrize("active", [None, [], "ses_other", 5])
 async def test_an_active_sessions_answer_that_is_not_an_object_is_not_taken_as_idle(tmp_path, monkeypatch, active):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     routes = {("GET", "/api/session/active"): httpx.Response(200, json={"data": active})}
     FakeOpenCode(turn=[started(), succeeded()], routes=routes).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1311,7 +1315,7 @@ async def test_a_failed_turn_is_cleaned_up_once(tmp_path, monkeypatch):
 
 
 async def test_a_busy_stream_during_the_last_check_does_not_hold_the_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened = asyncio.Event()
     checks = {"n": 0}
 
@@ -1337,7 +1341,7 @@ async def test_a_busy_stream_during_the_last_check_does_not_hold_the_turn(tmp_pa
 
 
 async def test_a_stream_that_breaks_during_the_last_check_fails_the_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened = asyncio.Event()
     fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), broken(httpx.ReadError("stream cut"))]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -1362,8 +1366,8 @@ async def test_a_failure_before_the_prompts_answer_counts_even_after_a_later_suc
 
 
 async def test_a_state_check_failing_again_long_after_the_first_does_not_end_a_working_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     checks = {"n": 0}
 
     def active(request: httpx.Request) -> httpx.Response:
@@ -1427,7 +1431,7 @@ async def test_a_stop_that_cannot_list_the_jobs_cancels_the_ones_it_heard_of_and
 
 
 async def test_a_failed_request_s_error_shows_and_saves_no_credentials(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(opencode_engineer, "DEBUG", True)
+    monkeypatch.setattr(opencode_events, "DEBUG", True)
     FakeOpenCode(routes={("POST", "/api/session"): httpx.Response(403, json={"_tag": "Forbidden"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
     eng.BASE_URL = f"https://person:{SECRET}@server.example"
@@ -1440,7 +1444,7 @@ async def test_a_failed_request_s_error_shows_and_saves_no_credentials(tmp_path,
 
 
 async def test_a_password_refused_over_plain_http_was_warned_about_before_it_was_sent(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    monkeypatch.setattr(http_client, "_WARNED_PLAIN", set())
     FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
     monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
@@ -1452,7 +1456,7 @@ async def test_a_password_refused_over_plain_http_was_warned_about_before_it_was
 
 
 async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model_its_name_matches(tmp_path, monkeypatch):
-    from reverse_api.ollama_runtime import OllamaModel, OllamaProviderSetup, OllamaStatus
+    from reverse_api.engines.ollama.runtime import OllamaModel, OllamaProviderSetup, OllamaStatus
 
     installed = OllamaModel(name="qwen3:4b", size=1, capabilities=("tools",), context_length=262_144)
     setup = OllamaProviderSetup(status=OllamaStatus(base_url="http://127.0.0.1:11434", models=(installed,)), model=installed)
@@ -1471,7 +1475,7 @@ async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model
 
 @pytest.mark.parametrize("end", ["failed", "broken"])
 async def test_an_end_that_comes_in_while_the_last_check_takes_its_events_is_not_lost(tmp_path, monkeypatch, end):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened, late = asyncio.Event(), asyncio.Event()
     ending = [started(), failed("it broke late")] if end == "failed" else [broken(httpx.ReadError("cut late"))]
     fake = FakeOpenCode(turn=[started(), succeeded(), gate(opened), *chatter(5), gate(late), *ending]).install(monkeypatch)
@@ -1517,8 +1521,8 @@ async def test_credentials_in_a_tool_failure_or_a_retry_are_neither_shown_nor_sa
 
 
 async def test_an_active_session_that_stays_unreadable_ends_the_turn_within_the_retry_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     FakeOpenCode(active={"ses_unknown"}, routes={("GET", "/api/session/ses_unknown"): httpx.Response(503)}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -1552,7 +1556,6 @@ async def test_a_stop_always_looks_again_for_jobs_and_says_when_it_could_not(tmp
         assert any(m.startswith("rae could not list the run's background jobs in OpenCode (HTTP 503)") for m in shown)
 
 
-
 async def test_a_quota_error_whose_only_sign_is_in_a_url_query_still_stops_the_turn(tmp_path, monkeypatch):
     message = "HTTP 402: https://provider.example/errors?code=insufficient_quota"
     error = {"type": "provider.error", "message": message}
@@ -1565,8 +1568,8 @@ async def test_a_quota_error_whose_only_sign_is_in_a_url_query_still_stops_the_t
 
 
 async def test_a_running_subagent_keeps_the_turn_open_whatever_unreadable_session_is_listed_first(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
-    monkeypatch.setattr(opencode_engineer, "STATE_RETRY_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_sessions, "STATE_RETRY_LIMIT", 0.3)
     child = "ses_child"
     active = {"ses_unknown", child}  # the unreadable one comes first
 
@@ -1589,7 +1592,7 @@ async def test_a_running_subagent_keeps_the_turn_open_whatever_unreadable_sessio
 
 
 async def test_a_subagent_s_fatal_retry_that_comes_in_during_the_last_check_is_not_lost(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
     opened, late = asyncio.Event(), asyncio.Event()
     child = "ses_child"
     fatal = event(
@@ -1639,7 +1642,7 @@ async def test_a_word_in_a_url_s_query_is_no_quota_refusal(tmp_path, monkeypatch
 
 
 async def test_other_sessions_retrying_all_the_time_do_not_hold_a_finished_turn(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SETTLE", 0.05)
+    monkeypatch.setattr(opencode_stream, "SETTLE", 0.05)
 
     async def slow_unknown(request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(0.05)

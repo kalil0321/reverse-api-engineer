@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.hermes_engineer import (
+from reverse_api.engines.hermes.engineer import (
     HERMES_BIN_ENV,
     HermesEngineer,
     hermes_binary,
@@ -109,7 +109,7 @@ def test_hermes_binary_honours_the_override(tmp_path: Path) -> None:
 
 def test_argv_carries_the_run_contract(har_path: Path, tmp_path: Path) -> None:
     eng = make_engineer(har_path, tmp_path, hermes_model="deepseek-v4.1-flash", hermes_provider="ollama-cloud", hermes_max_turns=12)
-    with patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/local/bin/hermes"):
+    with patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/local/bin/hermes"):
         argv = eng._argv(None)
         assert argv[:6] == ["/usr/local/bin/hermes", "chat", "--query-file", "-", "--oneshot", "--format"]
         # The prompt arrives on stdin, so nothing the model sees is shell-parsed.
@@ -126,14 +126,14 @@ def test_argv_carries_the_run_contract(har_path: Path, tmp_path: Path) -> None:
 
 def test_argv_without_model_lets_hermes_choose(har_path: Path, tmp_path: Path) -> None:
     eng = make_engineer(har_path, tmp_path)
-    with patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"):
+    with patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"):
         argv = eng._argv(None)
     assert "-m" not in argv and "--provider" not in argv and "--max-turns" not in argv
 
 
 def test_argv_reports_a_missing_cli(har_path: Path, tmp_path: Path) -> None:
     eng = make_engineer(har_path, tmp_path)
-    with patch("reverse_api.hermes_engineer.hermes_binary", return_value=None):
+    with patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value=None):
         with pytest.raises(RuntimeError, match="not found"):
             eng._argv(None)
 
@@ -165,7 +165,7 @@ async def test_run_writes_the_client_and_reports_usage(har_path: Path, tmp_path:
         )
     )
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         out = await eng.analyze_and_generate()
@@ -199,7 +199,7 @@ async def test_run_prices_an_unknown_model_at_zero(har_path: Path, tmp_path: Pat
         )
     )
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         out = await eng.analyze_and_generate()
@@ -220,7 +220,7 @@ async def test_a_failing_result_event_stops_the_run(har_path: Path, tmp_path: Pa
         returncode=1,
     )
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         out = await eng.analyze_and_generate()
@@ -240,7 +240,7 @@ async def test_a_failing_result_reports_its_error_over_the_reply(har_path: Path,
         returncode=1,
     )
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng.analyze_and_generate() is None
@@ -259,7 +259,7 @@ async def test_a_run_that_writes_no_client_is_an_error(har_path: Path, tmp_path:
         )
     )
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         out = await eng.analyze_and_generate()
@@ -271,7 +271,7 @@ async def test_a_run_that_writes_no_client_is_an_error(har_path: Path, tmp_path:
 async def test_a_missing_cli_is_reported_without_starting_a_process(har_path: Path, tmp_path: Path) -> None:
     eng = make_engineer(har_path, tmp_path)
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value=None),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value=None),
         patch("asyncio.create_subprocess_exec", new=AsyncMock()) as spawn,
     ):
         out = await eng.analyze_and_generate()
@@ -289,7 +289,7 @@ async def test_a_run_without_a_result_event_is_an_error(har_path: Path, tmp_path
     client.write_text("# left by an earlier turn\n")
     proc = FakeProc(events({"type": "system", "subtype": "init", "session_id": "s5"}, {"type": "text", "text": "half a run"}))
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         out = await eng.analyze_and_generate()
@@ -311,7 +311,7 @@ async def test_a_nonzero_exit_fails_even_after_a_successful_turn(har_path: Path,
         returncode=2,
     )
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         out = await eng.analyze_and_generate()
@@ -331,7 +331,7 @@ def test_a_relative_output_dir_becomes_absolute(har_path: Path, tmp_path: Path, 
         interactive=False,
         verbose=False,
     )
-    with patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"):
+    with patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"):
         argv = eng._argv(None)
     assert eng.scripts_dir.is_relative_to(tmp_path / "rel")
     assert eng.har_path == har_path
@@ -356,7 +356,7 @@ async def test_a_cli_without_stream_json_is_named_as_outdated(har_path: Path, tm
     proc.stderr = FakeStream()
     proc.stderr.read = AsyncMock(side_effect=[b"hermes: error: unrecognized arguments: --query-file - --oneshot\n", b""])  # type: ignore[method-assign]
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng.analyze_and_generate() is None
@@ -377,7 +377,7 @@ async def test_a_cli_that_exits_before_reading_the_prompt_is_reported_cleanly(ha
     proc.stderr = FakeStream()
     proc.stderr.read = AsyncMock(side_effect=[b"hermes: error: unrecognized arguments: --format stream-json\n", b""])  # type: ignore[method-assign]
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)),
     ):
         assert await eng.analyze_and_generate() is None
@@ -397,10 +397,10 @@ def test_a_replay_gap_takes_the_whole_reply_from_the_result(har_path: Path, tmp_
 
 
 def test_install_command_follows_the_os() -> None:
-    with patch("reverse_api.hermes_engineer.sys.platform", "win32"):
+    with patch("reverse_api.engines.hermes.engineer.sys.platform", "win32"):
         assert install_command().startswith("iex (irm https://hermes-agent.nousresearch.com/install.ps1)")
     for platform in ("darwin", "linux"):
-        with patch("reverse_api.hermes_engineer.sys.platform", platform):
+        with patch("reverse_api.engines.hermes.engineer.sys.platform", platform):
             assert install_command() == "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"
 
 
@@ -419,7 +419,7 @@ async def test_a_failed_follow_up_returns_the_finished_client_with_the_usage_of_
         ),
     ]
     with (
-        patch("reverse_api.hermes_engineer.hermes_binary", return_value="/usr/bin/hermes"),
+        patch("reverse_api.engines.hermes.engineer.hermes_binary", return_value="/usr/bin/hermes"),
         patch("asyncio.create_subprocess_exec", new=AsyncMock(side_effect=turns)),
         patch.object(eng, "_prompt_follow_up", AsyncMock(side_effect=["add auth", None])),
     ):

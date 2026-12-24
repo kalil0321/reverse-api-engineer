@@ -9,7 +9,8 @@ Failed runs return `status: "error"` with an `error` message and an `error_kind`
 | `permission_denied` | The OS or host refused a file or process ("permission denied") | Check write access to `~/.reverse-api` and the working directory |
 | `network` | Site or model API unreachable, a request timed out, proxy issues | Retry once; if it persists, check connectivity before rerunning |
 | `engine_failure` | The browser tooling or model session failed mid-run | Rerun with `RAE_DEBUG=1` to get a traceback on stderr |
-| `secret_in_output` | A generated file holds a credential outside the client's `.env`; `error` names the file and line, never the value. Also when the client itself could not be scanned | The files are already in place, with any copy in `./scripts`: move the value into `.env`, for instance with `engineer <run_id> -p "read it from .env"` |
+| `budget_exceeded` | The run reached `--max-cost`, or its batch `--max-total-cost` | `script_path`, when set, is an unchecked client; rerun with a higher limit or a narrower goal |
+| `secret_in_output` | A generated file holds a credential outside the client's `.env`; `error` names the file and line, never the value. Also when the client itself could not be scanned | The files are already in place: move the value into `.env`, for instance with `engineer <run_id> -p "read it from .env"` |
 | `interrupted` | The run was cancelled (Ctrl+C or SIGINT) | Rerun in the background (SKILL.md step 4) if a foreground command was cut off |
 | `unknown` | Anything else, including rejected model credentials | Read the `error` text; for auth errors check the SDK auth in [setup](setup.md). Do not retry blindly |
 

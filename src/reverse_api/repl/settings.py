@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from .. import sdks
-from .view import model_label
+from ..engines import registry
+from .state import model_label
 
 LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")
-SDKS = tuple((sdk.name, sdk.label) for sdk in sdks.SDKS.values())
+SDKS = tuple((sdk.name, sdk.label) for sdk in registry.SDKS.values())
 PROVIDERS = (
     ("chrome-mcp", "your own Chrome, through Chrome DevTools MCP"),
     ("auto", "Playwright MCP in a fresh browser, records a HAR"),

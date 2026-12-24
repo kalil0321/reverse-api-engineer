@@ -1,7 +1,8 @@
-"""Tests for sync.py - File synchronization."""
+"""Tests for runs/sync.py - File synchronization."""
 
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent, FileMovedEvent
 
-from reverse_api.sync import (
+from reverse_api.runs.sync import (
     FileSyncWatcher,
     SyncHandler,
     get_available_directory,
@@ -471,6 +472,24 @@ class TestFileSyncWatcher:
         assert not (dest / "old.py").exists()
         assert (dest / "notes.txt").read_text() == "the user's own"
 
+    def test_a_watch_that_never_stops_does_not_hold_the_run(self, tmp_path, monkeypatch):
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        source.mkdir()
+        dest.mkdir()
+        watcher = FileSyncWatcher(source, dest, debounce_ms=50)
+        watcher.start()
+        (source / "new.py").write_text("new")
+        release, real_stop = threading.Event(), watcher.observer.stop
+        monkeypatch.setattr(watcher.observer, "stop", release.wait)
+        done = threading.Thread(target=watcher.stop, daemon=True)
+        done.start()
+        done.join(timeout=20)
+        try:
+            assert not done.is_alive() and (dest / "new.py").exists()
+        finally:
+            release.set()
+            real_stop()
+
     def test_get_status_before_start(self, tmp_path):
         """Status before starting shows observer not alive."""
         source = tmp_path / "source"
@@ -805,7 +824,7 @@ def test_sync_directory_once_skips_temporary_and_ignored_paths(tmp_path):
 
 
 def test_run_engineer_without_realtime_sync_copies_nested_files_and_skips_symlinks(tmp_path, monkeypatch):
-    from reverse_api import context, engineering
+    from reverse_api.runs import context, engineering
 
     monkeypatch.chdir(tmp_path)
     har = tmp_path / "recording.har"
@@ -824,7 +843,7 @@ def test_run_engineer_without_realtime_sync_copies_nested_files_and_skips_symlin
     context.config_manager.set("real_time_sync", False)
     fake_result = {"script_path": str(script_path), "usage": {}}
     with (
-        patch("reverse_api.engineer.run_reverse_engineering", return_value=fake_result),
+        patch("reverse_api.engines.runner.run_reverse_engineering", return_value=fake_result),
         patch.object(engineering, "generate_folder_name", return_value="nested_demo"),
     ):
         result = engineering.run_engineer(run_id="run1", har_path=har, prompt="nested demo", output_dir=str(tmp_path))
