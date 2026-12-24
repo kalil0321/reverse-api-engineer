@@ -20,15 +20,14 @@ class RunCommand:
 
     @staticmethod
     def quoted(path: str | Path) -> str:
-        """The path quoted for the platform's shell. On Windows, cmd.exe's rules: a path holding `$` or a backtick
-        is not supported there, since PowerShell expands both inside double quotes."""
+        """The path quoted for the platform's shell. Windows gets double quotes, which cmd.exe and PowerShell both take:
+        a path holding `$` or a backtick is not supported there, since PowerShell expands them."""
         if sys.platform == "win32":
             return subprocess.list2cmdline([str(path)])
         return shlex.quote(str(path))
 
     def command(self) -> str:
-        """The command for the run's language. The agent works outside the client's folder, so every language that
-        needs a project file or a compiler gets full paths."""
+        """The command for the run's language. Full paths where it matters: some engines work outside the client's folder."""
         folder = self.engineer.scripts_dir.resolve()
 
         def at(name: str) -> str:

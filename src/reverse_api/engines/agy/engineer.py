@@ -30,6 +30,9 @@ from . import program
 # A single event line arriving later than this means the CLI is stuck, not busy.
 STREAM_TIMEOUT_S = 900.0
 
+_MCP_CALL = "call_mcp_tool"
+"""agy's one tool for every MCP server."""
+
 
 def parse_event(line: str) -> dict[str, Any] | None:
     """Decode one NDJSON event; anything else (a banner, a stray log line) is ignored."""
@@ -157,16 +160,16 @@ class AgyEngineer(BaseEngineer):
         given = step.get("tool_name") or info.get("name")
         parameters = info.get("parameters")
         parameters = parameters if isinstance(parameters, dict) else {}
-        if given == "call_mcp_tool":  # agy's one tool for every MCP server: the server's own tool is what ran
-            tool = parameters.get("ToolName")
-            given = f"mcp__{parameters.get('ServerName') or 'server'}__{tool}" if tool else None
+        server, tool = parameters.get("ServerName"), parameters.get("ToolName")
+        if given == _MCP_CALL and server and tool:  # the server's own tool is what ran
+            given = f"mcp__{server}__{tool}"
             arguments = parameters.get("Arguments")
             parameters = arguments if isinstance(arguments, dict) else {}
         name = str(given or "tool")
         index = step.get("step_index")
         if state == "ACTIVE":
             if index in self._tools:  # a tool step can report ACTIVE more than once, and name itself on a later one
-                if given and not self._tools[index]:
+                if given and self._tools[index] in ("", _MCP_CALL):
                     self._tools[index] = str(given)
                 return
             self._flush_narrative()
@@ -177,7 +180,8 @@ class AgyEngineer(BaseEngineer):
         if state in ("ACTIVE", "PENDING", None):
             return
         started = self._tools.pop(index if isinstance(index, int) else -1, "")
-        name = str(given) if given else started or name  # a DONE step may omit the name its ACTIVE step gave
+        if not given or given == _MCP_CALL:  # a DONE step may omit what its ACTIVE step gave
+            name = started or name
         output = info.get("output")
         text = output if isinstance(output, str) else None
         is_error = state != "DONE"

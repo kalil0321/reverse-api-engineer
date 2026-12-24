@@ -358,6 +358,24 @@ async def test_a_call_to_an_mcp_server_is_named_after_the_servers_own_tool(har_p
     assert start["input"] == {"url": "https://a.example"}
 
 
+async def test_an_mcp_call_keeps_the_best_name_its_steps_gave(har_path: Path, tmp_path: Path):
+    eng = make_engineer(har_path, tmp_path)
+    full = {"parameters": {"ServerName": "rae-browser-run1", "ToolName": "browser_click", "Arguments": {}}}
+
+    def step(index: int, state: str, info: dict) -> None:
+        eng._step({"step_index": index, "state": state, "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": info})
+
+    step(1, "ACTIVE", {"parameters": {"ServerName": "rae-browser-run1"}})  # never named
+    step(1, "DONE", {"output": "ok"})
+    step(2, "ACTIVE", {})  # named by a later step
+    step(2, "ACTIVE", full)
+    step(2, "DONE", {"output": "ok"})
+    step(3, "ACTIVE", full)  # its end names half of it
+    step(3, "DONE", {"output": "ok", "parameters": {"ToolName": "browser_click"}})
+    names = [m["content"]["name"] for m in eng.message_store.load() if m["type"] == "tool_result"]
+    assert names == ["call_mcp_tool", "mcp__rae-browser-run1__browser_click", "mcp__rae-browser-run1__browser_click"]
+
+
 async def test_an_empty_text_step_does_not_hide_the_reply(har_path: Path, tmp_path: Path):
     eng = make_engineer(har_path, tmp_path)
     eng._step({"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": ""})

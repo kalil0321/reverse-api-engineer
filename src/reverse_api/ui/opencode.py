@@ -1,6 +1,5 @@
 """OpenCode-specific Terminal UI with live streaming updates."""
 
-import json
 from typing import Any
 
 from rich.console import Console
@@ -9,6 +8,7 @@ from rich.live import Live
 from rich.markup import escape
 from rich.text import Text
 
+from . import mcp
 from .terminal import ERROR_CTA, LiveHooks, print_session_header
 from .theme import THEME_DIM, THEME_PRIMARY
 
@@ -377,29 +377,7 @@ class OpenCodeUI(LiveHooks):
                 return f"[dim]{escape(mn[:70])}{'…' if len(mn) > 70 else ''}[/dim]"
             return ""
         if tool_lower.startswith("mcp"):
-            keys = ("url", "path", "file_path", "command", "query", "pattern", "browserTab", "tabId", "text")
-            for k in keys:
-                v = tool_input.get(k)
-                if isinstance(v, str) and v.strip():
-                    vv = v.replace("\n", " ").strip()
-                    cap = 72 if k in ("url", "path", "file_path") else 60
-                    return f"[dim]{k}[/dim] [dim]{escape(vv[:cap])}{'…' if len(vv) > cap else ''}[/dim]"
-            args = tool_input.get("arguments")
-            if isinstance(args, str) and args.strip().startswith("{"):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = None
-            if isinstance(args, dict):
-                for k in keys:
-                    v = args.get(k)
-                    if isinstance(v, str) and v.strip():
-                        vv = v.replace("\n", " ").strip()
-                        return f"[dim]{k}[/dim] [dim]{escape(vv[:70])}{'…' if len(vv) > 70 else ''}[/dim]"
-            blob = json.dumps(tool_input, default=str)
-            if len(blob) > 90:
-                return f"[dim]{escape(blob[:87])}…[/dim]"
-            return f"[dim]{escape(blob)}[/dim]"
+            return mcp.summary(tool_input)
 
         if tool_lower in ("read", "file_read"):
             path = tool_input.get("path", tool_input.get("file_path", ""))

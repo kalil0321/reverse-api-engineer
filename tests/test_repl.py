@@ -1150,6 +1150,14 @@ class TestSettings:
         session.menus.cycle_effort()
         assert config.get("claude_effort") == levels[levels.index("high") + 1]
 
+    def test_a_model_without_the_chosen_effort_gets_one_it_takes(self, settings_session):
+        session, config = settings_session
+        session.st.sdk, session.st.model, session.st.effort = "claude", "claude-opus-5-5", "xhigh"
+        session.menus.set_model("claude-opus-5")
+        assert session.st.effort == "xhigh"
+        session.menus.set_model("claude-opus-4-6")
+        assert session.st.effort == config.get("claude_effort") == "high"
+
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
         monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
@@ -2877,6 +2885,31 @@ def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
     verb, target, *_ = describe(name, args)
     assert (verb, target) == ("type", shown) and TYPED not in target
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("mcp__playwright__browser_type", {"element": "Password", "ref": "e3", "text": TYPED}),
+        ("mcp__chrome-devtools__fill", {"uid": "e1", "value": TYPED}),
+        ("mcp__chrome-devtools__fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}),
+        ("mcp__other__send", {"arguments": '{"text": "' + TYPED + '"}'}),
+        ("browser_type", {"element": "Password", "text": TYPED}),
+    ],
+)
+def test_the_terminal_never_shows_what_the_agent_typed(name, args):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from reverse_api.ui.opencode import OpenCodeUI
+    from reverse_api.ui.terminal import ClaudeUI
+
+    for display in (ClaudeUI, OpenCodeUI):
+        ui = display()
+        ui.console = Console(file=StringIO(), width=300)
+        ui.tool_start(name, args)
+        assert TYPED not in ui.console.file.getvalue()
 
 
 def test_code_blocks_keep_the_terminal_background():

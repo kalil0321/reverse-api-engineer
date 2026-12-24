@@ -8,6 +8,7 @@ from rich.markup import escape
 from rich.padding import Padding
 from rich.text import Text
 
+from . import mcp
 from .theme import (
     BRAND_MARK,
     BRAND_WORDMARK,
@@ -287,29 +288,7 @@ class ClaudeUI(LiveHooks):
                 return f"[dim]{escape(mn[:70])}{'…' if len(mn) > 70 else ''}[/dim]"
             return ""
         if tl.startswith("mcp"):
-            keys = ("url", "path", "file_path", "command", "query", "pattern", "browserTab", "tabId", "text")
-            for k in keys:
-                v = tool_input.get(k)
-                if isinstance(v, str) and v.strip():
-                    vv = v.replace("\n", " ").strip()
-                    cap = 72 if k in ("url", "path", "file_path") else 60
-                    return f"[dim]{k}[/dim] [dim]{escape(vv[:cap])}{'…' if len(vv) > cap else ''}[/dim]"
-            args = tool_input.get("arguments")
-            if isinstance(args, str) and args.strip().startswith("{"):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = None
-            if isinstance(args, dict):
-                for k in keys:
-                    v = args.get(k)
-                    if isinstance(v, str) and v.strip():
-                        vv = v.replace("\n", " ").strip()
-                        return f"[dim]{k}[/dim] [dim]{escape(vv[:70])}{'…' if len(vv) > 70 else ''}[/dim]"
-            blob = json.dumps(tool_input, default=str)
-            if len(blob) > 90:
-                return f"[dim]{escape(blob[:87])}…[/dim]"
-            return f"[dim]{escape(blob)}[/dim]"
+            return mcp.summary(tool_input)
         if tool_name == "Read" or tl == "read":
             path = tool_input.get("file_path") or tool_input.get("path", "")
             return f"[dim]{escape(self._truncate_path(path))}[/dim]"
@@ -339,8 +318,7 @@ class ClaudeUI(LiveHooks):
             ref = tool_input.get("elementRef", "")
             return f"[dim]ref={escape(ref[:40])}{'...' if len(ref) > 40 else ''}[/dim]"
         elif tool_name == "browser_type":
-            text = tool_input.get("text", "")[:30]
-            return f"[dim]'{escape(text)}{'...' if len(text) >= 30 else ''}'[/dim]"
+            return f"[dim]{escape(str(tool_input.get('element') or 'a field')[:40])}[/dim]"  # never the text: it can be a password
         elif tool_name == "browser_snapshot":
             return "[dim]page structure[/dim]"
         return ""

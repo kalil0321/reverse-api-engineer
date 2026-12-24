@@ -65,6 +65,8 @@ def _last_name(name: str) -> str:
 
 def _is_browser_tool(name: str) -> bool:
     low, last = name.lower(), _last_name(name)
+    if low.startswith("mcp__"):  # the server is named, so another one's take_screenshot is not the browser's
+        return any(server in low.split("__")[1] for server in BROWSER_SERVERS)
     return last.startswith("browser_") or last in _CHROME_TOOLS or any(server in low for server in BROWSER_SERVERS)
 
 
@@ -83,8 +85,8 @@ class BrowserLog:
         if not is_error:
             self.worked += 1
             last = _last_name(name)
-            # OpenCode joins the server's name and the tool's with one underscore.
-            self.page_read = self.page_read or any(last == read or last.endswith(f"_{read}") for read in _PAGE_READS)
+            # OpenCode joins the server's name and the tool's with an underscore, Copilot with a dash.
+            self.page_read = self.page_read or any(last == read or last.endswith((f"_{read}", f"-{read}")) for read in _PAGE_READS)
             return
         self.failed += 1
         if self.first_error is None:

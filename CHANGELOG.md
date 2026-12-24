@@ -28,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With Claude and Codex, rae reads the client and the report when the agent says it is done, and sends it back once for what is missing: an unproven list, unclean values, a credential in the code. With Claude, a run that stops without its report is asked for it, so a blocked site says why.
 - The agent's first call to `report_client_verified` no longer fails when it gives no summary.
 - With `agy`, a run that used the browser is no longer reported as `browser: unused`, and each browser call shows its own name.
-- With OpenCode, a page the agent read counts as read when rae checks the site's total.
-- `/effort` in a session offers only the levels the selected Claude model takes.
+- With OpenCode and Copilot, a page the agent read counts as read when rae checks the site's total.
+- `/effort` in a session offers only the levels the selected Claude model takes, and a model without the chosen level gets `high`.
+- The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
 
 ## [0.19.0] - 2026-12-23
