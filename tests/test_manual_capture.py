@@ -184,6 +184,18 @@ async def test_the_window_a_tab_is_moved_to_never_becomes_a_recorded_one(tmp_pat
     assert chrome.named("Target.attachToTarget") == {"ours", "moved"} and chrome.named("Target.closeTarget") == {"ours"}
 
 
+async def test_a_window_the_user_made_with_a_moved_tab_stays_theirs(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "moved": 2})).start()
+    await capture.opens(("moved", None))
+    chrome.windows.update(moved=7, link=7)
+    await capture.opens(("link", "ours"))  # a recorded page opens a link, which Chrome puts there
+    await asyncio.sleep(0.8)
+    chrome.windows["private"] = 7
+    await capture.opens(("private", None))
+    await capture.ends()
+    assert chrome.named("Target.attachToTarget") == {"ours", "moved"} and chrome.named("Target.closeTarget") == {"ours"}
+
+
 async def test_what_a_socket_says_after_the_move_is_dropped(tmp_path):
     capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "moved": 2, "private": 1})).start()
     await capture.opens(("moved", None))

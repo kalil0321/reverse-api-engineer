@@ -168,15 +168,15 @@ class WindowRecording:
         return await self._window(target) in self.windows
 
     async def _arrives_in_ours(self, target: str, opener: str | None) -> bool:
-        """The same for a new tab. A popup's window becomes a recorded one, unless it holds a tab of the user's: Chrome
-        can send a popup's new tab there."""
+        """The same for a new tab. A popup's window becomes a recorded one, unless it holds another tab, the user's
+        or one they moved there: Chrome can send a popup's new tab to any window."""
         window = await self._window(target)
         if window is None or window in self.windows:
             return window is not None
         if opener not in self._recorded or (opener in self.tabs and not await self._ours(opener)):
             return False
         pages = [t["targetId"] for t in (await self.chrome.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
-        others = await asyncio.gather(*(self._window(page) for page in pages if page != target and page not in self._recorded))
+        others = await asyncio.gather(*(self._window(page) for page in pages if page != target))
         if window in others or None in others:  # one that cannot be placed could be in that window
             return False
         self.windows.add(window)
