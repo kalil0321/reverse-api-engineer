@@ -146,8 +146,9 @@ class OpenCodeEngineer(BaseEngineer):
                 env_overrides = opencode_ollama_env(ollama_setup)
 
             if self._sandbox:
-                config = json.loads(env_overrides.get("OPENCODE_CONFIG_CONTENT") or "{}")
-                env_overrides = await asyncio.to_thread(self._sandbox.server_env, config.get("providers"))
+                offered = json.loads(env_overrides.get("OPENCODE_CONFIG_CONTENT") or "{}").get("providers") or {}
+                ollama = {name: provider for name, provider in offered.items() if name == "ollama"}
+                env_overrides = await asyncio.to_thread(self._sandbox.server_env, ollama)
             server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides, own=self._sandbox is not None)
             self._server_version = str(server.health.get("version") or "")
             if self._sandbox:
@@ -267,6 +268,7 @@ class OpenCodeEngineer(BaseEngineer):
     def _let_go(self) -> None:
         if self._sandbox:
             stop_managed_opencode_server()
+            self._sandbox.end()
 
     def _hold(self) -> None:
         """A sandboxed run gets a server of its own: one already running would do as its own settings say."""
@@ -419,7 +421,6 @@ class OpenCodeEngineer(BaseEngineer):
         finally:
             for task in self._form_tasks:
                 task.cancel()
-            self._let_go()
             if self._cleanup is not None:
                 await asyncio.shield(self._cleanup)
             # The session's browser server goes with the session, however it ended: a reused OpenCode
@@ -431,6 +432,8 @@ class OpenCodeEngineer(BaseEngineer):
             except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                 exc.partial_result = finished  # type: ignore[union-attr]  # stopped while cleaning up: the run had finished
                 raise
+            finally:
+                self._let_go()  # after the browser server, removed through it
 
     def _prompt_delivered(self) -> bool:
         """Whether the agent has this turn's prompt: an execution that ends before that is an earlier turn's."""

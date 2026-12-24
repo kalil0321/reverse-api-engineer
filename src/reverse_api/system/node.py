@@ -141,8 +141,9 @@ def installed_entry(spec: str) -> Path | None:
     return _entry_point(_copy_root(match["name"], match["version"]), match["name"], match["version"]) if match else None
 
 
-def install(spec: str, root: Path | None = None) -> bool:
-    """Installs ``spec`` as rae's copy at ``root``: one process at a time, published whole, a damaged copy replaced."""
+def install(spec: str, root: Path | None = None, *, wait: bool = False) -> bool:
+    """Installs ``spec`` as rae's copy at ``root``: one process at a time, published whole, a damaged copy replaced.
+    ``wait`` lets another process that installs it finish first."""
     match = _EXACT.match(spec)
     if match and root is None:
         root = _copy_root(match["name"], match["version"])
@@ -152,7 +153,7 @@ def install(spec: str, root: Path | None = None) -> bool:
     name, version = match["name"], match["version"]
     try:
         root.parent.mkdir(parents=True, exist_ok=True)
-        with _exclusive(root.with_name(f"{root.name}.lock")) as mine:
+        with _exclusive(root.with_name(f"{root.name}.lock"), wait=wait) as mine:
             if not mine:
                 return False  # another process is installing it
             if _entry_point(root, name, version):
@@ -188,8 +189,8 @@ def install(spec: str, root: Path | None = None) -> bool:
 
 
 @contextmanager
-def _exclusive(lock: Path) -> Iterator[bool]:
-    """Holds ``lock`` for the install, or yields False when another process does. The system releases it when the
+def _exclusive(lock: Path, *, wait: bool = False) -> Iterator[bool]:
+    """Holds ``lock`` for the install, or yields False when another process does and it is not to ``wait``. The system releases it when the
     holder ends, even by a crash, so no stale lock is ever left to clear."""
     with open(lock, "a+b") as handle:
         try:
@@ -197,11 +198,11 @@ def _exclusive(lock: Path) -> Iterator[bool]:
                 import msvcrt
 
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
 
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except OSError:
             yield False
             return

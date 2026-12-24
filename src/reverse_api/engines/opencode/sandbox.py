@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -57,7 +58,7 @@ def _library() -> Path:
     """Sandbox Runtime, installed the first time."""
     entry = installed_entry(SANDBOX_RUNTIME)
     if entry is None:
-        install(SANDBOX_RUNTIME)
+        install(SANDBOX_RUNTIME, wait=True)
         entry = installed_entry(SANDBOX_RUNTIME)
     if entry is None:
         raise OpenCodeSetupError(f"--sandbox could not install {SANDBOX_RUNTIME} with npm: check the network and try again")
@@ -87,17 +88,20 @@ class OpenCodeSandbox(Confines):
         node, library = _node(), _library()
         (self.folder / "config").mkdir(parents=True, exist_ok=True, mode=0o700)
         settings, shell = self.folder / "settings.json", self.folder / "bash"  # OpenCode goes by the shell's name
+        temporary = self.work_dir / "tmp"
+        temporary.mkdir(parents=True, exist_ok=True)
         near = {"allowedDomains": self._start_addresses(), "deniedDomains": [], "deniedResolvedAddresses": list(_NEAR)}
         held = {
             "library": str(library),
             "hidden": [name for name in os.environ if name.startswith(_KEYS) or reads_as_credential(name)],
-            "env": self.tool_env(),
+            "env": {**self.tool_env(), "CLAUDE_CODE_TMPDIR": str(temporary)},  # the library's name for TMPDIR
             "sandbox": {"network": near, "filesystem": {**self.files(), "denyWrite": []}},
         }
         settings.write_text(json.dumps(held), encoding="utf-8")
         script = Path(__file__).with_name("shell.mjs")
         shell.write_text(f'#!/bin/sh\nexec {shlex.join([node, str(script), str(settings)])} "$@"\n', encoding="utf-8")
         shell.chmod(0o700)
+        self._try(shell)
         self._shell = str(shell)
         config = {
             "shell": str(shell),
@@ -114,6 +118,18 @@ class OpenCodeSandbox(Confines):
             "OPENCODE_DISABLE_CLAUDE_CODE": "1",
             "OPENCODE_DISABLE_AUTOUPDATE": "1",
         }
+
+    def _try(self, shell: Path) -> None:
+        """Holds a command that does nothing: a machine that cannot hold one is told of before the model is asked."""
+        try:
+            done = subprocess.run([str(shell), "-c", "true"], cwd=self.cwd, capture_output=True, text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise OpenCodeSetupError(f"--sandbox could not hold a command: {type(e).__name__}") from e
+        if done.returncode:
+            raise OpenCodeSetupError(f"--sandbox could not hold a command: {done.stderr.strip()[-300:] or f'exit {done.returncode}'}")
+
+    def end(self) -> None:
+        shutil.rmtree(self.folder, ignore_errors=True)
 
     def check(self, loaded: Any) -> None:
         """Refuses a server that goes by any settings but rae's: they could let a command out."""

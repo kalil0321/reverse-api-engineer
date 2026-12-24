@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +32,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "get_app_dir", lambda: home / "app")
     monkeypatch.setattr(sandbox, "_node", lambda: shutil.which("node") or "node")
     monkeypatch.setattr(sandbox, "_library", lambda: home / "library.mjs")
+    monkeypatch.setattr(OpenCodeSandbox, "_try", lambda self, shell: None)
     return home
 
 
@@ -92,6 +94,7 @@ def test_the_server_goes_by_raes_settings_alone(held, home, monkeypatch):
     assert config["providers"] == {"ollama": {}} and config["policies"][0]["effect"] == "deny"
     assert "SHOP_API_TOKEN" in settings["hidden"] and "SHOP_API_TOKEN" not in env
     assert str(home) in settings["sandbox"]["filesystem"]["denyRead"]
+    assert Path(settings["env"]["CLAUDE_CODE_TMPDIR"]).is_dir()
     assert not any(held.folder.resolve().is_relative_to(folder) for folder in held.writable)
     ours = {"type": "document", "info": {"shell": config["shell"], "policies": config["policies"]}}
     held.check([{"type": "directory", "path": "/x"}, ours])
@@ -139,6 +142,20 @@ def test_the_shell_holds_each_command_or_does_not_run_it(held, home, monkeypatch
         assert done.returncode == 126 and done.stdout == "" and said in done.stderr
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+def test_a_machine_that_cannot_hold_a_command_is_told_of_first(held, home, monkeypatch):
+    shell = Path(json.loads(held.server_env()["OPENCODE_CONFIG_CONTENT"])["shell"])
+    monkeypatch.undo()
+    monkeypatch.setenv("SEEN", str(home / "seen"))
+    (home / "library.mjs").write_text(LIBRARY, encoding="utf-8")
+    held._try(shell)
+    monkeypatch.setenv("BROKEN", "1")
+    with pytest.raises(OpenCodeSetupError, match="no sandbox here"):
+        held._try(shell)
+    held.end()
+    assert not held.folder.exists()
+
+
 @pytest.mark.parametrize("said,able", [("v22.12.0", True), ("v26.7.0", True), ("v22.11.0", False), ("", False)])
 def test_node_must_be_recent_enough(monkeypatch, said, able):
     monkeypatch.setattr(sandbox, "trusted_which", lambda name: "/usr/bin/node")
@@ -150,9 +167,33 @@ def test_node_must_be_recent_enough(monkeypatch, said, able):
                 sandbox._node()
 
 
+def test_two_runs_at_once_install_the_library_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from reverse_api.system import node
+
+    def npm(command, **_):
+        installs.append(command)
+        time.sleep(0.3)
+        package = Path(command[command.index("--prefix") + 1]) / "node_modules" / "tool"
+        package.mkdir(parents=True)
+        (package / "package.json").write_text('{"name": "tool", "version": "1.0.0", "bin": "cli.js"}')
+        (package / "cli.js").write_text("")
+        return subprocess.CompletedProcess(command, 0)
+
+    installs = []
+    with (
+        patch.object(node, "trusted_which", return_value="/usr/bin/x"),
+        patch.object(node.subprocess, "run", side_effect=npm),
+        ThreadPoolExecutor(2) as pool,
+    ):
+        assert list(pool.map(lambda _: node.install("tool@1.0.0", tmp_path / "copy", wait=True), range(2))) == [True, True]
+    assert len(installs) == 1
+
+
 def test_the_run_stops_when_the_library_cannot_be_installed(monkeypatch):
     monkeypatch.setattr(sandbox, "installed_entry", lambda spec: None)
-    monkeypatch.setattr(sandbox, "install", lambda spec: False)
+    monkeypatch.setattr(sandbox, "install", lambda spec, wait: False)
     with pytest.raises(OpenCodeSetupError, match="could not install"):
         sandbox._library()
 
@@ -188,12 +229,21 @@ def test_a_turn_refuses_what_is_outside_the_run(tmp_path, home, monkeypatch):
             event("permission.asked", sessionID=SESSION, id=f"per_{call}", action=name, resources=[resource], source={"id": call}),
         ]
 
+    stops = []
+
+    async def removed(self):
+        self.mcp_name = None
+
+    monkeypatch.setattr(OpenCodeEngineer, "_get_opencode_mcp_config", lambda self: setattr(self, "mcp_name", "playwright-r1"))
+    monkeypatch.setattr(OpenCodeEngineer, "_remove_browser", removed)
+    monkeypatch.setattr(OpenCodeEngineer, "_let_go", lambda self: stops.append("too early" if self.mcp_name else "with the browser gone"))
     private = str(home / "private/note.txt")
     turn = [started(), *asks("c1", "read", {"path": private}, private), *asks("c2", "shell", {"command": "ls"}, "ls"), succeeded()]
     result, eng, fake, asked = run_held(tmp_path, monkeypatch, turn)
     assert result is not None, errors(eng)
     refused, granted = (fake.sent("POST", f"/api/session/{SESSION}/permission/per_{call}/reply")[0] for call in ("c1", "c2"))
     assert refused["decision"] == "reject" and private in refused["message"] and granted == {"decision": "once"}
+    assert stops == ["with the browser gone"], "the browser server is removed through it"
     assert asked["own"] is True and asked["base_url"] != "http://127.0.0.1:4096"
 
 
