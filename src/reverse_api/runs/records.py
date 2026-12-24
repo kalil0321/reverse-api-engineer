@@ -41,7 +41,8 @@ def resume_point(resume: dict[str, Any]) -> tuple[str, float]:
 
 
 def session_recorder(
-    run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, output_mode: str = "client", headless: bool = False
+    run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, output_mode: str = "client", headless: bool = False,
+    sandboxed: bool = False,
 ) -> Callable[[str], None]:
     """Saves an engine's SDK session on its run as soon as the SDK names it, so even a cut-short run can be resumed.
 
@@ -64,6 +65,8 @@ def session_recorder(
         session["effort"] = build_sdk_effort(model).get("effort") or default_effort(model)
     if sdk == "codex" and context.config_manager.get("codex_effort"):
         session["effort"] = context.config_manager.get("codex_effort")
+    if sandboxed:
+        session["sandbox"] = True  # reopened in one too
     if headless:
         session["headless"] = True  # a resume keeps its own browser rather than attaching to the user's Chrome
     return lambda sid: context.session_manager.update_run(run_id=run_id, sdk_session={**session, "id": sid, "cost": 0.0})

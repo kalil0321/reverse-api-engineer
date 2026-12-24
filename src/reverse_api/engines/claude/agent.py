@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import ClaudeSDKClient
@@ -26,6 +27,12 @@ class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
     """Agent mode on the Claude SDK."""
 
     permission_mode = "bypassPermissions"
+
+    def _start_url(self) -> str | None:
+        return self.start_url
+
+    def _capture_dirs(self) -> list[Path]:
+        return [self.har_path.parent, self.har_path.parent.parent / self.mcp_run_id]
 
     def _browser_servers(self) -> dict[str, Any]:
         server = self._browser_server()

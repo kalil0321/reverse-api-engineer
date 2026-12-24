@@ -11,7 +11,7 @@ from . import start
 from .agent import agent
 from .engineer import engineer
 from .options import LazyModelChoice, Usd
-from .start import choose_effort, isolation_policy, refuse_isolated, set_process_title
+from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
 
@@ -95,6 +95,7 @@ Exit codes:
 @click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
 @click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
+@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude SDK, not on Windows).")
 @click.option("--max-total-cost", type=Usd(), default=None, help="Most USD the batch may spend, shared between its runs.")
 @click.option(
     "--resume",
@@ -111,6 +112,7 @@ def batch(
     parallel: int,
     max_cost: float | None,
     effort: str | None,
+    sandbox: bool,
     max_total_cost: float | None,
     resume: Any,
     model: str | None,
@@ -120,6 +122,7 @@ def batch(
     """Run the agent on a list of sites, several at a time."""
     from ..engines.models import default_model_for_configured_sdk
     from ..engines.registry import budget_refusal
+    from ..engines.sandbox import agent_refusal
     from ..output.payload import _build_agent_payload
     from ..paths import get_base_output_dir
     from ..runs import context
@@ -143,6 +146,10 @@ def batch(
     if refused := choose_effort(effort, model, isolated=False):
         click.echo(f"error: {refused}", err=True)
         sys.exit(2)
+    choose_sandbox(sandbox, isolated=False)
+    if refusal := agent_refusal(context.config_manager, headless=headless):
+        click.echo(f"error: {refusal['error']}", err=True)
+        sys.exit(2)
 
     def emit(line: dict[str, Any]) -> None:
         sys.stdout.write(json.dumps(line) + "\n")
@@ -156,7 +163,10 @@ def batch(
             jobs.append(job)
     summary = run_batch(
         jobs,
-        Options(model, output_dir, headless, parallel, max_cost, max_total_cost, model or default_model_for_configured_sdk() or None, effort),
+        Options(
+            model, output_dir, headless, parallel, max_cost, max_total_cost,
+            model or default_model_for_configured_sdk() or None, effort, sandbox,
+        ),  # fmt: skip
         get_base_output_dir(output_dir or context.config_manager.get("output_dir")),
         emit,
         lambda text: click.echo(text, err=True),

@@ -94,6 +94,14 @@ def choose_effort(level: str | None, model: str | None, *, isolated: bool) -> st
     return refused
 
 
+def choose_sandbox(on: bool, *, isolated: bool) -> str | None:
+    """Holds this process's runs in a sandbox, or says why ``--sandbox`` cannot apply."""
+    from ..engines import sandbox
+
+    sandbox.choose(on and not isolated)
+    return "--sandbox does not apply to an isolated run, which runs no command" if on and isolated else None
+
+
 def end_as_misuse(message: str, *, as_json: bool, json_stream: bool, build: Callable[[str], dict[str, Any]]) -> NoReturn:
     if as_json or json_stream:
         payload = build(message)

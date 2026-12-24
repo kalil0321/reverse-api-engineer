@@ -138,6 +138,8 @@ class Sdk:
     """The API key --dry-run looks for."""
     caps_cost: bool = False
     """Whether it reports its cost during a run, so that --max-cost can stop one."""
+    sandboxes: bool = False
+    """Whether it can hold a run in a sandbox (--sandbox)."""
     check: Callable[[Settings], dict[str, Any]] | None = None
     """--dry-run's check of an SDK that signs in its own way, in place of an API key."""
 
@@ -169,7 +171,7 @@ SDKS: dict[str, Sdk] = {
             "claude", "Claude Agent SDK", "claude.engineer:ClaudeEngineer", "claude.agent:ClaudeAutoEngineer",
             "claude_code_model", "claude-sonnet-4-6",
             lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", "claude-sonnet-4-6"),
-            _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True,
+            _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True, sandboxes=True,
         ),
         Sdk(
             "codex", "OpenAI Codex SDK", "codex.engineer:CodexEngineer", "codex.agent:CodexAutoEngineer",

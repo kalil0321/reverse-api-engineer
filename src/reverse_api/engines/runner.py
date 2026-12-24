@@ -125,6 +125,7 @@ def run_reverse_engineering(
     sdk: str = "claude",
     json_event_sink: Any = None,
     max_cost: float | None = None,
+    sandboxed: bool = False,
     resume_session: str | None = None,
     cost_before: float = 0.0,
     on_session: Callable[[str], None] | None = None,
@@ -141,7 +142,7 @@ def run_reverse_engineering(
     engineer = sdk_for(sdk).engineer_class()(run_id=run_id, har_path=har_path, prompt=prompt, sdk=sdk, **options)
     engineer.resume_session, engineer.cost_before, engineer.on_session = resume_session, cost_before, on_session
 
-    engineer.max_cost = max_cost
+    engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
 
     if json_event_sink is not None:
         from ..output.stream import attach_json_stream_to_engineer

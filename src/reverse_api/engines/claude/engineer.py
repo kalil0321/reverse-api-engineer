@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, Literal
 
 from claude_agent_sdk import (
@@ -10,7 +11,9 @@ from claude_agent_sdk import (
     ClaudeSDKClient,
     CLINotFoundError,
     McpSdkServerConfig,
+    PermissionResult,
     PermissionResultAllow,
+    PermissionResultDeny,
     ResultError,
     ResultMessage,
     SdkMcpTool,
@@ -32,6 +35,7 @@ from ...repl.ledger import stream_options
 from ...system.processes import SDK_MAX_BUFFER_SIZE
 from ..base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
 from .options import build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
+from .sandbox import Sandbox, outside_env
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
@@ -51,6 +55,14 @@ class ClaudeEngineer(BaseEngineer):
     # point, so no further query on the same client can succeed and the
     # follow-up loop must not offer another turn.
     _context_overflowed = False
+    _sandbox: Sandbox | None = None
+
+    def _start_url(self) -> str | None:
+        """The address the run starts at, which its sandbox always lets it reach."""
+        return None
+
+    def _capture_dirs(self) -> list[Path]:
+        return [self.har_path.parent]
 
     def _note_session(self, message: Any) -> None:
         sid = getattr(message, "session_id", None)
@@ -87,8 +99,10 @@ class ClaudeEngineer(BaseEngineer):
         self.ui.console.print("  [dim]it picks up the existing client and HAR from disk. A shorter browsing[/dim]")
         self.ui.console.print("  [dim]session (fewer pages before closing the browser) also keeps the HAR smaller.[/dim]")
 
-    async def _handle_tool_permission(self, tool_name: str, input_data: dict[str, Any], context: ToolPermissionContext) -> PermissionResultAllow:
+    async def _handle_tool_permission(self, tool_name: str, input_data: dict[str, Any], context: ToolPermissionContext) -> PermissionResult:
         """Handle tool permission requests, with interactive UI for AskUserQuestion."""
+        if self._sandbox and (refused := await self._sandbox.refusal(tool_name, input_data)):
+            return PermissionResultDeny(message=refused)
         if tool_name == "AskUserQuestion":
             questions = input_data.get("questions", [])
             answers = await self._ask_user_questions(questions)
@@ -96,7 +110,7 @@ class ClaudeEngineer(BaseEngineer):
                 updated_input={"questions": questions, "answers": answers},
             )
 
-        # Auto-approve all other tools
+        # Approve every other tool: a sandboxed run refused what it may not do above
         return PermissionResultAllow(updated_input=input_data)
 
     def _build_verification_tool(self) -> SdkMcpTool[dict[str, Any]]:
@@ -378,18 +392,29 @@ class ClaudeEngineer(BaseEngineer):
             return None
         system_prompt, user_message = self._run_prompts()
 
+        browser_servers = self._browser_servers()
+        if self.sandboxed:
+            browser_servers = {name: {**server, "env": outside_env()} for name, server in browser_servers.items()}
+            self._sandbox = Sandbox([self.scripts_dir], self.work_dir, self._capture_dirs(), self._start_url(), tuple(browser_servers))
+        held: dict[str, Any] = (
+            self._sandbox.options()
+            if self._sandbox
+            else {
+                "permission_mode": self.permission_mode,
+                "cwd": str(self.scripts_dir.parent.parent),
+                "env": build_sdk_env(),
+                **build_sdk_settings(),
+            }
+        )
         options = ClaudeAgentOptions(
             max_buffer_size=SDK_MAX_BUFFER_SIZE,
             system_prompt=system_prompt,
-            mcp_servers={**self._browser_servers(), "verification": self._build_verification_mcp_server()},
+            mcp_servers={**browser_servers, "verification": self._build_verification_mcp_server()},
             allowed_tools=self._allowed_tools(),
-            permission_mode=self.permission_mode,
             max_budget_usd=self.max_cost,  # Claude Code counts this run's spending, not what a reopened session had spent
             can_use_tool=self._handle_tool_permission,
-            cwd=str(self.scripts_dir.parent.parent),
             model=self.model,
-            env=build_sdk_env(),
-            **build_sdk_settings(),
+            **held,
             **build_sdk_effort(self.model),
             **stream_options(self.model),
             **self._resume_options(),

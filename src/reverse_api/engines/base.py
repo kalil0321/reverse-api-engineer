@@ -182,6 +182,9 @@ class BaseEngineer(ABC):
     max_cost: float | None = None
     budget_exceeded = False
 
+    # Whether its commands and files are held in a sandbox, on an SDK that has one (Sdk.sandboxes).
+    sandboxed = False
+
     def _over_budget(self) -> bool:
         """Whether the run has spent its budget, from the cost reported so far."""
         if self.max_cost is not None and float(self.usage_metadata.get("estimated_cost_usd") or 0) >= self.max_cost:
@@ -347,6 +350,8 @@ class BaseEngineer(ABC):
         from ..prompts import load
 
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
+        if self.sandboxed:
+            work_dir += load("partials/_sandbox", scripts_dir=str(self.scripts_dir), work_dir=str(self.work_dir))
         if self.output_mode == "docs":
             return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + work_dir
 

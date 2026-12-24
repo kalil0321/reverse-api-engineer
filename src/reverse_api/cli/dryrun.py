@@ -7,8 +7,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
-from ..engines.registry import SDKS
+from ..engines.registry import SDKS, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 from ..paths import _validate_path_component, get_base_output_dir
@@ -73,6 +74,9 @@ def build_dry_run_payload(
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
     checks.append(_sdk_check(sdk))
+
+    if sandbox.wanted(context.config_manager):
+        checks.append(_sandbox_check(sandbox.agent_refusal(context.config_manager, headless=headless)))
 
     # 5. Node.js + npx — MCP providers need both; agent-browser with a global binary does not.
     node = shutil.which("node")
@@ -211,6 +215,11 @@ def build_dry_run_payload(
     }
 
 
+def _sandbox_check(refused: dict[str, Any] | None) -> dict[str, str]:
+    message = refused["error"] if refused else "the agent's commands and files are held in a sandbox"
+    return {"name": "sandbox", "status": "error" if refused else "ok", "message": message}
+
+
 def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
     """Whether the configured SDK can sign in for a run of ``kind``. Codex, Hermes and agy authenticate through their
     own setup, so their checks are their own, not a key."""
@@ -291,6 +300,8 @@ def build_engineer_dry_run_payload(
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
     checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
+    if sandbox.wanted(context.config_manager):
+        checks.append(_sandbox_check(sandbox.refusal(sdk_for(sdk).name)))
     error, error_kind = _outcome(checks, ("run", "har"))
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
     return {

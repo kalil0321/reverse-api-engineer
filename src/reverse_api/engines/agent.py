@@ -91,7 +91,8 @@ class AgentMode(BaseEngineer):
             return None
         if self.agent_provider == "chrome-mcp":
             return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, ["--no-usage-statistics", *chrome_connect_args(self.headless)])
-        package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless, isolated=not self._profile.claim())
+        fresh_profile = self.sandboxed or not self._profile.claim()  # the saved one holds the user's sign-ins
+        package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless, isolated=fresh_profile)
         return BrowserServer("playwright", package, args)
 
     def _browser_ready(self) -> bool:
