@@ -76,7 +76,7 @@ class AgentMode(BaseEngineer):
         return True
 
     def _page_seen(self) -> bool:
-        return self.agent_provider == "agent-browser" or self._browser_log.worked > 0  # agent-browser runs from the shell, unseen
+        return self.agent_provider == "agent-browser" or self._browser_log.page_read  # agent-browser runs from the shell, unseen
 
     def _browser_summary(self) -> dict[str, Any] | None:
         return None if self.agent_provider == "agent-browser" else self._browser_log.summary()

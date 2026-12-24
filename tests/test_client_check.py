@@ -152,7 +152,9 @@ def test_the_end_of_a_page_nobody_opened_is_not_a_proof(tmp_path, scripts):
 def test_a_browser_counts_as_used_once_a_call_worked(tmp_path, provider, seen):
     eng = build("claude", tmp_path, provider)
     assert eng._page_seen() is seen
-    eng._browser_log.record("mcp__chrome-devtools__new_page", False, "Pages")
+    eng._browser_log.record("mcp__chrome-devtools__list_pages", False, "1: about:blank")
+    assert eng._page_seen() is seen
+    eng._browser_log.record("mcp__chrome-devtools__take_snapshot", False, "the list")
     assert eng._page_seen()
 
 

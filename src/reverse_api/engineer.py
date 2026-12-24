@@ -358,8 +358,8 @@ class ClaudeEngineer(BaseEngineer):
         if self._report_path is None or self._report_path.exists() or self._over_budget():
             return last_result
         ask = _REPORT_MISSING.format(path=self._report_path)
-        self.message_store.save_prompt(ask)
         try:
+            self.message_store.save_prompt(ask)
             await client.query(ask)
             return await self._process_streaming_response(client) or last_result
         except Exception as e:  # the run ends with what the first turn did
