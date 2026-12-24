@@ -115,6 +115,10 @@ class RunNotes:
         return {"report": self.report, "browser": self.browser, "warnings": self.warnings}
 
 
+def names_a_secret_header(text: str) -> bool:
+    return _SECRET_HEADER_RE.search(text) is not None
+
+
 def shown_error(error: str, scripts_dir: Path) -> str:
     """A browser error fit for the JSON result. A page's address can carry a session, so it is checked before it is cut."""
     from ..engines.opencode.redact import redact_urls

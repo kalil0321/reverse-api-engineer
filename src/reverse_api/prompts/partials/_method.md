@@ -23,12 +23,12 @@ Go straight to the browser when the mission needs the user's session, a login, a
 
 **When something fails,** find out why before you try again: read the body of the refusal, compare your request with the browser's header by header. After three different attempts at the same obstacle, take the next source, or say what blocks and stop.
 
-**When the site refuses you** (a 403, "Access Denied", "Just a moment", or a connection that opens and then stays silent), go up one step at a time, and call the site blocked only after both:
+**When the site refuses you** (a 403, "Access Denied", "Just a moment", or a connection that opens and then stays silent), go up one step at a time, only with requests that read, and call the site blocked only after both:
 1. The same request from a client that imitates a browser's TLS and headers. Whatever the client's language, `httpcloak` in Python tells quickly: `httpcloak.Session(preset="chrome-latest").get(url)`, through `uv run --with httpcloak python` when it is not installed. What works here needs no browser
 2. The browser, if you have not tried it: open the page and wait ten seconds before you judge it, since some checks end by themselves
 
-A 429 means too fast: wait as long as it says, then go slower. A box to tick or a puzzle is there for a person: never click or solve one, and report it. A login the user did not give you stops you too. A refused page is no reason to guess another address: follow the links the site gives.
+A 429 means too fast: wait as long as it says, then go slower. A login the user did not give you stops you. A refused page is no reason to guess another address: follow the links the site gives.
 
-**When a host does not answer at all,** find out in a minute: give every request a time limit (`curl -m 15`), check that its name resolves and that another site answers, try once more with `httpcloak` or the browser, then report it. Do not try its other addresses one by one.
+**When a host does not answer at all,** find out in a minute: give every request a time limit (`curl -m 15`), check that its name resolves and that another site answers, try once more with `httpcloak` or the browser when the request only reads, then report it. Do not try its other addresses one by one.
 
 **When the site does not have what was asked,** say so. Never fill the gap with something close, and never submit, buy or change anything the mission does not ask for.
