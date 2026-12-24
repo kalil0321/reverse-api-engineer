@@ -46,9 +46,6 @@ from .words import host_in, open_target
 
 class Session:
     def __init__(self) -> None:
-        from ..cli import commands as cli
-
-        self.cli = cli
         self.preferences = Preferences(self)
         self.past = PastRuns(self)
         self.screen = Screen(self)

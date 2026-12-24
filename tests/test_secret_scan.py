@@ -12,7 +12,8 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.checks.secrets import format_findings, scan_output_dir
-from reverse_api.cli.commands import agent, engineer
+from reverse_api.cli.agent import agent
+from reverse_api.cli.engineer import engineer
 from reverse_api.output.payload import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 
 from .fake_secrets import fake_secret
@@ -570,8 +571,8 @@ def test_a_missing_client_is_an_engine_failure_before_any_scan(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("command", "args", "target", "result"),
     [
-        (agent, ["-p", "capture acme"], "reverse_api.cli.commands.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
-        (engineer, ["r1"], "reverse_api.cli.commands.run_engineer", {}),
+        (agent, ["-p", "capture acme"], "reverse_api.cli.runs.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
+        (engineer, ["r1"], "reverse_api.cli.runs.run_engineer", {}),
     ],
 )
 def test_the_cli_fails_a_run_whose_client_leaks_a_secret(tmp_path: Path, flag: str, command, args, target, result) -> None:

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..cli import runs
 from ..engines.messages import MessageStore
 from ..runs import context, records
 from ..runs.session import run_output_dir, run_sdk
@@ -108,7 +109,7 @@ class PastRuns:
         self.session.view.gap()
         st.host, st.client_name = host_in(str(run.get("prompt") or "")), ""
         st.started, st.running, st.verb, st.kind = time.time(), True, "reopening", "other"
-        self.session.work(lambda: self.session.cli.resume_run(run_id, **self.session.limits))
+        self.session.work(lambda: runs.resume_run(run_id, **self.session.limits))
         self.session.invalidate()
 
     def replay(self, run_id: str, run: dict[str, Any]) -> bool:

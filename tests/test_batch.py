@@ -274,8 +274,8 @@ async def test_a_run_asked_to_stop_can_still_answer():
     code = (
         "import asyncio, signal\n"
         "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a test run started with & leaves it ignored
-        "from reverse_api.cli.commands import _break_as_ctrl_c\n"
-        "_break_as_ctrl_c(); print('up', flush=True)\n"
+        "from reverse_api.cli.start import break_as_ctrl_c\n"
+        "break_as_ctrl_c(); print('up', flush=True)\n"
         "try: asyncio.run(asyncio.sleep(60))\n"
         "except KeyboardInterrupt: print('answered', flush=True)"
     )

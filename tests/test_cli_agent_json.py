@@ -9,8 +9,9 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import main
-from reverse_api.cli.commands import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload, agent, list_runs, show_run
-from reverse_api.output.payload import ERROR_KINDS
+from reverse_api.cli.agent import agent
+from reverse_api.cli.commands import list_runs, show_run
+from reverse_api.output.payload import AGENT_JSON_SCHEMA_VERSION, ERROR_KINDS, _build_agent_payload
 from reverse_api.runs.session import SessionManager
 from tests.fake_venv import ready_venv
 
@@ -182,7 +183,7 @@ class TestAgentCommandJson:
             "script_path": None,
             "usage": {"total_cost": 0.0},
         }
-        with patch("reverse_api.cli.commands.run_agent_capture", return_value=fake_result):
+        with patch("reverse_api.cli.runs.run_agent_capture", return_value=fake_result):
             result = runner.invoke(agent, ["--json", "-p", "capture the X api"])
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -192,7 +193,7 @@ class TestAgentCommandJson:
 
     def test_json_emits_error_payload_on_exception(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=RuntimeError("boom")):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=RuntimeError("boom")):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -629,7 +630,7 @@ class TestRunCommandJson:
 class TestAgentJsonInterruption:
     def test_keyboard_interrupt_emits_error_payload(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=KeyboardInterrupt):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=KeyboardInterrupt):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -651,7 +652,7 @@ class TestAgentJsonInterruption:
             "usage": {},
             "error": "interrupted",
         }
-        with patch("reverse_api.cli.commands.run_agent_capture", return_value=captured):
+        with patch("reverse_api.cli.runs.run_agent_capture", return_value=captured):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -664,7 +665,7 @@ class TestAgentJsonStdoutPurity:
     """Stdout should contain exactly one JSON line; Rich noise must go to stderr."""
 
     def test_rich_console_output_does_not_contaminate_stdout(self):
-        from reverse_api.cli.commands import console as cli_console
+        from reverse_api.cli.runs import console as cli_console
 
         # Click 8.2+ separates stdout/stderr by default
         runner = CliRunner()
@@ -673,7 +674,7 @@ class TestAgentJsonStdoutPurity:
             cli_console.print("noisy human-readable status")
             return {"run_id": "abc", "mode": "auto", "script_path": None, "usage": {}}
 
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=fake_capture):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=fake_capture):
             result = runner.invoke(agent, ["--json", "-p", "x"])
 
         assert result.exit_code == 0

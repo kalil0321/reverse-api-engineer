@@ -14,6 +14,8 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import commands as cli
+from reverse_api.cli import runs as cli_runs
+from reverse_api.cli import start as cli_start
 from reverse_api.isolation import policy as isolation
 from reverse_api.isolation.policy import IsolationError, Policy, resolve
 from reverse_api.runs import capture, context, engineering
@@ -382,13 +384,13 @@ class TestRefusedRuns:
     @pytest.mark.parametrize("args", [(), ("agent",)])
     def test_the_session_does_not_open(self, monkeypatch, args):
         monkeypatch.setenv("RAE_ISOLATED", "1")
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
         result = invoke(cli.main, *args)
         assert result.exit_code == 1 and "in isolation yet" in result.stderr
 
     def test_an_isolated_engineer_run_in_a_terminal_runs_once_without_the_session(self, monkeypatch):
         monkeypatch.setenv("RAE_ISOLATED", "1")
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
         result = invoke(cli.main, "engineer", "abc123")
         assert result.exit_code == 1 and "no run abc123" in result.output + result.stderr
 
@@ -405,7 +407,7 @@ class TestRefusedRuns:
             lambda: capture.run_agent_capture(prompt="the jobs", url="https://app.example.com"),
             lambda: capture.run_auto_capture(prompt="the jobs", url="https://app.example.com"),
             lambda: capture.run_manual_capture(prompt="the jobs", url="https://app.example.com"),
-            lambda: cli.resume_run("abc123"),
+            lambda: cli_runs.resume_run("abc123"),
             lambda: engineering.run_engineer("abc123", resume={"run_id": "abc123"}),
         ):
             with pytest.raises(IsolationError, match="in isolation yet"):

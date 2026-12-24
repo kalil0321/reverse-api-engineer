@@ -10,6 +10,8 @@ import pytest
 
 from reverse_api.browser.profile import SavedProfile
 from reverse_api.checks.report import BrowserLog, read_report
+from reverse_api.cli import runs as cli_runs
+from reverse_api.cli import start as cli_start
 from reverse_api.engines.claude.engineer import ClaudeEngineer
 from reverse_api.engines.runner import run_engine
 from reverse_api.paths import get_har_dir
@@ -461,8 +463,8 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
 
     from reverse_api.cli import commands as cli
 
-    monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli, "engineer_from_prompt") as later:
+    monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
         CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
         session.call_args.kwargs["runner"]("again", None)
     assert session.call_args.kwargs["max_cost"] == 0.5

@@ -67,7 +67,7 @@ def test_chrome_mcp_is_the_default_provider():
 
 class TestDryRunAutoConnect:
     def _invoke(self, tmp_path, status, *args):
-        from reverse_api.cli.commands import agent as agent_cmd
+        from reverse_api.cli.agent import agent as agent_cmd
 
         with patch("reverse_api.runs.context.config_manager") as cm, \
              patch("reverse_api.browser.chrome.check_auto_connect", return_value=status), \
@@ -95,7 +95,7 @@ class TestDryRunAutoConnect:
 
 
 def test_agent_json_fails_fast_without_auto_connect(tmp_path):
-    from reverse_api.cli.commands import agent as agent_cmd
+    from reverse_api.cli.agent import agent as agent_cmd
 
     with patch("reverse_api.runs.context.config_manager") as cm, \
          patch("reverse_api.browser.chrome.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
@@ -171,7 +171,7 @@ def test_interactive_run_prints_setup_once(tmp_path, capsys):
 
 class TestEngineerHarlessRuns:
     def _invoke(self, tmp_path, mode, *args):
-        from reverse_api.cli.commands import engineer as engineer_cmd
+        from reverse_api.cli.engineer import engineer as engineer_cmd
 
         run = {"prompt": "fetch jobs", "mode": mode, "paths": {"har_dir": str(tmp_path / "har")}}
         with patch("reverse_api.runs.context.session_manager") as sessions, \
@@ -198,9 +198,9 @@ class TestEngineerHarlessRuns:
 
 
 def test_engineer_json_runtime_error_mentioning_required_exits_1(tmp_path):
-    from reverse_api.cli.commands import engineer as engineer_cmd
+    from reverse_api.cli.engineer import engineer as engineer_cmd
 
-    with patch("reverse_api.cli.commands.run_engineer", return_value={"error": "field X is required by the API"}):
+    with patch("reverse_api.cli.runs.run_engineer", return_value={"error": "field X is required by the API"}):
         result = CliRunner().invoke(engineer_cmd, ["abc123", "--json"])
     assert result.exit_code == 1
 
@@ -278,7 +278,7 @@ class TestBrowserUrl:
 
 class TestDryRunBrowserUrl:
     def _invoke(self, tmp_path, status, *args):
-        from reverse_api.cli.commands import agent as agent_cmd
+        from reverse_api.cli.agent import agent as agent_cmd
 
         values = {
             "agent_provider": "chrome-mcp",

@@ -12,6 +12,7 @@ import pytest
 
 from reverse_api.browser import agentbrowser as agent_browser
 from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
+from reverse_api.cli import runs as cli_runs
 from reverse_api.config import PLAYWRIGHT_MCP_PACKAGE
 from reverse_api.runs import context
 
@@ -316,7 +317,7 @@ class TestCopilotAgentRun:
         assert history.get_run(run_id)["sdk_session"]["id"] == "copilot-1"
 
         monkeypatch.setattr("reverse_api.engines.base.BaseEngineer._prompt_follow_up", AsyncMock(return_value="add auth"))
-        cli.resume_run(run_id)
+        cli_runs.resume_run(run_id)
 
         session, again = copilot_sdk.sessions[1]
         assert session == "copilot-1"

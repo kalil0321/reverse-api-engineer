@@ -15,6 +15,8 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
+from reverse_api.cli import runs as cli_runs
+from reverse_api.cli import start as cli_start
 from reverse_api.engines import models as model_choices
 from reverse_api.engines.codex.engineer import CodexModel
 from reverse_api.repl import ledger as bridge_mod
@@ -1268,7 +1270,6 @@ def test_a_long_step_stays_on_one_line_at_any_width(session, monkeypatch):
 
 
 def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, monkeypatch):
-    from reverse_api.cli import commands as cli
 
     _st, t, _view, b = session
     out, har = tmp_path / "out", tmp_path / "har"
@@ -1288,7 +1289,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
-        cli.run_engineer("a1")
+        cli_runs.run_engineer("a1")
     assert printed.getvalue() == "", "the classic end-of-run lines stay out of the session"
     joined = "".join(line.strip() for line in plain(t).splitlines())
     assert joined.startswith("copied to") and joined.endswith(str(Path("scripts") / "quotes"))
@@ -1297,7 +1298,6 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
 
 @pytest.mark.parametrize("sync", [False, True])
 def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, monkeypatch, sync):
-    from reverse_api.cli import commands as cli
 
     _st, t, _view, b = session
     out, har = tmp_path / "out", tmp_path / "har"
@@ -1317,7 +1317,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
     with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
-        cli.run_engineer("a1", output_mode="docs")
+        cli_runs.run_engineer("a1", output_mode="docs")
     text = plain(t)
     assert printed.getvalue() == "" and "openapi.yaml documentation ready" in text
     assert ("copied to" in text) is not sync
@@ -1529,7 +1529,6 @@ class TestResume:
         client.return_value.query.assert_not_called()
 
     def test_resume_run_picks_the_engine_from_the_saved_session(self, monkeypatch):
-        from reverse_api.cli import commands as cli
 
         agent = {
             "run_id": "a1",
@@ -1552,10 +1551,10 @@ class TestResume:
         config.get.side_effect = lambda key, default=None: default
         monkeypatch.setattr(context, "session_manager", history)
         monkeypatch.setattr(context, "config_manager", config)
-        with patch.object(cli, "run_auto_capture") as auto, patch.object(cli, "run_engineer") as engineer:
-            cli.resume_run("a1")
-            cli.resume_run("e1")
-            assert cli.resume_run("old") is None
+        with patch.object(cli_runs, "run_auto_capture") as auto, patch.object(cli_runs, "run_engineer") as engineer:
+            cli_runs.resume_run("a1")
+            cli_runs.resume_run("e1")
+            assert cli_runs.resume_run("old") is None
         auto.assert_called_once_with(
             prompt="jobs", url=None, model="claude-opus-5-5", output_dir="/custom", agent_provider="chrome-mcp", headless=False, resume=agent,
             max_cost=None,
@@ -1779,7 +1778,7 @@ class TestResume:
             session.run_command("/resume a1")
         assert "GraphQL" in plain(session.transcript) and session.st.running
         session.app.exit.assert_not_called()
-        with patch.object(session.cli, "resume_run") as resume_run:
+        with patch.object(cli_runs, "resume_run") as resume_run:
             work.call_args.args[0]()
         resume_run.assert_called_once_with("a1")
 
@@ -2072,8 +2071,8 @@ class TestSubcommands:
 
         from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-        with patch.object(cli, "open_session") as session, patch.object(cli, "run_agent_capture") as capture:
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+        with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "run_agent_capture") as capture:
             CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "-u", "https://example.com", "--headless"])
             mode, model, prompt, run, runner = session.call_args.args
             run()
@@ -2096,8 +2095,8 @@ class TestSubcommands:
 
         from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-        with patch.object(cli, "open_session") as session, patch.object(cli, "engineer_from_prompt") as later:
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+        with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
             CliRunner().invoke(cli.main, ["engineer", "abc123", "-o", "/out"])
             runner = session.call_args.args[4]
             runner("add pagination", None, "abc123")
@@ -2136,8 +2135,8 @@ class TestSubcommands:
 
         from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: False)
-        with patch.object(cli, "open_session") as session:
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: False)
+        with patch.object(cli_start, "open_session") as session:
             agent = CliRunner().invoke(cli.main, ["agent"])
         session.assert_not_called()
         assert agent.exit_code == 2
@@ -2147,8 +2146,8 @@ class TestSubcommands:
 
         from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-        with patch.object(cli, "open_session") as session, patch.object(cli, "run_agent_capture", return_value={}):
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+        with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "run_agent_capture", return_value={}):
             CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "--json"])
         session.assert_not_called()
 
