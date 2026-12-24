@@ -224,9 +224,13 @@ class SessionTracker:
         elif kind == "session.tool.called":
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             tool_input = _dict(data.get("input"))
+            if self.engineer._sandbox:
+                self.engineer._tool_inputs[str(data.get("id"))] = tool_input
             self.engineer.opencode_ui.tool_start(name, tool_input, call_id=str(data.get("id")))
             self.engineer.message_store.save_tool_start(name, tool_input)
         elif kind == "session.tool.success":
+            if self.engineer._sandbox:
+                self.engineer._sandbox.saved({"content": data.get("content"), "metadata": data.get("metadata")})
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             output = content_text(data.get("content"))
             self.engineer.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))
@@ -259,11 +263,19 @@ class SessionTracker:
             resources = data.get("resources")
             resources = resources if isinstance(resources, list) else []
             self.engineer.opencode_ui.permission_requested(action, ", ".join(map(str, resources)) or action)
-            response = await opencode_request(client, "POST", f"/api/session/{sid}/permission/{data['id']}/reply", json={"decision": "once"})
+            decision, held = {"decision": "once"}, self.engineer._sandbox
+            if held:
+                call = str(_dict(data.get("source")).get("id"))
+                if refused := await held.refusal(action, [str(resource) for resource in resources], self.engineer._tool_inputs.get(call)):
+                    decision = {"decision": "reject", "message": refused}
+            response = await opencode_request(client, "POST", f"/api/session/{sid}/permission/{data['id']}/reply", json=decision)
+            if held and response.status_code == 404:
+                return False  # a refusal also ends what the agent asked for at the same time
             if not 200 <= response.status_code < 300:
                 self.engineer._last_error = f"Permission approval failed for {action}: OpenCode returned HTTP {response.status_code}."
                 return True
-            self.engineer.opencode_ui.permission_approved(action)
+            if decision["decision"] == "once":
+                self.engineer.opencode_ui.permission_approved(action)
         elif kind == "session.compaction.ended" and own:
             self.engineer.opencode_ui.session_compacted()
         elif kind == "session.inbox.enqueued":
