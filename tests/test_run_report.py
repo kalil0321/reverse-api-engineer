@@ -224,6 +224,19 @@ def test_browser_calls_are_known_by_every_sdks_name_for_them(name):
     assert log.summary() == {"status": "ok", "calls": 2, "error": None}
 
 
+@pytest.mark.parametrize(
+    "name,read",
+    [
+        ("playwright-run1_browser_snapshot", True), ("chrome-devtools-run1_take_snapshot", True),
+        ("mcp__rae-browser-run1__browser_navigate", True), ("playwright-run1_browser_close", False),
+    ],
+)  # fmt: skip
+def test_a_page_counts_as_read_under_every_sdks_name_for_it(name, read):
+    log = BrowserLog()
+    log.record(name, False, "ok")
+    assert log.page_read is read
+
+
 def test_one_run_at_a_time_takes_the_saved_profile():
     first, second = SavedProfile(), SavedProfile()
     assert first.claim() and first.claim()

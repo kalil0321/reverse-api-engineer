@@ -336,17 +336,7 @@ class BaseEngineer(ABC):
         return f"api_client{self._get_output_extension()}"
 
     def _get_codegen_instructions(self) -> str:
-        """Return codegen instructions from the appropriate template partial.
-
-        Base version, shared by every SDK backend (OpenCode, Copilot,
-        Cursor, Claude) — deliberately does NOT append
-        REPORT_CLIENT_VERIFIED_INSTRUCTION here. That tool only exists for
-        the Claude Agent SDK path (see claude/engineer.py's
-        _build_verification_mcp_server); telling every other backend's
-        agent to call it too would just be an instruction for a tool that
-        was never registered in its environment. See ClaudeEngineer's own
-        override, the one place this actually applies.
-        """
+        """What to write and how to run it, for the run's language or for docs. Common to every engine."""
         from ..prompts import load
 
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))

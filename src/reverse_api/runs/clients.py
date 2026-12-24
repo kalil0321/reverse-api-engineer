@@ -31,19 +31,8 @@ SCRIPT_EXTENSIONS = frozenset(OUTPUT_LANGUAGE_EXTENSIONS.values())
 
 
 def resolve_run(identifier: str, session_manager: SessionManager, *, interactive: bool = True) -> dict:
-    """Resolve a run by exact ID or fuzzy prompt/folder name match.
-
-    Args:
-        identifier: Run ID (12-char hex) or search term to fuzzy match
-        session_manager: SessionManager instance to search history
-
-    Returns:
-        The matching run dict
-
-    Raises:
-        click.ClickException: If no match or if multiple matches are found in
-            non-interactive mode.
-    """
+    """The run with this ID, or the one whose prompt or folder name matches. Raises a ClickException when none does,
+    or when several do and nobody can be asked."""
     import click
 
     # 1. Try exact run_id match
@@ -99,24 +88,8 @@ def resolve_run(identifier: str, session_manager: SessionManager, *, interactive
 
 
 def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: dict | None = None) -> list[Path]:
-    """Find all runnable generated scripts in a run's script directory.
-
-    Tries the stored script path from run metadata first, then falls back
-    to the current output_dir config.
-
-    Args:
-        run_id: The run identifier
-        output_dir: Optional custom output directory
-        run_metadata: Optional run dict with paths.script_path to resolve from
-
-    Returns:
-        Sorted list of script Paths in any supported output language
-        (excludes build/venv directories and support files like __init__.py
-        and the vendored cJSON sources)
-
-    Raises:
-        ValueError: If run_id contains invalid characters
-    """
+    """The clients in a run's folder, in any language: the folder the run recorded, else the configured one.
+    Raises a ValueError for a run ID that is not one."""
     # Validate run_id (same rules as get_scripts_dir)
     if not run_id:
         raise ValueError("run_id cannot be empty")
@@ -142,12 +115,7 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
     if not scripts_dir.exists():
         return []
 
-    # Support files that share a script extension but are never the client
-    # itself: package markers and the vendored cJSON library (C output).
-    # Build/venv directories (__pycache__, .venv, node_modules, bin, obj,
-    # target) need no explicit filter: iterdir() doesn't recurse, and
-    # matching names in *parent* components (e.g. a custom output_dir under
-    # /tmp/target) must not exclude anything.
+    # Support files, never the client. Folder names are not filtered: a parent may well be called target or bin.
     exclude_files = {"__init__.py", "cJSON.c", "cJSON.h"}
 
     scripts = [
@@ -160,25 +128,10 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
 
 
 def build_script_commands(script: Path, script_args: tuple[str, ...] = ()) -> tuple[list[list[str]], str]:
-    """Build the subprocess command(s) that run a non-Python generated client.
+    """The commands that run a client not written in Python, in order, and the program they need on PATH.
 
-    Python clients are executed by the caller's shared-venv flow and are not
-    handled here. Run commands with cwd=script.parent so relative artifacts (cookie jars,
-    build output) land next to the script. Maven deliberately uses a relative
-    pom.xml to keep user directory names out of Windows batch arguments.
-
-    Args:
-        script: Path to the client script (any supported non-.py extension)
-        script_args: Extra arguments to pass through to the client
-
-    Returns:
-        (steps, tool): ordered argv lists to run (C compiles then executes,
-        everything else is a single step) and the executable that must be on
-        PATH for them to work.
-
-    Raises:
-        ValueError: For unsupported extensions, or script_args with a Java
-            client (mvn exec's program arguments are fixed in the pom).
+    Run them from the script's folder. Maven gets a relative pom.xml, which keeps user folder names out of Windows
+    batch arguments. Raises a ValueError for an unknown extension, or for arguments to a Java client, whose pom fixes them.
     """
     # Resolve before building argv: callers run these with cwd=script.parent,
     # and a relative script path (from a relative output_dir) would otherwise

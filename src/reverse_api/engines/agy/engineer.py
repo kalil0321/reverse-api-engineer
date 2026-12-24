@@ -155,6 +155,13 @@ class AgyEngineer(BaseEngineer):
         info = step.get("tool_info")
         info = info if isinstance(info, dict) else {}
         given = step.get("tool_name") or info.get("name")
+        parameters = info.get("parameters")
+        parameters = parameters if isinstance(parameters, dict) else {}
+        if given == "call_mcp_tool":  # agy's one tool for every MCP server: the server's own tool is what ran
+            tool = parameters.get("ToolName")
+            given = f"mcp__{parameters.get('ServerName') or 'server'}__{tool}" if tool else None
+            arguments = parameters.get("Arguments")
+            parameters = arguments if isinstance(arguments, dict) else {}
         name = str(given or "tool")
         index = step.get("step_index")
         if state == "ACTIVE":
@@ -164,8 +171,6 @@ class AgyEngineer(BaseEngineer):
                 return
             self._flush_narrative()
             self._tools[index if isinstance(index, int) else -1] = str(given) if given else ""
-            parameters = info.get("parameters")
-            parameters = parameters if isinstance(parameters, dict) else {}
             self.ui.tool_start(name, parameters)
             self.message_store.save_tool_start(name, parameters)
             return

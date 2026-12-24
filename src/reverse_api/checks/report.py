@@ -82,7 +82,9 @@ class BrowserLog:
             return
         if not is_error:
             self.worked += 1
-            self.page_read = self.page_read or _last_name(name) in _PAGE_READS
+            last = _last_name(name)
+            # OpenCode joins the server's name and the tool's with one underscore.
+            self.page_read = self.page_read or any(last == read or last.endswith(f"_{read}") for read in _PAGE_READS)
             return
         self.failed += 1
         if self.first_error is None:
