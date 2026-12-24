@@ -178,6 +178,10 @@ def _texts_of(value: Any) -> list[str]:
     return [text for item in value[:_MAX_LIST] if (text := _text(item))] if isinstance(value, list) else []
 
 
+# JSON-LD describes the page it is on: its count of items is often that page's alone.
+_PAGE_COUNT_RE = re.compile(r"numberOfItems|(?i:json\W?ld\b|ld\+json)|\bItemList\b")
+
+
 def _matches_total(count: int, repeated: int, total: int, page_size: int | None) -> bool:
     """A site may count an item it lists twice. A whole page of repeats is something else: the next page was not reached."""
     return count == total or (count + repeated == total and repeated < (page_size or count / 20))
@@ -197,15 +201,20 @@ def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
     if complete is True:
         paged = isinstance(paging, dict) and _choice(paging.get("type"), PAGED) is not None
         size = _count(paging.get("page_size")) if isinstance(paging, dict) else None
-        proofs = [_matches_total(count or 0, repeated or 0, total, size)] if total is not None and total_source else []
+        proofs = []
+        if total is not None and total_source:
+            matches = _matches_total(count or 0, repeated or 0, total, size)
+            if not matches or not _PAGE_COUNT_RE.search(total_source):
+                proofs.append(matches)
         if check and check["source"]:
             if check["method"] == "past_the_end":
                 proofs.append(check["count"] == 0 and paged)
             elif check["method"] == "page_end":
                 proofs.append(page_seen and not paged and not _shows_more(str(check["source"])))
             elif check["method"] == "second_source":
-                proofs.append(check["count"] == count)
-                if check["count"] == count and count and count + (repeated or 0) == total:
+                settled = check["count"] == count and not _PAGE_COUNT_RE.search(str(check["source"]))
+                proofs.append(settled)
+                if settled and count and count + (repeated or 0) == total:
                     proofs = [True]  # the repeats are the site's own, however many
             else:
                 proofs.append(True)

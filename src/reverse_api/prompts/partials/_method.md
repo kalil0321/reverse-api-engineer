@@ -12,12 +12,14 @@ Go straight to the browser when the mission needs the user's session, a login, a
 
 **A request that changes something** (a message, an order, a booking, an account) happens as many times as the mission says, no more. Do not replay one to understand it or to test the client: read it from the browser's traffic, or stop before the last step, and say in the README what was not run. This comes before the testing steps below: for such a client, test only the requests that read.
 
-**Before you settle on a source,** check it against the page a visitor sees: the same items, the same number, the fields the mission names. A smaller or older copy (a feed of the latest ones, a homepage extract, a suggestion endpoint with a cap) is not the source.
+**Before you settle on a source,** check it against the page a visitor sees: the same items, the same number, the fields the mission names. Compare the values too, for two or three items taken from the start, the middle and the end: a site may send altered prices to a client it does not trust, and only the page in the browser shows it. A smaller or older copy (a feed of the latest ones, a homepage extract, a suggestion endpoint with a cap, a search index that leaves some items out) is not the source.
 
 **For a list, find its end,** unless the mission asks for only a part of it:
 - Read the rendered page as text from the last item down: page numbers, arrows, "more", a total. Do not search only for words or class names you guess
 - Ask for a second page and compare the items, not only the status: a site may ignore an unknown parameter, repeat the last page, or cap the page size without saying so
 - Read every page until one brings nothing new, count distinct ids, and compare with the total when the site gives one. A page that repeats is where to stop reading, not proof that you have everything
+
+**For a client that watches for a change,** try it on two saved copies of what it reads before you call it done: one where only the rest changed (other items, prices, adverts, dates), which it must ignore, and one where what it watches changed, which it must report.
 
 **When something fails,** find out why before you try again: read the body of the refusal, compare your request with the browser's header by header. After three different attempts at the same obstacle, take the next source, or say what blocks and stop.
 
