@@ -29,7 +29,7 @@ from typing import Any, cast
 
 from .agent_mode import AgentMode
 from .base_engineer import BaseEngineer
-from .runtime_commands import NEW_PROCESS_GROUP, resolve_windows_command, stop_process_tree
+from .runtime_commands import NEW_PROCESS_GROUP, resolve_windows_command, stop_process_tree, try_lock
 from .tui import ClaudeUI
 from .utils import SDK_MAX_BUFFER_SIZE, get_app_dir
 
@@ -113,22 +113,6 @@ def _tool_cache() -> Path:
     return Path.home() / ".gemini" / "antigravity-cli" / "mcp"
 
 
-def _try_lock(handle: Any) -> bool:
-    """An exclusive lock on the open file, without waiting; the OS releases it when its process ends."""
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
-    return True
-
-
 def _listed() -> dict[str, str] | None:
     """agy's MCP servers by name, with their command line; None when agy does not list them."""
     out = agy_mcp("list")
@@ -182,7 +166,7 @@ class BrowserServerEntry:
                 return "the run stopped before its browser server was added"
             self._record.parent.mkdir(parents=True, exist_ok=True)
             lock = open(self._record.with_suffix(".lock"), "a+")  # noqa: SIM115  # held for the run
-            if not _try_lock(lock):
+            if not try_lock(lock):
                 lock.close()
                 return f"could not lock {self._record.with_suffix('.lock')}"
             self._lock = lock
@@ -239,7 +223,7 @@ def reclaim_left_servers() -> None:
             continue
         done = False
         try:
-            if not _try_lock(handle):
+            if not try_lock(handle):
                 continue  # its run is still going
             data = json.loads(record.read_text(encoding="utf-8"))
             name, command = data["name"], data["command"]

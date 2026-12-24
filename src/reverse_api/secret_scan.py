@@ -478,6 +478,12 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     ]
 
 
+def text_holds_secret(text: str, scripts_dir: Path) -> bool:
+    """Whether a text shown outside the run holds a credential, one of ``scripts_dir/.env`` or a literal of its own."""
+    env_secrets = _load_env_secrets(scripts_dir)
+    return any(_scan_lines(Path("text"), text.splitlines(), env_secrets, _Masker(env_secrets)))
+
+
 def format_findings(findings: list[SecretFinding]) -> str:
     """Format scan findings into a concise error message without leaking secret values."""
     first = findings[0]

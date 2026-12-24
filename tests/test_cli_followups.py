@@ -27,6 +27,8 @@ EXPECTED_ENGINEER_KEYS = {
     "prompt",
     "fresh",
     "script_path",
+    "report",
+    "warnings",
     "usage",
     "error",
     "error_kind",

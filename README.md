@@ -202,6 +202,17 @@ reverse-api-engineer run <run_id> --file api_client.py \
   --no-interactive --auto-install -- --org acme
 ```
 
+Many sites at once, each in its own process and with its own browser:
+
+```bash
+reverse-api-engineer batch sites.txt -p "list every open job of {url}: title, town, link" \
+  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+```
+
+`sites.txt` holds a URL a line, or a JSON object with `url` and its own `prompt` and `id`. Each finished run is one NDJSON line, with the fields below; the last line is a summary.
+
+`--max-cost` stops a run once it has spent that many USD (`claude` and `opencode` SDKs; a run can go slightly over, by the call in progress). The result keeps its cost, and the client written so far if there is one.
+
 Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout is one JSON document and logs go to stderr.
 
 ### `agent --json` schema
@@ -216,6 +227,9 @@ Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout
 | `mode`           | `string` \| `null`  | `"auto"`, `"chrome-mcp"`, or `"agent-browser"`.                                        |
 | `har_path`       | `string` \| `null`  | Captured HAR.                                                          |
 | `script_path`    | `string` \| `null`  | Generated client; exists whenever `status` is `"ok"`.                 |
+| `report`         | `object` \| `null`  | What the agent found: `endpoints`, `platform`, `auth`, `pagination`, `items` (`count`, `site_total`, `complete`), `fields` (how many items fill each), `sample` (3 items) and `notes`. `null` when it wrote none; see `warnings`. |
+| `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
+| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
 | `usage`          | `object`            | `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_cost_usd}`, each present only when the SDK reports it, plus the SDK's own usage under `raw`. |
 | `error`          | `string` \| `null`  | When `status == "error"`.                                              |
 
@@ -238,7 +252,7 @@ concise by default, and `--json` / `--json-stream` stdout remains machine-readab
 ## Output locations
 
 - `~/.reverse-api/runs/scripts/{run_id}/`: permanent storage
-- `./scripts/{descriptive_name}/`: local copy with a readable name
+- `./scripts/{descriptive_name}/`: local copy with a readable name, unless `--json`, `--json-stream` or `--output-dir` is given
 
 ## Caveats
 

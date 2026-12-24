@@ -13,7 +13,7 @@ from rich.markup import escape
 from . import context, isolation
 from .json_output import _missing_client_error
 from .run_records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
-from .sdks import sdk_for
+from .sdks import budget_refusal, sdk_for
 from .utils import generate_folder_name, get_har_dir, safe_folder_name
 
 console = Console()
@@ -67,8 +67,11 @@ def run_engineer(
     interactive: bool = True,
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
     resume: dict[str, Any] | None = None,
+    max_cost: float | None = None,
+    local_copy: bool = True,
 ) -> dict[str, Any] | None:
-    """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session."""
+    """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session;
+    ``local_copy`` also leaves the client under ./scripts."""
     policy = isolation.require("engineer")
     if policy.enabled:
         from .isolated_engineer import run as run_isolated
@@ -120,7 +123,10 @@ def run_engineer(
                 return {"error": message, "error_kind": "misuse", "error_reported": True}
 
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
-    enable_sync = context.config_manager.get("real_time_sync", True)
+    if refusal := budget_refusal(sdk, max_cost):
+        console.print(f" [red]error:[/red] {escape(refusal['error'])}")
+        return refusal
+    enable_sync = local_copy and context.config_manager.get("real_time_sync", True)
     output_language = context.config_manager.get("output_language", "python")
     from .base_engineer import configured_extras
 
@@ -147,6 +153,7 @@ def run_engineer(
         extras=extras,
         interactive=interactive,
         json_event_sink=json_event_sink,
+        max_cost=max_cost,
         resume_session=resume_session,
         cost_before=cost_before,
         on_session=on_session,
@@ -154,9 +161,12 @@ def run_engineer(
     )
 
 
-    # A run stopped before its first turn finished has nothing to copy or record.
+    # A run stopped before its first turn finished has nothing to copy, only what it spent to record.
+    if result and result.get("usage") and not result.get("script_path"):
+        context.session_manager.update_run(run_id=run_id, usage=run_totals(spent_before, result["usage"]))
+        keep_session_cost(run_id, cost_before, result["usage"])
     if result and result.get("script_path"):
-        stopped = result.get("error") == "interrupted"
+        stopped = result.get("error") == "interrupted" or result.get("error_kind") == "budget_exceeded"
         missing = None if stopped else _missing_client_error(result)
         # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too,
         # so `run --ls` finds what the agent wrote there, unless the run already has a client that works.
@@ -175,7 +185,7 @@ def run_engineer(
             console.print(f" [red]error:[/red] {escape(missing)}")
             return {**result, "error": missing, "error_kind": "engine_failure", "error_reported": True}
         # Skip manual copy if real-time sync is enabled (files already synced)
-        if not enable_sync:
+        if local_copy and not enable_sync:
             # Automatically copy to current directory with a readable name
             output_dir_path = Path(result["script_path"]).parent
             base_name = safe_folder_name(generate_folder_name(prompt, sdk=sdk), run_id)

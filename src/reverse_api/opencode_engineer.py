@@ -973,6 +973,9 @@ class OpenCodeEngineer(BaseEngineer):
         elif kind == "session.usage.updated":
             self._session_totals[sid] = _usage_of(data)
             self._update_usage()
+            if self._over_budget():
+                self._last_error = self._budget_error()
+                return True
         elif kind == "session.retry.scheduled":
             error = _dict(data.get("error"))
             message = str(error.get("message") or "")  # what decides; only redacted copies are shown and kept

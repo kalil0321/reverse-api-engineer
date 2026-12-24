@@ -136,6 +136,8 @@ class Sdk:
     """Its engine's own options, from the config, the run's model and the session it reopens."""
     key_env: str | None = None
     """The API key --dry-run looks for."""
+    caps_cost: bool = False
+    """Whether it reports its cost during a run, so that --max-cost can stop one."""
     check: Callable[[Settings], dict[str, Any]] | None = None
     """--dry-run's check of an SDK that signs in its own way, in place of an API key."""
 
@@ -167,7 +169,7 @@ SDKS: dict[str, Sdk] = {
             "claude", "Claude Agent SDK", "engineer:ClaudeEngineer", "auto_engineer:ClaudeAutoEngineer",
             "claude_code_model", "claude-sonnet-4-6",
             lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", "claude-sonnet-4-6"),
-            _claude, key_env="ANTHROPIC_API_KEY",
+            _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True,
         ),
         Sdk(
             "codex", "OpenAI Codex SDK", "codex_engineer:CodexEngineer", "codex_engineer:CodexAutoEngineer",
@@ -191,7 +193,7 @@ SDKS: dict[str, Sdk] = {
             "opencode", "an OpenCode server, with any of its providers", "opencode_engineer:OpenCodeEngineer",
             "auto_engineer:OpenCodeAutoEngineer", "opencode_model", DEFAULT_OPENCODE_MODEL,
             lambda config, chosen, resumed: resumed or config.get("opencode_model", DEFAULT_OPENCODE_MODEL) or chosen or DEFAULT_OPENCODE_MODEL,
-            _opencode, key_env="OPENCODE_API_KEY",
+            _opencode, key_env="OPENCODE_API_KEY", caps_cost=True,
         ),
         Sdk(
             "hermes", "the local Hermes CLI, with its own model and provider", "hermes_engineer:HermesEngineer", None,
@@ -218,3 +220,13 @@ SDKS: dict[str, Sdk] = {
 def sdk_for(name: str | None) -> Sdk:
     """The SDK of that exact name, Claude's for any other."""
     return SDKS.get(name or "claude", SDKS["claude"])
+
+
+def budget_refusal(name: str | None, max_cost: float | None) -> dict[str, Any] | None:
+    """The error of a run given a budget its SDK cannot hold to; None when it may start."""
+    sdk = sdk_for(name)
+    if max_cost is None or sdk.caps_cost:
+        return None
+    able = " or ".join(other.name for other in SDKS.values() if other.caps_cost)
+    message = f"--max-cost does not work with sdk {sdk.name}, which does not report its cost as it goes; use {able}, or drop it"
+    return {"error": message, "error_kind": "misuse", "error_reported": True}

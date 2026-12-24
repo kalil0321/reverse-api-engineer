@@ -1,0 +1,162 @@
+"""`rae batch`: its file, its budget, and its runs as real child processes."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from click.testing import CliRunner
+
+from reverse_api import batch, context
+from reverse_api.batch import Budget, Job, Options, read_jobs
+from reverse_api.cli import main
+
+# Stands in for `agent --json`: logs its start and end, then answers as its URL says.
+CHILD = """
+import json, os, sys, time
+url = next(a[6:] for a in sys.argv if a.startswith("--url="))
+cost = next((float(a[11:]) for a in sys.argv if a.startswith("--max-cost=")), None)
+log = open(os.environ["CHILD_LOG"], "a")
+def note(what):
+    log.write(json.dumps([what, url, cost, time.time(), os.getpid()]) + "\\n"); log.flush()
+note("start")
+def answer(status, error=None):
+    print(json.dumps({"status": status, "error": error, "usage": {"total_cost_usd": 0.1}, "warnings": [], "script_path": "x"}), flush=True)
+try:
+    if "crash" in url:
+        sys.exit(3)
+    time.sleep(60 if "slow" in url else 0.4)
+    answer("error", "nope") if "fail" in url else answer("ok")
+except KeyboardInterrupt:
+    time.sleep(1 if "slow2" in url else 0)  # the runs do not all stop at once
+    answer("error", "interrupted")
+note("end")
+"""
+
+
+@pytest.fixture
+def child(tmp_path, monkeypatch):
+    script = tmp_path / "child.py"
+    script.write_text(CHILD)
+    monkeypatch.setenv("CHILD_LOG", str(tmp_path / "child.log"))
+    real = batch._command
+    monkeypatch.setattr(batch, "_command", lambda *a: [sys.executable, str(script), *real(*a)[4:]])
+    return lambda: [json.loads(line) for line in (tmp_path / "child.log").read_text().splitlines()]
+
+
+def run(tmp_path: Path, text: str, *args: str) -> tuple[int, list[dict[str, Any]], str]:
+    result = CliRunner().invoke(main, ["batch", "-", "-p", "list jobs", "-o", str(tmp_path / "out"), *args], input=text)
+    return result.exit_code, [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")], result.stderr
+
+
+def test_the_file_takes_urls_and_objects():
+    text = '\ufeff# mine\nhttps://a.example/jobs\n\n{"url": "b.example", "prompt": "read {url}", "id": 12}\n'
+    assert read_jobs(text, "list {url}") == [
+        Job("https://a.example/jobs", "list https://a.example/jobs"),
+        Job("https://b.example", "read https://b.example", "12"),
+    ]
+
+
+@pytest.mark.parametrize("text", ["", "# only\n", '{"url": 5}', '{"url": "https://a.example"', "https://a.example b", '{"prompt": "x"}'])
+def test_a_bad_file_is_misuse(tmp_path, text):
+    assert run(tmp_path, text)[0] == 2
+
+
+def test_a_site_without_a_prompt_is_misuse():
+    result = CliRunner().invoke(main, ["batch", "-"], input="https://a.example\n")
+    assert result.exit_code == 2 and "line 1 has no prompt" in result.stderr
+
+
+def test_an_sdk_that_cannot_hold_a_budget_is_refused_before_any_run(tmp_path, child):
+    context.config_manager.set("sdk", "codex")
+    code, lines, err = run(tmp_path, "https://a.example", "--max-total-cost", "1")
+    assert code == 2 and lines == [] and "codex" in err
+
+
+def test_every_site_gives_a_line_and_failures_do_not_stop_the_batch(tmp_path, child):
+    code, lines, _ = run(tmp_path, "https://a.example\nhttps://fail.example\nhttps://crash.example\nhttps://b.example", "-j", "2")
+    *results, summary = lines
+    assert code == 1
+    assert {r["index"]: r["status"] for r in results} == {0: "ok", 1: "error", 2: "error", 3: "ok"}
+    crashed = next(r for r in results if r["index"] == 2)
+    assert crashed["error_kind"] == "engine_failure" and "code 3" in crashed["error"] and Path(crashed["log_path"]).is_file()
+    assert summary["ok"] == 2 and summary["failed"] == 2 and summary["not_run"] == 0 and summary["total_cost_usd"] == 0.3
+    assert [json.loads(line) for line in Path(summary["results_path"]).read_text().splitlines()] == results
+
+
+def test_no_more_than_parallel_runs_at_once(tmp_path, child):
+    run(tmp_path, "\n".join(f"https://{i}.example" for i in range(5)), "-j", "2")
+    going = most = 0
+    for what, *_ in sorted(child(), key=lambda e: e[3]):
+        going += 1 if what == "start" else -1
+        most = max(most, going)
+    assert most == 2
+
+
+def test_the_budget_is_shared_and_what_is_left_goes_on(tmp_path, child):
+    code, lines, _ = run(tmp_path, "\n".join(f"https://{i}.example" for i in range(4)), "-j", "1", "--max-total-cost", "0.4", "--max-cost", "0.12")
+    caps = [cost for what, _, cost, *_ in child() if what == "start"]
+    assert code == 0 and caps == [0.1, 0.1, 0.1, 0.1] and lines[-1]["total_cost_usd"] == 0.4
+
+
+def test_budget_holds_what_runs_may_still_spend():
+    budget = Budget(total=1.0, per_run=None, waiting=4)
+    first, second = budget.share(0), budget.share(1)
+    assert first == pytest.approx(0.25) and second == pytest.approx(0.25)
+    budget.settle(0, 0.05)
+    assert budget.share(2) == pytest.approx(0.35)
+    budget.settle(1, None)  # it did not say: its whole share counts
+    budget.settle(2, 0.70)
+    assert budget.share(3) == 0.0
+
+
+def test_a_spent_budget_starts_nothing_more(tmp_path, child):
+    _, lines, _ = run(tmp_path, "https://a.example\nhttps://b.example", "-j", "1", "--max-total-cost", "0.05")
+    assert [line.get("error_kind") for line in lines[:2]].count("budget_exceeded") == 1
+    assert len([e for e in child() if e[0] == "start"]) == 1
+
+
+def test_the_child_command_keeps_awkward_values_whole():
+    command = batch._command(Job("https://a.example", "--json then $(x)"), Options("m", "/out dir", True, 1, None, None), 0.5)
+    assert "--prompt=--json then $(x)" in command and "--output-dir=/out dir" in command and "--max-cost=0.5000" in command
+    assert command[1:4] == ["-P", "-m", "reverse_api.cli"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, sig):
+    # SIGTERM is tried with SIGINT ignored, as a shell leaves it for a job started with &.
+    script = tmp_path / "go.py"
+    script.write_text(
+        textwrap.dedent(f"""
+        import signal, sys
+        signal.signal(signal.SIGINT, signal.{"default_int_handler" if sig == signal.SIGINT else "SIG_IGN"})
+        from reverse_api import batch
+        from reverse_api.cli import main
+        real = batch._command
+        batch._command = lambda *a: [sys.executable, {str(tmp_path / "child.py")!r}, *real(*a)[4:]]
+        main(["batch", {str(tmp_path / "sites.txt")!r}, "-p", "x", "-j", "2", "-o", {str(tmp_path / "out")!r}])
+        """)
+    )
+    (tmp_path / "sites.txt").write_text("https://slow1.example\nhttps://slow2.example\nhttps://later.example\n")
+    proc = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    deadline = time.time() + 30
+    while time.time() < deadline and not ((tmp_path / "child.log").exists() and len(child()) == 2):
+        time.sleep(0.05)
+    time.sleep(0.2)
+    proc.send_signal(sig)
+    lines = [json.loads(line) for line in proc.communicate(timeout=40)[0].splitlines()]
+    assert proc.returncode == 1
+    assert [line.get("error") for line in lines[:2]] == ["interrupted"] * 2
+    assert lines[-1]["interrupted"] is True and lines[-1]["not_run"] == 1 and lines[-1]["total_cost_usd"] == 0.2
+    for _, _, _, _, pid in child():
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)

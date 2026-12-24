@@ -1,0 +1,240 @@
+"""What a run reports beyond its files: the agent's report, its browser's state, and the warnings drawn from them."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from reverse_api import context
+from reverse_api.browser_profile import SavedProfile
+from reverse_api.engineer import ClaudeEngineer
+from reverse_api.run_report import BrowserLog, read_report
+from reverse_api.runner import run_engine
+from tests.fake_secrets import fake_secret
+from tests.test_agent_mode import SDKS, build
+
+REPORT: dict[str, Any] = {
+    "endpoints": [{"method": "post", "url": "https://jobs.example.com/", "purpose": "the job list"}],
+    "platform": "rexx systems",
+    "auth": "none",
+    "pagination": {"type": "offset", "param": "offset", "page_size": 6},
+    "items": {"count": 71, "site_total": 71, "complete": True},
+    "fields": {"title": {"filled": 71, "note": None}, "town": {"filled": 70, "note": "one job names none"}},
+    "sample": [{"title": "Nurse", "town": "Kriens"}],
+    "notes": ["Six jobs a page"],
+}
+
+
+def read(tmp_path: Path, report: Any) -> tuple[dict[str, Any] | None, list[str]]:
+    path = tmp_path / "report.json"
+    path.write_text(report if isinstance(report, str) else json.dumps(report), encoding="utf-8")
+    found, warnings = read_report(path, tmp_path)
+    return found, [w["code"] for w in warnings]
+
+
+def test_a_sound_report_comes_back_whole_without_warnings(tmp_path):
+    report, warnings = read(tmp_path, REPORT)
+    assert report == {**REPORT, "endpoints": [{**REPORT["endpoints"][0], "method": "POST"}]}
+    assert warnings == []
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"sample": [{"title": "Intern", "place": "Klinik Luzern<br/>Kriens"}]}, "html_in_values"),
+        ({"sample": [{"place": {"town": "St. Gallen &amp; Wil"}}]}, "html_in_values"),
+        ({"items": {"count": 40, "site_total": 71, "complete": True}}, "incomplete_items"),
+        ({"items": {"count": 40, "site_total": None, "complete": False}}, "incomplete_items"),
+        ({"items": {"count": 0, "site_total": None, "complete": True}}, "no_items"),
+        ({"fields": {"town": {"filled": 12, "note": None}}}, "mostly_empty_fields"),
+    ],
+)
+def test_doubtful_data_is_a_warning(tmp_path, change, code):
+    report, warnings = read(tmp_path, {**REPORT, **change})
+    assert report is not None and warnings == [code]
+
+
+@pytest.mark.parametrize("text", ["R&D lead", "a < b and c > d", "Salary <100k", "AT&T; Bell"])
+def test_ordinary_text_is_not_taken_for_html(tmp_path, text):
+    assert read(tmp_path, {**REPORT, "sample": [{"title": text}]})[1] == []
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[1]", "[" * 100_000, '{"a": ' + '"x"' * 200_000 + "}"])
+def test_an_unusable_report_is_a_warning_not_a_failure(tmp_path, content):
+    assert read(tmp_path, content) == (None, ["report_unreadable"])
+
+
+def test_a_report_of_the_wrong_shapes_keeps_its_keys(tmp_path):
+    report, _ = read(tmp_path, {"endpoints": [1, {"url": 5}], "items": [], "fields": {"a": 1}, "sample": {}, "notes": [3], "pagination": "none"})
+    assert report == {
+        "endpoints": [], "platform": None, "auth": None, "pagination": None,
+        "items": {"count": None, "site_total": None, "complete": None}, "fields": {}, "sample": [], "notes": [],
+    }  # fmt: skip
+
+
+def test_a_report_with_a_credential_is_left_out(tmp_path):
+    secret = fake_secret("s3ss")
+    (tmp_path / ".env").write_text(f"SESSION_TOKEN={secret}\n")
+    assert read(tmp_path, {**REPORT, "notes": [f"sent {secret}"]}) == (None, ["secret_in_report"])
+
+
+def test_a_link_is_not_read(tmp_path):
+    (tmp_path / "real.json").write_text(json.dumps(REPORT))
+    (tmp_path / "report.json").symlink_to(tmp_path / "real.json")
+    assert read_report(tmp_path / "report.json", tmp_path)[0] is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["mcp__chrome-devtools__new_page", "playwright-run1_browser_navigate", "chrome-devtools.new_page", "new_page", "browser_click"],
+)
+def test_browser_calls_are_known_by_every_sdks_name_for_them(name):
+    log = BrowserLog()
+    log.record("Bash", True, "exit 1")
+    assert log.summary() == {"status": "unused", "calls": 0, "error": None}
+    log.record(name, True, "The browser is already\nrunning")
+    assert log.summary() == {"status": "failed", "calls": 1, "error": "The browser is already running"}
+    log.record(name, False, "ok")
+    assert log.summary() == {"status": "ok", "calls": 2, "error": None}
+
+
+def test_one_run_at_a_time_takes_the_saved_profile():
+    first, second = SavedProfile(), SavedProfile()
+    assert first.claim() and first.claim()
+    assert not second.claim()
+    first.release()
+    assert second.claim()
+    second.release()
+
+
+def test_a_playwright_run_beside_another_gets_its_own_profile(tmp_path):
+    first, second = (build("claude", tmp_path / str(i), "auto") for i in range(2))
+    assert "--isolated" not in first._browser_server().args
+    assert "--isolated" in second._browser_server().args
+    first._run_ended()
+    assert "--isolated" not in second._browser_server().args
+    second._run_ended()
+
+
+@pytest.mark.parametrize("sdk", SDKS)
+def test_every_sdks_run_is_told_to_check_values_and_report(tmp_path, sdk):
+    eng = build(sdk, tmp_path, "chrome-mcp")
+    system, _ = eng._run_prompts()
+    assert "Check the values" in system and str(eng.work_dir) in system and str(eng._report_path) in system
+    eng.interactive = False
+    eng.output_mode = "docs"
+    assert eng._report_path is None
+
+
+def test_a_session_run_is_not_asked_for_a_report(tmp_path):
+    eng = build("claude", tmp_path, "chrome-mcp")
+    eng.interactive = True
+    system, _ = eng._run_prompts()
+    assert "Run report" not in system and "Check the values" in system
+    assert eng.run_notes().report is None and eng.run_notes().warnings == []
+
+
+def test_the_report_and_a_dead_browser_reach_the_json_result(tmp_path, monkeypatch):
+    """The whole path of `agent --json`: the work folder exists for the run, its report is read, then it goes."""
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    seen: dict[str, Any] = {}
+
+    async def analyze(self: Any) -> dict[str, Any]:
+        seen["dir"], seen["sync"] = self.work_dir, self.enable_sync
+        assert self.work_dir.is_dir()
+        self._report_path.write_text(json.dumps(REPORT))
+        self.scripts_dir.mkdir(parents=True, exist_ok=True)
+        client = self.scripts_dir / "api_client.py"
+        client.write_text("")
+        self.message_store.save_tool_result("mcp__chrome-devtools__new_page", True, "The browser is already running")
+        return {"script_path": str(client), "usage": {"estimated_cost_usd": 0.1}}
+
+    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer.analyze_and_generate", analyze)
+    monkeypatch.chdir(tmp_path)
+    context.config_manager.set("real_time_sync", True)
+    result = CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path / "out"), "--json"])
+    payload = json.loads(result.stdout.splitlines()[-1])
+    assert result.exit_code == 0 and payload["status"] == "ok"
+    assert payload["report"]["items"]["count"] == 71
+    assert payload["browser"] == {"status": "failed", "calls": 1, "error": "The browser is already running"}
+    assert [w["code"] for w in payload["warnings"]] == ["browser_failed"]
+    assert not seen["dir"].exists() and not seen["dir"].parent.exists()
+    assert seen["sync"] is False and not (tmp_path / "scripts").exists()
+
+
+def test_a_run_over_budget_keeps_its_cost_and_its_unchecked_client(tmp_path):
+    class Engineer(ClaudeEngineer):
+        async def analyze_and_generate(self) -> dict[str, Any] | None:
+            (self.scripts_dir / "api_client.py").write_text("")
+            self.usage_metadata = {"estimated_cost_usd": 0.6}
+            assert self._over_budget()
+            self.ui.error(self._budget_error())
+            return None
+
+    eng = Engineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    eng.max_cost = 0.5
+    failed = run_engine(eng).failed()
+    assert failed is not None
+    assert failed["error_kind"] == "budget_exceeded" and "$0.5" in failed["error"] and "$0.60" in failed["error"]
+    assert failed["usage"] == {"estimated_cost_usd": 0.6} and Path(failed["script_path"]).name == "api_client.py"
+
+
+async def test_claude_stops_at_the_budget_and_reports_what_it_spent(tmp_path):
+    from unittest.mock import MagicMock
+
+    from claude_agent_sdk import ResultMessage
+
+    eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    eng.ui = MagicMock()
+    eng.max_cost = 0.5
+
+    async def answers():
+        yield ResultMessage(
+            subtype="error_max_budget_usd", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=3, session_id="s",
+            total_cost_usd=0.53, usage={"input_tokens": 10, "output_tokens": 5},
+        )  # fmt: skip
+
+    client = MagicMock()
+    client.receive_response = answers
+    assert await eng._process_streaming_response(client) is None
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == 0.53
+    assert "budget of $0.5" in eng.ui.error.call_args.args[0]
+
+
+async def test_opencode_is_interrupted_at_the_budget(tmp_path, monkeypatch):
+    from tests.fake_opencode import FakeOpenCode, pause, started, succeeded, usage
+
+    fake = FakeOpenCode(turn=[started(), usage(cost=0.2), usage(cost=0.6), pause(0.2), succeeded()]).install(monkeypatch)
+    eng = build("opencode", tmp_path, "agent-browser")
+    eng.max_cost = 0.5
+    assert await eng.analyze_and_generate() is None
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == 0.6
+    assert any(path.endswith("/interrupt") for path in fake.paths())
+
+
+@pytest.mark.parametrize("command", [["agent", "-p", "x"], ["engineer", "run1"]])
+def test_a_budget_the_sdk_cannot_hold_is_refused_before_the_run(command):
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    context.config_manager.set("sdk", "codex")
+    context.session_manager.add_run("run1", "x", mode="manual")
+    result = CliRunner().invoke(cli.main, [*command, "--json", "--max-cost", "1"])
+    payload = json.loads(result.stdout.splitlines()[-1])
+    assert result.exit_code == 2 and payload["error_kind"] == "misuse" and "codex" in payload["error"]
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "x"])
+def test_a_budget_is_a_positive_amount(value):
+    from click.testing import CliRunner
+
+    from reverse_api import cli
+
+    assert CliRunner().invoke(cli.main, ["agent", "-p", "x", "--json", "--max-cost", value]).exit_code == 2

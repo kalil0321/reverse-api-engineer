@@ -61,6 +61,7 @@ ERROR_KINDS = (
     "permission_denied", # filesystem / API perm denied
     "network",           # DNS / TCP / TLS / timeout
     "engine_failure",    # SDK or capture engine crashed mid-run
+    "budget_exceeded",   # stopped by --max-cost or --max-total-cost
     "secret_in_output",  # generated output contains a suspected hardcoded secret
     "interrupted",       # KeyboardInterrupt / SIGINT
     "unknown",           # default fallback
@@ -221,6 +222,9 @@ def _build_agent_payload(
         "mode": result.get("mode"),
         "har_path": har_path,
         "script_path": result.get("script_path"),
+        "report": result.get("report"),
+        "browser": result.get("browser"),
+        "warnings": result.get("warnings") or [],
         "usage": _normalize_usage(result.get("usage")),
         "error": error_str,
         "error_kind": error_kind,
@@ -264,6 +268,8 @@ def _build_engineer_payload(
         "prompt": prompt,
         "fresh": fresh,
         "script_path": result.get("script_path"),
+        "report": result.get("report"),
+        "warnings": result.get("warnings") or [],
         "usage": _normalize_usage(result.get("usage")),
         "error": error_str,
         "error_kind": error_kind,

@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import IO, Any
 
 
 async def stop_process(proc: asyncio.subprocess.Process) -> None:
@@ -73,6 +74,22 @@ async def stop_process_tree(proc: asyncio.subprocess.Process) -> None:
                 except OSError:
                     pass
     await stop_process(proc)
+
+
+def try_lock(handle: IO[Any]) -> bool:
+    """An exclusive lock on the open file, without waiting; the OS releases it when its process ends."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 def decode_process_output(output: bytes | str | None, *, utf8_stream: bool = False) -> str:

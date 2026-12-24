@@ -2073,8 +2073,11 @@ class TestSubcommands:
             "model": None,
             "output_dir": None,
             "headless": True,
+            "max_cost": None,
+            "local_copy": True,
         }
-        assert capture.call_args_list[1].kwargs == {"prompt": "later task", "model": "claude-opus-5-5", "output_dir": None, "headless": True}
+        later = {"prompt": "later task", "model": "claude-opus-5-5", "output_dir": None, "headless": True, "max_cost": None, "local_copy": True}
+        assert capture.call_args_list[1].kwargs == later
 
     def test_engineer_keeps_its_output_dir_for_later_prompts(self, monkeypatch):
         from click.testing import CliRunner

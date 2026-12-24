@@ -20,7 +20,7 @@ from .engineering import run_engineer
 from .json_output import _missing_client_error
 from .model_choices import default_model_for_configured_sdk
 from .run_records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
-from .sdks import SDKS, sdk_for
+from .sdks import SDKS, budget_refusal, sdk_for
 from .tui import ERROR_CTA
 from .utils import generate_run_id, get_har_dir, get_timestamp, normalize_url
 
@@ -113,6 +113,8 @@ def run_agent_capture(
     interactive: bool = True,
     headless: bool = False,
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
+    max_cost: float | None = None,
+    local_copy: bool = True,
 ) -> dict[str, Any] | None:
     """Shared logic for agent capture mode."""
     isolation.require("agent")
@@ -130,6 +132,8 @@ def run_agent_capture(
         interactive=interactive,
         headless=headless,
         json_event_sink=json_event_sink,
+        max_cost=max_cost,
+        local_copy=local_copy,
     )
 
 
@@ -193,10 +197,13 @@ def run_auto_capture(
     headless: bool = False,
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
     resume: dict[str, Any] | None = None,
+    max_cost: float | None = None,
+    local_copy: bool = True,
 ) -> dict[str, Any] | None:
     """Auto mode: LLM-driven browser automation + real-time reverse engineering.
 
     ``resume`` is a past run's history entry: the run reopens its SDK session instead of starting one.
+    ``max_cost`` stops the run once it has spent that many USD; ``local_copy`` also leaves the client under ./scripts.
     """
     isolation.require("agent")
     output_dir = output_dir or context.config_manager.get("output_dir")
@@ -214,6 +221,10 @@ def run_auto_capture(
             f"the {spec.name} backend engineers a saved capture; it does not drive the browser yet. "
             f"Capture with another sdk ({', '.join(drivers[:-1])} or {drivers[-1]}), then engineer that run with sdk set to {spec.name}."
         )
+
+    if refusal := budget_refusal(sdk, max_cost):
+        console.print(f" [red]error:[/red] {refusal['error']}")
+        return refusal
 
     if url:
         url = normalize_url(url)
@@ -291,7 +302,7 @@ def run_auto_capture(
             prompt=prompt,
             output_dir=output_dir,
             agent_provider=agent_provider,
-            enable_sync=context.config_manager.get("real_time_sync", False),
+            enable_sync=local_copy and context.config_manager.get("real_time_sync", False),
             sdk=sdk,
             output_language=output_language,
             extras=configured_extras(context.config_manager),
@@ -302,6 +313,7 @@ def run_auto_capture(
             **spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume),
         )
 
+        engineer.max_cost = max_cost
         engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless)
         if resume:
             engineer.resume_session, engineer.cost_before = resume_point(resume)
@@ -336,12 +348,18 @@ def run_auto_capture(
                 paths={} if missing and has_client(run_id) else {"script_path": result.get("script_path")},
             )
             keep_session_cost(run_id, engineer.cost_before, usage)
+        elif outcome.usage:
+            context.session_manager.update_run(
+                run_id=run_id, usage=run_totals(resume.get("usage") or {}, outcome.usage) if resume else outcome.usage
+            )
+            keep_session_cost(run_id, engineer.cost_before, outcome.usage)
 
         return {
             "run_id": run_id,
             "mode": mode_label,
             "script_path": (result or {}).get("script_path"),
-            "usage": (result or {}).get("usage", {}),
+            "usage": (result or {}).get("usage") or outcome.usage,
+            **outcome.notes.fields(),
             **(
                 {"error": "interrupted"}
                 if interrupted

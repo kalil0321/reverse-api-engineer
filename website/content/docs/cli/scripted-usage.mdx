@@ -68,6 +68,25 @@ reverse-api-engineer agent \
 `would_run` plus `checks`, and exits `0` when all checks pass or `1` when any
 check has `status: "error"`.
 
+### Many sites, and a budget
+
+```bash
+reverse-api-engineer batch sites.txt \
+  --prompt "list every open job of {url}: title, town, link" \
+  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+```
+
+- `sites.txt` holds a URL a line, or a JSON object with `url` and its own
+  `prompt` and `id`. Use `-` for stdin.
+- Each finished run is one NDJSON line, the fields of `agent --json` plus
+  `event`, `index`, `id`, `seconds` and `log_path`. The last line is a summary.
+- `--max-cost` stops a run once it has spent that many USD, and also works on
+  `agent` and `engineer`. It can go slightly over, by the call in progress. Only
+  the `claude` and `opencode` SDKs report their cost during a run; the others
+  refuse the option.
+- `--max-total-cost` is shared between the runs. Sites left when it is spent get
+  a line with `error_kind: "budget_exceeded"`.
+
 ### List and inspect runs
 
 ```bash
@@ -106,6 +125,9 @@ reverse-api-engineer run <run_id> --file api_client.py \
 | `mode`           | `string \| null`    | Provider (`"auto"`, `"chrome-mcp"`, `"agent-browser"`).                |
 | `har_path`       | `string \| null`    | Absolute path to the captured HAR (`recording.har`).                   |
 | `script_path`    | `string \| null`    | Absolute path to the generated client. It exists whenever `status` is `"ok"`; a run that ends without writing it reports `engine_failure`. |
+| `report`         | `object` \| `null`  | What the agent found: `endpoints`, `platform`, `auth`, `pagination`, `items` (`count`, `site_total`, `complete`), `fields` (how many items fill each), `sample` (3 items) and `notes`. `null` when it wrote none; see `warnings`. |
+| `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
+| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
 | `usage`          | `object`            | Normalized token plus cost usage (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_cost_usd`) plus raw SDK usage under `raw`. |
 | `error`          | `string \| null`    | Human-readable error message when `status == "error"`.                 |
 | `error_kind`     | `string \| null`    | Machine-readable error category such as `misuse`, `network`, or `engine_failure`. |

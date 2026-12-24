@@ -33,7 +33,7 @@ def test_it_lists_the_one_tool_claude_also_has():
     [reply] = ask({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     [tool] = reply["result"]["tools"]
     assert tool["name"] == TOOL and tool["description"] == DESCRIPTION
-    assert tool["inputSchema"]["required"] == ["summary"]
+    assert "required" not in tool["inputSchema"]
 
 
 def test_a_second_report_is_acknowledged_without_counting_again():

@@ -232,7 +232,7 @@ class TestBrowserUrl:
         from reverse_api.chrome_mcp import chrome_connect_args
 
         assert chrome_connect_args(False, browser_url="http://10.0.0.5:9222") == ["--browserUrl", "http://10.0.0.5:9222"]
-        assert chrome_connect_args(True, browser_url="http://10.0.0.5:9222") == ["--headless"]
+        assert chrome_connect_args(True, browser_url="http://10.0.0.5:9222") == ["--headless", "--isolated"]
 
     def test_check_browser_url_unreachable(self):
         from reverse_api.chrome_mcp import check_browser_url

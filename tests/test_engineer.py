@@ -143,7 +143,7 @@ class TestRunReverseEngineering:
                     har_path=har_path,
                     prompt="test prompt",
                 )
-                assert result == {"error": "interrupted"}
+                assert result == {"usage": {}, "error": "interrupted"}
                 mock_instance.stop_sync.assert_called_once()
 
     def test_passes_all_params_to_claude(self, tmp_path):
@@ -499,6 +499,7 @@ class TestClaudeEngineerAnalyzeAndGenerate:
         """Create a mock that passes isinstance(x, ResultMessage)."""
         from claude_agent_sdk import ResultMessage
         mock = MagicMock(spec=ResultMessage)
+        mock.subtype = "success"
         mock.is_error = is_error
         mock.result = result_text
         return mock
@@ -963,6 +964,7 @@ class TestContextOverflowHandling:
 
         eng = self._make_engineer(tmp_path)
         msg = MagicMock(spec=ResultMessage)
+        msg.subtype = "success"
         msg.is_error = True
         msg.result = "API Error: 400 Prompt is too long"
 
@@ -980,6 +982,7 @@ class TestContextOverflowHandling:
 
         eng = self._make_engineer(tmp_path)
         msg = MagicMock(spec=ResultMessage)
+        msg.subtype = "success"
         msg.is_error = True
         msg.result = "Some other failure"
 
@@ -1208,6 +1211,7 @@ class TestReportClientVerifiedTool:
         assistant.content = [tool_use, tool_result]
         assistant.usage = None
         result = MagicMock(spec=ResultMessage)
+        result.subtype = "success"
         result.is_error = False
         result.result = "Success"
 

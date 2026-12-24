@@ -53,6 +53,21 @@ class _LazyModelChoice(click.ParamType):
         return self._load().shell_complete(ctx, param, incomplete)
 
 
+class _Usd(click.ParamType):
+    """A positive, finite amount."""
+
+    name = "USD"
+
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> float:
+        try:
+            amount = float(value)
+        except ValueError:
+            amount = 0.0
+        if not 0 < amount < float("inf"):
+            self.fail(f"{value!r} is not an amount above 0", param, ctx)
+        return amount
+
+
 run_agent_capture = _LazyCall(".capture", "run_agent_capture")
 run_auto_capture = _LazyCall(".capture", "run_auto_capture")
 run_engineer = _LazyCall(".engineering", "run_engineer")
@@ -246,6 +261,10 @@ JSON output schema (--json):
     "mode": "auto" | "chrome-mcp" | "agent-browser" | null,
     "har_path": "/abs/path/recording.har" | null,
     "script_path": "/abs/path/api_client.py" | null,
+    "report": { "endpoints": [...], "platform": ..., "auth": ..., "pagination": {...} | null,
+                "items": {"count", "site_total", "complete"}, "fields": {...}, "sample": [...], "notes": [...] } | null,
+    "browser": { "status": "ok" | "failed" | "unused", "calls": ..., "error": ... } | null,
+    "warnings": [ { "code": "browser_failed" | "html_in_values" | "incomplete_items" | ..., "message": "..." } ],
     "usage": {
       "input_tokens": ...,
       "output_tokens": ...,
@@ -256,7 +275,7 @@ JSON output schema (--json):
     },
     "error": "<message>" | null,
     "error_kind": "misuse" | "config_invalid" | "permission_denied" | "network" | "engine_failure"
-                | "secret_in_output" | "interrupted" | "unknown" | null
+                | "budget_exceeded" | "secret_in_output" | "interrupted" | "unknown" | null
   }
 
 \b
@@ -309,6 +328,7 @@ Exit codes:
         "Implies --json. Exits 0 if all checks pass, 1 if any error."
     ),
 )
+@click.option("--max-cost", type=_Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -326,6 +346,7 @@ def agent(
     headless: bool,
     dry_run: bool = False,
     isolated: bool = False,
+    max_cost: float | None = None,
 ) -> None:
     """Run autonomous agent browser session.
 
@@ -392,15 +413,17 @@ def agent(
     # Either flag must suppress the post-generation follow-up prompt that would
     # otherwise block on stdin (`input("  > ")`) inside ClaudeAutoEngineer.
     interactive = not no_interactive
+    # A folder the user chose, or the path in the JSON result, is where the client is: no second copy in ./scripts.
+    limits = {"max_cost": max_cost, "local_copy": not machine_output and output_dir is None}
 
     if interactive and _in_terminal():
         open_session(
             "agent",
             model,
             prompt,
-            lambda: run_agent_capture(prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless),
+            lambda: run_agent_capture(prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless, **limits),
             # --url belongs to the first task; the other options stay for the session.
-            lambda p, m: run_agent_capture(prompt=p, model=m or model, output_dir=output_dir, headless=headless),
+            lambda p, m: run_agent_capture(prompt=p, model=m or model, output_dir=output_dir, headless=headless, **limits),
         )
         return
     if not (prompt and prompt.strip()):
@@ -415,13 +438,14 @@ def agent(
             output_dir=output_dir,
             interactive=interactive,
             headless=headless,
+            **limits,
         )
         if isinstance(result, dict) and "error" in result:
             if interactive and result["error"] == "interrupted":
                 return
             if not result.get("error_reported"):
                 click.echo(f"error: {result['error'] or 'Agent analysis failed.'}", err=True)
-            sys.exit(1)
+            sys.exit(2 if result.get("error_kind") == "misuse" else 1)
         if isinstance(result, dict) and (missing := _missing_client_error(result)):
             click.echo(f"error: {missing}", err=True)
             sys.exit(1)
@@ -429,6 +453,7 @@ def agent(
 
     from .json_stream import make_json_stream_sink
 
+    result = None
     with _quiet_consoles_for_json() as real_stdout:
         sink = (
             make_json_stream_sink(lambda line: _write_json_line(real_stdout, line))
@@ -444,6 +469,7 @@ def agent(
                 interactive=interactive,
                 headless=headless,
                 json_event_sink=sink,
+                **limits,
             )
             payload = _build_agent_payload(result, prompt=prompt, url=url, output_dir=output_dir)
         except KeyboardInterrupt as e:
@@ -458,6 +484,8 @@ def agent(
             )
 
         _write_json_stdout(real_stdout, payload, json_stream=json_stream)
+    if isinstance(result, dict) and result.get("error_kind") == "misuse":
+        sys.exit(2)
     sys.exit(0 if payload["status"] == "ok" else 1)
 
 
@@ -478,6 +506,8 @@ JSON output schema (--json):
     "prompt": "..." | null,
     "fresh": false,
     "script_path": "/abs/path/api_client.py" | null,
+    "report": { ... } | null,
+    "warnings": [ { "code": ..., "message": ... } ],
     "usage": {
       "input_tokens": ...,
       "output_tokens": ...,
@@ -488,7 +518,7 @@ JSON output schema (--json):
     },
     "error": "<message>" | null,
     "error_kind": "misuse" | "config_invalid" | "permission_denied" | "network" | "engine_failure"
-                | "secret_in_output" | "interrupted" | "unknown" | null
+                | "budget_exceeded" | "secret_in_output" | "interrupted" | "unknown" | null
   }
 
 \b
@@ -545,6 +575,7 @@ Exit codes:
         "Implies --json. Exits 0 if all checks pass, 1 if any error."
     ),
 )
+@click.option("--max-cost", type=_Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -562,6 +593,7 @@ def engineer(
     json_stream: bool,
     dry_run: bool = False,
     isolated: bool = False,
+    max_cost: float | None = None,
 ) -> None:
     """Run reverse engineering on a previous run."""
     from .dry_run import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
@@ -628,6 +660,7 @@ def engineer(
     no_interactive = no_interactive or as_json or json_stream or policy is not None
     interactive = not no_interactive
     machine_output = as_json or json_stream
+    limits = {"max_cost": max_cost, "local_copy": not machine_output and output_dir is None}
 
     if interactive and _in_terminal():
         open_session(
@@ -635,7 +668,8 @@ def engineer(
             model,
             prompt or run_id,
             lambda: run_engineer(
-                run_id, prompt=main_prompt, additional_instructions=additional, model=model, output_dir=output_dir, is_fresh=fresh
+                run_id, prompt=main_prompt, additional_instructions=additional, model=model, output_dir=output_dir, is_fresh=fresh,
+                **limits,
             ),
             lambda p, m, target=None: engineer_from_prompt(p, m or model, output_dir, target),
             target=run_id,
@@ -650,6 +684,7 @@ def engineer(
             output_dir=output_dir,
             is_fresh=fresh,
             interactive=interactive,
+            **limits,
         )
         if isinstance(result, dict) and result.get("error_kind") == "misuse":
             sys.exit(2)
@@ -680,6 +715,7 @@ def engineer(
                 is_fresh=fresh,
                 interactive=interactive,
                 json_event_sink=sink,
+                **limits,
             )
             payload = _build_engineer_payload(result, run_id=shown_id, prompt=echoed, fresh=fresh)
         except KeyboardInterrupt as e:
@@ -696,6 +732,83 @@ def engineer(
     if isinstance(result, dict) and result.get("error_kind") == "misuse":
         sys.exit(2)
     sys.exit(0 if payload["status"] == "ok" else 1)
+
+
+@main.command(
+    epilog="""\b
+Examples:
+  reverse-api-engineer batch sites.txt -p "list every open job of {url}: title, town, link"
+  reverse-api-engineer batch sites.jsonl --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+  cat sites.txt | reverse-api-engineer batch - -p "list the products" -o ./runs
+
+\b
+FILE holds one site a line, a URL or a JSON object:
+  https://example.com/jobs
+  {"url": "https://example.org", "prompt": "list the news", "id": "row 12"}
+
+\b
+Output: NDJSON on stdout, in the order runs finish, progress on stderr.
+  {"event": "result", "index": 0, "id": null, ...the fields of `agent --json`..., "seconds": 48.2, "log_path": "..."}
+  {"event": "summary", "total": 3, "ok": 2, "failed": 1, "not_run": 0, "with_warnings": 1, "total_cost_usd": 0.61, ...}
+
+\b
+Exit codes:
+  0  every run succeeded
+  1  a run failed, or the batch was interrupted
+  2  misuse (unreadable file, a line without a url or a prompt)
+"""
+)
+@click.argument("file", type=click.File("r", encoding="utf-8"))
+@click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
+@click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
+@click.option("--max-cost", type=_Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
+@click.option("--max-total-cost", type=_Usd(), default=None, help="Most USD the batch may spend, shared between its runs.")
+@click.option("--model", "-m", type=_LazyModelChoice(), default=None)
+@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--headless/--headed", default=True, show_default=True, help="Headed runs with chrome-mcp all drive your own Chrome.")
+def batch(
+    file: Any,
+    prompt: str | None,
+    parallel: int,
+    max_cost: float | None,
+    max_total_cost: float | None,
+    model: str | None,
+    output_dir: str | None,
+    headless: bool,
+) -> None:
+    """Run the agent on a list of sites, several at a time."""
+    from . import context
+    from .batch import Options, read_jobs, run_batch
+    from .json_output import _build_agent_payload
+    from .sdks import budget_refusal
+    from .utils import get_base_output_dir
+
+    _set_process_title()
+    if (policy := _isolation_policy(False)) is not None:
+        _refuse_isolated(
+            "agent", policy, as_json=True, json_stream=True, build=lambda e: _build_agent_payload({}, prompt=None, url=None, error=e)
+        )
+    try:
+        jobs = read_jobs(file.read(), prompt)
+    except ValueError as e:  # UnicodeDecodeError included
+        click.echo(f"error: {e}", err=True)
+        sys.exit(2)
+    if refusal := budget_refusal(context.config_manager.get("sdk", "claude"), max_cost or max_total_cost):
+        click.echo(f"error: {refusal['error']}", err=True)
+        sys.exit(2)
+
+    def emit(line: dict[str, Any]) -> None:
+        sys.stdout.write(json.dumps(line) + "\n")
+        sys.stdout.flush()
+
+    summary = run_batch(
+        jobs,
+        Options(model, output_dir, headless, parallel, max_cost, max_total_cost),
+        get_base_output_dir(output_dir or context.config_manager.get("output_dir")),
+        emit,
+        lambda text: click.echo(text, err=True),
+    )
+    sys.exit(0 if summary["status"] == "ok" else 1)
 
 
 def resume_run(run_id: str) -> dict[str, Any] | None:

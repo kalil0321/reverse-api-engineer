@@ -16,6 +16,7 @@ from rich.markup import escape
 
 from .messages import MessageStore
 from .opencode_ui import OpenCodeUI
+from .run_report import REPORT_FILENAME, RunNotes, read_report
 from .session import SessionManager
 from .sync import FileSyncWatcher, get_available_directory
 from .tui import THEME_PRIMARY, THEME_SECONDARY, ClaudeUI
@@ -24,6 +25,7 @@ from .utils import (
     OUTPUT_LANGUAGE_EXTENSIONS,
     _slugify,
     generate_folder_name,
+    get_base_output_dir,
     get_docs_dir,
     get_history_path,
     get_scripts_dir,
@@ -222,6 +224,43 @@ class BaseEngineer(ABC):
         # Set this from --json / --no-interactive entry points.
         self.interactive = interactive
         self._json_event_sink: Any = None
+        # Scratch space of this run alone, removed when it ends (runner.run_engine).
+        self.work_dir = (get_base_output_dir(output_dir) / "tmp" / run_id).absolute()
+
+    # USD the run may spend before it is stopped, on an SDK that reports its cost as it goes (Sdk.caps_cost).
+    max_cost: float | None = None
+    budget_exceeded = False
+
+    def _over_budget(self) -> bool:
+        """Whether the run has spent its budget, from the cost reported so far."""
+        if self.max_cost is not None and float(self.usage_metadata.get("estimated_cost_usd") or 0) >= self.max_cost:
+            self.budget_exceeded = True
+        return self.budget_exceeded
+
+    def _budget_error(self) -> str:
+        spent = float(self.usage_metadata.get("estimated_cost_usd") or 0)
+        return f"stopped at the run's budget of ${self.max_cost:g} (spent ${spent:.2f})"
+
+    @property
+    def _report_path(self) -> Path | None:
+        """Where the agent writes its report on the run, which only a program reads; None when it is not asked for one."""
+        return self.work_dir / REPORT_FILENAME if self.output_mode == "client" and not self.interactive else None
+
+    def _browser_summary(self) -> dict[str, Any] | None:
+        """How the run's browser did; engineer mode has none."""
+        return None
+
+    def run_notes(self) -> RunNotes:
+        """What the finished run says about itself, read before its work_dir goes."""
+        report, warnings = read_report(self._report_path, self.scripts_dir) if self._report_path else (None, [])
+        browser = self._browser_summary()
+        if browser and browser["status"] == "failed":
+            warnings = [{"code": "browser_failed", "message": f"the browser never worked: {browser['error']}"}, *warnings]
+        return RunNotes(report, browser, warnings)
+
+    def _run_ended(self) -> None:
+        """Lets go of what the run held, however it ended."""
+        return None
 
     def _emit_json_event(self, event: dict[str, Any]) -> None:
         sink = self._json_event_sink
@@ -811,8 +850,9 @@ class BaseEngineer(ABC):
         """
         from .prompts import load
 
+        work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
         if self.output_mode == "docs":
-            return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir))
+            return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + work_dir
 
         instructions = load(
             f"partials/_language_{self.output_language}",
@@ -823,6 +863,9 @@ class BaseEngineer(ABC):
         extension = Path(self._get_client_filename()).suffix
         for extra in self.extras:
             instructions += load(f"partials/_extra_{extra}", scripts_dir=str(self.scripts_dir), extension=extension)
+        instructions += load("partials/_check_values") + work_dir
+        if self._report_path:
+            instructions += load("partials/_report", report_path=str(self._report_path))
         return instructions
 
     def _build_prompts(self) -> tuple[str, str]:

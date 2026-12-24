@@ -12,8 +12,10 @@ from typing import Any
 from . import node_packages
 from .agent_browser import agent_browser_prompt_fields, ensure_agent_browser_runtime, print_agent_browser_setup_notices
 from .base_engineer import BaseEngineer
+from .browser_profile import SavedProfile
 from .chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
 from .config import playwright_mcp_args
+from .run_report import BrowserLog
 from .utils import get_har_dir
 
 
@@ -66,6 +68,16 @@ class AgentMode(BaseEngineer):
         # MCP providers launch their browser headless; agent-browser only words its prompt for it.
         self.headless = headless
         self.start_url = start_url
+        self._profile = SavedProfile()
+        self._browser_log = BrowserLog()
+        self.message_store.on_tool_result = self._browser_log.record
+
+    def _browser_summary(self) -> dict[str, Any] | None:
+        return None if self.agent_provider == "agent-browser" else self._browser_log.summary()
+
+    def _run_ended(self) -> None:
+        self._profile.release()
+        super()._run_ended()
 
     def _browser_server(self) -> BrowserServer | None:
         """None with agent-browser, which the agent runs from the shell."""
@@ -73,7 +85,7 @@ class AgentMode(BaseEngineer):
             return None
         if self.agent_provider == "chrome-mcp":
             return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, ["--no-usage-statistics", *chrome_connect_args(self.headless)])
-        package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless)
+        package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless, isolated=not self._profile.claim())
         return BrowserServer("playwright", package, args)
 
     def _browser_ready(self) -> bool:
