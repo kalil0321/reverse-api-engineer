@@ -82,7 +82,7 @@ class Sandbox:
         self.readable = [*self.writable, *(path for path in opened if not self.home.is_relative_to(path))]
         # The settings and past runs of rae, which RAE_HOME can put elsewhere. /proc shows Claude Code's own environment.
         self.hidden = [self.home, _resolved(get_app_dir(), self.cwd), _resolved("/proc", self.cwd)]
-        self.start_host = (urlsplit(start_url).hostname or "").lower() if start_url else ""
+        self.start_host = (urlsplit(start_url).hostname or "").rstrip(".").lower() if start_url else ""
         self.browser_servers = browser_servers
 
     async def _before_tool(self, given: Any, _tool_use_id: str | None, _context: Any) -> Any:
@@ -120,6 +120,7 @@ class Sandbox:
                 "UV_CACHE_DIR": str(caches / "uv"),
                 "PIP_CACHE_DIR": str(caches / "pip"),
                 "npm_config_cache": str(caches / "npm"),
+                "NODE_USE_ENV_PROXY": "1",  # the way out is a proxy, which Node ignores otherwise
             },
         }
 

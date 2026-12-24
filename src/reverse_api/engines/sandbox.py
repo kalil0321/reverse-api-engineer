@@ -6,9 +6,15 @@ not start: it never runs with less.
 
 from __future__ import annotations
 
+import ipaddress
 import platform
 import shutil
 from typing import Any
+from urllib.parse import urlsplit
+
+LANGUAGES = ("python", "javascript", "php", "ruby", "c")
+"""Those whose clients reach a site through the sandbox's proxy. Go, Java and .NET do not, and TypeScript's runner needs
+a socket the sandbox refuses."""
 
 _chosen = False
 
@@ -35,6 +41,30 @@ def _missing_programs() -> str | None:
     return f"--sandbox needs {' and '.join(missing)}: install bubblewrap and socat" if missing else None
 
 
+def _refused(message: str, kind: str = "misuse") -> dict[str, Any]:
+    return {"error": message, "error_kind": kind, "error_reported": True}
+
+
+def language_refusal(language: str) -> dict[str, Any] | None:
+    """The error of a run whose agent could not test the client it writes."""
+    if language in LANGUAGES:
+        return None
+    return _refused(f"--sandbox does not work with {language} clients, which cannot run in it; use one of {', '.join(LANGUAGES)}")
+
+
+def site_refusal(url: str | None) -> dict[str, Any] | None:
+    """The error of a run that starts at an address the sandbox's proxy does not serve."""
+    try:
+        host = (urlsplit(url or "").hostname or "").rstrip(".").lower()
+    except ValueError:
+        return None
+    try:
+        near = not ipaddress.ip_address(host).is_global
+    except ValueError:
+        near = host == "localhost" or host.endswith(".localhost")
+    return _refused(f"--sandbox does not reach {host}, which is on this machine or its network") if near else None
+
+
 def refusal(
     sdk: str, provider: str | None = None, *, own_chrome: bool = False, resume: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -42,27 +72,25 @@ def refusal(
     drives the user's Chrome, with everything it is signed in to."""
     from .registry import SDKS
 
-    message: str | None
-    kind = "misuse"
     if not SDKS[sdk].sandboxes:
         able = " or ".join(name for name, other in SDKS.items() if other.sandboxes)
-        message = f"--sandbox does not work with sdk {sdk}; use {able}, or drop it"
-    elif provider == "agent-browser":
-        message = "--sandbox does not work with agent-browser, whose browser starts from the agent's shell; set agent_provider to auto"
-    elif own_chrome:
-        message = "--sandbox does not drive your own Chrome; add --headless, or set agent_provider to auto"
-    elif resume and not (resume.get("sdk_session") or {}).get("sandbox"):
-        message = "this run did not start in a sandbox, so it cannot be reopened in one; start a new run"
-    else:
-        message, kind = _missing_programs(), "config_invalid"
-    return {"error": message, "error_kind": kind, "error_reported": True} if message else None
+        return _refused(f"--sandbox does not work with sdk {sdk}; use {able}, or drop it")
+    if provider == "agent-browser":
+        return _refused("--sandbox does not work with agent-browser, whose browser starts from the agent's shell; set agent_provider to auto")
+    if own_chrome:
+        return _refused("--sandbox does not drive your own Chrome; add --headless, or set agent_provider to auto")
+    if resume and not (resume.get("sdk_session") or {}).get("sandbox"):
+        return _refused("this run did not start in a sandbox, so it cannot be reopened in one; start a new run")
+    missing = _missing_programs()
+    return _refused(missing, "config_invalid") if missing else None
 
 
-def agent_refusal(config: Any, *, headless: bool) -> dict[str, Any] | None:
+def agent_refusal(config: Any, *, headless: bool, url: str | None = None) -> dict[str, Any] | None:
     """``refusal`` of a new agent run with these settings; None too when no sandbox is wanted."""
     from .registry import sdk_for
 
     if not wanted(config):
         return None
     provider = config.get("agent_provider", "chrome-mcp")
-    return refusal(sdk_for(config.get("sdk", "claude")).name, provider, own_chrome=provider == "chrome-mcp" and not headless)
+    refused = refusal(sdk_for(config.get("sdk", "claude")).name, provider, own_chrome=provider == "chrome-mcp" and not headless)
+    return refused or language_refusal(config.get("output_language", "python")) or site_refusal(url)

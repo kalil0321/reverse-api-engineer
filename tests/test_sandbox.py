@@ -36,7 +36,7 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def held(home):
-    return Sandbox([home / "rae/scripts/r1"], home / "rae/tmp-1", [home / "rae/har/r1"], "http://localhost:3000/app", ("playwright",))
+    return Sandbox([home / "rae/scripts/r1"], home / "rae/tmp-1", [home / "rae/har/r1"], "http://intranet.example:3000/app", ("playwright",))
 
 
 def refusal(held, tool, **given):
@@ -113,7 +113,8 @@ def test_one_private_address_is_enough_to_refuse_a_host(held):
 
 
 def test_the_run_reaches_the_host_it_starts_at(held):
-    assert refusal(held, "SandboxNetworkAccess", host="localhost") is None
+    assert refusal(held, "SandboxNetworkAccess", host="intranet.example") is None
+    assert refusal(held, "mcp__playwright__browser_navigate", url="http://intranet.example.:3000/") is None
 
 
 def test_the_session_is_held(held, home, monkeypatch):
@@ -161,16 +162,18 @@ def test_an_engineer_run_starts_its_session_in_the_sandbox(tmp_path, sandboxed):
         ({"sdk": "codex"}, ["--headless"], "sdk codex"),
         ({"sdk": "claude", "agent_provider": "agent-browser"}, ["--headless"], "agent-browser"),
         ({"sdk": "claude", "agent_provider": "chrome-mcp"}, [], "--headless"),
+        ({"sdk": "claude", "output_language": "go"}, ["--headless"], "go clients"),
     ],
 )
-def test_a_run_that_cannot_be_held_does_not_start(settings, flags, said):
+@pytest.mark.parametrize("dry", [[], ["--dry-run"]])
+def test_a_run_that_cannot_be_held_does_not_start(settings, flags, said, dry):
     for key, value in settings.items():
         context.config_manager.set(key, value)
     with patch("reverse_api.engines.runner.run_engine") as started:
-        result = CliRunner().invoke(main, ["agent", "-p", "jobs", "-u", "https://example.com", "--json", "--sandbox", *flags])
+        result = CliRunner().invoke(main, ["agent", "-p", "jobs", "-u", "https://example.com", "--json", "--sandbox", *flags, *dry])
     payload = json.loads(result.stdout)
-    assert result.exit_code == 2 and payload["error_kind"] == "misuse" and said in payload["error"]
-    assert not started.called
+    assert payload["error_kind"] == "misuse" and said in payload["error"]
+    assert result.exit_code == (1 if dry else 2) and not started.called
 
 
 @pytest.mark.parametrize(
@@ -205,3 +208,14 @@ def test_batch_hands_the_sandbox_to_each_run():
 def test_isolated_and_sandbox_do_not_mix():
     result = CliRunner().invoke(main, ["engineer", "abc123def456", "--json", "--isolated", "--sandbox"])
     assert result.exit_code == 2 and "--sandbox" in json.loads(result.stdout)["error"]
+
+
+@pytest.mark.parametrize(
+    "url,reached",
+    [
+        ("https://example.com/a", True), (None, True), ("http://localhost:3000", False), ("http://127.0.0.1", False),
+        ("http://[::1]:80/", False), ("http://10.0.0.8", False),
+    ],
+)  # fmt: skip
+def test_a_site_on_this_machine_is_refused_before_the_run(url, reached):
+    assert (sandbox.site_refusal(url) is None) is reached

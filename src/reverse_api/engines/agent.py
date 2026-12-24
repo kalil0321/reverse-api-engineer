@@ -93,6 +93,8 @@ class AgentMode(BaseEngineer):
             return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, ["--no-usage-statistics", *chrome_connect_args(self.headless)])
         fresh_profile = self.sandboxed or not self._profile.claim()  # the saved one holds the user's sign-ins
         package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless, isolated=fresh_profile)
+        if self.sandboxed:  # its page copies and logs would go in the client's folder
+            args += ["--output-dir", str(self.work_dir / "browser")]
         return BrowserServer("playwright", package, args)
 
     def _browser_ready(self) -> bool:

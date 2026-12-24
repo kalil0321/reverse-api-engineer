@@ -230,9 +230,12 @@ def run_auto_capture(
         )
 
     sandboxed = sandbox.wanted(context.config_manager, resume)
-    own_chrome = agent_provider == "chrome-mcp" and not headless
     if refusal := budget_refusal(sdk, max_cost) or (
-        sandbox.refusal(spec.name, agent_provider, own_chrome=own_chrome, resume=resume) if sandboxed else None
+        sandbox.refusal(spec.name, agent_provider, own_chrome=agent_provider == "chrome-mcp" and not headless, resume=resume)
+        or (None if resume else sandbox.language_refusal(context.config_manager.get("output_language", "python")))
+        or sandbox.site_refusal(url)
+        if sandboxed
+        else None
     ):
         console.print(f" [red]error:[/red] {escape(refusal['error'])}")
         return refusal
