@@ -11,6 +11,7 @@ from typing import Any
 
 from .engines import effort
 
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 DEFAULT_OPENCODE_PROVIDER = "opencode"
 DEFAULT_OPENCODE_MODEL = "big-pickle"
 
@@ -114,12 +115,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "agent_browser_npx_package": "agent-browser@0.45.1",
     "antigravity_model": "gemini-4-hydrogen",  # Model for Google Antigravity SDK (Gemini)
     "antigravity_thinking_level": None,  # "minimal" | "low" | "medium" | "high" | "xhigh" | None
-    "claude_code_model": "claude-sonnet-4-6",
+    "claude_code_model": DEFAULT_CLAUDE_MODEL,
     # Claude Code setting layers ("user", "project", "local") loaded into Claude SDK sessions.
     # [] isolates the agent from the user's own CLAUDE.md, hooks, plugins and MCP servers.
     "claude_setting_sources": [],
     # Effort for Claude agent and engineer sessions: "low" | "medium" | "high" | "xhigh" | "max".
-    # None keeps each model's default (Opus 5.6, Opus 5.5 and Haiku 5.5 default to "medium", the others to "high").
+    # None keeps each model's default (the 5.6 models, Opus 5.5 and Haiku 5.5 default to "medium", the others to "high").
     "claude_effort": None,
     "cursor_model": "composer-2.5",  # Model id for Cursor SDK (see Cursor.models.list())
     # When True, local agents load broader Cursor setting layers (plugins/team) so WebFetch/WebSearch

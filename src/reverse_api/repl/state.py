@@ -28,7 +28,7 @@ def model_label(model: str | None) -> str:
 
 
 def default_effort(model: str | None) -> str:
-    return "medium" if model in ("claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5") else "high"
+    return "medium" if model in ("claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5") else "high"
 
 
 @dataclass

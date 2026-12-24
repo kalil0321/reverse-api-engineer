@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from ..config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
+from ..config import DEFAULT_CLAUDE_MODEL, DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 
 if TYPE_CHECKING:
     from .agent import AgentMode
@@ -169,8 +169,8 @@ SDKS: dict[str, Sdk] = {
     for sdk in (
         Sdk(
             "claude", "Claude Agent SDK", "claude.engineer:ClaudeEngineer", "claude.agent:ClaudeAutoEngineer",
-            "claude_code_model", "claude-sonnet-4-6",
-            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", "claude-sonnet-4-6"),
+            "claude_code_model", DEFAULT_CLAUDE_MODEL,
+            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", DEFAULT_CLAUDE_MODEL),
             _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True, sandboxes=True,
         ),
         Sdk(

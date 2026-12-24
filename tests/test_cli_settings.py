@@ -12,7 +12,7 @@ from reverse_api.runs import context
 
 
 @pytest.mark.parametrize("sdk,key,default", [
-    ("claude", "claude_code_model", "claude-sonnet-4-6"),
+    ("claude", "claude_code_model", "claude-sonnet-5-6"),
     ("opencode", "opencode_model", DEFAULT_OPENCODE_MODEL),
     ("copilot", "copilot_model", "gpt-5"),
     ("cursor", "cursor_model", "composer-2.5"),

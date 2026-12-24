@@ -403,7 +403,7 @@ class TestViewHelpers:
     def test_model_labels_and_default_effort(self):
         assert model_label("claude-sonnet-5-5") == "sonnet 5.5"
         assert model_label("gpt-5") == "gpt-5"
-        assert default_effort("claude-opus-5-6") == "medium"
+        assert default_effort("claude-opus-5-6") == default_effort("claude-sonnet-5-6") == "medium"
         assert default_effort("claude-opus-5-5") == "medium"
         assert default_effort("claude-haiku-5-5") == "medium"
         assert default_effort("claude-sonnet-5-5") == "high"
