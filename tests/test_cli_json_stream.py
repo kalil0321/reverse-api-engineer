@@ -93,6 +93,26 @@ class TestJsonStreamContract:
 
         return StreamingUIWrapper(_Inner(), events.append), events
 
+    def test_thinking_skips_an_inner_ui_without_the_hook(self):
+        events: list[dict] = []
+        wrapper = StreamingUIWrapper(object(), events.append)
+
+        wrapper.thinking("the token comes from the environment")
+
+        assert events == [{"event": "thinking", "text": "the token comes from the environment"}]
+
+    def test_thinking_forwards_to_an_inner_ui_that_takes_only_text(self):
+        seen: list[str] = []
+
+        class _Inner:
+            def thinking(self, text: str) -> None:
+                seen.append(text)
+
+        wrapper = StreamingUIWrapper(_Inner(), lambda event: None)
+        wrapper.thinking("reading the config")
+
+        assert seen == ["reading the config"]
+
     def test_tool_start_input_is_structured_json_not_repr(self):
         wrapper, events = self._wrapper()
         payload = {"todos": [{"content": "x", "status": "pending"}], "flag": False}

@@ -90,8 +90,6 @@ class StreamingUIWrapper:
                 self._inner.thinking(text, max_length=max_length)
             else:
                 self._inner.thinking(text)
-        else:
-            self._inner.thinking(text)
 
     def thinking_block(self, text: str, max_chars: int = 8000) -> None:
         preview = text[:800] if text else ""
