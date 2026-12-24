@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/effort` in a session offers only the levels the selected Claude model takes, and a model without the chosen level gets `high`.
 - The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
+- `/settings` no longer saves a **chrome browser url** that is not an address, such as a prompt pasted there by mistake, and a run with one already saved says so without printing it.
 
 ## [0.19.0] - 2026-12-23
 
