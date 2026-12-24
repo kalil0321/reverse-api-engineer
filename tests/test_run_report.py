@@ -13,6 +13,7 @@ from reverse_api.browser_profile import SavedProfile
 from reverse_api.engineer import ClaudeEngineer
 from reverse_api.run_report import BrowserLog, read_report
 from reverse_api.runner import run_engine
+from reverse_api.utils import get_har_dir
 from tests.fake_secrets import fake_secret
 from tests.test_agent_mode import SDKS, build
 
@@ -226,6 +227,9 @@ def test_a_budget_the_sdk_cannot_hold_is_refused_before_the_run(command):
 
     context.config_manager.set("sdk", "codex")
     context.session_manager.add_run("run1", "x", mode="manual")
+    har = get_har_dir("run1", None) / "recording.har"
+    har.parent.mkdir(parents=True, exist_ok=True)
+    har.write_text("{}")
     result = CliRunner().invoke(cli.main, [*command, "--json", "--max-cost", "1"])
     payload = json.loads(result.stdout.splitlines()[-1])
     assert result.exit_code == 2 and payload["error_kind"] == "misuse" and "codex" in payload["error"]
