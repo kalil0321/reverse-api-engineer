@@ -6,6 +6,7 @@ follows the server's event stream until the session's execution ends.
 
 import asyncio
 import contextlib
+import json
 import time
 from collections import deque
 from functools import partial
@@ -27,7 +28,9 @@ from .client import (
     opencode_request,
 )
 from .events import _dict, debug_log, format_error, usage_of
+from .managed import stop_managed_opencode_server
 from .redact import redact_urls
+from .sandbox import OpenCodeSandbox, free_address
 from .server import ensure_opencode_server
 from .sessions import SessionTracker
 from .settings import TESTED_OPENCODE_VERSION, OpenCodeSetupError, opencode_base_url, opencode_silence_limit
@@ -79,6 +82,8 @@ class OpenCodeEngineer(BaseEngineer):
         self._server_version = ""
         self._child_sessions: set[str] = set()  # subagents run in sessions opened under ours, at any depth
         self._tool_names: dict[str, str] = {}  # call id -> tool, named before the call's input is complete
+        self._tool_inputs: dict[str, dict[str, Any]] = {}  # what a sandboxed run judges a tool by
+        self._sandbox: OpenCodeSandbox | None = None
         self._baselines: dict[str, dict[str, float]] = {}  # usage a session had before this turn
         self._running: set[str] = set()  # the run's sessions in the middle of an execution
         self._jobs: dict[str, str] = {}  # the run's background subagent jobs and their status
@@ -140,8 +145,15 @@ class OpenCodeEngineer(BaseEngineer):
                 self.opencode_model = ollama_setup.model.name  # the installed model the name was found as
                 env_overrides = opencode_ollama_env(ollama_setup)
 
-            server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides)
+            if self._sandbox:
+                config = json.loads(env_overrides.get("OPENCODE_CONFIG_CONTENT") or "{}")
+                env_overrides = await asyncio.to_thread(self._sandbox.server_env, config.get("providers"))
+            server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides, own=self._sandbox is not None)
             self._server_version = str(server.health.get("version") or "")
+            if self._sandbox:
+                loaded = await opencode_request(client, "GET", "/api/config", params=self._location)
+                loaded.raise_for_status()
+                self._sandbox.check(loaded.json())
             if self.resume_session:
                 # A reopened session works in its own directory, whose OpenCode config decides its models.
                 saved = _dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{self.resume_session}")))
@@ -252,6 +264,20 @@ class OpenCodeEngineer(BaseEngineer):
         else:
             debug_log(f"Removed MCP server: {name}")
 
+    def _let_go(self) -> None:
+        if self._sandbox:
+            stop_managed_opencode_server()
+
+    def _hold(self) -> None:
+        """A sandboxed run gets a server of its own: one already running would do as its own settings say."""
+        if not self.sandboxed:
+            return
+        self._get_opencode_mcp_config()  # names the browser server
+        self._sandbox = OpenCodeSandbox(self.run_id, [self.scripts_dir], self.work_dir, self._capture_dirs(), self._start_url(), self.mcp_name)
+        self._directory = str(self.scripts_dir)
+        stop_managed_opencode_server()
+        self.BASE_URL = free_address()
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with OpenCode."""
         self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, self.sdk, mode=self.mode)
@@ -266,6 +292,7 @@ class OpenCodeEngineer(BaseEngineer):
             return {}
         combined_prompt = self._first_message(system_prompt, opening)
 
+        self._hold()
         event_task: asyncio.Task | None = None
         finished: dict[str, Any] | None = None
         try:
@@ -392,6 +419,7 @@ class OpenCodeEngineer(BaseEngineer):
         finally:
             for task in self._form_tasks:
                 task.cancel()
+            self._let_go()
             if self._cleanup is not None:
                 await asyncio.shield(self._cleanup)
             # The session's browser server goes with the session, however it ended: a reused OpenCode

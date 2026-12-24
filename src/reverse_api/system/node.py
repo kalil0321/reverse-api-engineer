@@ -135,11 +135,19 @@ def _npm_command(node: str, npm: str) -> list[str]:
     return [npm]
 
 
-def install(spec: str, root: Path) -> bool:
+def installed_entry(spec: str) -> Path | None:
+    """The bin script of rae's copy of ``spec``, when it has one."""
+    match = _EXACT.match(spec)
+    return _entry_point(_copy_root(match["name"], match["version"]), match["name"], match["version"]) if match else None
+
+
+def install(spec: str, root: Path | None = None) -> bool:
     """Installs ``spec`` as rae's copy at ``root``: one process at a time, published whole, a damaged copy replaced."""
     match = _EXACT.match(spec)
+    if match and root is None:
+        root = _copy_root(match["name"], match["version"])
     node, npm = trusted_which("node"), trusted_which("npm")
-    if match is None or node is None or npm is None:
+    if match is None or root is None or node is None or npm is None:
         return False
     name, version = match["name"], match["version"]
     try:

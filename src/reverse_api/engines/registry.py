@@ -195,7 +195,7 @@ SDKS: dict[str, Sdk] = {
             "opencode", "an OpenCode server, with any of its providers", "opencode.engineer:OpenCodeEngineer",
             "opencode.agent:OpenCodeAutoEngineer", "opencode_model", DEFAULT_OPENCODE_MODEL,
             lambda config, chosen, resumed: resumed or config.get("opencode_model", DEFAULT_OPENCODE_MODEL) or chosen or DEFAULT_OPENCODE_MODEL,
-            _opencode, key_env="OPENCODE_API_KEY", caps_cost=True,
+            _opencode, key_env="OPENCODE_API_KEY", caps_cost=True, sandboxes=True,
         ),
         Sdk(
             "hermes", "the local Hermes CLI, with its own model and provider", "hermes.engineer:HermesEngineer", None,

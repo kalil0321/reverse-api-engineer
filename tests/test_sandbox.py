@@ -131,7 +131,7 @@ def test_the_session_is_held(held, home, monkeypatch):
 
 
 def test_a_tool_kept_in_the_home_folder_does_not_open_it(home, monkeypatch):
-    monkeypatch.setattr("reverse_api.engines.claude.sandbox.shutil.which", lambda name: str(home / name))
+    monkeypatch.setattr("reverse_api.engines.confines.shutil.which", lambda name: str(home / name))
     held = Sandbox([home / "rae/scripts/r1"], home / "rae/tmp-1", [], None, ())
     assert refusal(held, "Read", file_path=str(home / "private/note.txt"))
 

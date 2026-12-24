@@ -110,7 +110,7 @@ Exit codes:
 )
 @click.option("--max-cost", type=Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
-@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude SDK, not on Windows).")
+@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
 @click.option(
     "--isolated",
     is_flag=True,
