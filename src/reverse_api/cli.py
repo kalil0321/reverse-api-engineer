@@ -261,8 +261,9 @@ JSON output schema (--json):
     "mode": "auto" | "chrome-mcp" | "agent-browser" | null,
     "har_path": "/abs/path/recording.har" | null,
     "script_path": "/abs/path/api_client.py" | null,
-    "report": { "endpoints": [...], "platform": ..., "auth": ..., "pagination": {...} | null,
-                "items": {"count", "site_total", "complete"}, "fields": {...}, "sample": [...], "notes": [...] } | null,
+    "report": { "outcome": ..., "endpoints": [...], "platform": {"vendor", "tenant", "url"}, "access": {"needs", "note"},
+                "pagination": {...}, "items": {"count", "site_total", "total_source", "complete"},
+                "fields": {...}, "sample": [...], ... } | null,
     "browser": { "status": "ok" | "failed" | "unused", "calls": ..., "error": ... } | null,
     "warnings": [ { "code": "browser_failed" | "html_in_values" | "incomplete_items" | ..., "message": "..." } ],
     "usage": {
@@ -745,11 +746,14 @@ Examples:
 FILE holds one site a line, a URL or a JSON object:
   https://example.com/jobs
   {"url": "https://example.org", "prompt": "list the news", "id": "row 12"}
+A line's object comes back whole as `input` in its result.
 
 \b
 Output: NDJSON on stdout, in the order runs finish, progress on stderr.
-  {"event": "result", "index": 0, "id": null, ...the fields of `agent --json`..., "seconds": 48.2, "log_path": "..."}
-  {"event": "summary", "total": 3, "ok": 2, "failed": 1, "not_run": 0, "with_warnings": 1, "total_cost_usd": 0.61, ...}
+  {"event": "result", "index": 0, "input": {...}, "outcome": "ok", "reason": null, ...the fields of `agent --json`...,
+   "cost_usd": 0.2, "duration_s": 48.2, "model": "...", "rae_version": "...", "output_dir": "...", "log_path": "..."}
+  {"event": "summary", "total": 3, "ok": 2, "failed": 1, "not_run": 0, "skipped": 0, "outcomes": {"ok": 2, "error": 1}, ...}
+  outcome: ok | partial | empty | not_found | blocked | budget | error
 
 \b
 Exit codes:
@@ -763,6 +767,12 @@ Exit codes:
 @click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
 @click.option("--max-cost", type=_Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--max-total-cost", type=_Usd(), default=None, help="Most USD the batch may spend, shared between its runs.")
+@click.option(
+    "--resume",
+    type=click.File("r", encoding="utf-8"),
+    default=None,
+    help="Results of an earlier batch of this file and prompt: the sites it succeeded on are skipped.",
+)
 @click.option("--model", "-m", type=_LazyModelChoice(), default=None)
 @click.option("--output-dir", "-o", default=None, help="Custom output directory.")
 @click.option("--headless/--headed", default=True, show_default=True, help="Headed runs with chrome-mcp all drive your own Chrome.")
@@ -772,14 +782,16 @@ def batch(
     parallel: int,
     max_cost: float | None,
     max_total_cost: float | None,
+    resume: Any,
     model: str | None,
     output_dir: str | None,
     headless: bool,
 ) -> None:
     """Run the agent on a list of sites, several at a time."""
     from . import context
-    from .batch import Options, read_jobs, run_batch
+    from .batch import Options, finished_jobs, read_jobs, run_batch
     from .json_output import _build_agent_payload
+    from .model_choices import default_model_for_configured_sdk
     from .sdks import budget_refusal
     from .utils import get_base_output_dir
 
@@ -789,7 +801,8 @@ def batch(
             "agent", policy, as_json=True, json_stream=True, build=lambda e: _build_agent_payload({}, prompt=None, url=None, error=e)
         )
     try:
-        jobs = read_jobs(file.read(), prompt)
+        listed = read_jobs(file.read(), prompt)
+        done = finished_jobs(resume.read()) if resume else set()
     except ValueError as e:  # UnicodeDecodeError included
         click.echo(f"error: {e}", err=True)
         sys.exit(2)
@@ -801,12 +814,14 @@ def batch(
         sys.stdout.write(json.dumps(line) + "\n")
         sys.stdout.flush()
 
+    jobs = [job for job in listed if job.key not in done]
     summary = run_batch(
         jobs,
-        Options(model, output_dir, headless, parallel, max_cost, max_total_cost),
+        Options(model, output_dir, headless, parallel, max_cost, max_total_cost, model or default_model_for_configured_sdk() or None),
         get_base_output_dir(output_dir or context.config_manager.get("output_dir")),
         emit,
         lambda text: click.echo(text, err=True),
+        skipped=len(listed) - len(jobs),
     )
     sys.exit(0 if summary["status"] == "ok" else 1)
 

@@ -10,11 +10,13 @@ import signal
 import sys
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .json_output import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
 from .runtime_commands import NEW_PROCESS_GROUP, stop_process_tree
 from .utils import normalize_url
@@ -27,12 +29,19 @@ STOP_GRACE = 15.0
 class Job:
     url: str
     prompt: str
-    id: str | None = None
+    input: dict[str, Any] = field(default_factory=dict)
+    """Its line of the file as given, for the result to be joined on."""
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """What makes it the same site of the same file from one batch to the next."""
+        return self.url, self.prompt, json.dumps(self.input, sort_keys=True)
 
 
 def read_jobs(text: str, prompt: str | None) -> list[Job]:
-    """The sites of a batch file: a URL a line, or a JSON object with ``url`` and, for its own, ``prompt`` and ``id``.
-    Blank lines and those starting with # are skipped; ``{url}`` in a prompt is the site's address."""
+    """The sites of a batch file: a URL a line, or a JSON object with ``url``, its own ``prompt`` if it has one, and
+    whatever else its result should repeat. Blank lines and those starting with # are skipped; ``{url}`` in a prompt
+    is the site's address."""
     jobs = []
     for number, raw in enumerate(text.lstrip("\ufeff").splitlines(), start=1):
         line = raw.strip()
@@ -44,7 +53,7 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
                 item = json.loads(line)
             except ValueError as e:
                 raise ValueError(f"line {number} is not valid JSON") from e
-        url, own, given = item.get("url"), item.get("prompt"), item.get("id")
+        url, own = item.get("url"), item.get("prompt")
         if not isinstance(url, str) or not url.strip() or any(c.isspace() for c in url.strip()):
             raise ValueError(f"line {number} has no usable url")
         if own is not None and not isinstance(own, str):
@@ -53,10 +62,38 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
         if not goal:
             raise ValueError(f"line {number} has no prompt: give one with --prompt, or in the line")
         address = normalize_url(url.strip())
-        jobs.append(Job(address, goal.replace("{url}", address), str(given) if given is not None else None))
+        jobs.append(Job(address, goal.replace("{url}", address), item))
     if not jobs:
         raise ValueError("the file lists no site")
     return jobs
+
+
+def finished_jobs(results: str) -> set[tuple[str, str, str]]:
+    """The jobs an earlier batch's results have an answer for; those that failed or never started are not among them."""
+    done = set()
+    for line in results.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:  # cut short when its batch was killed
+            continue
+        if isinstance(row, dict) and row.get("event") == "result" and row.get("status") == "ok" and isinstance(row.get("input"), dict):
+            done.add(Job(str(row.get("url")), str(row.get("prompt")), row["input"]).key)
+    return done
+
+
+def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
+    """A run's result in one word, with why when it is not ok: the agent's own word, unless the numbers say otherwise."""
+    if payload["status"] == "error":
+        return "budget" if payload.get("error_kind") == "budget_exceeded" else "error", payload.get("error")
+    report = payload.get("report") or {}
+    said, reason = report.get("outcome"), report.get("reason")
+    if said not in (None, "ok"):
+        return str(said), reason
+    warnings: dict[str, str] = {w["code"]: w["message"] for w in payload.get("warnings") or []}
+    for code, outcome in (("no_items", "empty"), ("browser_failed", "partial"), ("incomplete_items", "partial")):
+        if code in warnings:
+            return outcome, warnings[code]
+    return "ok", None
 
 
 @dataclass
@@ -99,6 +136,8 @@ class Options:
     parallel: int
     max_cost: float | None
     max_total_cost: float | None
+    model_name: str | None = None
+    """The model the runs use, chosen here or in the settings; None when the SDK picks it."""
 
 
 def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
@@ -153,12 +192,21 @@ class Batch:
 
     def _finish(self, index: int, payload: dict[str, Any], seconds: float, log_path: Path | None) -> None:
         job = self.jobs[index]
+        outcome, reason = outcome_of(payload)
         line = {
             "event": "result",
             "index": index,
-            "id": job.id,
+            "input": job.input,
+            "outcome": outcome,
+            "reason": reason,
             **payload,
-            "seconds": round(seconds, 1),
+            "url": job.url,
+            "prompt": job.prompt,
+            "cost_usd": _cost(payload),
+            "duration_s": round(seconds, 1),
+            "model": self.options.model_name,
+            "rae_version": __version__,
+            "output_dir": str(Path(payload["script_path"]).parent) if payload.get("script_path") else None,
             "log_path": str(log_path) if log_path else None,
         }
         self.results[index] = line
@@ -167,7 +215,7 @@ class Batch:
         self.emit(line)
         cost = _cost(payload)
         said = payload["error"] if payload["status"] == "error" else payload.get("script_path")
-        self.log(f"[{len(self.results)}/{len(self.jobs)}] {payload['status']} {job.url} {'' if cost is None else f'${cost:.2f} '}{said or ''}")
+        self.log(f"[{len(self.results)}/{len(self.jobs)}] {outcome} {job.url} {'' if cost is None else f'${cost:.2f} '}{said or ''}")
 
     def _failure(self, job: Job, error: str | BaseException, kind: str) -> dict[str, Any]:
         payload = _build_agent_payload({}, prompt=job.prompt, url=job.url, output_dir=self.options.output_dir, error=error)
@@ -245,6 +293,7 @@ class Batch:
             "ok": ok,
             "failed": len(done) - ok,
             "not_run": len(self.jobs) - len(done),
+            "outcomes": dict(Counter(r["outcome"] for r in done)),
             "with_warnings": sum(1 for r in done if r.get("warnings")),
             "total_cost_usd": round(sum(_cost(r) or 0.0 for r in done), 4),
             "interrupted": interrupted,
@@ -252,7 +301,9 @@ class Batch:
         }
 
 
-def run_batch(jobs: list[Job], options: Options, base: Path, emit: Callable[[dict[str, Any]], None], log: Callable[[str], None]) -> dict[str, Any]:
+def run_batch(
+    jobs: list[Job], options: Options, base: Path, emit: Callable[[dict[str, Any]], None], log: Callable[[str], None], skipped: int = 0
+) -> dict[str, Any]:
     """Runs every job and returns the summary, which it also emits last. Ctrl-C stops the runs and keeps their results."""
     folder = base / "batch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     folder.mkdir(parents=True)
@@ -270,6 +321,6 @@ def run_batch(jobs: list[Job], options: Options, base: Path, emit: Callable[[dic
         batch.kill_left()
         if inherited is signal.SIG_IGN:
             signal.signal(signal.SIGINT, inherited)
-    summary = batch.summary(interrupted)
+    summary = {**batch.summary(interrupted), "skipped": skipped}
     emit(summary)
     return summary

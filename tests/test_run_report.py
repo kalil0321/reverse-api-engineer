@@ -18,13 +18,20 @@ from tests.fake_secrets import fake_secret
 from tests.test_agent_mode import SDKS, build
 
 REPORT: dict[str, Any] = {
-    "endpoints": [{"method": "post", "url": "https://jobs.example.com/", "purpose": "the job list"}],
-    "platform": "rexx systems",
+    "endpoints": [{"method": "post", "url": "https://jobs.example.com/", "body": "offset=0", "purpose": "the job list"}],
+    "outcome": "ok",
+    "reason": None,
+    "platform": {"vendor": "rexx systems", "tenant": "lups", "url": "https://lups.example.com"},
     "auth": "none",
+    "access": {"needs": "http", "note": None},
     "pagination": {"type": "offset", "param": "offset", "page_size": 6},
-    "items": {"count": 71, "site_total": 71, "complete": True},
+    "items": {"count": 71, "limited": False, "site_total": 71, "total_source": "the page's heading", "complete": True},
+    "item": {"id_field": "id", "url_template": "https://jobs.example.com/{id}"},
+    "detail": {"source": "page", "request": "GET https://jobs.example.com/12"},
     "fields": {"title": {"filled": 71, "note": None}, "town": {"filled": 70, "note": "one job names none"}},
     "sample": [{"title": "Nurse", "town": "Kriens"}],
+    "other_sources": [{"type": "sitemap", "url": "https://jobs.example.com/sitemap.xml"}],
+    "robots": {"crawl_delay": 10, "disallowed": ["/admin"], "terms_url": None},
     "notes": ["Six jobs a page"],
 }
 
@@ -58,6 +65,18 @@ def test_doubtful_data_is_a_warning(tmp_path, change, code):
     assert report is not None and warnings == [code]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"items": {"count": 40, "limited": True, "site_total": 2807, "complete": True}},  # two pages, as asked
+        {"items": None, "fields": None, "sample": None, "pagination": None, "item": None, "detail": None},  # no list at all
+    ],
+)
+def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change):
+    report, warnings = read(tmp_path, {**REPORT, **change})
+    assert report is not None and warnings == []
+
+
 @pytest.mark.parametrize("text", ["R&D lead", "a < b and c > d", "Salary <100k", "AT&T; Bell"])
 def test_ordinary_text_is_not_taken_for_html(tmp_path, text):
     assert read(tmp_path, {**REPORT, "sample": [{"title": text}]})[1] == []
@@ -69,10 +88,12 @@ def test_an_unusable_report_is_a_warning_not_a_failure(tmp_path, content):
 
 
 def test_a_report_of_the_wrong_shapes_keeps_its_keys(tmp_path):
-    report, _ = read(tmp_path, {"endpoints": [1, {"url": 5}], "items": [], "fields": {"a": 1}, "sample": {}, "notes": [3], "pagination": "none"})
+    report, _ = read(tmp_path, {"endpoints": [1, {"url": 5}], "items": [], "fields": {"a": 1}, "sample": {}, "notes": [3], "pagination": "none",
+                                "outcome": "great", "access": {"needs": 1}, "other_sources": [5], "robots": []})
     assert report == {
-        "endpoints": [], "platform": None, "auth": None, "pagination": None,
-        "items": {"count": None, "site_total": None, "complete": None}, "fields": {}, "sample": [], "notes": [],
+        "outcome": None, "reason": None, "endpoints": [], "platform": None, "auth": None, "access": None, "pagination": None,
+        "items": None, "item": None, "detail": None,
+        "fields": {}, "sample": [], "other_sources": [], "robots": None, "notes": [],
     }  # fmt: skip
 
 

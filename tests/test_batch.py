@@ -16,7 +16,7 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api import batch, context
-from reverse_api.batch import Budget, Job, Options, read_jobs
+from reverse_api.batch import Budget, Job, Options, outcome_of, read_jobs
 from reverse_api.cli import main
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
@@ -60,8 +60,8 @@ def run(tmp_path: Path, text: str, *args: str) -> tuple[int, list[dict[str, Any]
 def test_the_file_takes_urls_and_objects():
     text = '\ufeff# mine\nhttps://a.example/jobs\n\n{"url": "b.example", "prompt": "read {url}", "id": 12}\n'
     assert read_jobs(text, "list {url}") == [
-        Job("https://a.example/jobs", "list https://a.example/jobs"),
-        Job("https://b.example", "read https://b.example", "12"),
+        Job("https://a.example/jobs", "list https://a.example/jobs", {"url": "https://a.example/jobs"}),
+        Job("https://b.example", "read https://b.example", {"url": "b.example", "prompt": "read {url}", "id": 12}),
     ]
 
 
@@ -160,3 +160,30 @@ def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, 
     for _, _, _, _, pid in child():
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
+
+
+def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
+    sites = '{"url": "a.example", "row": 7}\nhttps://fail.example\nhttps://b.example'
+    _, first, _ = run(tmp_path, sites)
+    results = Path(first[-1]["results_path"])
+    results.write_text(results.read_text() + '{"event": "resu')  # as a killed batch leaves it
+    _, second, _ = run(tmp_path, sites, "--resume", str(results))
+    assert [line["url"] for line in second[:-1]] == ["https://fail.example"]
+    assert second[-1]["skipped"] == 2 and second[-1]["total"] == 1
+    joined = next(line for line in first if line["event"] == "result" and line["url"] == "https://a.example")
+    assert joined["input"] == {"url": "a.example", "row": 7} and joined["cost_usd"] == 0.1 and joined["outcome"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"status": "error", "error_kind": "budget_exceeded", "error": "x"}, "budget"),
+        ({"status": "error", "error_kind": "network", "error": "x"}, "error"),
+        ({"status": "ok", "report": {"outcome": "blocked", "reason": "captcha"}}, "blocked"),
+        ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "incomplete_items", "message": "40 of 71"}]}, "partial"),
+        ({"status": "ok", "report": None, "warnings": [{"code": "browser_failed", "message": "x"}]}, "partial"),
+        ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "html_in_values", "message": "x"}]}, "ok"),
+    ],
+)
+def test_the_outcome_is_the_agents_unless_the_numbers_disagree(payload, outcome):
+    assert outcome_of(payload)[0] == outcome

@@ -13,6 +13,9 @@ from typing import Any
 from .secret_scan import text_holds_secret
 
 REPORT_FILENAME = "report.json"
+REPORT_OUTCOMES = ("ok", "partial", "empty", "not_found", "blocked")
+ACCESS_NEEDS = ("http", "browser_tls", "session", "browser")
+DETAIL_SOURCES = ("list", "endpoint", "page")
 _MAX_REPORT_BYTES = 256 * 1024
 _MAX_TEXT = 1000
 _MAX_LIST = 50
@@ -102,11 +105,21 @@ def _count(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 2**53 else None
 
 
+def _record(value: Any, *names: str) -> dict[str, str | None] | None:
+    """The named texts of an object; None when it gives none of them."""
+    found = {name: _text(value.get(name)) for name in names} if isinstance(value, dict) else {}
+    return found if any(found.values()) else None
+
+
+def _choice(value: Any, choices: tuple[str, ...]) -> str | None:
+    return value if isinstance(value, str) and value in choices else None
+
+
 def _normalized(raw: dict[str, Any]) -> dict[str, Any]:
     """The report's fields, always the same keys, None or empty where the agent gave nothing usable."""
     calls = raw["endpoints"] if isinstance(raw.get("endpoints"), list) else []
     endpoints = [
-        {"method": (_text(e.get("method")) or "GET").upper(), "url": url, "purpose": _text(e.get("purpose"))}
+        {"method": (_text(e.get("method")) or "GET").upper(), "url": url, "body": _text(e.get("body")), "purpose": _text(e.get("purpose"))}
         for e in calls[:_MAX_LIST]
         if isinstance(e, dict) and (url := _text(e.get("url")))
     ]
@@ -115,22 +128,48 @@ def _normalized(raw: dict[str, Any]) -> dict[str, Any]:
     sample = raw["sample"] if isinstance(raw.get("sample"), list) else []
     notes = raw["notes"] if isinstance(raw.get("notes"), list) else []
     complete = items.get("complete")
+    access, detail = _record(raw.get("access"), "needs", "note"), _record(raw.get("detail"), "source", "request")
+    if access:
+        access["needs"] = _choice(access["needs"], ACCESS_NEEDS)
+    if detail:
+        detail["source"] = _choice(detail["source"], DETAIL_SOURCES)
+    platform = raw.get("platform")
+    others = raw["other_sources"] if isinstance(raw.get("other_sources"), list) else []
+    robots = raw["robots"] if isinstance(raw.get("robots"), dict) else {}
+    delay, disallowed = robots.get("crawl_delay"), robots.get("disallowed")
     return {
+        "outcome": _choice(raw.get("outcome"), REPORT_OUTCOMES),
+        "reason": _text(raw.get("reason")),
         "endpoints": endpoints,
-        "platform": _text(raw.get("platform")),
+        "platform": _record({"vendor": platform} if isinstance(platform, str) else platform, "vendor", "tenant", "url"),
         "auth": _text(raw.get("auth")),
+        "access": access,
         "pagination": _bounded(raw["pagination"]) if isinstance(raw.get("pagination"), dict) else None,
         "items": {
             "count": _count(items.get("count")),
+            "limited": items.get("limited") is True,
             "site_total": _count(items.get("site_total")),
+            "total_source": _text(items.get("total_source")),
             "complete": complete if isinstance(complete, bool) else None,
-        },
+        }
+        if items
+        else None,
+        "item": _record(raw.get("item"), "id_field", "url_template"),
+        "detail": detail,
         "fields": {
             str(name)[:200]: {"filled": _count(info.get("filled")), "note": _text(info.get("note"))}
             for name, info in list(fields.items())[:_MAX_LIST]
             if isinstance(info, dict)
         },
         "sample": [_bounded(item) for item in sample[:_MAX_SAMPLE]],
+        "other_sources": [source for other in others[:_MAX_LIST] if (source := _record(other, "type", "url"))],
+        "robots": {
+            "crawl_delay": _bounded(delay) if isinstance(delay, (int, float)) and not isinstance(delay, bool) else None,
+            "disallowed": [text for path in disallowed[:_MAX_LIST] if (text := _text(path))] if isinstance(disallowed, list) else None,
+            "terms_url": _text(robots.get("terms_url")),
+        }
+        if robots
+        else None,
         "notes": [text for note in notes[:_MAX_LIST] if (text := _text(note))],
     }
 
@@ -151,13 +190,16 @@ def _quality_warnings(report: dict[str, Any]) -> list[dict[str, str]]:
     marked = sorted({name or "the items" for item in report["sample"] for name, text in _texts(item) if _HTML_RE.search(text)})
     if marked:
         found.append(_warning("html_in_values", f"HTML is left in {', '.join(marked)}"))
-    count, total = report["items"]["count"], report["items"]["site_total"]
+    items = report["items"]
+    if not items:
+        return found
+    count, total = items["count"], items["site_total"]
     if count == 0:
         found.append(_warning("no_items", "the client returned no items"))
-    if count is not None and total is not None and count < total:
+    elif count is not None and total is not None and count < total and not items["limited"]:
         found.append(_warning("incomplete_items", f"the client returned {count} of the {total} items the site announces"))
-    elif report["items"]["complete"] is False:
-        found.append(_warning("incomplete_items", "the agent says the client does not return every item"))
+    elif items["complete"] is False:
+        found.append(_warning("incomplete_items", "the agent says the client cannot return every item"))
     if count:
         # A field without a count says nothing, so only counted ones are judged.
         sparse = [

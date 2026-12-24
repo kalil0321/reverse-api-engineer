@@ -73,7 +73,7 @@ echo $! > rae-run.pid
 - Add `-o <dir>` to write runs somewhere other than `~/.reverse-api/runs`.
 - `--json` prints the same result as a single object at the end, with no progress. Use it only when the shell can wait for the whole run.
 - Add `--max-cost <usd>` to stop a run that spends too much (`claude` and `opencode` SDKs).
-- For several sites, use one `reverse-api-engineer batch sites.txt -p "<goal for {url}>" --parallel 4 --max-cost 0.50 > results.ndjson` instead of a loop: a URL a line in, a result line per site out, then a `{"event":"summary",...}` line.
+- For several sites, use one `reverse-api-engineer batch sites.txt -p "<goal for {url}>" --parallel 4 --max-cost 0.50 > results.ndjson` instead of a loop: a URL a line in, a result line per site out with its `outcome` and `cost_usd`, then a `{"event":"summary",...}` line.
 - See [sessions and blocked sites](references/sessions.md) for logged-in sites and providers.
 
 The final result line has these fields:
@@ -84,7 +84,7 @@ The final result line has these fields:
 | `run_id` | Id for `engineer`, `run` and `show` |
 | `script_path` | The generated client, inside `<runs>/scripts/<run_id>/` next to its `README.md` |
 | `har_path` | The raw capture; `null` for `chrome-mcp` runs, which keep no HAR |
-| `report` | What the agent found: endpoints, platform, pagination, item count against the site's total, how full each field is, 3 sample items |
+| `report` | What the agent found: `outcome` (ok, partial, empty, not_found, blocked), endpoints, platform and tenant, access needed, pagination, item count against the site's total, how full each field is, 3 sample items |
 | `browser` | `status` is `failed` when the browser never worked: the client was then written without seeing the site |
 | `warnings` | `{code, message}` each; read them even when `status` is `ok`, and tell the user |
 | `usage.total_cost_usd` | Model cost of the run; report it to the user |
