@@ -86,7 +86,9 @@ class Person:
     async def opens(self, path):
         """A tab the page opened. In the user's Chrome it may load before it is followed, so the person reloads it."""
         if self.recording.own_chrome:
+            end = time.monotonic() + 60
             while path not in (tabs := await self.tabs()) or not self.recording.recorder.page_of(self.recording.tabs.get(tabs[path]) or ""):
+                assert time.monotonic() < end, f"{path} is not recorded: {tabs}, {self.recording.tabs}, {self.recording.windows}"
                 await asyncio.sleep(0.05)
             await self.does(tabs[path], "location.reload()")
         return await self.sees(path)
@@ -143,7 +145,7 @@ def test_every_tab_of_the_window_is_recorded_and_no_other(tmp_path, monkeypatch,
         await person.chrome.close()
 
     with OwnChrome(chrome_program(), "--headless=new") as address:
-        asyncio.run(browse(address))
+        asyncio.run(asyncio.wait_for(browse(address), 300))
 
     entries = json.loads(har.read_text(encoding="utf-8"))["log"]["entries"]
     seen = {e["request"]["url"].removeprefix(site): e for e in entries}

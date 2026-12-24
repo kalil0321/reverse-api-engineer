@@ -250,6 +250,29 @@ async def test_a_window_whose_tabs_cannot_all_be_placed_is_not_recorded(tmp_path
     assert chrome.named("Target.attachToTarget") == {"ours"}
 
 
+@pytest.mark.parametrize("slow", ["the popup's window", "a tab being closed"])
+async def test_a_popup_is_recorded_on_a_busy_machine(tmp_path, slow):
+    chrome = FakeChrome({"ours": 2, "popup": 3, "closing": 1})
+    capture, plain, asked = Capture(tmp_path, chrome), chrome.call, []
+
+    async def call(method, params=None, session=None, timeout=0):
+        target = (params or {}).get("targetId")
+        if method == "Browser.getWindowForTarget" and target == ("popup" if slow == "the popup's window" else "closing"):
+            asked.append(target)
+            if target == "closing" and len(asked) == 9:
+                del chrome.windows["closing"]
+            if target == "closing" or len(asked) < 15:
+                raise DevToolsError("No target with given id")
+        return await plain(method, params, session)
+
+    chrome.call = call
+    await capture.start()
+    await capture.opens(("popup", "ours"))
+    await asyncio.sleep(1.2)
+    await capture.ends()
+    assert "popup" in chrome.named("Target.attachToTarget")
+
+
 async def test_a_popup_of_a_popup_is_recorded_when_both_come_at_once(tmp_path):
     capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "a": 3, "b": 4})).start()
     await capture.opens(("a", "ours"), ("b", "a"))

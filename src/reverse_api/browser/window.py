@@ -156,6 +156,8 @@ class WindowRecording:
 
     async def _window(self, target: str, tries: int = 10) -> int | None:
         for attempt in range(tries):
+            if target in self._gone:
+                return None
             try:
                 return int((await self.chrome.call("Browser.getWindowForTarget", {"targetId": target}))["windowId"])
             except DevToolsError:
@@ -167,17 +169,22 @@ class WindowRecording:
         """Whether a tab is in a recorded window: the one rae opened, or one a recorded tab opened."""
         return await self._window(target) in self.windows
 
+    async def _open_pages(self) -> set[str]:
+        return {t["targetId"] for t in (await self.chrome.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"}
+
     async def _arrives_in_ours(self, target: str, opener: str | None) -> bool:
         """The same for a new tab. A popup's window becomes a recorded one, unless it holds another tab, the user's
         or one they moved there: Chrome can send a popup's new tab to any window."""
-        window = await self._window(target)
+        window = await self._window(target, tries=100)  # a busy machine is slow to show it
         if window is None or window in self.windows:
             return window is not None
         if opener not in self._recorded or (opener in self.tabs and not await self._ours(opener)):
             return False
-        pages = [t["targetId"] for t in (await self.chrome.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
-        others = await asyncio.gather(*(self._window(page) for page in pages if page != target))
-        if window in others or None in others:  # one that cannot be placed could be in that window
+        pages = await self._open_pages() - {target}
+        windows = dict(zip(pages, await asyncio.gather(*map(self._window, pages)), strict=True))
+        unplaced = {page for page, its in windows.items() if its is None}
+        # One that cannot be placed could be in that window, unless it was only being closed.
+        if window in windows.values() or (unplaced and unplaced & await self._open_pages()):
             return False
         self.windows.add(window)
         return True
