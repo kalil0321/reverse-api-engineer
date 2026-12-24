@@ -9,8 +9,9 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import main
-from reverse_api.cli.commands import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload, agent, list_runs, show_run
-from reverse_api.output.payload import ERROR_KINDS
+from reverse_api.cli.agent import agent
+from reverse_api.cli.commands import list_runs, show_run
+from reverse_api.output.payload import AGENT_JSON_SCHEMA_VERSION, ERROR_KINDS, _build_agent_payload
 from reverse_api.runs.session import SessionManager
 from tests.fake_venv import ready_venv
 
@@ -182,7 +183,7 @@ class TestAgentCommandJson:
             "script_path": None,
             "usage": {"total_cost": 0.0},
         }
-        with patch("reverse_api.cli.commands.run_agent_capture", return_value=fake_result):
+        with patch("reverse_api.cli.runs.run_agent_capture", return_value=fake_result):
             result = runner.invoke(agent, ["--json", "-p", "capture the X api"])
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -192,7 +193,7 @@ class TestAgentCommandJson:
 
     def test_json_emits_error_payload_on_exception(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=RuntimeError("boom")):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=RuntimeError("boom")):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -629,7 +630,7 @@ class TestRunCommandJson:
 class TestAgentJsonInterruption:
     def test_keyboard_interrupt_emits_error_payload(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=KeyboardInterrupt):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=KeyboardInterrupt):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -651,7 +652,7 @@ class TestAgentJsonInterruption:
             "usage": {},
             "error": "interrupted",
         }
-        with patch("reverse_api.cli.commands.run_agent_capture", return_value=captured):
+        with patch("reverse_api.cli.runs.run_agent_capture", return_value=captured):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -664,7 +665,7 @@ class TestAgentJsonStdoutPurity:
     """Stdout should contain exactly one JSON line; Rich noise must go to stderr."""
 
     def test_rich_console_output_does_not_contaminate_stdout(self):
-        from reverse_api.cli.commands import console as cli_console
+        from reverse_api.cli.runs import console as cli_console
 
         # Click 8.2+ separates stdout/stderr by default
         runner = CliRunner()
@@ -673,7 +674,7 @@ class TestAgentJsonStdoutPurity:
             cli_console.print("noisy human-readable status")
             return {"run_id": "abc", "mode": "auto", "script_path": None, "usage": {}}
 
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=fake_capture):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=fake_capture):
             result = runner.invoke(agent, ["--json", "-p", "x"])
 
         assert result.exit_code == 0
@@ -713,7 +714,7 @@ def test_provider_failure_is_not_reported_as_success(tmp_path, output_flag):
         assert payload["error"] == "Agent analysis produced no result."
     else:
         assert "error: Agent analysis produced no result." in result.stderr
-    engine.stop_sync.assert_called_once()
+    engine.sync.stop.assert_called_once()
 
 
 @pytest.mark.parametrize("sdk", ["claude", "cursor"])
@@ -752,7 +753,7 @@ def test_provider_interrupt_output_modes(tmp_path, monkeypatch, sdk, output_flag
             else:
                 client.return_value.__aenter__ = AsyncMock(side_effect=interrupt_type)
         else:
-            stack.enter_context(patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None))
+            stack.enter_context(patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None))
             if after_result:
                 stack.enter_context(patch("reverse_api.engines.cursor.agent.CursorAutoEngineer._one_turn", new=AsyncMock(return_value={})))
                 stack.enter_context(patch(
@@ -805,7 +806,7 @@ def test_empty_provider_exception_is_failure(tmp_path, monkeypatch, error_type, 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "agent_provider": "chrome-mcp", "real_time_sync": False})
     engine = MagicMock()
-    engine.start_sync.side_effect = error_type()
+    engine.sync.start.side_effect = error_type()
     with (
         patch("reverse_api.runs.context.config_manager", config),
         patch("reverse_api.runs.context.session_manager", SessionManager(tmp_path / "history.json")),

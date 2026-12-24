@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api.cli import commands as cli
+from reverse_api.cli import runs as cli_runs
 from reverse_api.config import ConfigManager
 from reverse_api.runs import capture, context
 from reverse_api.runs.session import SessionManager
@@ -145,7 +145,7 @@ def observe(mode: str, sdk: str, how: str, tmp_path: Path, monkeypatch: pytest.M
         har = tmp_path / "har" / "run1" / "recording.har"
         har.parent.mkdir(parents=True, exist_ok=True)
         har.write_text("{}")
-        cli.run_engineer("run1", har_path=har, prompt="the jobs api", model=model, output_dir=str(tmp_path), interactive=False, resume=resume)
+        cli_runs.run_engineer("run1", har_path=har, prompt="the jobs api", model=model, output_dir=str(tmp_path), interactive=False, resume=resume)
     else:
         capture.run_auto_capture(
             prompt="the jobs api", url="https://jobs.example", model=model, output_dir=str(tmp_path),
@@ -211,7 +211,7 @@ def test_a_resumed_session_runs_on_its_own_sdk_whatever_the_settings_say(tmp_pat
     engine = run_engine(tmp_path, monkeypatch, "claude", ENGINES[("engineer", "opencode")])
     session = {"id": "s1", "sdk": "opencode", "model": "kimi-k3", "provider": "zen", "cost": 0.0}
     resume = {"run_id": "run1", "prompt": "p", "usage": {}, "sdk_session": session}
-    cli.run_engineer("run1", har_path=har(tmp_path), prompt="p", model="kimi-k3", output_dir=str(tmp_path), interactive=False, resume=resume)
+    cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", model="kimi-k3", output_dir=str(tmp_path), interactive=False, resume=resume)
     kwargs = engine.call_args.kwargs
     assert (kwargs["sdk"], kwargs["opencode_provider"], kwargs["opencode_model"]) == ("opencode", "zen", "kimi-k3")
 
@@ -219,13 +219,13 @@ def test_a_resumed_session_runs_on_its_own_sdk_whatever_the_settings_say(tmp_pat
 @pytest.mark.parametrize("sdk,key,expected", [("copilot", "copilot_model", "custom"), ("opencode", "opencode_model", "custom")])
 def test_an_empty_model_setting_falls_back_to_the_chosen_model(tmp_path, monkeypatch, sdk, key, expected):
     engine = run_engine(tmp_path, monkeypatch, sdk, ENGINES[("engineer", sdk)], **{key: ""})
-    cli.run_engineer("run1", har_path=har(tmp_path), prompt="p", model="custom", output_dir=str(tmp_path), interactive=False)
+    cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", model="custom", output_dir=str(tmp_path), interactive=False)
     assert engine.call_args.kwargs[key] == expected
 
 
 def test_an_sdk_name_in_another_case_runs_on_claude(tmp_path, monkeypatch):
     engine = run_engine(tmp_path, monkeypatch, "Codex", ENGINES[("engineer", "claude")])
-    cli.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
+    cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
     assert engine.call_args.kwargs["sdk"] == "Codex" and engine.call_args.kwargs["model"] == "claude-opus-5-5"
 
 

@@ -131,7 +131,7 @@ def _no_chrome_browser_url(monkeypatch):
 @pytest.fixture(autouse=True)
 def quick_opencode_turns(monkeypatch):
     """An OpenCode turn ends after its sessions have stayed quiet for a moment; tests need not wait that long."""
-    monkeypatch.setattr("reverse_api.engines.opencode.engineer.SETTLE", 0.01)
+    monkeypatch.setattr("reverse_api.engines.opencode.stream.SETTLE", 0.01)
     monkeypatch.setattr("reverse_api.engines.opencode.engineer.SILENCE_LIMIT", 5.0)  # a turn that never ends fails fast
     monkeypatch.setattr("reverse_api.engines.opencode.engineer.MODEL_WAIT", 0.05)
     monkeypatch.setattr("reverse_api.engines.opencode.client.HTTP_RETRY_BASE_DELAY", 0.0)

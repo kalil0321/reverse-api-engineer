@@ -10,6 +10,8 @@ import pytest
 
 from reverse_api.browser.profile import SavedProfile
 from reverse_api.checks.report import BrowserLog, read_report
+from reverse_api.cli import runs as cli_runs
+from reverse_api.cli import start as cli_start
 from reverse_api.engines.claude.engineer import ClaudeEngineer
 from reverse_api.engines.runner import run_engine
 from reverse_api.paths import get_har_dir
@@ -408,9 +410,9 @@ async def test_opencode_usage_that_never_came_is_unknown(tmp_path, monkeypatch):
     eng = build("opencode", tmp_path, "agent-browser")
 
     async def nothing(client: Any) -> None:
-        eng._update_usage()
+        eng.sessions.update_usage()
 
-    monkeypatch.setattr(eng, "_final_usage", nothing)
+    monkeypatch.setattr(eng.sessions, "final_usage", nothing)
     assert await eng.analyze_and_generate() is None
     assert "estimated_cost_usd" not in eng.usage_metadata
 
@@ -442,14 +444,14 @@ async def test_what_opencode_reports_last_counts_against_the_budget(tmp_path, mo
     fake = FakeOpenCode(turn=[started(), usage(cost=seen), succeeded()]).install(monkeypatch)
     eng = build("opencode", tmp_path, "agent-browser")
     eng.max_cost = 0.5
-    real = eng._final_usage
+    real = eng.sessions.final_usage
 
     async def late(client: Any) -> None:
         for session in fake.sessions.values():
             session["cost"] = final
         await real(client)
 
-    monkeypatch.setattr(eng, "_final_usage", late)
+    monkeypatch.setattr(eng.sessions, "final_usage", late)
     assert await eng.analyze_and_generate() is None
     assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == final
 
@@ -461,8 +463,8 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
 
     from reverse_api.cli import commands as cli
 
-    monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli, "engineer_from_prompt") as later:
+    monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
         CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
         session.call_args.kwargs["runner"]("again", None)
     assert session.call_args.kwargs["max_cost"] == 0.5

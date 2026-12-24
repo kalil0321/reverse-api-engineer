@@ -3,99 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
-import re
 import shutil
-import subprocess
-from pathlib import Path
 from typing import Any
 
-from ...system.processes import SDK_MAX_BUFFER_SIZE, resolve_windows_command, stop_process
+from ...system.processes import SDK_MAX_BUFFER_SIZE, stop_process
 from ...ui.terminal import ClaudeUI
 from ..base import BaseEngineer
-
-_BRIDGE_DIR = Path(__file__).resolve().parents[2] / "bridges" / "cursor"
-_BRIDGE_SCRIPT = _BRIDGE_DIR / "run.mjs"
-_BRIDGE_LOCKFILE = _BRIDGE_DIR / "package-lock.json"
-_SDK_MARKER = _BRIDGE_DIR / "node_modules" / "@cursor" / "sdk"
-_BRIDGE_INSTALL_STAMP = _BRIDGE_DIR / "node_modules" / ".rae-package-lock.sha256"
-_MIN_CURSOR_NODE_VERSION = (22, 13, 0)
-
-
-def _bridge_lock_digest() -> str:
-    return hashlib.sha256(_BRIDGE_LOCKFILE.read_bytes()).hexdigest()
-
-
-def _cursor_node_version_error() -> str | None:
-    node = shutil.which("node")
-    if not node:
-        return "node not found in PATH (Cursor SDK requires Node.js 22.13+)"
-    try:
-        result = subprocess.run(
-            [node, "--version"],
-            check=True,
-            timeout=10,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        return f"failed to check Node.js version (Cursor SDK requires Node.js 22.13+): {e}"
-    raw_version = result.stdout.strip()
-    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?", raw_version)
-    if not match:
-        return f"could not parse Node.js version {raw_version!r} (Cursor SDK requires Node.js 22.13+)"
-    version = tuple(int(part) for part in match.groups())
-    if version < _MIN_CURSOR_NODE_VERSION:
-        return f"Cursor SDK requires Node.js 22.13+; found Node.js {raw_version.lstrip('v')}"
-    return None
-
-
-def _ensure_cursor_bridge_deps() -> str | None:
-    """Install npm dependencies for the bridge if missing. Returns error message or None."""
-    if not _BRIDGE_SCRIPT.is_file():
-        return "cursor bridge script missing (package incomplete)"
-    if node_error := _cursor_node_version_error():
-        return node_error
-    try:
-        lock_digest = _bridge_lock_digest()
-    except OSError as e:
-        return f"cursor bridge package-lock.json unavailable: {e}"
-    if _SDK_MARKER.is_dir():
-        try:
-            if _BRIDGE_INSTALL_STAMP.read_text(encoding="utf-8").strip() == lock_digest:
-                return None
-        except OSError:
-            pass
-    npm = shutil.which("npm")
-    if not npm:
-        return "npm not found in PATH (required to install @cursor/sdk for sdk=cursor)"
-    try:
-        subprocess.run(
-            resolve_windows_command([npm, "install", "--no-fund", "--no-audit"]),
-            cwd=str(_BRIDGE_DIR),
-            check=True,
-            timeout=600,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except subprocess.CalledProcessError as e:
-        tail = (e.stderr or e.stdout or "")[-2000:]
-        return f"npm install in bridges/cursor failed: {tail or e}"
-    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        return f"npm install in bridges/cursor failed: {e}"
-    if not _SDK_MARKER.is_dir():
-        return "@cursor/sdk did not install under bridges/cursor/node_modules"
-    try:
-        _BRIDGE_INSTALL_STAMP.write_text(f"{_bridge_lock_digest()}\n", encoding="utf-8")
-    except OSError as e:
-        return f"failed to record cursor bridge dependency state: {e}"
-    return None
+from .bridge import BRIDGE_DIR, BRIDGE_SCRIPT, ensure_cursor_bridge_deps
 
 
 class CursorStreamUI(ClaudeUI):
@@ -278,7 +194,7 @@ class CursorEngineer(BaseEngineer):
         else:
             req["cursorWebSearch"] = bool(self.cursor_web_search)
 
-        pre = _ensure_cursor_bridge_deps()
+        pre = ensure_cursor_bridge_deps()
         if pre:
             return {"error": pre}
 
@@ -290,11 +206,11 @@ class CursorEngineer(BaseEngineer):
 
         proc = await asyncio.create_subprocess_exec(
             node_exe,
-            str(_BRIDGE_SCRIPT),
+            str(BRIDGE_SCRIPT),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            cwd=str(_BRIDGE_DIR),
+            cwd=str(BRIDGE_DIR),
             env=os.environ.copy(),
             limit=SDK_MAX_BUFFER_SIZE,
         )
@@ -422,7 +338,7 @@ class CursorEngineer(BaseEngineer):
         self.ui.header(self.run_id, self.prompt, self.cursor_model, self.sdk, mode=self.mode)
         self.ui.start_analysis()
 
-        dep_err = _ensure_cursor_bridge_deps()
+        dep_err = ensure_cursor_bridge_deps()
         if dep_err:
             self.ui.error(dep_err)
             self.message_store.save_error(dep_err)

@@ -216,7 +216,7 @@ def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
     own setup, so their checks are their own, not a key."""
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
     if spec is not None and spec.name == "agy" and kind == "engineer":
-        from ..engines.agy.engineer import AGY_BIN_ENV, INSTALL_HINT, agy_binary
+        from ..engines.agy.program import AGY_BIN_ENV, INSTALL_HINT, agy_binary
 
         if agy_binary() is None:
             return {"name": "sdk:agy", "status": "error", "message": f"{INSTALL_HINT}, or set {AGY_BIN_ENV}"}

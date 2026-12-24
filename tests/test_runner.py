@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from reverse_api.checks.report import RunNotes
+from reverse_api.cli import runs as cli_runs
 from reverse_api.engines.runner import RunOutcome, run_engine
 from reverse_api.runs import capture, context
 
@@ -25,7 +27,8 @@ class Engine:
 
     def __init__(self, end: Any) -> None:
         self.end = end
-        self.sync: list[str] = []
+        self.steps: list[str] = []
+        self.sync = SimpleNamespace(start=lambda: self.steps.append("start"), stop=lambda: self.steps.append("stop"))
         self.ui = MagicMock()
         self.work_dir = Path(tempfile.mkdtemp()) / "tmp" / "run1"
 
@@ -33,16 +36,10 @@ class Engine:
         return RunNotes()
 
     def _run_ended(self) -> None:
-        self.sync.append("ended")
-
-    def start_sync(self) -> None:
-        self.sync.append("start")
-
-    def stop_sync(self) -> None:
-        self.sync.append("stop")
+        self.steps.append("ended")
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        self.sync.append("run")
+        self.steps.append("run")
         return await self.end()
 
 
@@ -101,14 +98,14 @@ async def crashed() -> None:
 def test_a_run_ends_with_its_result_and_its_sync_stopped(end, outcome):
     engine = Engine(end)
     assert run_engine(engine) == outcome  # type: ignore[arg-type]
-    assert engine.sync == ["start", "run", "stop", "ended"]
+    assert engine.steps == ["start", "run", "stop", "ended"]
 
 
 def test_an_engine_crash_still_stops_the_sync():
     engine = Engine(crashed)
     with pytest.raises(RuntimeError, match="the SDK broke"):
         run_engine(engine)  # type: ignore[arg-type]
-    assert engine.sync == ["start", "run", "stop", "ended"]
+    assert engine.steps == ["start", "run", "stop", "ended"]
 
 
 def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, capsys):
@@ -191,11 +188,10 @@ def test_an_interrupted_engineer_json_run_is_reported_as_interrupted_with_what_i
 
 
 def test_a_stopped_engineer_run_is_recorded_and_not_copied(tmp_path, monkeypatch):
-    from reverse_api.cli import commands as cli
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "stopped")
 
-    result = cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
+    result = cli_runs.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
 
     assert result is not None and result["error"] == "interrupted"
     run = history.get_run("run1")
@@ -204,14 +200,13 @@ def test_a_stopped_engineer_run_is_recorded_and_not_copied(tmp_path, monkeypatch
 
 
 def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypatch):
-    from reverse_api.cli import commands as cli
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "done")
     monkeypatch.setattr("shutil.copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     monkeypatch.setattr("reverse_api.runs.engineering.generate_folder_name", lambda prompt, **_: "jobs_api")
 
     with pytest.raises(OSError, match="disk full"):
-        cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
+        cli_runs.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
 
     assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]
 
@@ -269,7 +264,7 @@ async def test_ctrl_c_at_the_terminal_follow_up_prompt_finishes_the_run(tmp_path
     async def cancelled_wait(*_: Any) -> None:
         raise asyncio.CancelledError  # what asyncio.run's SIGINT handler does to the waiting prompt
 
-    monkeypatch.setattr("reverse_api.engines.base._read_line", cancelled_wait)
+    monkeypatch.setattr("reverse_api.engines.base.read_line", cancelled_wait)
     assert await eng._prompt_follow_up() is None
 
 
@@ -277,12 +272,12 @@ def test_a_stopped_prompt_does_not_keep_the_run_waiting_for_enter(monkeypatch):
     import threading
     import time
 
-    from reverse_api.engines.base import _read_line
+    from reverse_api.engines.questions import read_line
 
     monkeypatch.setattr("builtins.input", lambda prompt="": threading.Event().wait())  # a user who never presses Enter
 
     async def main() -> None:
-        prompt = asyncio.ensure_future(_read_line("  > "))
+        prompt = asyncio.ensure_future(read_line("  > "))
         await asyncio.sleep(0.05)
         prompt.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -443,7 +438,6 @@ def test_dry_run_checks_the_data_directory_rae_home_names(app_dir):
 
 
 def test_a_re_engineer_that_writes_no_client_keeps_the_one_that_works(tmp_path, monkeypatch):
-    from reverse_api.cli import commands as cli
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "done")
     history.update_run(run_id="run1", paths={"script_path": partial["script_path"]})  # the client a first run wrote
@@ -452,7 +446,7 @@ def test_a_re_engineer_that_writes_no_client_keeps_the_one_that_works(tmp_path, 
         return {"script_path": str(tmp_path / "other" / "api_client.py"), "usage": {}}
 
     monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeEngineer", lambda **_: Engine(wrote_another_file))
-    result = cli.run_engineer("run1", output_dir=str(tmp_path / "other"), interactive=False)
+    result = cli_runs.run_engineer("run1", output_dir=str(tmp_path / "other"), interactive=False)
 
     assert result is not None and result["error_kind"] == "engine_failure"
     assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]

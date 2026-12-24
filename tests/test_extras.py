@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from reverse_api.cli import runs as cli_runs
 from reverse_api.engines.base import configured_extras
 from reverse_api.engines.claude.engineer import ClaudeEngineer
 
@@ -60,14 +61,13 @@ def test_the_settings_turn_them_on(settings, extras):
 
 @pytest.mark.parametrize("mode", ["engineer", "agent"])
 def test_the_settings_reach_the_engine(tmp_path, monkeypatch, mode):
-    from reverse_api.cli import commands as cli
     from tests.test_cli_engines import ENGINES, har, run_engine
 
     engine = run_engine(tmp_path, monkeypatch, "claude", ENGINES[(mode, "claude")], generate_mcp=True, generate_cli=True)
     if mode == "engineer":
-        cli.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
+        cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
     else:
-        cli.run_auto_capture(
+        cli_runs.run_auto_capture(
             prompt="p", url="https://jobs.example", model=None, output_dir=str(tmp_path),
             agent_provider="auto", interactive=False, headless=True,
         )

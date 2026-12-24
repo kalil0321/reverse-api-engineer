@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.engines.base import OTHER_OPTION
 from reverse_api.engines.claude.engineer import APIReverseEngineer, ClaudeEngineer
+from reverse_api.engines.questions import OTHER_OPTION
 from reverse_api.engines.runner import run_reverse_engineering
 
 
@@ -29,8 +29,8 @@ class TestRunReverseEngineering:
         with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
+            mock_instance.sync.start = MagicMock()
+            mock_instance.sync.stop = MagicMock()
 
             with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value={"test": True}):
                 run_reverse_engineering(
@@ -49,8 +49,8 @@ class TestRunReverseEngineering:
         with patch("reverse_api.engines.opencode.engineer.OpenCodeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
+            mock_instance.sync.start = MagicMock()
+            mock_instance.sync.stop = MagicMock()
 
             with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value={"test": True}):
                 run_reverse_engineering(
@@ -71,8 +71,8 @@ class TestRunReverseEngineering:
         with patch("reverse_api.engines.hermes.engineer.HermesEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
+            mock_instance.sync.start = MagicMock()
+            mock_instance.sync.stop = MagicMock()
 
             with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value={"test": True}):
                 run_reverse_engineering(
@@ -99,8 +99,8 @@ class TestRunReverseEngineering:
         with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
+            mock_instance.sync.start = MagicMock()
+            mock_instance.sync.stop = MagicMock()
 
             with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value=None):
                 run_reverse_engineering(
@@ -108,7 +108,7 @@ class TestRunReverseEngineering:
                     har_path=har_path,
                     prompt="test prompt",
                 )
-                mock_instance.start_sync.assert_called_once()
+                mock_instance.sync.start.assert_called_once()
 
     def test_stops_sync_on_error(self, tmp_path):
         """Sync is stopped even on error."""
@@ -118,8 +118,8 @@ class TestRunReverseEngineering:
         with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
+            mock_instance.sync.start = MagicMock()
+            mock_instance.sync.stop = MagicMock()
 
             with patch("reverse_api.engines.claude.engineer.asyncio.run", side_effect=Exception("fail")):
                 with pytest.raises(Exception, match="fail"):
@@ -128,7 +128,7 @@ class TestRunReverseEngineering:
                         har_path=har_path,
                         prompt="test prompt",
                     )
-                mock_instance.stop_sync.assert_called_once()
+                mock_instance.sync.stop.assert_called_once()
 
     def test_keyboard_interrupt_returns_an_interrupted_result(self, tmp_path):
         har_path = tmp_path / "test.har"
@@ -145,7 +145,7 @@ class TestRunReverseEngineering:
                     prompt="test prompt",
                 )
                 assert result == {"usage": {}, "error": "interrupted"}
-                mock_instance.stop_sync.assert_called_once()
+                mock_instance.sync.stop.assert_called_once()
 
     def test_passes_all_params_to_claude(self, tmp_path):
         """All parameters are forwarded to ClaudeEngineer."""
@@ -155,8 +155,8 @@ class TestRunReverseEngineering:
         with patch("reverse_api.engines.claude.engineer.ClaudeEngineer") as mock_cls:
             mock_instance = MagicMock()
             mock_cls.return_value = mock_instance
-            mock_instance.start_sync = MagicMock()
-            mock_instance.stop_sync = MagicMock()
+            mock_instance.sync.start = MagicMock()
+            mock_instance.sync.stop = MagicMock()
 
             with patch("reverse_api.engines.claude.engineer.asyncio.run", return_value=None):
                 run_reverse_engineering(
@@ -181,7 +181,7 @@ class TestRunReverseEngineering:
 
 
 class TestAskUserInteractive:
-    """Test _ask_user_interactive method on BaseEngineer (via ClaudeEngineer)."""
+    """Test the terminal questions of an engineer (via ClaudeEngineer)."""
 
     def _make_engineer(self, tmp_path):
         har_path = tmp_path / "test.har"
@@ -203,8 +203,8 @@ class TestAskUserInteractive:
         mock_select = MagicMock()
         mock_select.ask_async = AsyncMock(return_value=0)  # the first option's value
 
-        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select) as mock_sel:
-            answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.select", return_value=mock_select) as mock_sel:
+            answers = await eng.questions.ask([{
                 "question": "Which option?",
                 "header": "Choice",
                 "multiSelect": False,
@@ -230,9 +230,9 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="my custom answer")
 
-        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select):
-            with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
-                answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.select", return_value=mock_select):
+            with patch("reverse_api.engines.questions.questionary.text", return_value=mock_text):
+                answers = await eng.questions.ask([{
                     "question": "Which option?",
                     "header": "",
                     "multiSelect": False,
@@ -248,8 +248,8 @@ class TestAskUserInteractive:
         mock_checkbox = MagicMock()
         mock_checkbox.ask_async = AsyncMock(return_value=[0, 1])
 
-        with patch("reverse_api.engines.base.questionary.checkbox", return_value=mock_checkbox):
-            answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.checkbox", return_value=mock_checkbox):
+            answers = await eng.questions.ask([{
                 "question": "Which features?",
                 "header": "Features",
                 "multiSelect": True,
@@ -271,9 +271,9 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="custom extra")
 
-        with patch("reverse_api.engines.base.questionary.checkbox", return_value=mock_checkbox):
-            with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
-                answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.checkbox", return_value=mock_checkbox):
+            with patch("reverse_api.engines.questions.questionary.text", return_value=mock_text):
+                answers = await eng.questions.ask([{
                     "question": "Which features?",
                     "header": "",
                     "multiSelect": True,
@@ -286,7 +286,7 @@ class TestAskUserInteractive:
     async def test_empty_question_skipped(self, tmp_path):
         """Empty question text is skipped."""
         eng = self._make_engineer(tmp_path)
-        answers = await eng._ask_user_interactive(
+        answers = await eng.questions.ask(
             [{"question": "", "header": "", "multiSelect": False, "options": []}]
         )
         assert answers == {}
@@ -299,8 +299,8 @@ class TestAskUserInteractive:
         mock_select = MagicMock()
         mock_select.ask_async = AsyncMock(return_value=None)
 
-        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select):
-            answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.select", return_value=mock_select):
+            answers = await eng.questions.ask([{
                 "question": "Which option?",
                 "header": "",
                 "multiSelect": False,
@@ -316,8 +316,8 @@ class TestAskUserInteractive:
         mock_checkbox = MagicMock()
         mock_checkbox.ask_async = AsyncMock(return_value=None)
 
-        with patch("reverse_api.engines.base.questionary.checkbox", return_value=mock_checkbox):
-            answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.checkbox", return_value=mock_checkbox):
+            answers = await eng.questions.ask([{
                 "question": "Which features?",
                 "header": "",
                 "multiSelect": True,
@@ -333,8 +333,8 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="custom answer")
 
-        with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
-            answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.text", return_value=mock_text):
+            answers = await eng.questions.ask([{
                 "question": "Enter value?",
                 "header": "",
                 "multiSelect": False,
@@ -350,8 +350,8 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value=None)
 
-        with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
-            answers = await eng._ask_user_interactive([{
+        with patch("reverse_api.engines.questions.questionary.text", return_value=mock_text):
+            answers = await eng.questions.ask([{
                 "question": "Enter value?",
                 "header": "",
                 "multiSelect": False,
@@ -370,9 +370,9 @@ class TestAskUserInteractive:
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="free answer")
 
-        with patch("reverse_api.engines.base.questionary.select", return_value=mock_select):
-            with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
-                answers = await eng._ask_user_interactive([
+        with patch("reverse_api.engines.questions.questionary.select", return_value=mock_select):
+            with patch("reverse_api.engines.questions.questionary.text", return_value=mock_text):
+                answers = await eng.questions.ask([
                     {
                         "question": "Pick one?",
                         "header": "Section 1",
@@ -414,13 +414,13 @@ class TestHandleToolPermission:
 
     @pytest.mark.asyncio
     async def test_ask_user_question_delegates(self, tmp_path):
-        """AskUserQuestion delegates to _ask_user_interactive."""
+        """AskUserQuestion delegates to Questions.ask."""
         eng = self._make_engineer(tmp_path)
 
         mock_text = MagicMock()
         mock_text.ask_async = AsyncMock(return_value="user answer")
 
-        with patch("reverse_api.engines.base.questionary.text", return_value=mock_text):
+        with patch("reverse_api.engines.questions.questionary.text", return_value=mock_text):
             result = await eng._handle_tool_permission(
                 "AskUserQuestion",
                 {"questions": [{"question": "What?", "header": "", "multiSelect": False, "options": []}]},
@@ -436,7 +436,7 @@ class TestHandleToolPermission:
         eng = self._make_engineer(tmp_path)
         eng.interactive = False
 
-        with patch("reverse_api.engines.base.questionary.text") as mock_text:
+        with patch("reverse_api.engines.questions.questionary.text") as mock_text:
             result = await eng._handle_tool_permission(
                 "AskUserQuestion",
                 {"questions": [{"question": "What?", "header": "", "multiSelect": False, "options": []}]},

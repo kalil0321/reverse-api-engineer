@@ -12,91 +12,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-_EXCLUDED_FILENAMES = frozenset({".env", ".gitignore"})
-_EXCLUDED_DIRS = frozenset({"__pycache__", "node_modules", ".venv", ".git", "dist", "build", "target"})
-_BINARY_EXTENSIONS = frozenset(
-    {
-        ".pyc",
-        ".pyo",
-        ".so",
-        ".dll",
-        ".dylib",
-        ".exe",
-        ".o",
-        ".a",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".gif",
-        ".webp",
-        ".ico",
-        ".pdf",
-        ".zip",
-        ".tar",
-        ".gz",
-        ".woff",
-        ".woff2",
-    }
+from .vocabulary import (
+    BINARY_EXTENSIONS,
+    CAPTURED_COOKIE_NAMES,
+    CREDENTIAL_TAILS,
+    CREDENTIAL_WORDS,
+    DOCUMENTATION_HOSTS,
+    EXCLUDED_DIRS,
+    EXCLUDED_FILENAMES,
+    PLACEHOLDER_WORDS,
+    TRIVIAL_ENV_VALUES,
 )
+
 _MAX_FILE_BYTES = 2 * 1024 * 1024
 _MIN_ENV_VALUE_LEN = 8
 _MIN_LITERAL_LEN = 20
-# A name reads as a credential when its last part is one of these: ACME_API_KEY, x-api-key, sessionId, APIKEY.
-_CREDENTIAL_WORDS = frozenset(
-    {
-        "key",
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "passphrase",
-        "pass",
-        "pwd",
-        "cookie",
-        "session",
-        "sessionid",
-        "sessid",
-        "sid",
-        "auth",
-        "authorization",
-        "bearer",
-        "signature",
-        "sig",
-        "credential",
-        "csrf",
-        "xsrf",
-        "jwt",
-        "apikey",
-        "secretkey",
-        "privatekey",
-        "accesskey",
-    }
-)
-# Or ends with one of these, too long to end another word by chance: csrftoken, PHPSESSID, clientsecret.
-_CREDENTIAL_TAILS = (
-    "token",
-    "secret",
-    "password",
-    "passwd",
-    "cookie",
-    "sessionid",
-    "sessid",
-    "signature",
-    "credential",
-    "authorization",
-    "apikey",
-    "secretkey",
-    "privatekey",
-    "accesskey",
-)
-# Cookies that anti-bot services set, captured as credentials: cf_clearance, __cf_bm, datadome, _abck.
-_CAPTURED_COOKIE_NAMES = ("cfclearance", "cfbm", "datadome", "abck", "bmsz", "akbmsc", "pxhd", "pxvid", "incapses", "visidincap", "reese84")
 _NAME_PART_RE = re.compile(r"[A-Z]{1,128}(?![a-z])|[A-Z]?[a-z]{1,128}|[0-9]{1,128}")
-# Reserved for documentation: a URL on one of these is an example.
-_DOCUMENTATION_HOSTS = ("example.com", "example.net", "example.org")
-_TRIVIAL_ENV_VALUES = frozenset({"true", "false", "null", "none"})
-# Whole words only, so a real value that happens to contain one, such as api.todoist.com, is still checked.
-_PLACEHOLDER_WORDS = frozenset({"your", "placeholder", "changeme", "replaceme", "redacted", "dummy", "fake", "sample", "example"})
 # Every quantifier is bounded and every token pattern starts at a token boundary, so a line scans in linear time.
 _MAX_TOKEN = 8192
 # A string holding the name of an environment variable, such as "ACME_SESSION_COOKIE", rather than its value.
@@ -166,7 +97,7 @@ def _is_placeholder(value: str) -> bool:
     words = _NON_WORD_RE.split(low)
     squashed = low.replace("_", "").replace("-", "")
     # your-key-here, valid-token-here
-    return words[-1] == "here" or bool(_PLACEHOLDER_WORDS & set(words)) or "changeme" in squashed or "replaceme" in squashed
+    return words[-1] == "here" or bool(PLACEHOLDER_WORDS & set(words)) or "changeme" in squashed or "replaceme" in squashed
 
 
 def _reads_as_credential(name: str) -> bool:
@@ -177,9 +108,9 @@ def _reads_as_credential(name: str) -> bool:
     if parts[-1] == "id" and len(parts) > 1 and parts[-2] in ("session", "sess"):
         return True
     forms = {parts[-1], parts[-1].removesuffix("s")}
-    if forms & _CREDENTIAL_WORDS or any(form.endswith(_CREDENTIAL_TAILS) for form in forms):
+    if forms & CREDENTIAL_WORDS or any(form.endswith(CREDENTIAL_TAILS) for form in forms):
         return True
-    return "".join(part.lower() for part in _NAME_PART_RE.findall(name)).endswith(_CAPTURED_COOKIE_NAMES)
+    return "".join(part.lower() for part in _NAME_PART_RE.findall(name)).endswith(CAPTURED_COOKIE_NAMES)
 
 
 def _is_cookie_name(name: str) -> bool:
@@ -196,7 +127,7 @@ def _url_secret(url: str) -> str | None:
     except ValueError:
         # The error would quote the URL. One that does not parse counts when it has userinfo.
         return re.split(r"[/?#]", url.partition("://")[2], maxsplit=1)[0].rpartition("@")[0] or None
-    if host in _DOCUMENTATION_HOSTS or host.endswith(tuple(f".{h}" for h in _DOCUMENTATION_HOSTS)):
+    if host in DOCUMENTATION_HOSTS or host.endswith(tuple(f".{h}" for h in DOCUMENTATION_HOSTS)):
         return None
     # Each value is judged alone: a placeholder in one parameter says nothing of another.
     params = [pair.partition("=") for pair in f"{parts.query}&{parts.fragment}".split("&")]
@@ -224,7 +155,7 @@ def _is_interpolated(value: str) -> bool:
 def _is_nontrivial_env_value(value: str) -> bool:
     if len(value) < _MIN_ENV_VALUE_LEN:
         return False
-    if value.isdigit() or value.lower() in _TRIVIAL_ENV_VALUES:
+    if value.isdigit() or value.lower() in TRIVIAL_ENV_VALUES:
         return False
     if _is_placeholder(value) or _is_credential_free_url(value):
         return False
@@ -352,9 +283,9 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
 def _iter_scannable_files(scripts_dir: Path) -> Iterator[Path]:
     """Files under ``scripts_dir``, in order. Dependency folders and links are pruned before the walk enters them."""
     for dirpath, dirnames, filenames in os.walk(scripts_dir):
-        dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and _is_real_dir(os.path.join(dirpath, d)))
+        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS and _is_real_dir(os.path.join(dirpath, d)))
         for name in sorted(filenames):
-            if name not in _EXCLUDED_FILENAMES and os.path.splitext(name)[1].lower() not in _BINARY_EXTENSIONS:
+            if name not in EXCLUDED_FILENAMES and os.path.splitext(name)[1].lower() not in BINARY_EXTENSIONS:
                 yield Path(dirpath, name)
 
 

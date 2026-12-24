@@ -2,28 +2,24 @@
 
 import asyncio
 import os
-import shlex
-import subprocess
-import sys
-import threading
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import questionary
 from rich.markup import escape
 
 from ..checks.report import REPORT_FILENAME, RunNotes, read_report, shown_error
-from ..paths import get_base_output_dir, get_docs_dir, get_history_path, get_scripts_dir
+from ..paths import get_base_output_dir, get_docs_dir, get_scripts_dir
 from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
-from ..runs.naming import FOLDER_NAME_WAIT, _slugify, generate_folder_name, safe_folder_name
-from ..runs.session import SessionManager
-from ..runs.sync import FileSyncWatcher, get_available_directory
 from ..ui.opencode import OpenCodeUI
-from ..ui.terminal import THEME_PRIMARY, THEME_SECONDARY, ClaudeUI
+from ..ui.terminal import THEME_PRIMARY, ClaudeUI
+from .existing import ExistingClient
 from .messages import MessageStore
+from .questions import Questions, read_line
+from .running import RunCommand
+from .syncing import ClientSync
 
 DEBUG = os.environ.get("DEBUG", "0") == "1"
 
@@ -38,8 +34,6 @@ def configured_extras(config: Any) -> tuple[str, ...]:
     return tuple(name for name in EXTRAS if config.get(f"generate_{name}") is True)
 
 
-OTHER_OPTION = "Other (type your answer)"
-
 NON_INTERACTIVE_ASK_USER_MESSAGE = (
     "The user is running the CLI in non-interactive mode and cannot answer. "
     "Assume the best reasonable answer from context and continue. "
@@ -47,29 +41,8 @@ NON_INTERACTIVE_ASK_USER_MESSAGE = (
     "to start a new session with a clearer, more specific prompt."
 )
 
-# Appended to every non-docs language's own codegen instructions, but only
-# for the Claude Agent SDK backend (see ClaudeEngineer._get_codegen_
-# instructions in claude/engineer.py, the only place this is actually appended —
-# scoped there rather than in this shared BaseEngineer method specifically
-# because the report_client_verified tool it references only exists for
-# that one backend; OpenCode/Copilot/Cursor sessions would otherwise be
-# told to call a tool that was never registered in their environment, a
-# real regression flagged by automated review). Kept as one shared string
-# here since the wording applies identically regardless of language, so it
-# lives here once rather than being repeated in every partials/
-# _language_*.md file. Replaces the old approach entirely: previously,
-# --json-stream's real-time "client_executed" signal was inferred after
-# the fact by pattern-matching the agent's own Bash tool calls
-# (_is_client_verification_command, removed) — eight rounds of automated
-# PR review kept finding new ways a generated shell command could *look*
-# like a real execution without being one (quoted mentions, "||"/"&&"
-# masking, control-flow bodies, quoted keywords, index-misaligned
-# quoting from the fix for the previous one...). Suggested by the
-# upstream maintainer directly on the PR: have the agent report
-# verification itself via a dedicated tool call instead of inferring it
-# from shell syntax after the fact — see claude/engineer.py's
-# report_client_verified tool. This closes the whole bug class by
-# construction rather than risking a ninth edge case.
+# For the backends that have the report_client_verified tool: whether the client works is told by the agent, since a shell
+# command cannot say reliably that it ran the client.
 REPORT_CLIENT_VERIFIED_INSTRUCTION = (
     "\n\nOnce you have confirmed the generated client actually works via a "
     "real live execution against the target, call the `report_client_verified` "
@@ -78,30 +51,6 @@ REPORT_CLIENT_VERIFIED_INSTRUCTION = (
     "If a run report was asked for, write it first: the tool reads it. When the tool "
     "answers that something is left to do, do it and call the tool again."
 )
-
-
-async def _read_line(prompt: str) -> str:
-    """input() on a daemon thread: after a Ctrl-C at the prompt, asyncio.run() must not wait for Enter."""
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[str] = loop.create_future()
-
-    def settle(outcome: tuple[Any, Any]) -> None:
-        set_outcome, value = outcome
-        if not future.done():
-            set_outcome(value)
-
-    def read() -> None:
-        try:
-            outcome: tuple[Any, Any] = (future.set_result, input(prompt))
-        except BaseException as exc:  # noqa: BLE001  # EOF or Ctrl-C, handed back to the prompt
-            outcome = (future.set_exception, exc)
-        try:
-            loop.call_soon_threadsafe(settle, outcome)
-        except RuntimeError:
-            pass  # the run already ended
-
-    threading.Thread(target=read, name="rae-follow-up", daemon=True).start()
-    return await future
 
 
 class BaseEngineer(ABC):
@@ -186,6 +135,10 @@ class BaseEngineer(ABC):
         interactive: bool = True,
         extras: tuple[str, ...] | list[str] = (),
     ) -> None:
+        self.questions = Questions(self)
+        self.existing = ExistingClient(self)
+        self.running = RunCommand(self)
+        self.sync = ClientSync(self)
         self.run_id = run_id
         self.har_path = har_path
         self.prompt = prompt
@@ -211,14 +164,10 @@ class BaseEngineer(ABC):
         self.enable_sync = enable_sync
         self.sdk = sdk
         self.is_fresh = is_fresh
-        self.output_language = self._resolve_output_language(output_language)
+        self.output_language = self.existing.output_language(output_language)
         self.extras = self._wanted_extras if self.output_language in EXTRAS_LANGUAGES else ()
-        self.existing_client_path = self._get_existing_client_path()
-        self.sync_watcher: FileSyncWatcher | None = None
+        self.existing_client_path = self.existing.path()
         self.local_scripts_dir: Path | None = None
-        self._naming: threading.Thread | None = None
-        self._sync_lock = threading.Lock()
-        self._sync_closed = False
         self._stderr_error_shown = False
         # When False, _prompt_follow_up() returns None immediately so the
         # conversation loop in subclasses ends after the first generation.
@@ -307,101 +256,6 @@ class BaseEngineer(ABC):
     # slugifies its prompt, which goes nowhere else.
     names_folder_with_claude = False
 
-    def _folder_name(self) -> str:
-        """The name of the run's copy under ./scripts or ./docs."""
-        if self.names_folder_with_claude and self.max_cost is None:  # the naming would be paid outside the budget
-            name = generate_folder_name(self.prompt, sdk="claude", show_progress=False)
-        else:
-            name = _slugify(self.prompt)
-        return safe_folder_name(name, self.run_id)
-
-    def start_sync(self) -> None:
-        """Start real-time file sync if enabled. The run starts while its folder is named and opened, and what it
-        writes first is copied once the folder opens. A copy that cannot be made is reported; the run goes on."""
-        if not self.enable_sync:
-            return
-
-        def name_then_open() -> None:
-            try:
-                name = self._folder_name()
-                if self._sync_is_closed():
-                    return
-                watcher, local_dir = self._open_watcher(name)
-                with self._sync_lock:
-                    closed = self._sync_closed
-                    if not closed:
-                        self.sync_watcher, self.local_scripts_dir = watcher, local_dir
-                if closed:
-                    watcher.stop()  # the run ended while its folder opened
-                else:
-                    self.ui.sync_started(str(local_dir))
-            except Exception as e:
-                self._sync_failed(e)
-
-        self._naming = threading.Thread(target=name_then_open, daemon=True)
-        self._naming.start()
-
-    def _sync_is_closed(self) -> bool:
-        with self._sync_lock:
-            return self._sync_closed
-
-    def _local_root(self) -> Path:
-        return Path.cwd() / ("docs" if self.output_mode == "docs" else "scripts")
-
-    def _sync_failed(self, error: Exception) -> None:
-        self.ui.sync_error(f"The run could not be copied to ./{self._local_root().name}: {error}")
-
-    def _open_watcher(self, base_name: str) -> tuple[FileSyncWatcher, Path]:
-        """A started watcher on a folder of the run's own, with what the agent already wrote copied into it."""
-        local_dir = get_available_directory(self._local_root(), base_name)
-
-        def on_sync(message: str) -> None:
-            self.ui.sync_flash(message)
-
-        def on_error(message: str) -> None:
-            self.ui.sync_error(message)
-
-        watcher = FileSyncWatcher(
-            source_dir=self.scripts_dir,
-            dest_dir=local_dir,
-            on_sync=on_sync,
-            on_error=on_error,
-            debounce_ms=500,
-        )
-        watcher.start()
-        try:
-            watcher.flush()
-        except BaseException:
-            watcher.stop()
-            raise
-        return watcher, local_dir
-
-    def stop_sync(self) -> None:
-        """Stop real-time file sync, once the folder it copies to has its name."""
-        if self._naming is not None:
-            self._naming.join(timeout=FOLDER_NAME_WAIT + 15)
-            self._naming = None
-        with self._sync_lock:
-            self._sync_closed = True  # a folder that opens later stops at once
-            watcher, self.sync_watcher = self.sync_watcher, None
-        if watcher:
-            try:
-                watcher.stop()
-            except Exception as e:
-                self.ui.sync_error(f"Failed to stop sync watcher: {e}")
-
-    def flush_sync(self) -> None:
-        """Flush pending sync events and ensure all files are synced locally. A folder still being named copies
-        everything when it opens."""
-        if self.sync_watcher:
-            self.sync_watcher.flush()
-
-    def get_sync_status(self) -> dict | None:
-        """Get current sync status."""
-        if self.sync_watcher:
-            return self.sync_watcher.get_status()
-        return None
-
     async def _ask_user_questions(self, questions: list[dict[str, Any]]) -> dict[str, str]:
         """Resolve AskUserQuestion prompts (interactive UI or non-interactive stub)."""
         if not self.interactive:
@@ -419,134 +273,7 @@ class BaseEngineer(ABC):
                 )
                 self._emit_json_event({"event": "ask_user_skipped", "count": count})
             return answers
-        return await self._ask_user_interactive(questions)
-
-    async def _ask_user_interactive(self, questions: list[dict[str, Any]]) -> dict[str, str]:
-        """Prompt the user interactively for answers to questions.
-
-        Shared logic used by both ClaudeEngineer and CopilotEngineer.
-
-        Args:
-            questions: List of question dicts with keys: question, header, options, multiSelect
-
-        Returns:
-            Dict mapping question text to user's answer string.
-        """
-        from ..repl.ledger import active
-
-        bridge = active()
-        if bridge is not None:
-            return await bridge.ask(questions)
-
-        answers: dict[str, str] = {}
-
-        self.ui.console.print()
-        self.ui.console.print(f"  [{THEME_PRIMARY}]?[/{THEME_PRIMARY}] [bold white]Agent Question[/bold white]")
-        self.ui.console.print()
-
-        for q in questions:
-            question_text = q.get("question", "") if isinstance(q, dict) else getattr(q, "question", "")
-            header = q.get("header", "") if isinstance(q, dict) else getattr(q, "header", "")
-            options = q.get("options", []) if isinstance(q, dict) else getattr(q, "options", [])
-            multi_select = q.get("multiSelect", False) if isinstance(q, dict) else getattr(q, "multiSelect", False)
-
-            if not question_text:
-                continue
-
-            if header:
-                self.ui.console.print(f"  [dim]{escape(str(header))}[/dim]")
-
-            try:
-                if multi_select:
-                    choices = self._option_choices(options)
-                    if choices:
-                        selected = await questionary.checkbox(
-                            f" > {question_text}",
-                            choices=choices,
-                            qmark="",
-                            style=questionary.Style(
-                                [
-                                    ("pointer", f"fg:{THEME_PRIMARY} bold"),
-                                    ("highlighted", f"fg:{THEME_PRIMARY} bold"),
-                                    ("selected", f"fg:{THEME_PRIMARY}"),
-                                ]
-                            ),
-                        ).ask_async()
-
-                        if selected is None:
-                            raise KeyboardInterrupt
-
-                        has_other = OTHER_OPTION in selected
-                        labels = [self._get_opt_field(options[s], "label") for s in selected if s != OTHER_OPTION]
-
-                        if has_other:
-                            other_text = await questionary.text(
-                                "   > Your answer: ",
-                                qmark="",
-                                style=questionary.Style([("question", f"fg:{THEME_SECONDARY}")]),
-                            ).ask_async()
-                            if other_text is None:
-                                raise KeyboardInterrupt
-                            if other_text.strip():
-                                labels.append(other_text.strip())
-
-                        answers[question_text] = ", ".join(labels)
-                    else:
-                        answer = await questionary.text(
-                            f" > {question_text}",
-                            qmark="",
-                            style=questionary.Style([("question", f"fg:{THEME_SECONDARY}")]),
-                        ).ask_async()
-                        if answer is None:
-                            raise KeyboardInterrupt
-                        answers[question_text] = answer.strip()
-                else:
-                    choices = self._option_choices(options)
-                    if choices:
-                        answer = await questionary.select(
-                            f" > {question_text}",
-                            choices=choices,
-                            qmark="",
-                            style=questionary.Style(
-                                [
-                                    ("pointer", f"fg:{THEME_PRIMARY} bold"),
-                                    ("highlighted", f"fg:{THEME_PRIMARY} bold"),
-                                ]
-                            ),
-                        ).ask_async()
-
-                        if answer is None:
-                            raise KeyboardInterrupt
-
-                        if answer == OTHER_OPTION:
-                            answer = await questionary.text(
-                                "   > Your answer: ",
-                                qmark="",
-                                style=questionary.Style([("question", f"fg:{THEME_SECONDARY}")]),
-                            ).ask_async()
-                            if answer is None:
-                                raise KeyboardInterrupt
-                            answers[question_text] = answer.strip()
-                        else:
-                            answers[question_text] = self._get_opt_field(options[answer], "label")
-                    else:
-                        answer = await questionary.text(
-                            f" > {question_text}",
-                            qmark="",
-                            style=questionary.Style([("question", f"fg:{THEME_SECONDARY}")]),
-                        ).ask_async()
-                        if answer is None:
-                            raise KeyboardInterrupt
-                        answers[question_text] = answer.strip()
-
-                self.ui.console.print(f"  [dim]→ {escape(str(answers[question_text]))}[/dim]")
-
-            except KeyboardInterrupt:
-                self.ui.console.print("  [dim]User cancelled question[/dim]")
-                answers[question_text] = ""
-
-        self.ui.console.print()
-        return answers
+        return await self.questions.ask(questions)
 
     async def _prompt_follow_up(self) -> str | None:
         """Prompt user for a follow-up message. Returns None to finish.
@@ -559,10 +286,10 @@ class BaseEngineer(ABC):
         """
         if not self.interactive:
             # Still flush sync so any partial output reaches disk before we exit.
-            self.flush_sync()
+            self.sync.flush()
             return None
         # Ensure all files are synced locally before waiting for user input
-        self.flush_sync()
+        self.sync.flush()
         from ..repl.ledger import active
 
         bridge = active()
@@ -571,7 +298,7 @@ class BaseEngineer(ABC):
         self.ui.console.print()
         self.ui.console.print(f"  [{THEME_PRIMARY}]─[/{THEME_PRIMARY}] [dim]type a follow-up or press Enter to finish[/dim]")
         try:
-            answer = await _read_line("  > ")
+            answer = await read_line("  > ")
             if not answer or not answer.strip():
                 return None
             return answer.strip()
@@ -580,104 +307,9 @@ class BaseEngineer(ABC):
             # (asyncio.run turns that Ctrl-C into a cancellation of this await.)
             return None
 
-    @staticmethod
-    def _get_opt_field(opt: Any, field: str) -> str:
-        """Get a field from an option, supporting both dict and object access."""
-        if isinstance(opt, dict):
-            value = opt.get(field, "")
-        else:
-            value = getattr(opt, field, "")
-        return "" if value is None else str(value)
-
-    @classmethod
-    def _option_choices(cls, options: list[Any]) -> list[questionary.Choice]:
-        """Each option as "label - description", valued by its position since two can read alike, then Other. Empty
-        without options."""
-        choices = []
-        for index, opt in enumerate(options):
-            label, description = cls._get_opt_field(opt, "label"), cls._get_opt_field(opt, "description")
-            choices.append(questionary.Choice(title=f"{label} - {description}" if description else label, value=index))
-        return [*choices, questionary.Choice(title=OTHER_OPTION, value=OTHER_OPTION)] if choices else []
-
     def _get_output_extension(self) -> str:
         """Return file extension based on output language."""
         return self._OUTPUT_LANGUAGE_EXTENSIONS.get(self.output_language, ".py")
-
-    def _get_existing_client_candidates(self) -> dict[str, Path]:
-        """Return existing API client files keyed by language."""
-        if self.output_mode == "docs":
-            return {}
-
-        candidates: dict[str, Path] = {}
-        for language, extension in self._OUTPUT_LANGUAGE_EXTENSIONS.items():
-            client_path = self.scripts_dir / f"api_client{extension}"
-            if client_path.exists():
-                candidates[language] = client_path
-        return candidates
-
-    def _get_recorded_client_path(self, existing_clients: dict[str, Path] | None = None) -> Path | None:
-        """Return the last generated client path recorded in session history."""
-        if self.output_mode == "docs" or self.is_fresh:
-            return None
-
-        try:
-            session_manager = SessionManager(get_history_path())
-            run_data = session_manager.get_run(self.run_id)
-        except Exception:
-            return None
-
-        if not run_data:
-            return None
-
-        script_path = run_data.get("paths", {}).get("script_path")
-        if not script_path:
-            return None
-
-        resolved_path = Path(script_path)
-        if not resolved_path.exists():
-            return None
-
-        candidates = existing_clients or self._get_existing_client_candidates()
-        if resolved_path not in candidates.values():
-            return None
-
-        return resolved_path
-
-    def _get_preferred_existing_client(self) -> tuple[str, Path] | None:
-        """Return the existing client that iterative edits should continue from."""
-        if self.output_mode == "docs" or self.is_fresh:
-            return None
-
-        existing_clients = self._get_existing_client_candidates()
-        if not existing_clients:
-            return None
-
-        recorded_client_path = self._get_recorded_client_path(existing_clients)
-        if recorded_client_path:
-            for language, client_path in existing_clients.items():
-                if client_path == recorded_client_path:
-                    return language, client_path
-
-        return max(
-            existing_clients.items(),
-            key=lambda item: item[1].stat().st_mtime_ns,
-        )
-
-    def _resolve_output_language(self, requested_language: str) -> str:
-        """Keep iterative edits in the same language as the existing client."""
-        if self.output_mode == "docs" or self.is_fresh:
-            return requested_language
-
-        preferred_client = self._get_preferred_existing_client()
-        if preferred_client:
-            return preferred_client[0]
-
-        return requested_language
-
-    def _get_existing_client_path(self) -> Path | None:
-        """Return the current client path when iterating on an existing run."""
-        preferred_client = self._get_preferred_existing_client()
-        return preferred_client[1] if preferred_client else None
 
     def _get_language_name(self) -> str:
         """Return a human-readable language name."""
@@ -694,159 +326,11 @@ class BaseEngineer(ABC):
             "powershell": "PowerShell",
         }.get(self.output_language, "Python")
 
-    def _get_existing_client_guidance(self) -> str:
-        """Return prompt guidance for iterative edits on an existing client."""
-        if self.output_mode == "docs" or self.is_fresh or not self.existing_client_path:
-            return ""
-
-        language_name = self._get_language_name()
-        return (
-            f"\nThere is already an existing {language_name} client for this run:\n"
-            f"<existing_client>\n{self.existing_client_path}\n</existing_client>\n\n"
-            f"**IMPORTANT: This is an iterative edit. Update that file in place and "
-            f"keep the implementation in {language_name} unless the user explicitly asks "
-            f"for a fresh rewrite.**\n"
-        )
-
     def _get_client_filename(self) -> str:
         """Return the output filename based on mode."""
         if self.output_mode == "docs":
             return "openapi.json"
         return f"api_client{self._get_output_extension()}"
-
-    @staticmethod
-    def _quote_path(path: str | Path) -> str:
-        """Shell-quote a path for the platform's default shell.
-
-        shlex.quote is POSIX-only: cmd.exe/PowerShell pass its single quotes
-        through literally, so a spaced Windows path would break apart.
-        list2cmdline applies the double-quoting rules cmd.exe/CreateProcess
-        parse. Known boundary: PowerShell still expands `$` and backtick
-        inside double quotes, and no quoting satisfies cmd.exe and PowerShell
-        simultaneously for such paths — cmd-safe is the chosen baseline, and
-        paths whose components contain `$`/backtick are not supported on
-        Windows.
-        """
-        if sys.platform == "win32":
-            return subprocess.list2cmdline([str(path)])
-        return shlex.quote(str(path))
-
-    def _get_run_command(self) -> str:
-        """Return the command to run the generated client."""
-        if self.output_language == "java":
-            # Unlike python/node/npx (which happily take a plain relative
-            # filename regardless of the agent's actual cwd, scripts_dir.
-            # parent.parent — see analyze_and_generate's ClaudeAgentOptions),
-            # Maven hard-fails immediately if invoked from a directory with
-            # no pom.xml, no upward search. -f points it straight at the
-            # right project file regardless of cwd, rather than relying on
-            # the agent to cd there itself first. shlex.quote(), not manual
-            # double-quoting — output_dir (and so scripts_dir) isn't
-            # guaranteed free of shell metacharacters, and naive f'"{path}"'
-            # still lets $()/backticks expand inside double quotes.
-            # .resolve(): a relative --output-dir would otherwise be
-            # re-interpreted against the agent's cwd (scripts_dir.parent.
-            # parent) instead of the original cwd it was relative to,
-            # pointing -f at the wrong, doubly-nested location.
-            # exec:exec (spawn a real java process), not exec:java —
-            # exec:java invokes main() reflectively in-process, which fails
-            # on the package-private ApiClient class the Java partial
-            # requires ("symbolic reference class is not accessible").
-            pom = self._quote_path(str(self.scripts_dir.resolve() / "pom.xml"))
-            return f"mvn -q -f {pom} compile exec:exec"
-        if self.output_language == "csharp":
-            # Unlike python/node/npx (which happily take a plain relative
-            # filename regardless of the agent's actual cwd, scripts_dir.
-            # parent.parent — see analyze_and_generate's ClaudeAgentOptions),
-            # a bare `dotnet run` only looks for a project file in the
-            # current directory. --project points it straight at this run's
-            # own .csproj regardless of cwd, rather than relying on the
-            # agent to cd there itself first. shlex.quote(), not manual
-            # double-quoting — output_dir (and so scripts_dir) isn't
-            # guaranteed free of shell metacharacters, and naive f'"{path}"'
-            # still lets $()/backticks expand inside double quotes.
-            # .resolve(): a relative --output-dir would otherwise be
-            # re-interpreted against the agent's cwd (scripts_dir.parent.
-            # parent) instead of the original cwd it was relative to,
-            # pointing --project at the wrong, doubly-nested location.
-            csproj = self._quote_path(str(self.scripts_dir.resolve() / "ApiClient.csproj"))
-            return f"dotnet run --project {csproj}"
-        if self.output_language == "php":
-            # Full path, not a bare relative "php api_client.php": the
-            # agent's cwd for the whole session is scripts_dir.parent.parent
-            # (see analyze_and_generate's ClaudeAgentOptions), not
-            # scripts_dir itself where the script is actually saved. python/
-            # node/npx get away with a bare relative filename here since
-            # this is already how they're shipped and evidently work in
-            # practice, but there's no reason to leave a new language
-            # exposed to the same ambiguity when it's this cheap to remove.
-            # shlex.quote(), not manual double-quoting — output_dir (and so
-            # scripts_dir) isn't guaranteed free of shell metacharacters,
-            # and naive f'"{path}"' still lets $()/backticks expand inside
-            # double quotes (confirmed live: shlex.quote handles this, plain
-            # double-quoting doesn't).
-            # .resolve(): a relative --output-dir would otherwise be
-            # re-interpreted against the agent's cwd (scripts_dir.parent.
-            # parent) instead of the original cwd it was relative to,
-            # pointing this command at the wrong, doubly-nested location.
-            path = self._quote_path(str(self.scripts_dir.resolve() / self._get_client_filename()))
-            return f"php {path}"
-        if self.output_language == "ruby":
-            # Full path, not a bare relative "ruby api_client.rb": the
-            # agent's cwd for the whole session is scripts_dir.parent.parent
-            # (see analyze_and_generate's ClaudeAgentOptions), not
-            # scripts_dir itself where the script is actually saved — the
-            # same working-directory ambiguity fixed for Go/Java/C#/PHP.
-            # shlex.quote (not manual double-quoting) so shell metacharacters
-            # in the path can't be interpreted as command substitution.
-            # .resolve(): a relative --output-dir would otherwise be
-            # re-interpreted against the agent's cwd (scripts_dir.parent.
-            # parent) instead of the original cwd it was relative to,
-            # pointing this command at the wrong, doubly-nested location.
-            path = self._quote_path(str(self.scripts_dir.resolve() / self._get_client_filename()))
-            return f"ruby {path}"
-        if self.output_language == "c":
-            # Unlike every other language here, C needs an explicit compile
-            # step before it can run at all — one shell command chains
-            # both. Full paths throughout, not bare relative filenames: the
-            # agent's cwd for the whole session is scripts_dir.parent.parent
-            # (see analyze_and_generate's ClaudeAgentOptions), not
-            # scripts_dir where the source/output actually live.
-            # shlex.quote (not manual double-quoting) so shell metacharacters
-            # in any of these three paths can't be interpreted as command
-            # substitution. .resolve(): a relative --output-dir would
-            # otherwise be re-interpreted against the agent's cwd (scripts_
-            # dir.parent.parent) instead of the original cwd it was relative
-            # to, pointing all three at the wrong, doubly-nested location.
-            resolved = self.scripts_dir.resolve()
-            source = self._quote_path(str(resolved / self._get_client_filename()))
-            cjson = self._quote_path(str(resolved / "cJSON.c"))
-            binary = self._quote_path(str(resolved / "api_client"))
-            return f"cc {source} {cjson} -lcurl -o {binary} && {binary}"
-        if self.output_language == "powershell":
-            # Unlike python/node/npx (which happily take a plain relative
-            # filename regardless of the agent's actual cwd, scripts_dir.
-            # parent.parent — see analyze_and_generate's ClaudeAgentOptions),
-            # the module itself (api_client.psm1) isn't runnable — the
-            # command targets the fixed companion Example.ps1, which Imports
-            # the module and calls its exported functions, the same
-            # project-file indirection used for Java's pom.xml and C#'s
-            # csproj. shlex.quote()-equivalent via _quote_path(), not manual
-            # double-quoting — output_dir (and so scripts_dir) isn't
-            # guaranteed free of shell metacharacters, and naive f'"{path}"'
-            # still lets $()/backticks expand inside double quotes.
-            # .resolve(): a relative --output-dir would otherwise be
-            # re-interpreted against the agent's cwd (scripts_dir.parent.
-            # parent) instead of the original cwd it was relative to,
-            # pointing -File at the wrong, doubly-nested location.
-            example = self._quote_path(str(self.scripts_dir.resolve() / "Example.ps1"))
-            return f"pwsh -NoProfile -File {example}"
-        return {
-            "python": "python api_client.py",
-            "javascript": "node api_client.js",
-            "typescript": "npx tsx api_client.ts",
-            "go": "go run api_client.go",
-        }.get(self.output_language, "python api_client.py")
 
     def _get_codegen_instructions(self) -> str:
         """Return codegen instructions from the appropriate template partial.
@@ -870,7 +354,7 @@ class BaseEngineer(ABC):
             f"partials/_language_{self.output_language}",
             scripts_dir=str(self.scripts_dir),
             client_filename=self._get_client_filename(),
-            run_command=self._get_run_command(),
+            run_command=self.running.command(),
         )
         extension = Path(self._get_client_filename()).suffix
         for extra in self.extras:
@@ -951,7 +435,7 @@ class BaseEngineer(ABC):
             har_path=str(self.har_path),
             prompt=self.prompt,
             scripts_dir=str(self.scripts_dir),
-            existing_client_guidance=self._get_existing_client_guidance(),
+            existing_client_guidance=self.existing.guidance(),
             additional_instructions=additional_instructions,
             tag_mode_label="Documentation" if is_docs else "Re-engineer",
             run_id=self.run_id,

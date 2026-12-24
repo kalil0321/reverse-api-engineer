@@ -11,7 +11,7 @@ from reverse_api.engines.hermes.engineer import HermesEngineer
 @pytest.fixture(params=[CursorEngineer, HermesEngineer])
 def eng(request, tmp_path, monkeypatch):
     monkeypatch.setenv("CURSOR_API_KEY", "key")
-    monkeypatch.setattr("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", lambda: None)
+    monkeypatch.setattr("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", lambda: None)
     monkeypatch.setattr("reverse_api.engines.hermes.engineer.hermes_binary", lambda: "hermes")
     eng = request.param(run_id="run1", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path))
     (eng.scripts_dir / "api_client.py").write_text("")

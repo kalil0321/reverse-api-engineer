@@ -58,7 +58,7 @@ def session_recorder(
     if sdk == "opencode":
         session["provider"] = context.config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
     if sdk == "claude" and not predates_effort(model):
-        from ..repl.view import default_effort
+        from ..repl.state import default_effort
 
         # The effort the run thinks at, for the card a resume replays.
         session["effort"] = build_sdk_effort(model).get("effort") or default_effort(model)

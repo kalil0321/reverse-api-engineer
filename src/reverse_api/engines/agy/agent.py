@@ -6,7 +6,8 @@ import asyncio
 from typing import Any
 
 from ..agent import AgentMode
-from .engineer import AgyEngineer, BrowserServerEntry, reclaim_left_servers
+from .engineer import AgyEngineer
+from .servers import BrowserServerEntry, reclaim_left_servers
 
 
 class AgyAutoEngineer(AgentMode, AgyEngineer):

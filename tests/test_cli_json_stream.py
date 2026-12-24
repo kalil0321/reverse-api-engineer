@@ -8,7 +8,8 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import main
-from reverse_api.cli.commands import agent, engineer
+from reverse_api.cli.agent import agent
+from reverse_api.cli.engineer import engineer
 from reverse_api.output.stream import StreamingUIWrapper
 
 
@@ -30,7 +31,7 @@ class TestJsonStreamAgent:
                 sink({"event": "run_started", "run_id": "abc123", "sdk": "claude"})
             return fake_result
 
-        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=fake_capture):
+        with patch("reverse_api.cli.runs.run_agent_capture", side_effect=fake_capture):
             result = runner.invoke(
                 agent,
                 ["--json-stream", "-p", "capture api", "-u", "https://example.com"],
@@ -47,7 +48,7 @@ class TestJsonStreamAgent:
 
     def test_agent_json_stream_implies_no_interactive(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.commands.run_agent_capture") as mock_run:
+        with patch("reverse_api.cli.runs.run_agent_capture") as mock_run:
             mock_run.return_value = {"run_id": "x", "mode": "auto", "usage": {}}
             runner.invoke(agent, ["--json-stream", "-p", "x"])
         assert mock_run.call_args.kwargs["interactive"] is False
@@ -65,7 +66,7 @@ class TestJsonStreamEngineer:
                 sink({"event": "run_started", "run_id": run_id, "sdk": "claude"})
             return {"script_path": str(client), "usage": {}}
 
-        with patch("reverse_api.cli.commands.run_engineer", side_effect=fake_engineer):
+        with patch("reverse_api.cli.runs.run_engineer", side_effect=fake_engineer):
             result = runner.invoke(engineer, ["abc123", "--json-stream", "-p", "add tests"])
 
         assert result.exit_code == 0

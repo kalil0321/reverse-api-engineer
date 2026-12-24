@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reverse_api.cli import commands as cli
+from reverse_api.cli import runs as cli_runs
 from reverse_api.engines import models as model_choices
 from reverse_api.engines.claude import options as claude_options
 from reverse_api.runs import context
@@ -35,7 +35,7 @@ class TestCursor:
         eng._one_turn = AsyncMock(return_value={"ok": True, "agentId": "agent-1"})  # type: ignore[method-assign]
         with (
             patch.dict("os.environ", {"CURSOR_API_KEY": "k"}),
-            patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None),
+            patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
         ):
             out = await eng.analyze_and_generate()
         assert out is not None and "script_path" in out
@@ -56,7 +56,7 @@ class TestCursor:
         eng._one_turn = AsyncMock(side_effect=one_turn)  # type: ignore[method-assign]
         with (
             patch.dict("os.environ", {"CURSOR_API_KEY": "k"}),
-            patch("reverse_api.engines.cursor.engineer._ensure_cursor_bridge_deps", return_value=None),
+            patch("reverse_api.engines.cursor.engineer.ensure_cursor_bridge_deps", return_value=None),
         ):
             await eng.analyze_and_generate()
         first = eng._one_turn.await_args_list[0]
@@ -285,7 +285,7 @@ class TestCli:
         }
         history.get_run.return_value = run
         with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=None) as rre:
-            cli.run_engineer("r1", resume=run)
+            cli_runs.run_engineer("r1", resume=run)
         kwargs = rre.call_args.kwargs
         assert kwargs["sdk"] == "cursor" and kwargs["resume_session"] == "agent-1"
         kwargs["on_session"]("agent-2")
@@ -301,7 +301,7 @@ class TestCli:
         run = {"run_id": "r1", "prompt": "jobs", "paths": {"har_dir": str(tmp_path)}, "usage": {}, "sdk_session": session}
         history.get_run.return_value = run
         with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=None) as rre:
-            cli.run_engineer("r1", model=flag, resume=run)
+            cli_runs.run_engineer("r1", model=flag, resume=run)
         kwargs = rre.call_args.kwargs
         assert (kwargs["sdk"], kwargs["resume_session"], kwargs["codex_model"]) == ("codex", "thread-1", codex_model)
         kwargs["on_session"]("thread-2")
@@ -386,7 +386,7 @@ class TestReviewedEdges:
 
         from rich.console import Console
 
-        from reverse_api.engines.opencode.engineer import format_error
+        from reverse_api.engines.opencode.events import format_error
 
         console = Console(file=StringIO(), no_color=True, width=200)
         console.print(format_error(ValueError("bad [bold]x[/] [/oops]")))
@@ -404,8 +404,8 @@ class TestReviewedResumeAgain:
         session = history.update_run.call_args.kwargs["sdk_session"]
         assert session["headless"] is True
         history.get_run.return_value = {"run_id": "r1", "prompt": "jobs", "mode": "chrome-mcp", "sdk_session": session}
-        with patch.object(cli, "run_auto_capture") as auto:
-            cli.resume_run("r1")
+        with patch.object(cli_runs, "run_auto_capture") as auto:
+            cli_runs.resume_run("r1")
         assert auto.call_args.kwargs["headless"] is True
 
     def test_esc_after_a_finished_turn_keeps_that_turns_result(self, har_path, tmp_path):
@@ -439,8 +439,9 @@ class TestReviewedResumeAgain:
 
     def test_usage_goes_only_to_the_session_ui(self, har_path, tmp_path):
         from reverse_api.repl.ledger import Bridge, LedgerUI
+        from reverse_api.repl.state import SessionState
         from reverse_api.repl.transcript import Transcript
-        from reverse_api.repl.view import LedgerView, SessionState
+        from reverse_api.repl.view import LedgerView
 
         eng = _cursor(har_path, tmp_path)
         eng.ui = MagicMock(shows_tool_results=True)
@@ -467,13 +468,13 @@ class TestStoppedEngineerRuns:
 
     def test_a_run_stopped_before_its_first_turn_records_nothing(self, history):
         with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"error": "interrupted"}):
-            assert cli.run_engineer("r1") == {"error": "interrupted"}
+            assert cli_runs.run_engineer("r1") == {"error": "interrupted"}
         history.update_run.assert_not_called()
 
     def test_a_run_stopped_after_a_turn_keeps_that_turn(self, history):
         result = {"script_path": "/tmp/scripts/r1/api_client.py", "usage": {"input_tokens": 5}, "error": "interrupted"}
         with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=result):
-            cli.run_engineer("r1")
+            cli_runs.run_engineer("r1")
         assert history.update_run.call_args.kwargs["paths"] == {"script_path": "/tmp/scripts/r1/api_client.py"}
 
 
@@ -494,8 +495,8 @@ class TestReengineeredRunCost:
     def test_a_reengineer_adds_to_what_the_run_spent(self, history, tmp_path):
         result = {"script_path": str(tmp_path / "api_client.py"), "usage": {"estimated_cost_usd": 0.25, "input_tokens": 400}}
         with patch("reverse_api.engines.runner.run_reverse_engineering", return_value=result):
-            cli.run_engineer("r1", additional_instructions="add pagination")
-            cli.run_engineer("r1", additional_instructions="add retries")
+            cli_runs.run_engineer("r1", additional_instructions="add pagination")
+            cli_runs.run_engineer("r1", additional_instructions="add retries")
         from reverse_api.runs.session import SessionManager
 
         usage = SessionManager(tmp_path / "history.json").get_run("r1")["usage"]
