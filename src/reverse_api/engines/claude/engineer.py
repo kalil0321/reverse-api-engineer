@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import Any, Literal
 
 from claude_agent_sdk import (
@@ -56,13 +55,6 @@ class ClaudeEngineer(BaseEngineer):
     # follow-up loop must not offer another turn.
     _context_overflowed = False
     _sandbox: Sandbox | None = None
-
-    def _start_url(self) -> str | None:
-        """The address the run starts at, which its sandbox always lets it reach."""
-        return None
-
-    def _capture_dirs(self) -> list[Path]:
-        return [self.har_path.parent]
 
     def _note_session(self, message: Any) -> None:
         sid = getattr(message, "session_id", None)

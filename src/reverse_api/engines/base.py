@@ -185,6 +185,14 @@ class BaseEngineer(ABC):
     # Whether its commands and files are held in a sandbox, on an SDK that has one (Sdk.sandboxes).
     sandboxed = False
 
+    def _start_url(self) -> str | None:
+        """The address the run starts at, which its sandbox always lets it reach."""
+        return None
+
+    def _capture_dirs(self) -> list[Path]:
+        """What the run recorded, which its sandbox lets it read."""
+        return [self.har_path.parent]
+
     def _over_budget(self) -> bool:
         """Whether the run has spent its budget, from the cost reported so far."""
         if self.max_cost is not None and float(self.usage_metadata.get("estimated_cost_usd") or 0) >= self.max_cost:

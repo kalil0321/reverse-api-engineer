@@ -95,7 +95,7 @@ Exit codes:
 @click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
 @click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
-@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude SDK, not on Windows).")
+@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
 @click.option("--max-total-cost", type=Usd(), default=None, help="Most USD the batch may spend, shared between its runs.")
 @click.option(
     "--resume",
