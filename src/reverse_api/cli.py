@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 from rich.console import Console
@@ -214,6 +214,33 @@ def _refuse_isolated(
         sys.exit(1)
 
 
+def _choose_effort(level: str | None, model: str | None, *, isolated: bool) -> str | None:
+    """Sets the effort of this process's runs, or says why ``--effort level`` cannot apply."""
+    from . import context, effort
+    from .model_choices import default_model_for_configured_sdk
+    from .sdks import sdk_for
+
+    effort.forget()
+    if level is None:
+        return None
+    if isolated:
+        return "--effort does not work with an isolated run, whose local model has no effort setting"
+    sdk = sdk_for(context.config_manager.get("sdk", "claude")).name
+    refused = effort.refusal(sdk, model or default_model_for_configured_sdk(), level)
+    if refused is None:
+        effort.choose(sdk, level)
+    return refused
+
+
+def _misuse(message: str, *, as_json: bool, json_stream: bool, build: Callable[[str], dict[str, Any]]) -> NoReturn:
+    if as_json or json_stream:
+        payload = build(message)
+        click.echo(json.dumps({"event": "result", **payload} if json_stream else payload))
+    else:
+        click.echo(f"error: {message}", err=True)
+    sys.exit(2)
+
+
 def _in_session() -> bool:
     from .repl.bridge import active
 
@@ -340,6 +367,7 @@ Exit codes:
     ),
 )
 @click.option("--max-cost", type=_Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
+@click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -358,6 +386,7 @@ def agent(
     dry_run: bool = False,
     isolated: bool = False,
     max_cost: float | None = None,
+    effort: str | None = None,
 ) -> None:
     """Run autonomous agent browser session.
 
@@ -374,11 +403,18 @@ def agent(
     from .utils import normalize_url
 
     _set_process_title()
-    isolated = isolated or _swallowed(prompt, url, model, output_dir)
+    isolated = isolated or _swallowed(prompt, url, model, output_dir, effort)
     if url:
         url = normalize_url(url)
 
     policy = _isolation_policy(isolated)
+    if refused := _choose_effort(effort, model, isolated=policy is not None):
+        _misuse(
+            refused,
+            as_json=as_json or dry_run,
+            json_stream=json_stream,
+            build=lambda m: _build_agent_payload({}, prompt=None, url=None, output_dir=output_dir, error=m, error_kind_hint="misuse"),
+        )
     if dry_run and policy is not None:
         _emit_dry_run(build_isolated_dry_run_payload("agent", policy, url=url, model=model, output_dir=output_dir))
     if policy is not None:
@@ -592,6 +628,7 @@ Exit codes:
     ),
 )
 @click.option("--max-cost", type=_Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
+@click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -610,6 +647,7 @@ def engineer(
     dry_run: bool = False,
     isolated: bool = False,
     max_cost: float | None = None,
+    effort: str | None = None,
 ) -> None:
     """Run reverse engineering on a previous run."""
     from .dry_run import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
@@ -622,11 +660,18 @@ def engineer(
     )
 
     _set_process_title()
-    isolated = isolated or _swallowed(run_id, prompt, model, output_dir)
+    isolated = isolated or _swallowed(run_id, prompt, model, output_dir, effort)
     policy = _isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
     shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
+    if refused := _choose_effort(effort, model, isolated=policy is not None):
+        _misuse(
+            refused,
+            as_json=as_json or dry_run,
+            json_stream=json_stream,
+            build=lambda m: _build_engineer_payload(None, run_id=shown_id, prompt=None, fresh=fresh, error=m, error_kind_hint="misuse"),
+        )
     if dry_run:
         if policy is not None:
             _emit_dry_run(
@@ -782,6 +827,7 @@ Exit codes:
 @click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
 @click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
 @click.option("--max-cost", type=_Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
+@click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--max-total-cost", type=_Usd(), default=None, help="Most USD the batch may spend, shared between its runs.")
 @click.option(
     "--resume",
@@ -797,6 +843,7 @@ def batch(
     prompt: str | None,
     parallel: int,
     max_cost: float | None,
+    effort: str | None,
     max_total_cost: float | None,
     resume: Any,
     model: str | None,
@@ -826,6 +873,10 @@ def batch(
         click.echo(f"error: {refusal['error']}", err=True)
         sys.exit(2)
 
+    if refused := _choose_effort(effort, model, isolated=False):
+        click.echo(f"error: {refused}", err=True)
+        sys.exit(2)
+
     def emit(line: dict[str, Any]) -> None:
         sys.stdout.write(json.dumps(line) + "\n")
         sys.stdout.flush()
@@ -838,7 +889,7 @@ def batch(
             jobs.append(job)
     summary = run_batch(
         jobs,
-        Options(model, output_dir, headless, parallel, max_cost, max_total_cost, model or default_model_for_configured_sdk() or None),
+        Options(model, output_dir, headless, parallel, max_cost, max_total_cost, model or default_model_for_configured_sdk() or None, effort),
         get_base_output_dir(output_dir or context.config_manager.get("output_dir")),
         emit,
         lambda text: click.echo(text, err=True),

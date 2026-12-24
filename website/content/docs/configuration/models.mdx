@@ -38,8 +38,9 @@ Or edit `~/.reverse-api/config.json` directly:
 
 Claude models take an effort level, from `low` to `max`: how hard the agent
 thinks before acting. Higher effort is slower and costs more, and helps on hard
-captures. Set it with `/effort` or `Ctrl+E` in the session, or with
-`claude_effort` in the config. Leaving it unset keeps each model's default:
+captures. Set it with `/effort` or `Ctrl+E` in the session, with
+`claude_effort` in the config, or for one command with `--effort high` on
+`agent`, `engineer` and `batch`. Leaving it unset keeps each model's default:
 `medium` for Opus 5.5 and Haiku 5.5, `high` for the others. Haiku 4.5 has no
 effort setting.
 
