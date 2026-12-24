@@ -119,7 +119,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # [] isolates the agent from the user's own CLAUDE.md, hooks, plugins and MCP servers.
     "claude_setting_sources": [],
     # Effort for Claude agent and engineer sessions: "low" | "medium" | "high" | "xhigh" | "max".
-    # None keeps each model's default (Opus 5.5 and Haiku 5.5 default to "medium", the others to "high").
+    # None keeps each model's default (Opus 5.6, Opus 5.5 and Haiku 5.5 default to "medium", the others to "high").
     "claude_effort": None,
     "cursor_model": "composer-2.5",  # Model id for Cursor SDK (see Cursor.models.list())
     # When True, local agents load broader Cursor setting layers (plugins/team) so WebFetch/WebSearch
