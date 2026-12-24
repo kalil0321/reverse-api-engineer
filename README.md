@@ -242,7 +242,7 @@ Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout
 | `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
 | `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |
 | `pagination` | `{type, param, page_size}` |
-| `items` | `{count, limited, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
+| `items` | `{count, repeated, limited, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, the text after a single page's last item, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
 | `item`, `detail` | `{id_field, url_template}` of an item, and `{source, request}` for its full content |
 | `fields`, `sample` | For each field, how many items have a value (`filled`) and how many of those are not what its name says (`wrong`); and the first 3 items as returned |
 | `other_sources` | `{type, url}` of other places with the same data: sitemap, JSON-LD, RSS |

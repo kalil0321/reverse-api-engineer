@@ -29,6 +29,7 @@ from claude_agent_sdk import (
 )
 
 from .base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from .client_check import ClientCheck
 from .repl.bridge import stream_options
 from .utils import SDK_MAX_BUFFER_SIZE, build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
 from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECORDED, SERVER, TOOL
@@ -36,6 +37,11 @@ from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECOR
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
 logging.getLogger("claude_agent_sdk._internal.transport.subprocess_cli").setLevel(logging.WARNING)
+
+_REPORT_MISSING = (
+    "This run has no report yet. Write it now to {path}, as described above, with the outcome as it is: `blocked`, `not_found` or"
+    " `partial` with its reason when there is no working client. Change nothing else, and do not try the site again."
+)
 
 
 class ClaudeEngineer(BaseEngineer):
@@ -128,13 +134,20 @@ class ClaudeEngineer(BaseEngineer):
         analyze_and_generate starts one.
         """
         already_reported = False
+        check = ClientCheck(
+            self.scripts_dir / self._get_client_filename(), self._report_path, has_browser=self._has_browser(), page_seen=self._page_seen
+        )
+        turn = asyncio.Lock()
 
         @tool(TOOL, DESCRIPTION, INPUT_SCHEMA)
         async def report_client_verified(args: dict[str, Any]) -> dict[str, Any]:
             nonlocal already_reported
-            if already_reported:
-                return {"content": [{"type": "text", "text": ALREADY_RECORDED}]}
-            already_reported = True
+            async with turn:  # two calls at once must not both be the first
+                if already_reported:
+                    return {"content": [{"type": "text", "text": ALREADY_RECORDED}]}
+                if left := await asyncio.to_thread(check.left_to_do):
+                    return {"content": [{"type": "text", "text": left}], "is_error": True}
+                already_reported = True
             # Deliberately no manual message_store/UI logging here — the
             # generic ToolUseBlock/ToolResultBlock handling in
             # _process_streaming_response already logs every tool call,
@@ -337,6 +350,22 @@ class ClaudeEngineer(BaseEngineer):
         """Tools approved up front; [] is the SDK's default."""
         return []
 
+    async def _first_turn_ended(self, client: ClaudeSDKClient) -> None:
+        return None
+
+    async def _missing_report(self, client: ClaudeSDKClient, last_result: dict[str, Any]) -> dict[str, Any]:
+        """Asks for the report of a run that stopped without one, as a blocked agent does; its reason is worth the turn."""
+        if self._report_path is None or self._report_path.exists() or self._over_budget():
+            return last_result
+        ask = _REPORT_MISSING.format(path=self._report_path)
+        try:
+            self.message_store.save_prompt(ask)
+            await client.query(ask)
+            return await self._process_streaming_response(client) or last_result
+        except Exception as e:  # the run ends with what the first turn did
+            self._failure_hint(self._report_failure(e))
+            return last_result
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Runs the conversation with Claude: the brief, then follow-ups in the same session."""
         self.ui.header(self.run_id, self.prompt, self.model, self.sdk, mode=self.mode)
@@ -378,8 +407,10 @@ class ClaudeEngineer(BaseEngineer):
                 await client.query(opening)
 
                 last_result = await self._process_streaming_response(client)
+                await self._first_turn_ended(client)
                 if last_result is None:
                     return None
+                last_result = await self._missing_report(client, last_result)
 
                 while True:
                     follow_up = await self._prompt_follow_up()

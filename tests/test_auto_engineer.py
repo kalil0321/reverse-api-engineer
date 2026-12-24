@@ -542,6 +542,26 @@ class TestClaudeAutoEngineerAnalyze:
         assert options.strict_mcp_config is True
         assert options.max_buffer_size == SDK_MAX_BUFFER_SIZE
 
+    @pytest.mark.parametrize(
+        ("status", "shown"),
+        [({"status": "failed", "error": "timed out after 90 s"}, "failed"), ({"status": "connected"}, "unused"), ({"status": "failed"}, "failed")],
+    )
+    async def test_a_browser_that_never_started_is_not_called_unused(self, tmp_path, status, shown):
+        eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=True)
+        client = MagicMock(get_mcp_status=AsyncMock(return_value={"mcpServers": [{"name": "chrome-devtools", **status}]}))
+        await eng._first_turn_ended(client)
+        assert eng._browser_summary()["status"] == shown
+
+    async def test_a_status_claude_does_not_give_changes_nothing(self, tmp_path):
+        eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=True)
+        await eng._first_turn_ended(MagicMock(get_mcp_status=AsyncMock(side_effect=RuntimeError("closed"))))
+        assert eng._browser_summary()["status"] == "unused"
+
+    def test_a_headless_run_is_not_told_of_the_users_chrome(self, tmp_path):
+        own, headless = (self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=h)._build_auto_prompts()[1] for h in (False, True))
+        assert "REAL Chrome" in own and "accept its connection prompt" in own
+        assert "REAL Chrome" not in headless and "accept its connection prompt" not in headless and "had no browser" in headless
+
     @pytest.mark.asyncio
     async def test_exception_generic(self, tmp_path):
         """Generic exception returns None."""

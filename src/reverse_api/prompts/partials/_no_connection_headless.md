@@ -1,0 +1,1 @@
+If the browser's tools are missing or its connection fails, it did not start, which no one can fix during the run: do what you can with plain requests, and say in your summary and in the report's `notes` that you had no browser.

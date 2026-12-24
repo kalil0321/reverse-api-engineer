@@ -118,6 +118,12 @@ def test_the_budget_is_shared_and_what_is_left_goes_on(tmp_path, child):
     assert code == 0 and caps == [0.1, 0.1, 0.1, 0.1] and lines[-1]["total_cost_usd"] == 0.4
 
 
+@pytest.mark.parametrize("total,warned", [("0.5", True), ("5", False)])
+def test_a_total_too_small_for_the_limit_of_each_run_is_said_first(tmp_path, child, total, warned):
+    _, _, said = run(tmp_path, "https://a.example\nhttps://b.example\n", "--max-cost", "1", "--max-total-cost", total)
+    assert ("$0.25 for each of the 2 runs" in said) is warned
+
+
 def test_budget_holds_what_runs_may_still_spend():
     budget = Budget(total=1.0, per_run=None, waiting=4)
     assert budget.share(0) == 0.25 and budget.share(1) == 0.25
@@ -222,6 +228,8 @@ def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
         ({"status": "error", "error_kind": "network", "error": "x"}, "error"),
         ({"status": "ok", "report": {"outcome": "blocked", "reason": "captcha"}}, "blocked"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "incomplete_items", "message": "40 of 71"}]}, "partial"),
+        ({"status": "error", "error": "no client", "report": {"outcome": "blocked", "reason": "403 for all"}}, "blocked"),
+        ({"status": "error", "error": "no client", "report": {"outcome": "ok"}}, "error"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "completeness_unverified", "message": "6"}]}, "unverified"),
         ({"status": "ok", "report": None, "warnings": [{"code": "browser_failed", "message": "x"}]}, "partial"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "html_in_values", "message": "x"}]}, "ok"),

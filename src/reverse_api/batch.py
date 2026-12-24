@@ -89,10 +89,13 @@ def finished_jobs(results: str) -> Counter[tuple[str, str, str]]:
 
 def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     """A run's result in one word, with why when it is not ok: the agent's own word, unless the numbers say otherwise."""
-    if payload["status"] == "error":
-        return "budget" if payload.get("error_kind") == "budget_exceeded" else "error", payload.get("error")
     report = payload.get("report") or {}
     said, reason = report.get("outcome"), report.get("reason")
+    if payload["status"] == "error":
+        if payload.get("error_kind") == "budget_exceeded":
+            return "budget", payload.get("error")
+        # A site that refuses everyone, or has nothing of the kind, leaves no client to write.
+        return (str(said), reason or payload.get("error")) if said in ("blocked", "not_found") else ("error", payload.get("error"))
     if said not in (None, "ok"):
         return str(said), reason
     warnings: dict[str, str] = {w["code"]: w["message"] for w in payload.get("warnings") or []}
@@ -269,6 +272,14 @@ class Batch:
         self._own_servers = _own_opencode_url() is not None  # asked before any run starts one
         self._addresses: set[str] = set()
 
+    def _warn_of_small_shares(self) -> None:
+        total, most = self.options.max_total_cost, self.options.max_cost
+        if self.jobs and total is not None and most is not None and total / len(self.jobs) < most:
+            self.log(
+                f"warning: --max-total-cost ${total:g} leaves about ${total / len(self.jobs):.2f} for each of the {len(self.jobs)} runs,"
+                f" less than --max-cost ${most:g}: some may stop on their budget"
+            )
+
     def _finish(self, index: int, payload: dict[str, Any], seconds: float, log_path: Path | None) -> None:
         job = self.jobs[index]
         outcome, reason = outcome_of(payload)
@@ -348,6 +359,7 @@ class Batch:
         self._finish(index, payload, time.monotonic() - started, log_path)
 
     async def run(self) -> None:
+        self._warn_of_small_shares()
         if sys.platform != "win32" and (task := asyncio.current_task()) is not None:
             # The runs are in sessions of their own: a batch killed, or its terminal closed, would leave them going.
             for signum in (signal.SIGTERM, signal.SIGHUP):

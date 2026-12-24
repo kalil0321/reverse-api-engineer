@@ -49,6 +49,10 @@ def turn_end(status: str = "completed", error: str | None = None) -> Notificatio
     return Notification("turn/completed", wire.TurnCompletedNotification.model_validate({"threadId": THREAD, "turn": turn}))
 
 
+def verify_server(eng: Any, *, has_browser: bool) -> dict[str, Any]:
+    return verification_mcp.server_config(eng.scripts_dir / "api_client.py", eng._report_path, has_browser=has_browser)
+
+
 class FakeTurn:
     def __init__(self, events: list[Notification], block: bool = False) -> None:
         self.events, self.block = events, block
@@ -149,7 +153,7 @@ class TestConversation:
         assert fake.started["sandbox"] is openai_codex.Sandbox.full_access
         assert fake.started["approval_mode"] is openai_codex.ApprovalMode.deny_all
         assert fake.started["model"] == "gpt-6.1-sol"
-        assert fake.started["config"] == {"mcp_servers": {"verification": verification_mcp.server_config()}}
+        assert fake.started["config"] == {"mcp_servers": {"verification": verify_server(eng, has_browser=False)}}
         assert fake.started["cwd"] == str(eng.scripts_dir)
         assert sessions == [THREAD] and fake.closed
 
@@ -349,6 +353,14 @@ class TestNotifications:
         assert events == [{"event": "client_executed", "script_path": str(eng.scripts_dir / "api_client.py")}]
         assert eng.ui.tool_result.call_args.args[:2] == ("mcp__verification__report_client_verified", False)
 
+    def test_a_client_with_something_left_to_do_is_not_verified(self, eng):
+        events: list[dict[str, Any]] = []
+        eng._json_event_sink = events.append
+        call = {"id": "v1", "type": "mcpToolCall", "server": "verification", "tool": "report_client_verified", "arguments": {}}
+        result = {"content": [{"type": "text", "text": "Not recorded yet."}]}
+        self.run(eng, item("item/completed", **call, status="completed", result=result))
+        assert events == [] and eng.ui.tool_result.call_args.args[:2] == ("mcp__verification__report_client_verified", True)
+
     def test_a_failed_verify_call_reports_nothing(self, eng):
         events: list[dict[str, Any]] = []
         eng._json_event_sink = events.append
@@ -462,7 +474,7 @@ class TestBrowserServers:
         fake = fake_codex([FakeTurn([turn_end()])])
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="auto")
         await eng.analyze_and_generate()
-        servers = {**eng._browser_servers(), "verification": verification_mcp.server_config()}
+        servers = {**eng._browser_servers(), "verification": verify_server(eng, has_browser=True)}
         assert fake.started is not None and fake.started["config"] == {"mcp_servers": servers}
         assert "report_client_verified" in fake.started["developer_instructions"] + fake.messages[0]
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
+
+from claude_agent_sdk import ClaudeSDKClient
 
 from .agent_browser import allowed_tools_agent_browser_agent_mode
 from .agent_mode import AgentMode
@@ -13,6 +16,9 @@ from .copilot_engineer import CopilotEngineer
 from .engineer import ClaudeEngineer
 from .opencode_engineer import OpenCodeEngineer
 from .opencode_runtime import is_local_url
+from .run_report import BROWSER_SERVERS
+
+logger = logging.getLogger(__name__)
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
@@ -33,6 +39,18 @@ class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
         if self.agent_provider != "agent-browser":
             return []
         return [*allowed_tools_agent_browser_agent_mode(), "mcp__verification__report_client_verified"]
+
+    async def _first_turn_ended(self, client: ClaudeSDKClient) -> None:
+        """A browser server that never connected gives the agent no tool, so no call tells that it failed."""
+        if self.agent_provider == "agent-browser" or self._browser_log.worked:
+            return
+        try:
+            status = await asyncio.wait_for(client.get_mcp_status(), timeout=5)
+            for server in status["mcpServers"]:
+                if server["name"] in BROWSER_SERVERS and server["status"] == "failed":
+                    self._browser_log.never_started(str(server.get("error") or "its server did not connect"))
+        except Exception:
+            logger.debug("no MCP status from Claude", exc_info=True)
 
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():

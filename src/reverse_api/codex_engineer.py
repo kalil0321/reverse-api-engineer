@@ -292,7 +292,9 @@ class CodexEngineer(BaseEngineer):
         """A new thread with rae's instructions, or the run's saved thread when resuming."""
         from openai_codex import ApprovalMode, Sandbox
 
-        servers = {**self._browser_servers(), verification_mcp.SERVER: verification_mcp.server_config()}
+        client = self.scripts_dir / self._get_client_filename()
+        verify = verification_mcp.server_config(client, self._report_path, has_browser=self._has_browser())
+        servers = {**self._browser_servers(), verification_mcp.SERVER: verify}
         options: dict[str, Any] = {
             # Like rae's other backends the agent runs unsandboxed: toolchains write caches outside the
             # workspace and agent-browser starts Chrome from the shell. Nothing is then left to approve.
@@ -399,9 +401,12 @@ class CodexEngineer(BaseEngineer):
         elif item.type == "mcpToolCall":
             failed = item.error is not None or _value(item.status) == "failed"
             output = item.error.message if item.error is not None else _mcp_text(item.result)
-            if (item.server, item.tool) == (verification_mcp.SERVER, verification_mcp.TOOL) and not failed and not self._verified:
-                self._verified = True
-                self._client_verified()  # before its result, which the session's verified step reads
+            if (item.server, item.tool) == (verification_mcp.SERVER, verification_mcp.TOOL):
+                recorded = output in (verification_mcp.RECORDED, verification_mcp.ALREADY_RECORDED)
+                failed = failed or not recorded  # it may have answered with what is left to do
+                if not failed and not self._verified:
+                    self._verified = True
+                    self._client_verified()  # before its result, which the session's verified step reads
             self._tool_result(f"mcp__{item.server}__{item.tool}", failed, output, item.id)
         elif item.type == "fileChange":
             failed = _value(item.status) != "completed"

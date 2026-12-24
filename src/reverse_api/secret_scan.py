@@ -514,7 +514,7 @@ def without_secrets(value: Any, scripts_dir: Path) -> Any:
                 item = item.replace(secret, "***")
             return _fields_masked(item) if name in ("url", "body", "request") else item
         if isinstance(item, dict):
-            return {key: clean(inner, key) for key, inner in item.items()}
+            return {clean(key): clean(inner, key) for key, inner in item.items()}
         return [clean(inner) for inner in item] if isinstance(item, list) else item
 
     return clean(value)

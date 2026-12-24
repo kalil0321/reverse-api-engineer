@@ -25,7 +25,7 @@ REPORT: dict[str, Any] = {
     "auth": "none",
     "access": {"needs": "http", "note": None},
     "pagination": {"type": "offset", "param": "offset", "page_size": 6},
-    "items": {"count": 71, "limited": False, "site_total": 71, "total_source": "the page's heading", "complete": True, "check": None},
+    "items": {"count": 71, "repeated": None, "limited": False, "site_total": 71, "total_source": "the heading", "complete": True, "check": None},
     "item": {"id_field": "id", "url_template": "https://jobs.example.com/{id}"},
     "detail": {"source": "page", "request": "GET https://jobs.example.com/12"},
     "fields": {"title": {"filled": 71, "wrong": 0, "note": None}, "town": {"filled": 70, "wrong": 0, "note": "one job names none"}},
@@ -93,6 +93,16 @@ def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change
         ("page", ("second_source", None, 40), None),
         ("page", ("looked", "the page", 40), None),
         ("unknown", ("past_the_end", "GET /?page=2", 0), None),
+        ("none", ("page_end", "Contact us  Imprint  Follow us on LinkedIn", None), True),
+        ("none", ("page_end", "1 2 3 ... 9  Contact us", None), None),
+        ("none", ("page_end", "Mehr anzeigen  Kontakt", None), None),
+        ("none", ("page_end", "Page 1 of 2", None), None),
+        ("none", ("page_end", "1 2  Contact us", None), None),
+        ("none", ("page_end", "Showing 1–10 of 90", None), None),
+        ("none", ("page_end", "Showing 1 to 10 of 90", None), None),
+        ("none", ("page_end", "Showing 1–40 of 40", None), True),
+        ("none", ("page_end", "Page 1 of 1", None), True),
+        ("page", ("page_end", "Contact us", None), None),
         ("cursor", ("end_marker", "hasNextPage: false", None), True),
         ("page", None, None),
     ],
@@ -110,12 +120,27 @@ def test_a_list_is_complete_only_with_something_to_show_for_it(tmp_path, paging,
     [
         {"count": 40, "site_total": 40, "total_source": None},  # its own count again
         {"count": 60, "site_total": 40, "total_source": "nbHits"},  # some came twice
+        {"count": 10, "repeated": 10, "site_total": 20, "total_source": "20 jobs"},  # page 2 gave page 1 again
+        {"count": 60, "repeated": 10, "site_total": 70, "total_source": "70 jobs"},  # a page of unknown size, again
         {"count": 40, "site_total": 40, "total_source": "nbHits", "check": {"method": "past_the_end", "source": "/page/8", "count": 3}},
     ],
 )
 def test_a_total_alone_does_not_settle_what_other_facts_contradict(tmp_path, items):
-    report, warnings = read(tmp_path, {**REPORT, "items": {**items, "complete": True}})
+    report, warnings = read(tmp_path, {**REPORT, "pagination": {"type": "page"}, "items": {**items, "complete": True}})
     assert report and report["items"]["complete"] is None and len(warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        {"count": "90", "site_total": "90"},
+        {"count": 61, "repeated": 5, "site_total": 66},
+        {"count": 10, "repeated": 1, "site_total": 10},
+    ],
+)
+def test_a_total_settles_it_when_quoted_or_when_the_site_repeats_items(tmp_path, items):
+    report, warnings = read(tmp_path, {**REPORT, "items": {**items, "total_source": "nbHits", "complete": True}, "fields": {}})
+    assert report and report["items"]["complete"] is True and warnings == []
 
 
 @pytest.mark.parametrize("template", ["{url}", "https://jobs.example.com/list", ""])
@@ -442,3 +467,18 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
         session.call_args.kwargs["runner"]("again", None)
     assert session.call_args.kwargs["max_cost"] == 0.5
     assert later.call_args.kwargs["max_cost"] == 0.5
+
+
+def test_a_second_source_settles_many_repeats(tmp_path):
+    check = {"method": "second_source", "source": "GET /sitemap.xml", "count": 90}
+    items = {"count": 90, "repeated": 10, "site_total": 100, "total_source": "100 jobs", "complete": True, "check": check}
+    report, _ = read(tmp_path, {**REPORT, "pagination": {"type": "page", "page_size": 10}, "items": items, "fields": {}})
+    assert report and report["items"]["complete"] is True
+
+
+def test_a_session_quoted_to_explain_a_refusal_is_masked(tmp_path):
+    session = fake_secret() + fake_secret()
+    reason = f"403 even with Cookie: sessionid={session}; lang=de"
+    report, _ = read(tmp_path, {**REPORT, "outcome": "blocked", "reason": reason, "notes": ["cookie: from the home page, renewed daily"]})
+    assert report and session not in json.dumps(report) and "lang=de" in report["reason"]
+    assert report["notes"] == ["cookie: from the home page, renewed daily"]
