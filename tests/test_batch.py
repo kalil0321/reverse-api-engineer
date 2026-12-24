@@ -17,9 +17,9 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import batch, context
-from reverse_api.batch import Budget, Job, Options, outcome_of, read_jobs
-from reverse_api.cli import main
+from reverse_api.cli import batch, main
+from reverse_api.cli.batch import Budget, Job, Options, outcome_of, read_jobs
+from reverse_api.runs import context
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
 CHILD = """
@@ -186,7 +186,7 @@ def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, 
         textwrap.dedent(f"""
         import signal, sys
         signal.signal(signal.SIGINT, signal.{"default_int_handler" if sig == signal.SIGINT else "SIG_IGN"})
-        from reverse_api import batch
+        from reverse_api.cli import batch
         from reverse_api.cli import main
         real = batch._command
         batch._command = lambda *a: [sys.executable, {str(tmp_path / "child.py")!r}, *real(*a)[4:]]
@@ -274,7 +274,7 @@ async def test_a_run_asked_to_stop_can_still_answer():
     code = (
         "import asyncio, signal\n"
         "signal.signal(signal.SIGINT, signal.default_int_handler)\n"  # a test run started with & leaves it ignored
-        "from reverse_api.cli import _break_as_ctrl_c\n"
+        "from reverse_api.cli.commands import _break_as_ctrl_c\n"
         "_break_as_ctrl_c(); print('up', flush=True)\n"
         "try: asyncio.run(asyncio.sleep(60))\n"
         "except KeyboardInterrupt: print('answered', flush=True)"

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from reverse_api.runtime_commands import decode_process_output, resolve_windows_command
+from reverse_api.system.processes import decode_process_output, resolve_windows_command
 
 
 def test_utf8_output_preferred_over_legacy_locale(monkeypatch):
@@ -99,7 +99,7 @@ async def test_stopping_a_tree_also_stops_what_the_child_started(tmp_path):
     import asyncio
     import os
 
-    from reverse_api.runtime_commands import NEW_PROCESS_GROUP, stop_process_tree
+    from reverse_api.system.processes import NEW_PROCESS_GROUP, stop_process_tree
 
     pid_file = tmp_path / "grand child.pid"  # a space in the path, as a temp folder may have
     # The grandchild ignores SIGTERM, so only the SIGKILL after the grace period stops it. It writes its pid once

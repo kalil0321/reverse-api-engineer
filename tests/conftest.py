@@ -37,23 +37,23 @@ def app_dir(tmp_path_factory, monkeypatch):
     app = tmp_path_factory.mktemp("reverse-api")
     monkeypatch.setenv("RAE_HOME", str(app))
     # Tests never install npm packages: a browser server without rae's own copy goes through npx.
-    monkeypatch.setattr("reverse_api.node_packages._install_later", lambda spec, root: None)
+    monkeypatch.setattr("reverse_api.system.node._install_later", lambda spec, root: None)
     # Nor hold the browser profile's lock, which a real run or another test process may have.
-    monkeypatch.setattr("reverse_api.browser_profile._lock_path", lambda: app / "profile.lock")
+    monkeypatch.setattr("reverse_api.browser.profile._lock_path", lambda: app / "profile.lock")
     # Nor take the machine's uv for the shared venv: a test of uv says so.
-    monkeypatch.setattr("reverse_api.script_runner._find_uv", lambda: None)
+    monkeypatch.setattr("reverse_api.runs.scripts._find_uv", lambda: None)
     # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", _NoClaude)
     # What an earlier test found on the PATH stays out of this one.
-    monkeypatch.setattr("reverse_api.agent_browser._SHELL_INVOKER", None)
+    monkeypatch.setattr("reverse_api.browser.agentbrowser._SHELL_INVOKER", None)
     # Each test starts unisolated, whatever the shell running them says; a policy turned on stays in its test.
     monkeypatch.delenv("RAE_ISOLATED", raising=False)
-    monkeypatch.setattr("reverse_api.isolation._active", None)
-    monkeypatch.setattr("reverse_api.effort._chosen", {})
-    monkeypatch.setattr("reverse_api.isolation._flagged", False)
-    if (context := sys.modules.get("reverse_api.context")) is not None:
+    monkeypatch.setattr("reverse_api.isolation.policy._active", None)
+    monkeypatch.setattr("reverse_api.engines.effort._chosen", {})
+    monkeypatch.setattr("reverse_api.isolation.policy._flagged", False)
+    if (context := sys.modules.get("reverse_api.runs.context")) is not None:
         from reverse_api.config import ConfigManager
-        from reverse_api.session import SessionManager
+        from reverse_api.runs.session import SessionManager
 
         monkeypatch.setattr(context, "config_manager", ConfigManager(app / "config.json"))
         monkeypatch.setattr(context, "session_manager", SessionManager(app / "history.json"))
@@ -125,14 +125,14 @@ def har_file(tmp_path, sample_har_data):
 def _no_chrome_browser_url(monkeypatch):
     """Keep a developer's own chrome_browser_url (config or env) out of chrome-mcp argument tests."""
     monkeypatch.delenv("RAE_CHROME_BROWSER_URL", raising=False)
-    monkeypatch.setattr("reverse_api.chrome_mcp._configured_browser_url", lambda: None)
+    monkeypatch.setattr("reverse_api.browser.chrome._configured_browser_url", lambda: None)
 
 
 @pytest.fixture(autouse=True)
 def quick_opencode_turns(monkeypatch):
     """An OpenCode turn ends after its sessions have stayed quiet for a moment; tests need not wait that long."""
-    monkeypatch.setattr("reverse_api.opencode_engineer.SETTLE", 0.01)
-    monkeypatch.setattr("reverse_api.opencode_engineer.SILENCE_LIMIT", 5.0)  # a turn that never ends fails fast
-    monkeypatch.setattr("reverse_api.opencode_engineer.MODEL_WAIT", 0.05)
-    monkeypatch.setattr("reverse_api.opencode_runtime.HTTP_RETRY_BASE_DELAY", 0.0)
-    monkeypatch.setattr("reverse_api.opencode_runtime.HTTP_RETRY_MAX_DELAY", 0.05)
+    monkeypatch.setattr("reverse_api.engines.opencode.engineer.SETTLE", 0.01)
+    monkeypatch.setattr("reverse_api.engines.opencode.engineer.SILENCE_LIMIT", 5.0)  # a turn that never ends fails fast
+    monkeypatch.setattr("reverse_api.engines.opencode.engineer.MODEL_WAIT", 0.05)
+    monkeypatch.setattr("reverse_api.engines.opencode.client.HTTP_RETRY_BASE_DELAY", 0.0)
+    monkeypatch.setattr("reverse_api.engines.opencode.client.HTTP_RETRY_MAX_DELAY", 0.05)

@@ -11,9 +11,9 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.cli import agent, engineer
-from reverse_api.json_output import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
-from reverse_api.secret_scan import format_findings, scan_output_dir
+from reverse_api.checks.secrets import format_findings, scan_output_dir
+from reverse_api.cli.commands import agent, engineer
+from reverse_api.output.payload import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 
 from .fake_secrets import fake_secret
 
@@ -330,7 +330,7 @@ def test_a_scanner_failure_reports_no_exception_text(tmp_path: Path, monkeypatch
     def fail(script_path: object) -> list:
         raise ValueError(f"netloc 'rae:{secret}@host' contains invalid characters")
 
-    monkeypatch.setattr("reverse_api.json_output.scan_output_dir", fail)
+    monkeypatch.setattr("reverse_api.output.payload.scan_output_dir", fail)
     client = _write_clean_client(tmp_path / "scripts" / "r1")
 
     for payload in _payloads(client):
@@ -570,8 +570,8 @@ def test_a_missing_client_is_an_engine_failure_before_any_scan(tmp_path: Path) -
 @pytest.mark.parametrize(
     ("command", "args", "target", "result"),
     [
-        (agent, ["-p", "capture acme"], "reverse_api.cli.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
-        (engineer, ["r1"], "reverse_api.cli.run_engineer", {}),
+        (agent, ["-p", "capture acme"], "reverse_api.cli.commands.run_agent_capture", {"run_id": "r1", "mode": "auto"}),
+        (engineer, ["r1"], "reverse_api.cli.commands.run_engineer", {}),
     ],
 )
 def test_the_cli_fails_a_run_whose_client_leaks_a_secret(tmp_path: Path, flag: str, command, args, target, result) -> None:

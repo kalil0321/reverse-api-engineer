@@ -1,4 +1,4 @@
-"""Tests for client_check.py: what the agent hears when it reports its client as done."""
+"""Tests for checks/client.py: what the agent hears when it reports its client as done."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from reverse_api import client_check
-from reverse_api.client_check import ClientCheck
-from reverse_api.run_report import read_report
+from reverse_api.checks import client as client_check
+from reverse_api.checks.client import ClientCheck
+from reverse_api.checks.report import read_report
 from tests.fake_secrets import fake_secret
 from tests.test_agent_mode import build
 from tests.test_run_report import REPORT

@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import effort
+from .engines import effort
 
 DEFAULT_OPENCODE_PROVIDER = "opencode"
 DEFAULT_OPENCODE_MODEL = "big-pickle"
@@ -135,7 +135,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
-    # Isolated runs (see isolation.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
+    # Isolated runs (see isolation/policy.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
     # --isolated turn it on too; nothing turns it off.
     "isolated": False,
     "allowed_origins": [],  # the origins an isolated capture may reach; [] means the start URL's alone

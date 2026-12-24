@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from reverse_api.base_engineer import configured_extras
-from reverse_api.engineer import ClaudeEngineer
+from reverse_api.engines.base import configured_extras
+from reverse_api.engines.claude.engineer import ClaudeEngineer
 
 
 def engineer(tmp_path: Path, **kwargs) -> ClaudeEngineer:
@@ -60,7 +60,7 @@ def test_the_settings_turn_them_on(settings, extras):
 
 @pytest.mark.parametrize("mode", ["engineer", "agent"])
 def test_the_settings_reach_the_engine(tmp_path, monkeypatch, mode):
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
     from tests.test_cli_engines import ENGINES, har, run_engine
 
     engine = run_engine(tmp_path, monkeypatch, "claude", ENGINES[(mode, "claude")], generate_mcp=True, generate_cli=True)

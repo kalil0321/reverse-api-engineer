@@ -8,12 +8,12 @@ from typing import Any
 
 import pytest
 
-from reverse_api import context
-from reverse_api.browser_profile import SavedProfile
-from reverse_api.engineer import ClaudeEngineer
-from reverse_api.run_report import BrowserLog, read_report
-from reverse_api.runner import run_engine
-from reverse_api.utils import get_har_dir
+from reverse_api.browser.profile import SavedProfile
+from reverse_api.checks.report import BrowserLog, read_report
+from reverse_api.engines.claude.engineer import ClaudeEngineer
+from reverse_api.engines.runner import run_engine
+from reverse_api.paths import get_har_dir
+from reverse_api.runs import context
 from tests.fake_secrets import fake_secret
 from tests.test_agent_mode import SDKS, build
 
@@ -259,7 +259,7 @@ def test_the_report_and_a_dead_browser_reach_the_json_result(tmp_path, monkeypat
     """The whole path of `agent --json`: the work folder exists for the run, its report is read, then it goes."""
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     seen: dict[str, Any] = {}
 
@@ -273,7 +273,7 @@ def test_the_report_and_a_dead_browser_reach_the_json_result(tmp_path, monkeypat
         self.message_store.save_tool_result("mcp__chrome-devtools__new_page", True, "The browser is already running")
         return {"script_path": str(client), "usage": {"estimated_cost_usd": 0.1}}
 
-    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer.analyze_and_generate", analyze)
+    monkeypatch.setattr("reverse_api.engines.claude.agent.ClaudeAutoEngineer.analyze_and_generate", analyze)
     monkeypatch.chdir(tmp_path)
     context.config_manager.set("real_time_sync", True)
     result = CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "--headless", "-o", str(tmp_path / "out"), "--json"])
@@ -340,7 +340,7 @@ async def test_opencode_is_interrupted_at_the_budget(tmp_path, monkeypatch):
 def test_a_budget_the_sdk_cannot_hold_is_refused_before_the_run(command):
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     context.config_manager.set("sdk", "codex")
     context.session_manager.add_run("run1", "x", mode="manual")
@@ -356,7 +356,7 @@ def test_a_budget_the_sdk_cannot_hold_is_refused_before_the_run(command):
 def test_a_budget_is_a_positive_amount(value):
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     assert CliRunner().invoke(cli.main, ["agent", "-p", "x", "--json", "--max-cost", value]).exit_code == 2
 
@@ -459,7 +459,7 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     monkeypatch.setattr(cli, "_in_terminal", lambda: True)
     with patch("reverse_api.repl.app.run_session") as session, patch.object(cli, "engineer_from_prompt") as later:

@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import codex_engineer, verification_mcp
-from reverse_api.codex_engineer import (
+from reverse_api.checks import server as verification_mcp
+from reverse_api.engines.codex import engineer as codex_engineer
+from reverse_api.engines.codex.agent import CodexAutoEngineer
+from reverse_api.engines.codex.engineer import (
     FILE_EDITS,
     INSTALL_HELP,
     SIGN_IN_HELP,
-    CodexAutoEngineer,
     CodexEngineer,
     CodexSetupError,
     _command_text,
@@ -172,7 +173,7 @@ class TestConversation:
 
     @pytest.mark.parametrize("cls,provider", [(CodexEngineer, None), (CodexAutoEngineer, "agent-browser")])
     def test_codex_asks_in_its_reply_not_with_claudes_ask_tool(self, tmp_path, cls, provider):
-        from reverse_api.auto_engineer import ClaudeAutoEngineer
+        from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
         eng = engineer(tmp_path, cls, **({"agent_provider": provider} if provider else {}))
         prompts = "".join(ClaudeAutoEngineer._build_auto_prompts(eng) if provider else eng._build_prompts())
@@ -443,7 +444,7 @@ class TestBrowserServers:
 
     @pytest.mark.parametrize("headless,flags", [(False, ["--autoConnect"]), (True, ["--headless", "--isolated"])])
     def test_chrome_mcp_attaches_to_the_users_chrome_unless_headless(self, tmp_path, headless, flags):
-        from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+        from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
 
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=headless)
         args = eng._browser_servers()["chrome-devtools"]["args"]
@@ -453,7 +454,7 @@ class TestBrowserServers:
         assert engineer(tmp_path, CodexAutoEngineer, agent_provider="agent-browser")._browser_servers() == {}
 
     def test_chrome_mcp_attaches_to_a_configured_browser_url(self, tmp_path, monkeypatch):
-        from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+        from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
 
         monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "http://10.0.0.5:9222")
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=False)

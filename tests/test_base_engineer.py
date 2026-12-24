@@ -1,4 +1,4 @@
-"""Tests for base_engineer.py - BaseEngineer abstract class."""
+"""Tests for engines/base.py - BaseEngineer abstract class."""
 
 import os
 import shlex
@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api.base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
 
 
 def _split_run_command(command):
@@ -44,8 +44,8 @@ class TestBaseEngineerInit:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 engineer = ConcreteEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -66,8 +66,8 @@ class TestBaseEngineerInit:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_docs_dir", return_value=tmp_path / "docs") as mock_docs:
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs") as mock_docs:
+            with patch("reverse_api.engines.base.MessageStore"):
                 engineer = ConcreteEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -87,9 +87,9 @@ class TestBaseEngineerInit:
         client_path = scripts_dir / "api_client.ts"
         client_path.write_text("export {};\n")
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.base_engineer.SessionManager") as mock_session_manager:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
                     mock_session_manager.return_value.get_run.return_value = None
                     engineer = ConcreteEngineer(
                         run_id="test123",
@@ -113,9 +113,9 @@ class TestBaseEngineerInit:
         typescript_client = scripts_dir / "api_client.ts"
         typescript_client.write_text("export {};\n")
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.base_engineer.SessionManager") as mock_session_manager:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
                     mock_session_manager.return_value.get_run.return_value = {
                         "paths": {"script_path": str(typescript_client)}
                     }
@@ -144,9 +144,9 @@ class TestBaseEngineerInit:
         os.utime(python_client, (1_700_000_000, 1_700_000_000))
         os.utime(typescript_client, (1_700_000_010, 1_700_000_010))
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.base_engineer.SessionManager") as mock_session_manager:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
                     mock_session_manager.return_value.get_run.return_value = None
                     engineer = ConcreteEngineer(
                         run_id="test123",
@@ -167,8 +167,8 @@ class TestBaseEngineerInit:
         scripts_dir.mkdir()
         (scripts_dir / "api_client.ts").write_text("export {};\n")
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
+            with patch("reverse_api.engines.base.MessageStore"):
                 engineer = ConcreteEngineer(
                     run_id="test123",
                     har_path=har_path,
@@ -195,9 +195,9 @@ class TestBaseEngineerHelpers:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     return ConcreteEngineer(**defaults)
 
     def test_get_output_extension_python(self, tmp_path):
@@ -501,7 +501,7 @@ class TestBaseEngineerHelpers:
         """BaseEngineer's own version (shared by OpenCode/Copilot/Cursor,
         which don't subclass ClaudeEngineer) must NOT append
         REPORT_CLIENT_VERIFIED_INSTRUCTION — that tool only exists for the
-        Claude Agent SDK path (see engineer.py's ClaudeEngineer override,
+        Claude Agent SDK path (see claude/engineer.py's ClaudeEngineer override,
         the one place this actually gets appended, and its own test
         coverage in test_engineer.py). Regression flagged by automated
         review: an earlier version of this appended it here directly,
@@ -516,7 +516,7 @@ class TestBaseEngineerHelpers:
         """Token round-trips alone cannot detect unsafe double-quoted substitutions."""
         eng = self._make_engineer(tmp_path, output_language=language)
         eng.scripts_dir = tmp_path / "client $(printf injected) `printf injected`"
-        monkeypatch.setattr("reverse_api.base_engineer.sys.platform", "linux")
+        monkeypatch.setattr("reverse_api.engines.base.sys.platform", "linux")
         command = eng._get_run_command()
         paths = [token for token in shlex.split(command) if str(tmp_path) in token]
         assert paths
@@ -525,19 +525,19 @@ class TestBaseEngineerHelpers:
 
     def test_quote_path_posix(self, monkeypatch):
         """POSIX platforms use shlex.quote (single quotes for spaces)."""
-        from reverse_api import base_engineer as be
+        from reverse_api.engines import base as be
 
         monkeypatch.setattr(be.sys, "platform", "linux")
-        from reverse_api.base_engineer import BaseEngineer
+        from reverse_api.engines.base import BaseEngineer
 
         assert BaseEngineer._quote_path("/tmp/my dir/pom.xml") == "'/tmp/my dir/pom.xml'"
 
     def test_quote_path_windows(self, monkeypatch):
         """Windows uses list2cmdline double-quoting that cmd.exe/PowerShell parse."""
-        from reverse_api import base_engineer as be
+        from reverse_api.engines import base as be
 
         monkeypatch.setattr(be.sys, "platform", "win32")
-        from reverse_api.base_engineer import BaseEngineer
+        from reverse_api.engines.base import BaseEngineer
 
         assert BaseEngineer._quote_path(r"C:\Users\John Smith\pom.xml") == '"C:\\Users\\John Smith\\pom.xml"'
 
@@ -555,9 +555,9 @@ class TestBaseEngineerBuildPrompt:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
+                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
                     mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
                     return ConcreteEngineer(**defaults)
 
@@ -664,10 +664,10 @@ class TestBaseEngineerBuildPrompt:
         client_path = scripts_dir / "api_client.js"
         client_path.write_text("export {};\n")
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.base_engineer.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.base_engineer.MessageStore") as mock_ms:
-                    with patch("reverse_api.base_engineer.SessionManager") as mock_session_manager:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
+            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
+                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
+                    with patch("reverse_api.engines.base.SessionManager") as mock_session_manager:
                         mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
                         mock_session_manager.return_value.get_run.return_value = None
                         eng = ConcreteEngineer(
@@ -697,9 +697,9 @@ class TestBaseEngineerSync:
             "output_dir": str(tmp_path),
         }
         defaults.update(kwargs)
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
+                with patch("reverse_api.engines.base.MessageStore"):
                     return ConcreteEngineer(**defaults)
 
     def test_start_sync_disabled(self, tmp_path):
@@ -744,9 +744,9 @@ class TestBaseEngineerSync:
         eng = self._make_engineer(tmp_path, enable_sync=True)
         eng.scripts_dir = scripts_dir
 
-        with patch("reverse_api.base_engineer.generate_folder_name", return_value="test_project"):
-            with patch("reverse_api.base_engineer.get_available_directory", return_value=tmp_path / "local" / "test_project"):
-                with patch("reverse_api.base_engineer.FileSyncWatcher") as mock_watcher_cls:
+        with patch("reverse_api.engines.base.generate_folder_name", return_value="test_project"):
+            with patch("reverse_api.engines.base.get_available_directory", return_value=tmp_path / "local" / "test_project"):
+                with patch("reverse_api.engines.base.FileSyncWatcher") as mock_watcher_cls:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
 
@@ -762,9 +762,9 @@ class TestBaseEngineerSync:
         docs_dir = tmp_path / "docs"
         docs_dir.mkdir(parents=True)
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.base_engineer.get_docs_dir", return_value=docs_dir):
-                with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
+            with patch("reverse_api.engines.base.get_docs_dir", return_value=docs_dir):
+                with patch("reverse_api.engines.base.MessageStore"):
                     har_path = tmp_path / "test.har"
                     har_path.touch()
                     eng = ConcreteEngineer(
@@ -776,9 +776,9 @@ class TestBaseEngineerSync:
                         output_mode="docs",
                     )
 
-        with patch("reverse_api.base_engineer.generate_folder_name", return_value="test_docs"):
-            with patch("reverse_api.base_engineer.get_available_directory", return_value=tmp_path / "local" / "test_docs"):
-                with patch("reverse_api.base_engineer.FileSyncWatcher") as mock_watcher_cls:
+        with patch("reverse_api.engines.base.generate_folder_name", return_value="test_docs"):
+            with patch("reverse_api.engines.base.get_available_directory", return_value=tmp_path / "local" / "test_docs"):
+                with patch("reverse_api.engines.base.FileSyncWatcher") as mock_watcher_cls:
                     mock_watcher = MagicMock()
                     mock_watcher_cls.return_value = mock_watcher
                     eng.start_sync()
@@ -793,8 +793,8 @@ class TestSyncFolderNaming:
         har_path = tmp_path / "test.har"
         har_path.touch()
         monkeypatch.chdir(tmp_path)
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "runs" / "scripts" / "r1"):
-            with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "runs" / "scripts" / "r1"):
+            with patch("reverse_api.engines.base.MessageStore"):
                 eng = ConcreteEngineer(run_id="r1", har_path=har_path, prompt="the jobs api", output_dir=str(tmp_path), enable_sync=True, **kwargs)
         eng.scripts_dir.mkdir(parents=True)
         eng.ui = MagicMock()
@@ -813,7 +813,7 @@ class TestSyncFolderNaming:
             return "jobs_api"
 
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", slow_name)
+        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", slow_name)
 
         eng.start_sync()
         assert eng.sync_watcher is None  # the run goes on while the model answers
@@ -830,8 +830,8 @@ class TestSyncFolderNaming:
 
         named = threading.Event()
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
-        monkeypatch.setattr("reverse_api.base_engineer.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
+        monkeypatch.setattr("reverse_api.engines.base.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
 
         eng.start_sync()
         naming = eng._naming
@@ -847,7 +847,7 @@ class TestSyncFolderNaming:
 
         named = threading.Event()
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
+        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", lambda prompt, **kw: named.wait(5) and "jobs_api")
 
         eng.start_sync()
         started = time.monotonic()
@@ -875,8 +875,8 @@ class TestSyncFolderNaming:
 
         opening, opened = threading.Event(), threading.Event()
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.base_engineer.generate_folder_name", lambda prompt, **kw: "jobs_api")
-        monkeypatch.setattr("reverse_api.base_engineer.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        monkeypatch.setattr("reverse_api.engines.base.generate_folder_name", lambda prompt, **kw: "jobs_api")
+        monkeypatch.setattr("reverse_api.engines.base.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
         watcher = MagicMock()
 
         def slow_open(name):
@@ -909,12 +909,12 @@ class TestSyncFolderNaming:
             eng.stop_sync()
 
     def test_opencode_names_its_folder_from_the_prompt_without_a_model(self, tmp_path, monkeypatch):
-        from reverse_api.opencode_engineer import OpenCodeEngineer
+        from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 
         har_path = tmp_path / "test.har"
         har_path.touch()
         monkeypatch.chdir(tmp_path)
-        with patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.MessageStore"):
             eng = OpenCodeEngineer(  # no sdk given: the engine itself decides how its folder is named
                 run_id="r1", har_path=har_path, prompt="the jobs api", output_dir=str(tmp_path), enable_sync=True,
                 opencode_provider="opencode", opencode_model="ollama/qwen3:4b",
@@ -924,7 +924,7 @@ class TestSyncFolderNaming:
         async def no_model(prompt):
             raise AssertionError("the prompt went to a model")
 
-        monkeypatch.setattr("reverse_api.utils._generate_folder_name_async", no_model)
+        monkeypatch.setattr("reverse_api.runs.naming._generate_folder_name_async", no_model)
 
         eng.start_sync()
         eng._naming.join()

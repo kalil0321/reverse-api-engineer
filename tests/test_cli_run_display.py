@@ -8,10 +8,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import cli, context, history_view, run_command
-from reverse_api.base_engineer import OTHER_OPTION
-from reverse_api.engineer import ClaudeEngineer
-from reverse_api.session import SessionManager
+from reverse_api.cli import commands as cli
+from reverse_api.cli import history as history_view
+from reverse_api.cli import run as run_command
+from reverse_api.engines.base import OTHER_OPTION
+from reverse_api.engines.claude.engineer import ClaudeEngineer
+from reverse_api.runs import context
+from reverse_api.runs.session import SessionManager
 from tests.fake_venv import ready_venv
 
 PROMPT = "get [/api/v1] for [slug]"

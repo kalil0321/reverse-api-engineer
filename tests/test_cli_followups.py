@@ -13,12 +13,8 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.cli import (
-    AGENT_JSON_SCHEMA_VERSION,
-    _build_engineer_payload,
-    engineer,
-    main,
-)
+from reverse_api.cli import main
+from reverse_api.cli.commands import AGENT_JSON_SCHEMA_VERSION, _build_engineer_payload, engineer
 
 EXPECTED_ENGINEER_KEYS = {
     "schema_version",
@@ -154,7 +150,7 @@ class TestEngineerCommandJson:
         client = tmp_path / "api_client.py"
         client.write_text("")
         fake_result = {"script_path": str(client), "usage": {"total_cost": 0.0}}
-        with patch("reverse_api.cli.run_engineer", return_value=fake_result):
+        with patch("reverse_api.cli.commands.run_engineer", return_value=fake_result):
             result = runner.invoke(engineer, ["abc123", "--json"])
         assert result.exit_code == 0, result.output
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -166,7 +162,7 @@ class TestEngineerCommandJson:
     def test_json_emits_error_on_not_found(self):
         runner = CliRunner()
         # run_engineer returns None when the run can't be located
-        with patch("reverse_api.cli.run_engineer", return_value=None):
+        with patch("reverse_api.cli.commands.run_engineer", return_value=None):
             result = runner.invoke(engineer, ["doesnotexist", "--json"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -177,7 +173,7 @@ class TestEngineerCommandJson:
 
     def test_json_emits_error_on_keyboard_interrupt(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", side_effect=KeyboardInterrupt):
+        with patch("reverse_api.cli.commands.run_engineer", side_effect=KeyboardInterrupt):
             result = runner.invoke(engineer, ["abc123", "--json"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -186,7 +182,7 @@ class TestEngineerCommandJson:
 
     def test_json_emits_error_on_exception(self):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", side_effect=RuntimeError("boom")):
+        with patch("reverse_api.cli.commands.run_engineer", side_effect=RuntimeError("boom")):
             result = runner.invoke(engineer, ["abc123", "--json"])
         assert result.exit_code == 1
         payload = json.loads(result.stdout.strip().splitlines()[-1])
@@ -197,7 +193,7 @@ class TestEngineerCommandJson:
         """--prompt without --fresh must reach run_engineer as additional_instructions
         even on the JSON path (regression for the cubic-dev-ai catch on PR #63)."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
+        with patch("reverse_api.cli.commands.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--json", "-p", "add pagination"])
         assert result.exit_code == 0, result.output
         kwargs = mock_run.call_args.kwargs
@@ -207,7 +203,7 @@ class TestEngineerCommandJson:
 
     def test_fresh_with_prompt_threaded_as_main(self, tmp_path):
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
+        with patch("reverse_api.cli.commands.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(
                 engineer, ["abc123", "--json", "--fresh", "-p", "extract auth"]
             )
@@ -220,7 +216,7 @@ class TestEngineerCommandJson:
     def test_no_interactive_flag_accepted(self, tmp_path):
         """--no-interactive is reserved for symmetry; should not crash."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}):
+        with patch("reverse_api.cli.commands.run_engineer", return_value={"script_path": str(client(tmp_path))}):
             result = runner.invoke(engineer, ["abc123", "--no-interactive"])
         assert result.exit_code == 0, result.output
 
@@ -233,7 +229,7 @@ class TestEngineerJsonMissingRunId:
     """
 
     def test_json_emits_misuse_payload_when_run_id_missing(self):
-        from reverse_api.cli import engineer
+        from reverse_api.cli.commands import engineer
 
         runner = CliRunner()
         result = runner.invoke(engineer, ["--json"])
@@ -249,7 +245,7 @@ class TestEngineerJsonMissingRunId:
 
     def test_plain_invocation_still_emits_click_style_error(self):
         """Non-JSON path keeps Click's familiar Usage + Error format on stderr."""
-        from reverse_api.cli import engineer
+        from reverse_api.cli.commands import engineer
 
         runner = CliRunner()
         result = runner.invoke(engineer, [])
@@ -267,7 +263,7 @@ class TestSchemaV2Normalization:
         """Claude SDK emits cache_creation_input_tokens / estimated_cost_usd;
         Copilot/OpenCode use different keys. Normalization gives a stable
         subset and parks everything under .raw."""
-        from reverse_api.json_output import _normalize_usage
+        from reverse_api.output.payload import _normalize_usage
 
         out = _normalize_usage({
             "input_tokens": 10,
@@ -292,14 +288,14 @@ class TestSchemaV2Normalization:
     def test_normalize_usage_alt_legacy_keys(self):
         """`total_cost` (Copilot) and direct `cache_read_tokens` (already-normalized
         input) map cleanly through the same pipeline."""
-        from reverse_api.json_output import _normalize_usage
+        from reverse_api.output.payload import _normalize_usage
 
         out = _normalize_usage({"total_cost": 0.42, "cache_read_tokens": 5})
         assert out["total_cost_usd"] == 0.42
         assert out["cache_read_tokens"] == 5
 
     def test_normalize_usage_opencode_keys(self):
-        from reverse_api.json_output import _normalize_usage
+        from reverse_api.output.payload import _normalize_usage
 
         out = _normalize_usage({"cache_creation_tokens": 50, "cache_read_tokens": 100, "cost": 0.15, "estimated_cost_usd": 0.15})
         assert out["cache_write_tokens"] == 50
@@ -307,14 +303,14 @@ class TestSchemaV2Normalization:
         assert out["total_cost_usd"] == 0.15
 
     def test_normalize_usage_empty(self):
-        from reverse_api.json_output import _normalize_usage
+        from reverse_api.output.payload import _normalize_usage
 
         assert _normalize_usage(None) == {}
         assert _normalize_usage({}) == {}
         assert _normalize_usage("not a dict") == {}
 
     def test_classify_error_kinds(self):
-        from reverse_api.json_output import _classify_error
+        from reverse_api.output.payload import _classify_error
 
         assert _classify_error(None) is None
         assert _classify_error(KeyboardInterrupt()) == "interrupted"
@@ -331,7 +327,7 @@ class TestSchemaV2Normalization:
 
     def test_misuse_payload_has_misuse_kind(self):
         """`agent --json` without --prompt → error_kind=misuse (not unknown)."""
-        from reverse_api.cli import agent
+        from reverse_api.cli.commands import agent
 
         runner = CliRunner()
         result = runner.invoke(agent, ["--json"])
@@ -339,21 +335,21 @@ class TestSchemaV2Normalization:
         assert payload["error_kind"] == "misuse"
 
     def test_keyboard_interrupt_payload_has_interrupted_kind(self):
-        from reverse_api.cli import agent
+        from reverse_api.cli.commands import agent
 
         runner = CliRunner()
-        with patch("reverse_api.cli.run_agent_capture", side_effect=KeyboardInterrupt):
+        with patch("reverse_api.cli.commands.run_agent_capture", side_effect=KeyboardInterrupt):
             result = runner.invoke(agent, ["--json", "-p", "x"])
         payload = json.loads(result.stdout.strip().splitlines()[-1])
         assert payload["error_kind"] == "interrupted"
         assert payload["error"] == "interrupted"
 
     def test_permission_error_payload_has_permission_denied_kind(self):
-        from reverse_api.cli import agent
+        from reverse_api.cli.commands import agent
 
         runner = CliRunner()
         with patch(
-            "reverse_api.cli.run_agent_capture",
+            "reverse_api.cli.commands.run_agent_capture",
             side_effect=PermissionError(13, "Permission denied", "/forbidden"),
         ):
             result = runner.invoke(agent, ["--json", "-p", "x"])
@@ -368,7 +364,7 @@ class TestJsonSchemaVersionFlag:
         runner = CliRunner()
         result = runner.invoke(main, ["--json-schema-version"])
         assert result.exit_code == 0
-        from reverse_api.cli import AGENT_JSON_SCHEMA_VERSION as v
+        from reverse_api.cli.commands import AGENT_JSON_SCHEMA_VERSION as v
         assert result.stdout.strip() == str(v)
 
     def test_root_flag_advertised_in_help(self):
@@ -382,11 +378,11 @@ class TestAgentDryRun:
 
     def test_dry_run_ok_path(self, tmp_path):
         """All checks pass → status=ok, exit 0, full payload + checks array."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
         # Patch config_manager so we don't depend on the user's real config
-        with patch("reverse_api.context.config_manager") as cm, \
+        with patch("reverse_api.runs.context.config_manager") as cm, \
              patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake"}, clear=False):
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
@@ -417,10 +413,10 @@ class TestAgentDryRun:
 
     def test_dry_run_missing_prompt_is_misuse(self, tmp_path):
         """Missing --prompt → error_kind=misuse, exit 1, no browser launched."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -436,10 +432,10 @@ class TestAgentDryRun:
 
     def test_dry_run_bad_url_is_misuse(self, tmp_path):
         """A url that doesn't start with http(s):// is flagged."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -454,10 +450,10 @@ class TestAgentDryRun:
 
     def test_dry_run_bare_host_gets_https_scheme(self, tmp_path):
         """A bare host passes the url check, as it does on a real run."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -471,12 +467,12 @@ class TestAgentDryRun:
 
     def test_dry_run_unwritable_output_dir_is_config_invalid(self, tmp_path):
         """Unwritable output_dir → error_kind=config_invalid, not misuse."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
         # /sys is not protected on Windows, and chmod is ineffective as root.
         # Simulate a denied write at the actual filesystem boundary instead.
-        with patch("reverse_api.context.config_manager") as cm, patch(
+        with patch("reverse_api.runs.context.config_manager") as cm, patch(
             "pathlib.Path.write_text", side_effect=PermissionError("Access denied")
         ) as write_probe:
             cm.get.side_effect = lambda key, default=None: {
@@ -496,11 +492,11 @@ class TestAgentDryRun:
 
     def test_dry_run_does_not_launch_browser(self, tmp_path):
         """--dry-run must NOT call run_agent_capture (no browser, no LLM, no cost)."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm, \
-             patch("reverse_api.cli.run_agent_capture") as mock_run:
+        with patch("reverse_api.runs.context.config_manager") as cm, \
+             patch("reverse_api.cli.commands.run_agent_capture") as mock_run:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -510,7 +506,7 @@ class TestAgentDryRun:
         mock_run.assert_not_called()
 
     def test_dry_run_help_mentions_implies_json(self):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
         result = runner.invoke(agent_cmd, ["--help"])
@@ -523,7 +519,7 @@ class TestAgentDryRun:
         so dry-run must check npx availability — not just node — otherwise
         a minimal Docker image with node-but-no-npx passes dry-run and then
         fails the real run."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
 
@@ -535,7 +531,7 @@ class TestAgentDryRun:
                 return None
             return None
 
-        with patch("reverse_api.context.config_manager") as cm, \
+        with patch("reverse_api.runs.context.config_manager") as cm, \
              patch("shutil.which", side_effect=fake_which):
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
@@ -557,7 +553,7 @@ class TestAgentDryRun:
         dir and would be deleted by the probe. We use a unique filename
         with PID + random hex so collisions are astronomically unlikely,
         and refuse to touch any path that already exists."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         # Pre-populate the output dir with a file that would collide with
         # the OLD fixed probe name. The dry-run must not delete it.
@@ -565,7 +561,7 @@ class TestAgentDryRun:
         canary.write_text("user data — do not delete")
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "claude",
@@ -582,12 +578,12 @@ class TestAgentDryRun:
         """cubic-dev-ai PR #67 review (P2): when sdk=opencode the live agent
         uses `opencode_model`, not `claude_code_model`. would_run.model must
         reflect what would actually run, otherwise the manifest lies."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
 
         # Configure opencode SDK with a custom opencode_model
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "opencode",
@@ -605,10 +601,10 @@ class TestAgentDryRun:
         assert "irrelevant" not in payload["would_run"]["model"]
 
     def test_dry_run_copilot_model_resolution(self, tmp_path):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "copilot",
@@ -623,10 +619,10 @@ class TestAgentDryRun:
         assert payload["would_run"]["model"] == "gpt-5-custom"
 
     def test_dry_run_cursor_model_resolution(self, tmp_path):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.context.config_manager") as cm:
+        with patch("reverse_api.runs.context.config_manager") as cm:
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "cursor",
@@ -643,10 +639,13 @@ class TestAgentDryRun:
 
     @pytest.mark.parametrize("codex_model,expected", [("gpt-6-astra", "gpt-6-astra"), (None, None)])
     def test_dry_run_codex_checks_its_sign_in_not_an_env_var(self, tmp_path, codex_model, expected):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         check = {"name": "sdk:codex", "status": "ok", "message": "signed in"}
-        with patch("reverse_api.context.config_manager") as cm, patch("reverse_api.codex_engineer.codex_check", return_value=check) as codex_check:
+        with (
+            patch("reverse_api.runs.context.config_manager") as cm,
+            patch("reverse_api.engines.codex.engineer.codex_check", return_value=check) as codex_check,
+        ):
             cm.get.side_effect = lambda key, default=None: {
                 "agent_provider": "auto",
                 "sdk": "codex",
@@ -696,7 +695,7 @@ class TestFollowUpPromptSuppressed:
         interactive=False, without ever touching stdin."""
         import asyncio
 
-        from reverse_api.base_engineer import BaseEngineer
+        from reverse_api.engines.base import BaseEngineer
 
         class _Eng(BaseEngineer):
             def _build_prompts(self):
@@ -708,9 +707,9 @@ class TestFollowUpPromptSuppressed:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.base_engineer.SessionManager") as mock_sm:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.base.SessionManager") as mock_sm:
                     mock_sm.return_value.get_run.return_value = None
                     eng = _Eng(
                         run_id="test123",
@@ -732,7 +731,7 @@ class TestFollowUpPromptSuppressed:
     def test_engineer_default_interactive_true(self, tmp_path):
         """Sanity: the default value of interactive on BaseEngineer is True
         so existing REPL UX is unchanged."""
-        from reverse_api.base_engineer import BaseEngineer
+        from reverse_api.engines.base import BaseEngineer
 
         class _Eng(BaseEngineer):
             def _build_prompts(self):
@@ -744,9 +743,9 @@ class TestFollowUpPromptSuppressed:
         har_path = tmp_path / "test.har"
         har_path.touch()
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.base_engineer.SessionManager") as mock_sm:
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.base.SessionManager") as mock_sm:
                     mock_sm.return_value.get_run.return_value = None
                     eng = _Eng(run_id="test123", har_path=har_path, prompt="x")
         assert eng.interactive is True
@@ -755,7 +754,7 @@ class TestFollowUpPromptSuppressed:
         """`engineer --json` must pass interactive=False to run_engineer so
         BaseEngineer drops the follow-up loop in the SDK."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
+        with patch("reverse_api.cli.commands.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--json"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is False
@@ -763,7 +762,7 @@ class TestFollowUpPromptSuppressed:
     def test_engineer_command_no_interactive_threads_through(self, tmp_path):
         """`engineer --no-interactive` (without --json) also disables follow-up."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
+        with patch("reverse_api.cli.commands.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123", "--no-interactive"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is False
@@ -772,7 +771,7 @@ class TestFollowUpPromptSuppressed:
         """Without flags, run_engineer is called with interactive=True
         (preserves the current REPL UX)."""
         runner = CliRunner()
-        with patch("reverse_api.cli.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
+        with patch("reverse_api.cli.commands.run_engineer", return_value={"script_path": str(client(tmp_path))}) as mock_run:
             result = runner.invoke(engineer, ["abc123"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["interactive"] is True
@@ -780,11 +779,11 @@ class TestFollowUpPromptSuppressed:
     def test_agent_command_threads_interactive_through_run_agent_capture(self):
         """`agent --json` must propagate interactive=False so
         ClaudeAutoEngineer drops the follow-up loop too (same code path)."""
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
         with patch(
-            "reverse_api.cli.run_agent_capture",
+            "reverse_api.cli.commands.run_agent_capture",
             return_value={"run_id": "abc", "mode": "auto", "script_path": None, "usage": {}},
         ) as mock_run:
             result = runner.invoke(agent_cmd, ["--json", "-p", "x"])
@@ -821,19 +820,19 @@ class TestHeadlessFlag:
         assert "  manual " not in result.output
 
     def test_agent_command_threads_headless(self):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.run_agent_capture", return_value={"run_id": "x", "mode": "auto"}) as mock_run:
+        with patch("reverse_api.cli.commands.run_agent_capture", return_value={"run_id": "x", "mode": "auto"}) as mock_run:
             result = runner.invoke(agent_cmd, ["-p", "x", "--json", "--headless"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["headless"] is True
 
     def test_agent_default_headless_false(self):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         runner = CliRunner()
-        with patch("reverse_api.cli.run_agent_capture", return_value={"run_id": "x", "mode": "auto"}) as mock_run:
+        with patch("reverse_api.cli.commands.run_agent_capture", return_value={"run_id": "x", "mode": "auto"}) as mock_run:
             result = runner.invoke(agent_cmd, ["-p", "x", "--json"])
         assert result.exit_code == 0, result.output
         assert mock_run.call_args.kwargs["headless"] is False
@@ -844,12 +843,12 @@ class TestHeadlessMcpConfig:
 
     def _make(self, agent_provider: str, headless: bool, tmp_path):
         """Build a ClaudeAutoEngineer without invoking heavy init paths."""
-        from reverse_api.auto_engineer import ClaudeAutoEngineer
+        from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path):
-            with patch("reverse_api.base_engineer.MessageStore"):
-                with patch("reverse_api.base_engineer.SessionManager"):
-                    with patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path):
+            with patch("reverse_api.engines.base.MessageStore"):
+                with patch("reverse_api.engines.base.SessionManager"):
+                    with patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path):
                         eng = ClaudeAutoEngineer(
                             run_id="r",
                             prompt="x",

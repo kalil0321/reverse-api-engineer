@@ -10,13 +10,14 @@ from unittest.mock import patch
 
 import pytest
 
-from reverse_api import context, run_command
+from reverse_api.cli import run as run_command
 from reverse_api.config import ConfigManager
-from reverse_api.messages import MessageStore
-from reverse_api.opencode_engineer import OpenCodeEngineer
+from reverse_api.engines.messages import MessageStore
+from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 from reverse_api.prompts import load
-from reverse_api.session import SessionManager
-from reverse_api.utils import OUTPUT_LANGUAGE_EXTENSIONS, extract_domain_from_har
+from reverse_api.runs import context
+from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
+from reverse_api.runs.session import SessionManager
 
 UNICODE_TEXT = "guidelines — 中文 café 🐍"
 
@@ -88,19 +89,6 @@ def test_unicode_persistence_under_legacy_locale(tmp_path, legacy_locale, encodi
     assert [m["content"] for m in store.load()] == [UNICODE_TEXT, UNICODE_TEXT]
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
-def test_har_unicode_and_windows_bom(tmp_path, legacy_locale, encoding):
-    har = tmp_path / "recording.har"
-    har.write_text(
-        json.dumps(
-            {"log": {"entries": [{"request": {"url": "https://example.com/中文"}, "response": {"content": {"text": UNICODE_TEXT}}}]}},
-            ensure_ascii=False,
-        ),
-        encoding=encoding,
-    )
-    assert extract_domain_from_har(har) == "example.com"
-
-
 def test_invalid_utf8_config_and_history_recover(tmp_path):
     path = tmp_path / "broken.json"
     path.write_bytes(b"\xff")
@@ -128,7 +116,7 @@ def test_corrupt_message_record_preserves_surrounding_history(tmp_path):
 )
 def test_chrome_profile_discovery(tmp_path, monkeypatch, platform, env, relative):
     pytest.importorskip("playwright")
-    from reverse_api import browser
+    from reverse_api.browser import manual as browser
 
     for key in ("LOCALAPPDATA", "XDG_CONFIG_HOME", "CHROME_CONFIG_HOME"):
         monkeypatch.delenv(key, raising=False)
@@ -144,7 +132,7 @@ def test_chrome_profile_discovery(tmp_path, monkeypatch, platform, env, relative
 
 
 def test_node_diagnostic_probe_decodes_utf8_under_gbk(monkeypatch):
-    from reverse_api.agent_browser import _probe_help_argv
+    from reverse_api.browser.agentbrowser import _probe_help_argv
 
     monkeypatch.setattr(subprocess, "_text_encoding", lambda: "gbk")
     error = _probe_help_argv([sys.executable, "-c", "import sys; sys.stderr.buffer.write('中文 — 🐍'.encode('utf-8')); sys.exit(1)"])
@@ -158,7 +146,7 @@ def test_run_json_real_unicode_output(tmp_path, monkeypatch, language):
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     output_dir = tmp_path / "User Name 中文"
     scripts = output_dir / "scripts" / "unicode-run"
@@ -205,7 +193,7 @@ def test_interactive_dependency_retry_preserves_unicode(tmp_path, monkeypatch):
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     scripts = tmp_path / "scripts" / "retry-run"
     scripts.mkdir(parents=True)
@@ -241,7 +229,7 @@ def test_interactive_dependency_retry_preserves_unicode(tmp_path, monkeypatch):
 
 
 def test_windows_probe_resolves_cmd_launcher(monkeypatch):
-    from reverse_api import agent_browser
+    from reverse_api.browser import agentbrowser as agent_browser
 
     launcher = r"C:\Program Files\nodejs\npx.cmd"
     monkeypatch.setattr(agent_browser.shutil, "which", lambda _: launcher)
@@ -283,7 +271,7 @@ def test_windows_script_run_resolves_cmd_launcher(tmp_path, monkeypatch, machine
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires Windows CreateProcess and PATHEXT")
 def test_native_windows_cmd_probe(tmp_path, monkeypatch):
-    from reverse_api.agent_browser import _probe_help_argv
+    from reverse_api.browser.agentbrowser import _probe_help_argv
 
     launcher = tmp_path / "probe.cmd"
     launcher.write_bytes(b"@echo off\r\necho help\r\nexit /b 0\r\n")

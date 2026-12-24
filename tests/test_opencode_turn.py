@@ -12,8 +12,9 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx2 as httpx
 import pytest
 
-from reverse_api import opencode_engineer, opencode_runtime
-from reverse_api.opencode_engineer import OpenCodeEngineer
+from reverse_api.engines.opencode import client as http_client
+from reverse_api.engines.opencode import engineer as opencode_engineer
+from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 from tests.fake_opencode import MODELS as FAKE_MODELS
 from tests.fake_opencode import (
     SESSION,
@@ -550,7 +551,7 @@ async def test_a_password_protected_server_on_another_machine_runs_the_model_its
 
 
 async def test_an_ollama_model_written_with_its_provider_gets_rae_s_ollama_checks(tmp_path, monkeypatch):
-    from reverse_api.ollama_runtime import OllamaSetupError
+    from reverse_api.engines.ollama.runtime import OllamaSetupError
 
     fake = FakeOpenCode().install(monkeypatch)
     prepare = AsyncMock(side_effect=OllamaSetupError("Ollama checked"))
@@ -600,7 +601,7 @@ async def test_the_engine_reaches_a_server_on_this_machine_without_the_environme
     [("http://gpu-box:4096", True), ("https://gpu-box", False), ("http://127.0.0.1:4096", False)],
 )
 async def test_a_password_sent_over_plain_http_to_another_machine_is_warned_about_once(tmp_path, monkeypatch, base_url, warned):
-    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    monkeypatch.setattr(http_client, "_WARNED_PLAIN", set())
     FakeOpenCode().install(monkeypatch)
     monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
     for _ in range(2):
@@ -829,7 +830,7 @@ async def test_a_question_is_its_description_and_its_title_the_header(tmp_path, 
 
 
 def test_a_multiselect_label_with_a_comma_is_one_choice():
-    from reverse_api.opencode_engineer import _form_value
+    from reverse_api.engines.opencode.engineer import _form_value
 
     field = {
         "type": "multiselect",
@@ -1440,7 +1441,7 @@ async def test_a_failed_request_s_error_shows_and_saves_no_credentials(tmp_path,
 
 
 async def test_a_password_refused_over_plain_http_was_warned_about_before_it_was_sent(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_runtime, "_WARNED_PLAIN", set())
+    monkeypatch.setattr(http_client, "_WARNED_PLAIN", set())
     FakeOpenCode(routes={("GET", "/api/info"): httpx.Response(401, json={"_tag": "UnauthorizedError"})}).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
     monkeypatch.setenv("OPENCODE_PASSWORD", f"pw-{tmp_path.name}")
@@ -1452,7 +1453,7 @@ async def test_a_password_refused_over_plain_http_was_warned_about_before_it_was
 
 
 async def test_an_ollama_model_named_with_its_prefix_runs_as_the_installed_model_its_name_matches(tmp_path, monkeypatch):
-    from reverse_api.ollama_runtime import OllamaModel, OllamaProviderSetup, OllamaStatus
+    from reverse_api.engines.ollama.runtime import OllamaModel, OllamaProviderSetup, OllamaStatus
 
     installed = OllamaModel(name="qwen3:4b", size=1, capabilities=("tools",), context_length=262_144)
     setup = OllamaProviderSetup(status=OllamaStatus(base_url="http://127.0.0.1:11434", models=(installed,)), model=installed)
@@ -1550,7 +1551,6 @@ async def test_a_stop_always_looks_again_for_jobs_and_says_when_it_could_not(tmp
         assert "POST /api/experimental/job/sh_late/cancel" in fake.paths() and shown == []
     else:
         assert any(m.startswith("rae could not list the run's background jobs in OpenCode (HTTP 503)") for m in shown)
-
 
 
 async def test_a_quota_error_whose_only_sign_is_in_a_url_query_still_stops_the_turn(tmp_path, monkeypatch):

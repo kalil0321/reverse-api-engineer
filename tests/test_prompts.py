@@ -151,7 +151,7 @@ class TestEngineerTemplates:
     """Test engineer system/user templates."""
 
     def test_engineer_system_loads(self):
-        from reverse_api.base_engineer import BaseEngineer
+        from reverse_api.engines.base import BaseEngineer
 
         text = load(
             "engineer/system",

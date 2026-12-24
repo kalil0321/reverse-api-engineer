@@ -6,8 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from reverse_api import copilot_engineer
-from reverse_api.copilot_engineer import CopilotEngineer, copilot_silence_limit
+from reverse_api.engines.copilot import engineer as copilot_engineer
+from reverse_api.engines.copilot.engineer import CopilotEngineer, copilot_silence_limit
 
 
 def engine(tmp_path: Path) -> tuple[CopilotEngineer, MagicMock, MagicMock]:

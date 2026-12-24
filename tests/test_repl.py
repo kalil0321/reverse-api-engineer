@@ -15,12 +15,14 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
-from reverse_api import capture, context, engineering, model_choices
-from reverse_api.codex_engineer import CodexModel
-from reverse_api.repl import bridge as bridge_mod
-from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
+from reverse_api.engines import models as model_choices
+from reverse_api.engines.codex.engineer import CodexModel
+from reverse_api.repl import ledger as bridge_mod
+from reverse_api.repl import updates
+from reverse_api.repl.ledger import Bridge, LedgerUI, describe, short_name
 from reverse_api.repl.transcript import Raw, Selection, Transcript, TranscriptControl, TranscriptWriter, highlight, raw_lines, selected_text, text_of
 from reverse_api.repl.view import LedgerView, SessionState, default_effort, first_definition, model_label, terminal_safe
+from reverse_api.runs import capture, context, engineering
 
 
 def plain(transcript: Transcript) -> str:
@@ -406,15 +408,15 @@ class TestViewHelpers:
 class TestEngineHooks:
     def test_engines_use_the_session_ui_and_its_follow_ups(self, session, tmp_path):
         _st, _t, _view, b = session
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         bridge_mod.activate(b)
         try:
             har = tmp_path / "x.har"
             har.touch()
             with (
-                patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-                patch("reverse_api.base_engineer.MessageStore"),
+                patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+                patch("reverse_api.engines.base.MessageStore"),
             ):
                 eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
             assert isinstance(eng.ui, LedgerUI)
@@ -424,12 +426,12 @@ class TestEngineHooks:
             bridge_mod.activate(None)
 
     def test_classic_ui_without_a_session(self, tmp_path):
-        from reverse_api.engineer import ClaudeEngineer
-        from reverse_api.tui import ClaudeUI
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
+        from reverse_api.ui.terminal import ClaudeUI
 
         har = tmp_path / "x.har"
         har.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
         assert type(eng.ui) is ClaudeUI
 
@@ -437,15 +439,15 @@ class TestEngineHooks:
         from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
 
         _st, t, _view, b = session
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         bridge_mod.activate(b)
         try:
             har = tmp_path / "x.har"
             har.touch()
             with (
-                patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-                patch("reverse_api.base_engineer.MessageStore"),
+                patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+                patch("reverse_api.engines.base.MessageStore"),
             ):
                 eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
 
@@ -462,11 +464,11 @@ class TestEngineHooks:
     def test_classic_ui_ignores_user_message_results(self, tmp_path):
         from claude_agent_sdk import ToolResultBlock, UserMessage
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         har = tmp_path / "x.har"
         har.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
 
         class Client:
@@ -517,7 +519,7 @@ class TestSmoothStreaming:
         assert text.index("First") < text.index("01  run") < text.index("Second")
 
     def test_partial_messages_and_thinking_only_for_the_session(self, session):
-        from reverse_api.repl.bridge import stream_options
+        from reverse_api.repl.ledger import stream_options
 
         _st, _t, _view, b = session
         assert stream_options("claude-sonnet-5-5") == {}
@@ -554,13 +556,13 @@ class TestSmoothStreaming:
     def test_engine_forwards_text_deltas(self, tmp_path):
         from claude_agent_sdk.types import StreamEvent
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         har = tmp_path / "x.har"
         har.touch()
         with (
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
         ):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
         seen: list[str] = []
@@ -582,13 +584,13 @@ class TestSmoothStreaming:
         from claude_agent_sdk import AssistantMessage, ThinkingBlock
         from claude_agent_sdk.types import StreamEvent
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         har = tmp_path / "x.har"
         har.touch()
         with (
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
         ):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
         deltas: list[str] = []
@@ -1000,7 +1002,7 @@ class TestSettings:
         monkeypatch.setenv("OPENCODE_BASE_URL", "https://gpu.example")
         monkeypatch.setattr(app.threading, "Thread", Inline)
         monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value=catalog))
-        monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
+        monkeypatch.setattr("reverse_api.engines.ollama.runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
         session.run_command("/settings")
         pick(session.st, "opencode")
         assert [v for v, _, _ in session.st.picker.items] == ["ollama"]  # this machine's models are not the server's
@@ -1049,7 +1051,8 @@ class TestSettings:
         monkeypatch.setattr(app.threading, "Thread", Inline)
 
     def test_a_password_protected_opencode_says_which_variable_to_set(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api.opencode_runtime import OpenCodeAuthError, _auth_message
+        from reverse_api.engines.opencode.server import _auth_message
+        from reverse_api.engines.opencode.settings import OpenCodeAuthError
 
         session, _config = settings_session
         denied = OpenCodeAuthError(_auth_message("http://127.0.0.1:4096"))
@@ -1067,7 +1070,7 @@ class TestSettings:
     def test_codex_models_come_from_the_account_with_its_default_first(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
         loaded = AsyncMock(return_value=self.CODEX_MODELS)
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", loaded)
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", loaded)
         config.set("codex_home", "/mine")
         session.run_command("/settings")
         pick(session.st, "codex_model")
@@ -1086,7 +1089,7 @@ class TestSettings:
 
     def test_a_saved_codex_model_the_account_lost_stays_selectable(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.set("codex_model", "gpt-5.5-old")
         session.run_command("/settings")
         pick(session.st, "codex_model")
@@ -1095,7 +1098,7 @@ class TestSettings:
 
     def test_codex_models_that_fail_to_load_say_why(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(side_effect=RuntimeError("Codex SDK not installed")))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("Codex SDK not installed")))
         session.run_command("/settings")
         pick(session.st, "codex_model")
         assert "could not load codex models: Codex SDK not installed" in plain(session.transcript)
@@ -1116,7 +1119,7 @@ class TestSettings:
                 pass
 
         monkeypatch.setattr(app.threading, "Thread", Later)
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         session.run_command("/settings")
         pick(session.st, "codex_model")
         assert session.st.picker.items == [("", "loading…", "")]
@@ -1128,7 +1131,7 @@ class TestSettings:
 
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
         config.set("sdk", "codex")
         session.reload_settings()
         session.run_command("/effort")
@@ -1137,7 +1140,7 @@ class TestSettings:
 
     def test_effort_lists_what_the_codex_model_offers(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.set("sdk", "codex")
         session.reload_settings()
         session.run_command("/effort")
@@ -1151,7 +1154,7 @@ class TestSettings:
 
     def test_effort_from_settings_goes_back_to_settings(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.update({"codex_model": "gpt-6-astra", "codex_effort": "high"})
         session.run_command("/settings")
         pick(session.st, "codex_effort")
@@ -1163,7 +1166,7 @@ class TestSettings:
 
     def test_a_new_codex_model_drops_an_effort_it_does_not_offer(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.set("codex_effort", "ultra")
         session.run_command("/settings")
         pick(session.st, "codex_model")
@@ -1179,12 +1182,13 @@ class TestSettings:
         assert session.st.run_effort == "xhigh"
 
     def test_ollama_lists_the_installed_models_that_fit(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api.ollama_runtime import OllamaModel, OllamaStatus
+        from reverse_api.engines.ollama.runtime import OllamaModel, OllamaStatus
 
         session, config = settings_session
         model = OllamaModel(name="qwen3:8b", size=5_000_000_000, capabilities=("completion", "tools"), context_length=131_072, parameter_size="8B")
         monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value={"providers": []}))
-        monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(return_value=OllamaStatus(base_url="", models=(model,))))
+        installed = AsyncMock(return_value=OllamaStatus(base_url="", models=(model,)))
+        monkeypatch.setattr("reverse_api.engines.ollama.runtime.ensure_ollama_models", installed)
         session.run_command("/settings")
         pick(session.st, "opencode")
         pick(session.st, "ollama")
@@ -1215,7 +1219,7 @@ def test_history_details_count_the_tokens_the_card_showed(session):
 
 
 def test_usage_tokens_counts_each_sdks_cache_and_reasoning_names():
-    from reverse_api.utils import usage_tokens
+    from reverse_api.runs.usage import usage_tokens
 
     opencode = {"input_tokens": 100, "output_tokens": 20, "reasoning_tokens": 5, "cache_read_tokens": 1000, "cache_creation_tokens": 300}
     copilot = {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 1000, "cache_write_tokens": 300}
@@ -1257,7 +1261,7 @@ def test_a_long_step_stays_on_one_line_at_any_width(session, monkeypatch):
 
 
 def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, monkeypatch):
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     _st, t, _view, b = session
     out, har = tmp_path / "out", tmp_path / "har"
@@ -1276,7 +1280,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
+    with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
         cli.run_engineer("a1")
     assert printed.getvalue() == "", "the classic end-of-run lines stay out of the session"
     joined = "".join(line.strip() for line in plain(t).splitlines())
@@ -1286,7 +1290,7 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
 
 @pytest.mark.parametrize("sync", [False, True])
 def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, monkeypatch, sync):
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     _st, t, _view, b = session
     out, har = tmp_path / "out", tmp_path / "har"
@@ -1305,7 +1309,7 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
+    with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
         cli.run_engineer("a1", output_mode="docs")
     text = plain(t)
     assert printed.getvalue() == "" and "openapi.yaml documentation ready" in text
@@ -1428,12 +1432,12 @@ class TestRunLifecycle:
 
 class TestResume:
     def _auto(self, tmp_path):
-        from reverse_api.auto_engineer import ClaudeAutoEngineer
+        from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
         with (
-            patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"),
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
+            patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
         ):
             return ClaudeAutoEngineer(run_id="r1", prompt="jobs", model="claude-sonnet-5-5", output_dir=str(tmp_path))
 
@@ -1499,7 +1503,7 @@ class TestResume:
             made.append(Client(options))
             return made[-1]
 
-        with patch("reverse_api.engineer.ClaudeSDKClient", side_effect=make):
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient", side_effect=make):
             out = asyncio.run(eng.analyze_and_generate())
         assert made[0].options.resume == "s-1"
         assert [q.split("\n\n(Temporary")[0] for q in queries] == ["now add pagination"], "the run's brief is not sent again"
@@ -1513,12 +1517,12 @@ class TestResume:
         client.return_value.__aenter__ = AsyncMock(return_value=client.return_value)
         client.return_value.__aexit__ = AsyncMock(return_value=False)
         client.return_value.query = AsyncMock()
-        with patch("reverse_api.engineer.ClaudeSDKClient", client):
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient", client):
             assert asyncio.run(eng.analyze_and_generate()) == {}
         client.return_value.query.assert_not_called()
 
     def test_resume_run_picks_the_engine_from_the_saved_session(self, monkeypatch):
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
         agent = {
             "run_id": "a1",
@@ -1552,7 +1556,7 @@ class TestResume:
         engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run, max_cost=None)
 
     def test_run_totals_add_up_across_a_resume(self):
-        from reverse_api.run_records import run_totals as _run_totals
+        from reverse_api.runs.records import run_totals as _run_totals
 
         before = {"input_tokens": 100, "output_tokens": 10, "estimated_cost_usd": 1.0, "service_tier": "standard"}
         now = {"input_tokens": 50, "output_tokens": 5, "estimated_cost_usd": 0.25}
@@ -1924,7 +1928,7 @@ class TestEntry:
         session, _history = app_session
         run = MagicMock()
         session.first = ("jobs on example.com", run)
-        with patch.object(session, "work") as work, patch("reverse_api.utils.check_for_updates", return_value=None):
+        with patch.object(session, "work") as work, patch("reverse_api.repl.updates.check_for_updates", return_value=None):
             session.start_first()
             session.start_first()
         work.assert_called_once_with(run)
@@ -1939,7 +1943,7 @@ class TestEntry:
         session.st.mode, session.st.sdk = mode, sdk
         run = MagicMock()
         session.first = ("jobs on example.com", run)
-        with patch("reverse_api.utils.check_for_updates", return_value=None), patch.object(session, "work") as work:
+        with patch("reverse_api.repl.updates.check_for_updates", return_value=None), patch.object(session, "work") as work:
             session.start_first()
         session.app.exit.assert_not_called()
         work.assert_called_once_with(run)
@@ -1950,7 +1954,7 @@ class TestEntry:
         threads = []
         with patch("reverse_api.repl.app.threading.Thread", side_effect=lambda target, **_: threads.append(target) or MagicMock()):
             session.start_first()
-        with patch("reverse_api.utils.check_for_updates", return_value="update available: 0.14.0 → 0.15.0"):
+        with patch("reverse_api.repl.updates.check_for_updates", return_value="update available: 0.14.0 → 0.15.0"):
             threads[0]()
         assert "update available: 0.14.0 → 0.15.0" in plain(session.transcript)
 
@@ -2059,7 +2063,7 @@ class TestSubcommands:
     def test_agent_in_a_terminal_opens_the_session_with_every_option(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
         monkeypatch.setattr(cli, "_in_terminal", lambda: True)
         with patch.object(cli, "open_session") as session, patch.object(cli, "run_agent_capture") as capture:
@@ -2083,7 +2087,7 @@ class TestSubcommands:
     def test_engineer_keeps_its_output_dir_for_later_prompts(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
         monkeypatch.setattr(cli, "_in_terminal", lambda: True)
         with patch.object(cli, "open_session") as session, patch.object(cli, "engineer_from_prompt") as later:
@@ -2094,7 +2098,7 @@ class TestSubcommands:
         later.assert_called_once_with("add pagination", None, "/out", "abc123", max_cost=None, local_copy=False)
 
     def test_an_engineer_prompt_is_a_run_id_or_an_instruction_for_its_target(self, monkeypatch, tmp_path):
-        from reverse_api import engineering
+        from reverse_api.runs import engineering
 
         def run(run_id: str, har: bool) -> dict[str, Any]:
             if har:
@@ -2123,7 +2127,7 @@ class TestSubcommands:
     def test_without_a_terminal_a_prompt_is_required(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
         monkeypatch.setattr(cli, "_in_terminal", lambda: False)
         with patch.object(cli, "open_session") as session:
@@ -2134,7 +2138,7 @@ class TestSubcommands:
     def test_json_never_opens_the_session(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
         monkeypatch.setattr(cli, "_in_terminal", lambda: True)
         with patch.object(cli, "open_session") as session, patch.object(cli, "run_agent_capture", return_value={}):
@@ -2328,7 +2332,7 @@ class TestReviewedSession:
             TranscriptWriter(lambda raw: None).fileno()
 
     def test_dated_model_ids_get_no_adaptive_thinking(self):
-        from reverse_api.repl.bridge import adaptive_thinking
+        from reverse_api.repl.ledger import adaptive_thinking
 
         assert not adaptive_thinking("claude-sonnet-4-20250514") and not adaptive_thinking("claude-opus-4-1")
         assert adaptive_thinking("claude-sonnet-4-6") and adaptive_thinking("claude-opus-5-5")
@@ -2419,7 +2423,7 @@ class TestReviewedAgain:
 class TestPortedScreens:
     def test_opencode_text_parts_stream_and_settle_before_each_step(self, session):
         _st, t, view, b = session
-        from reverse_api.repl.bridge import OpenCodeLedgerUI
+        from reverse_api.repl.ledger import OpenCodeLedgerUI
 
         ui = OpenCodeLedgerUI(b)
         ui.header("r1", "jobs", model="big-pickle", sdk="opencode", mode="engineer")
@@ -2436,7 +2440,7 @@ class TestPortedScreens:
 
     def test_an_opencode_client_without_a_card_says_where_it_is(self, session, tmp_path):
         _st, t, _view, b = session
-        from reverse_api.repl.bridge import OpenCodeLedgerUI
+        from reverse_api.repl.ledger import OpenCodeLedgerUI
 
         client = tmp_path / "api_client.py"
         client.write_text("x = 1\n")
@@ -2470,7 +2474,7 @@ class TestPortedScreens:
                 return tmp_path / "recording.har"
 
         monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
-        with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
+        with patch("reverse_api.browser.manual.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
             result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
@@ -2478,7 +2482,7 @@ class TestPortedScreens:
     def test_the_manual_browser_sets_no_signal_handler_in_the_session(self, tmp_path, monkeypatch):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import browser
+        from reverse_api.browser import manual as browser
 
         monkeypatch.setattr(bridge_mod, "_bridge", MagicMock())
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
@@ -2490,7 +2494,7 @@ class TestPortedScreens:
     def test_a_stop_during_the_first_navigation_keeps_the_capture(self, tmp_path):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import browser
+        from reverse_api.browser import manual as browser
 
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
         page = MagicMock()
@@ -2507,7 +2511,7 @@ class TestPortedScreens:
     def test_a_browser_closed_by_the_user_is_not_a_stop(self, tmp_path):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import browser
+        from reverse_api.browser import manual as browser
 
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
         b._context = MagicMock(pages=[])
@@ -2517,7 +2521,7 @@ class TestPortedScreens:
 
     def test_opencode_parts_are_told_apart_by_their_id(self, session):
         _st, t, view, b = session
-        from reverse_api.repl.bridge import OpenCodeLedgerUI
+        from reverse_api.repl.ledger import OpenCodeLedgerUI
 
         ui = OpenCodeLedgerUI(b)
         ui.update_text("Done", "Done", part_id="p1")
@@ -2529,20 +2533,18 @@ class TestPortedScreens:
 
 
 def test_an_update_is_only_a_newer_release():
-    from reverse_api import utils
-
     response = MagicMock(status_code=200)
     response.json.return_value = {"info": {"version": "0.14.0"}}
-    with patch("httpx2.get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
-        assert utils.check_for_updates() is None
+    with patch("httpx2.get", return_value=response), patch.object(updates, "__version__", "0.15.0"):
+        assert updates.check_for_updates() is None
     response.json.return_value = {"info": {"version": "0.15.1"}}
-    with patch("httpx2.get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
-        assert "0.15.0 → 0.15.1" in (utils.check_for_updates() or "")
-    assert utils.version_key("0.10.0") > utils.version_key("0.9.3")
-    assert utils.version_key("0.15.0") > utils.version_key("0.15.0rc1") > utils.version_key("0.15.0.dev1")
-    assert utils.version_key("0.15.0.dev2") > utils.version_key("0.15.0.dev1")
-    assert utils.version_key("0.15.0rc1") > utils.version_key("0.15.0rc1.dev1")
-    assert utils.version_key("0.15.0.post1") > utils.version_key("0.15.0.post1.dev1") > utils.version_key("0.15.0")
+    with patch("httpx2.get", return_value=response), patch.object(updates, "__version__", "0.15.0"):
+        assert "0.15.0 → 0.15.1" in (updates.check_for_updates() or "")
+    assert updates.version_key("0.10.0") > updates.version_key("0.9.3")
+    assert updates.version_key("0.15.0") > updates.version_key("0.15.0rc1") > updates.version_key("0.15.0.dev1")
+    assert updates.version_key("0.15.0.dev2") > updates.version_key("0.15.0.dev1")
+    assert updates.version_key("0.15.0rc1") > updates.version_key("0.15.0rc1.dev1")
+    assert updates.version_key("0.15.0.post1") > updates.version_key("0.15.0.post1.dev1") > updates.version_key("0.15.0")
 
 
 def test_a_kill_quits_the_session_like_ctrl_d(app_session):
@@ -2833,7 +2835,7 @@ class TestInputKeys:
 
 
 def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
-    from reverse_api.repl.bridge import short_name
+    from reverse_api.repl.ledger import short_name
 
     # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
     assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
@@ -2856,7 +2858,7 @@ TYPED = "typed-" + secrets.token_hex(6)  # what the agent types, made up for eac
     ],
 )
 def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
-    from reverse_api.repl.bridge import describe
+    from reverse_api.repl.ledger import describe
 
     verb, target, *_ = describe(name, args)
     assert (verb, target) == ("type", shown) and TYPED not in target

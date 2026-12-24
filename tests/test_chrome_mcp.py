@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from click.testing import CliRunner
 
-from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE, AutoConnectStatus, check_auto_connect
+from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE, AutoConnectStatus, check_auto_connect
 from reverse_api.config import DEFAULT_CONFIG
 
 
@@ -67,10 +67,10 @@ def test_chrome_mcp_is_the_default_provider():
 
 class TestDryRunAutoConnect:
     def _invoke(self, tmp_path, status, *args):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
-        with patch("reverse_api.context.config_manager") as cm, \
-             patch("reverse_api.chrome_mcp.check_auto_connect", return_value=status), \
+        with patch("reverse_api.runs.context.config_manager") as cm, \
+             patch("reverse_api.browser.chrome.check_auto_connect", return_value=status), \
              patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake"}, clear=False):
             cm.get.side_effect = _config(tmp_path)
             result = CliRunner().invoke(agent_cmd, ["--dry-run", "-p", "fetch jobs", *args])
@@ -95,11 +95,11 @@ class TestDryRunAutoConnect:
 
 
 def test_agent_json_fails_fast_without_auto_connect(tmp_path):
-    from reverse_api.cli import agent as agent_cmd
+    from reverse_api.cli.commands import agent as agent_cmd
 
-    with patch("reverse_api.context.config_manager") as cm, \
-         patch("reverse_api.chrome_mcp.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
-         patch("reverse_api.context.session_manager") as sessions:
+    with patch("reverse_api.runs.context.config_manager") as cm, \
+         patch("reverse_api.browser.chrome.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
+         patch("reverse_api.runs.context.session_manager") as sessions:
         cm.get.side_effect = _config(tmp_path)
         result = CliRunner().invoke(agent_cmd, ["--json", "-p", "fetch jobs", "-u", "https://example.com"])
 
@@ -113,14 +113,14 @@ def test_agent_json_fails_fast_without_auto_connect(tmp_path):
 
 class TestChromeUserDataDir:
     def test_macos(self, monkeypatch, tmp_path):
-        from reverse_api import chrome_mcp
+        from reverse_api.browser import chrome as chrome_mcp
 
         monkeypatch.setattr(chrome_mcp.sys, "platform", "darwin")
         monkeypatch.setattr(chrome_mcp.Path, "home", lambda: tmp_path)
         assert chrome_mcp.chrome_user_data_dir() == tmp_path / "Library" / "Application Support" / "Google" / "Chrome"
 
     def test_windows(self, monkeypatch, tmp_path):
-        from reverse_api import chrome_mcp
+        from reverse_api.browser import chrome as chrome_mcp
 
         monkeypatch.setattr(chrome_mcp.sys, "platform", "win32")
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
@@ -129,7 +129,7 @@ class TestChromeUserDataDir:
         assert chrome_mcp.chrome_user_data_dir() is None
 
     def test_linux(self, monkeypatch, tmp_path):
-        from reverse_api import chrome_mcp
+        from reverse_api.browser import chrome as chrome_mcp
 
         monkeypatch.setattr(chrome_mcp.sys, "platform", "linux")
         monkeypatch.delenv("CHROME_CONFIG_HOME", raising=False)
@@ -154,11 +154,11 @@ def test_unreadable_port_file_is_not_reported_as_disabled(tmp_path):
 
 
 def test_interactive_run_prints_setup_once(tmp_path, capsys):
-    from reverse_api.capture import run_auto_capture
+    from reverse_api.runs.capture import run_auto_capture
 
-    with patch("reverse_api.context.config_manager") as cm, \
-         patch("reverse_api.chrome_mcp.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
-         patch("reverse_api.context.session_manager") as sessions:
+    with patch("reverse_api.runs.context.config_manager") as cm, \
+         patch("reverse_api.browser.chrome.check_auto_connect", return_value=AutoConnectStatus(False, "not enabled")), \
+         patch("reverse_api.runs.context.session_manager") as sessions:
         cm.get.side_effect = _config(tmp_path)
         result = run_auto_capture(prompt="fetch jobs", url="https://example.com", agent_provider="chrome-mcp")
 
@@ -171,11 +171,11 @@ def test_interactive_run_prints_setup_once(tmp_path, capsys):
 
 class TestEngineerHarlessRuns:
     def _invoke(self, tmp_path, mode, *args):
-        from reverse_api.cli import engineer as engineer_cmd
+        from reverse_api.cli.commands import engineer as engineer_cmd
 
         run = {"prompt": "fetch jobs", "mode": mode, "paths": {"har_dir": str(tmp_path / "har")}}
-        with patch("reverse_api.context.session_manager") as sessions, \
-             patch("reverse_api.engineer.run_reverse_engineering") as engine:
+        with patch("reverse_api.runs.context.session_manager") as sessions, \
+             patch("reverse_api.engines.runner.run_reverse_engineering") as engine:
             sessions.get_run.return_value = run
             result = CliRunner().invoke(engineer_cmd, ["abc123", *args])
         engine.assert_not_called()
@@ -198,9 +198,9 @@ class TestEngineerHarlessRuns:
 
 
 def test_engineer_json_runtime_error_mentioning_required_exits_1(tmp_path):
-    from reverse_api.cli import engineer as engineer_cmd
+    from reverse_api.cli.commands import engineer as engineer_cmd
 
-    with patch("reverse_api.cli.run_engineer", return_value={"error": "field X is required by the API"}):
+    with patch("reverse_api.cli.commands.run_engineer", return_value={"error": "field X is required by the API"}):
         result = CliRunner().invoke(engineer_cmd, ["abc123", "--json"])
     assert result.exit_code == 1
 
@@ -209,33 +209,33 @@ class TestBrowserUrl:
     """chrome_browser_url: attach to a Chrome running elsewhere (another host, a container)."""
 
     def test_unset_auto_connects(self, monkeypatch):
-        from reverse_api.chrome_mcp import chrome_browser_url, chrome_connect_args
+        from reverse_api.browser.chrome import chrome_browser_url, chrome_connect_args
 
         monkeypatch.delenv("RAE_CHROME_BROWSER_URL", raising=False)
         assert chrome_browser_url(lambda key, default=None: None) is None
         assert chrome_connect_args(False, browser_url="") == ["--autoConnect"]
 
     def test_config_value_is_used(self, monkeypatch):
-        from reverse_api.chrome_mcp import chrome_browser_url
+        from reverse_api.browser.chrome import chrome_browser_url
 
         monkeypatch.delenv("RAE_CHROME_BROWSER_URL", raising=False)
         get = {"chrome_browser_url": " http://10.0.0.5:9222 "}.get
         assert chrome_browser_url(lambda key, default=None: get(key, default)) == "http://10.0.0.5:9222"
 
     def test_env_overrides_config(self, monkeypatch):
-        from reverse_api.chrome_mcp import chrome_browser_url
+        from reverse_api.browser.chrome import chrome_browser_url
 
         monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "http://env:9222")
         assert chrome_browser_url(lambda key, default=None: "http://cfg:9222") == "http://env:9222"
 
     def test_connect_args(self):
-        from reverse_api.chrome_mcp import chrome_connect_args
+        from reverse_api.browser.chrome import chrome_connect_args
 
         assert chrome_connect_args(False, browser_url="http://10.0.0.5:9222") == ["--browserUrl", "http://10.0.0.5:9222"]
         assert chrome_connect_args(True, browser_url="http://10.0.0.5:9222") == ["--headless", "--isolated"]
 
     def test_check_browser_url_unreachable(self):
-        from reverse_api.chrome_mcp import check_browser_url
+        from reverse_api.browser.chrome import check_browser_url
 
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -250,7 +250,7 @@ class TestBrowserUrl:
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
 
-        from reverse_api.chrome_mcp import check_browser_url
+        from reverse_api.browser.chrome import check_browser_url
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -278,7 +278,7 @@ class TestBrowserUrl:
 
 class TestDryRunBrowserUrl:
     def _invoke(self, tmp_path, status, *args):
-        from reverse_api.cli import agent as agent_cmd
+        from reverse_api.cli.commands import agent as agent_cmd
 
         values = {
             "agent_provider": "chrome-mcp",
@@ -287,9 +287,9 @@ class TestDryRunBrowserUrl:
             "output_dir": str(tmp_path),
             "chrome_browser_url": "http://10.0.0.5:9222",
         }
-        with patch("reverse_api.context.config_manager") as cm, \
-             patch("reverse_api.chrome_mcp.check_browser_url", return_value=status) as probe, \
-             patch("reverse_api.chrome_mcp.check_auto_connect") as auto, \
+        with patch("reverse_api.runs.context.config_manager") as cm, \
+             patch("reverse_api.browser.chrome.check_browser_url", return_value=status) as probe, \
+             patch("reverse_api.browser.chrome.check_auto_connect") as auto, \
              patch.dict("os.environ", {"ANTHROPIC_API_KEY": "fake"}, clear=False):
             cm.get.side_effect = lambda key, default=None: values.get(key, default)
             result = CliRunner().invoke(agent_cmd, ["--dry-run", "-p", "fetch jobs", *args])
@@ -330,7 +330,7 @@ def _serve(handler_body):
 
 class TestBrowserUrlRejects:
     def test_unrelated_json_is_not_chrome(self):
-        from reverse_api.chrome_mcp import check_browser_url
+        from reverse_api.browser.chrome import check_browser_url
 
         for body in (b"{}", b"[]", b'{"error": "bad gateway"}'):
             def reply(h, body=body):
@@ -347,7 +347,7 @@ class TestBrowserUrlRejects:
             assert "webSocketDebuggerUrl" in status.reason
 
     def test_truncated_response_is_a_failed_status(self):
-        from reverse_api.chrome_mcp import check_browser_url
+        from reverse_api.browser.chrome import check_browser_url
 
         def reply(h):
             h.send_response(200)
@@ -367,14 +367,14 @@ class TestBrowserUrlRejects:
 
 def test_config_file_value_reaches_connect_args(tmp_path, monkeypatch):
     """The engines read chrome_browser_url from the config file, not from a passed getter."""
-    import reverse_api.chrome_mcp as chrome_mcp
-    from reverse_api.chrome_mcp import chrome_connect_args
+    import reverse_api.browser.chrome as chrome_mcp
+    from reverse_api.browser.chrome import chrome_connect_args
 
     monkeypatch.undo()  # drop the autouse stub so the real config-file reader runs
     monkeypatch.delenv("RAE_CHROME_BROWSER_URL", raising=False)
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"chrome_browser_url": "http://10.0.0.5:9222"}))
-    monkeypatch.setattr("reverse_api.utils.get_config_path", lambda: config)
+    monkeypatch.setattr("reverse_api.paths.get_config_path", lambda: config)
     assert chrome_mcp._configured_browser_url() == "http://10.0.0.5:9222"
     assert chrome_connect_args(False) == ["--browserUrl", "http://10.0.0.5:9222"]
 
@@ -387,39 +387,39 @@ class TestBrowserUrlAddress:
     """Chrome answers DevTools only for an IP or localhost Host, so names are sent as addresses."""
 
     def test_an_address_without_scheme_is_http(self, monkeypatch):
-        from reverse_api.chrome_mcp import chrome_browser_url
+        from reverse_api.browser.chrome import chrome_browser_url
 
         assert chrome_browser_url(lambda key, default=None: "127.0.0.1:9222") == "http://127.0.0.1:9222"
         monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "chrome:9222")
         assert chrome_browser_url(lambda key, default=None: None) == "http://chrome:9222"
 
     def test_a_hostname_becomes_its_address(self, monkeypatch):
-        from reverse_api.chrome_mcp import chrome_connect_args, devtools_url
+        from reverse_api.browser.chrome import chrome_connect_args, devtools_url
 
-        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", {"chrome": "172.18.0.2"}.__getitem__)
+        monkeypatch.setattr("reverse_api.browser.chrome.socket.gethostbyname", {"chrome": "172.18.0.2"}.__getitem__)
         assert devtools_url("http://chrome:9222") == "http://172.18.0.2:9222"
         assert devtools_url("http://chrome:9222/") == "http://172.18.0.2:9222/"
         assert chrome_connect_args(False, browser_url="http://chrome:9222") == ["--browserUrl", "http://172.18.0.2:9222"]
 
     def test_ips_localhost_and_https_are_kept(self, monkeypatch):
-        from reverse_api.chrome_mcp import devtools_url
+        from reverse_api.browser.chrome import devtools_url
 
-        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", _no_lookup)
+        monkeypatch.setattr("reverse_api.browser.chrome.socket.gethostbyname", _no_lookup)
         for url in ("http://10.0.0.5:9222", "http://[::1]:9222", "http://localhost:9222", "https://chrome.example.com"):
             assert devtools_url(url) == url
 
     def test_a_name_that_does_not_resolve_is_kept(self, monkeypatch):
-        from reverse_api.chrome_mcp import devtools_url
+        from reverse_api.browser.chrome import devtools_url
 
         def fail(host):
             raise socket.gaierror(8, "nodename nor servname provided")
 
-        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", fail)
+        monkeypatch.setattr("reverse_api.browser.chrome.socket.gethostbyname", fail)
         assert devtools_url("http://nowhere:9222") == "http://nowhere:9222"
 
     def test_an_invalid_hostname_is_a_failed_check(self):
         """IDNA rejects the empty label before any DNS lookup, with a UnicodeError."""
-        from reverse_api.chrome_mcp import check_browser_url, devtools_url
+        from reverse_api.browser.chrome import check_browser_url, devtools_url
 
         assert devtools_url("http://chrome..internal:9222") == "http://chrome..internal:9222"
         status = check_browser_url("http://chrome..internal:9222", timeout=0.5)
@@ -427,7 +427,7 @@ class TestBrowserUrlAddress:
 
     def test_the_preflight_reaches_chrome_by_name(self, monkeypatch):
         """A server that refuses a named Host, as Chrome does, is reached through the address."""
-        from reverse_api.chrome_mcp import check_browser_url
+        from reverse_api.browser.chrome import check_browser_url
 
         def reply(h):
             host = h.headers.get("Host", "").rsplit(":", 1)[0]
@@ -441,7 +441,7 @@ class TestBrowserUrlAddress:
             h.wfile.write(json.dumps({"Browser": "Chrome/158.0", "webSocketDebuggerUrl": "ws://x/devtools/browser/1"}).encode())
 
         server, url = _serve(reply)
-        monkeypatch.setattr("reverse_api.chrome_mcp.socket.gethostbyname", {"chrome": "127.0.0.1"}.__getitem__)
+        monkeypatch.setattr("reverse_api.browser.chrome.socket.gethostbyname", {"chrome": "127.0.0.1"}.__getitem__)
         try:
             status = check_browser_url(f"http://chrome:{server.server_port}")
         finally:
