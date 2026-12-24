@@ -44,6 +44,7 @@ from .names import (
     merge,
     secret_name,
 )
+from .scripts import merge_scripts
 
 
 def kind(text: str, depth: int = 0, shaper: Shaper | None = None) -> Any:
@@ -90,7 +91,7 @@ class _Scripts(HTMLParser):
         self.data: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag != "script" or len(self.found) >= MAX_SCRIPTS:
+        if tag != "script" or len(self.found) >= MAX_SCRIPTS * 4:
             return
         values = dict(attrs)
         if (values.get("type") or "").strip().lower() in ("application/json", "application/ld+json"):
@@ -372,7 +373,7 @@ class Shaper:
                 scripts.close()
             except (AssertionError, ValueError):
                 pass
-            return {"type": "html", "embedded_json": scripts.found}
+            return {"type": "html", "embedded_json": merge_scripts(scripts.found)}
         if mime.startswith("text/"):
             return {"type": "text", "media": mime}
         return {"type": "omitted", "reason": mime or "unsupported media type"}
