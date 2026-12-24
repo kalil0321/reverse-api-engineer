@@ -61,3 +61,8 @@ def test_an_effort_picked_in_the_session_takes_over():
     assert context.config_manager.get("claude_effort") == "max", "another setting leaves it alone"
     context.config_manager.set("claude_effort", "high")
     assert context.config_manager.get("claude_effort") == "high"
+
+
+@pytest.mark.parametrize("model,code", [("claude-opus-5-6", 0), ("claude-sonnet-5", 0), ("gpt-5", 2), ("claude", 2), ("--json", 2)])
+def test_any_claude_model_can_be_named(model, code):
+    assert CliRunner().invoke(main, ["agent", "-p", "jobs", "--dry-run", f"--model={model}"]).exit_code == code

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import click
@@ -12,7 +13,7 @@ from .tui import RETIRED_MODEL_IDS, get_model_choices
 
 
 class ModelChoice(click.Choice):
-    """The models in the pickers, plus retired ids that configs and scripts still pass; help lists only the current ones.
+    """The models in the pickers, which help lists, and any other Claude id: Claude says itself when it does not have one.
 
     These are Claude's: with another sdk configured, the value is that sdk's own model id, such as a Codex model.
     """
@@ -35,6 +36,8 @@ class ModelChoice(click.Choice):
                 return value
         except isolation.IsolationError:
             return value  # the command refuses the run, with the reason
+        if isinstance(value, str) and re.fullmatch(r"claude-[a-z0-9.-]+(?:\[1m\])?", value):
+            return value
         return super().convert(value, param, ctx)
 
 
