@@ -199,6 +199,11 @@ class TestLitellmModelMap:
 
 
 class TestCalculateCost:
+    def test_the_one_million_context_name_has_the_same_price(self):
+        tokens = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+        assert calculate_cost("claude-sonnet-5-6[1m]", **tokens) == calculate_cost("claude-sonnet-5-6", **tokens) == 12.0
+        assert get_model_pricing("claude-sonnet-5-6[1m]") == MODEL_PRICING["claude-sonnet-5-6"]
+
     """Test calculate_cost function."""
 
     def test_known_model_basic(self):

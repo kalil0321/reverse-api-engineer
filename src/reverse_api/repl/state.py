@@ -28,7 +28,7 @@ def model_label(model: str | None) -> str:
 
 
 def default_effort(model: str | None) -> str:
-    return "medium" if model in ("claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5") else "high"
+    return "medium" if (model or "").removesuffix("[1m]") in ("claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5", "claude-haiku-5-5") else "high"
 
 
 @dataclass
@@ -93,6 +93,11 @@ class SessionState:
     @property
     def effort_label(self) -> str:
         return self.effort or default_effort(self.model)
+
+    @property
+    def live_effort_label(self) -> str:
+        """The effort shown next to the model the next message goes to."""
+        return self.effort or default_effort(self.run_model if self.run_model and self.run_sdk == "claude" else self.model)
 
     @property
     def efforts(self) -> list[str]:

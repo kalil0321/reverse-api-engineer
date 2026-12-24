@@ -170,7 +170,7 @@ SDKS: dict[str, Sdk] = {
         Sdk(
             "claude", "Claude Agent SDK", "claude.engineer:ClaudeEngineer", "claude.agent:ClaudeAutoEngineer",
             "claude_code_model", DEFAULT_CLAUDE_MODEL,
-            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", DEFAULT_CLAUDE_MODEL),
+            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model") or DEFAULT_CLAUDE_MODEL,
             _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True, sandboxes=True,
         ),
         Sdk(

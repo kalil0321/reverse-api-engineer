@@ -103,12 +103,12 @@ class InputBar:
 
     def status(self) -> FormattedText:
         st = self.view.st
-        level = EFFORTS.index(st.effort_label) if st.effort_label in EFFORTS else 2
+        level = EFFORTS.index(st.live_effort_label) if st.live_effort_label in EFFORTS else 2
         gauge = [
             (f"fg:{CHIP_INK}", " "),
             (f"fg:{PINK} bold", "▰" * (level + 1)),
             (f"fg:{GAUGE_EMPTY}", "▱" * (len(EFFORTS) - level - 1)),
-            (f"fg:{CHIP_INK}", f" {st.effort_label} "),
+            (f"fg:{CHIP_INK}", f" {st.live_effort_label} "),
         ]
         left: list[tuple[str, str]] = [("", "   ")]
         if st.has_effort:
