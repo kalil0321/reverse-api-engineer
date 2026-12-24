@@ -706,7 +706,26 @@ class TestHtmlScriptMerge:
             {"id": None, "schema": [{"price": "integer|number"}]},
         ]
 
-    def test_max_scripts_cap_merges_existing_and_rejects_new(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "alice,others",
+        [
+            ([["a", "b"], ["a", "b"]], [["b", "a"], ["a", "b"]]),
+            ([["ab", "ac"], ["c", "bc"], ["c", "bc"]], [["ab", "ac"], ["c", "bc"]]),
+        ],
+    )
+    def test_the_order_of_scripts_and_a_page_seen_again_do_not_show_a_username(self, alice, others):
+        def seen(name, pages):
+            return [self.page(*((None, dict.fromkeys(keys, 1)) for keys in page), url=f"https://a.example/users/{name}") for page in pages]
+
+        entries = [*seen("alice", alice), *seen("bob", others), *seen("carol", others)]
+        assert only(observe(entries))["url"] == "https://a.example/users/{segment}"
+
+    def test_the_order_of_scripts_does_not_change_how_many_there_are(self):
+        first = [{"id": None, "schema": {"a": "integer"}}, {"id": None, "schema": {"a": "integer", "b": "integer"}}]
+        page = [{"id": None, "schema": dict.fromkeys("abc", "integer")}, {"id": None, "schema": {"b": "integer"}}]
+        assert len(isolation_scripts.merge_scripts(first, page)) == len(isolation_scripts.merge_scripts(first, page[::-1]))
+
+    def test_max_scripts_cap_merges_existing_and_adds_none(self, monkeypatch):
         monkeypatch.setattr(isolation_scripts, "MAX_SCRIPTS", 3)
         obs1 = self.page(("s0", {"a": 1}), (None, {"d": 1}), (None, {"e": 1}))
         obs2 = self.page(
@@ -714,14 +733,14 @@ class TestHtmlScriptMerge:
             (None, {"e": 2, "extraAnon": True}),
             ("s0", {"a": 2, "extraNamed": "ok"}),
             ("s_new", {"ignored": 1}),
-            (None, {"ignoredAnon": 1}),
+            (None, {"tooMany": 1}),
         )
 
         embedded = only(observe([obs1, obs2]))["response_body"]["embedded_json"]
         assert len(embedded) == 3
         assert embedded == [
             {"id": "s0", "schema": {"a": "integer", "extraNamed": "string"}},
-            {"id": None, "schema": {"d": "integer"}},
+            {"id": None, "schema": {"d": "integer", "tooMany": "integer"}},
             {"id": None, "schema": {"e": "integer", "extraAnon": "boolean"}},
         ]
 

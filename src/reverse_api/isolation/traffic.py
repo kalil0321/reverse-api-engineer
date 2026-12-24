@@ -28,7 +28,7 @@ from .names import (
     merge,
 )
 from .policy import IsolationError, origin_of
-from .scripts import merge_scripts
+from .scripts import merge_scripts, page_shape
 from .shaper import Shaper
 
 MAX_OBSERVATIONS = 200
@@ -210,7 +210,8 @@ def _collapse_parameters(observations: list[dict[str, Any]]) -> None:
                 shapes: dict[tuple[Any, str], set[str]] = {}
                 for o in members:
                     if _informative(o.get("response_body")) and not o["segments"][position].startswith("{"):
-                        shape = json.dumps(o["response_body"], sort_keys=True)
+                        body = o["response_body"]
+                        shape = json.dumps(page_shape(body["embedded_json"]) if body["type"] == "html" else body, sort_keys=True)
                         shapes.setdefault((o["status"], shape), set()).add(o["segments"][position])
                 if any(len(values) >= 3 for values in shapes.values()):
                     for o in members:

@@ -354,6 +354,7 @@ def get_model_choices() -> list[dict]:
         {"name": "Sonnet 5.5 [Balanced]", "value": "claude-sonnet-5-5"},
         {"name": "Opus 4.6 [Power]", "value": "claude-opus-4-6"},
         {"name": "Opus 5.5 [Power]", "value": "claude-opus-5-5"},
+        {"name": "Opus 5.6 [Power]", "value": "claude-opus-5-6"},
         {"name": "Haiku 5.5 [Speed]", "value": "claude-haiku-5-5"},
     ]
 

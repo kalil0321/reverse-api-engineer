@@ -8,8 +8,9 @@ description: Choose a model for Claude, OpenCode, Codex, Copilot, or Cursor.
 | Model         | When to pick it                                                          |
 |---------------|--------------------------------------------------------------------------|
 | **Sonnet 5.5** | Balanced cost and quality, faster and cheaper than Sonnet 4.6.          |
-| **Opus 5.5**  | Complex APIs (many endpoints, nested auth, polymorphic responses).       |
-| **Opus 4.6**  | The previous Opus, for comparison or when a run needs it.                |
+| **Opus 5.6**  | Complex APIs (many endpoints, nested auth, polymorphic responses).       |
+| **Opus 5.5**  | The previous Opus, at the same price. rae is benchmarked on it.          |
+| **Opus 4.6**  | An older Opus, for comparison or when a run needs it.                    |
 | **Haiku 5.5** | Cheapest and fastest. Good for simple endpoints or quick iterations.     |
 
 Sonnet 4.6 stays the default until you choose another model. It and Haiku 4.5
@@ -41,8 +42,8 @@ thinks before acting. Higher effort is slower and costs more, and helps on hard
 captures. Set it with `/effort` or `Ctrl+E` in the session, with
 `claude_effort` in the config, or for one command with `--effort high` on
 `agent`, `engineer` and `batch`. Leaving it unset keeps each model's default:
-`medium` for Opus 5.5 and Haiku 5.5, `high` for the others. Haiku 4.5 has no
-effort setting.
+`medium` for Opus 5.6, Opus 5.5 and Haiku 5.5, `high` for the others. Haiku 4.5
+has no effort setting.
 
 ## Config file reference
 
