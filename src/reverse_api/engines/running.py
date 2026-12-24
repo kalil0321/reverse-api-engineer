@@ -20,7 +20,7 @@ class RunCommand:
 
     @staticmethod
     def quoted(path: str | Path) -> str:
-        """The path quoted for the platform's shell. Windows gets double quotes, which cmd.exe and PowerShell both take:
+        """The path quoted for the platform's shell. On Windows, one with a space gets double quotes:
         a path holding `$` or a backtick is not supported there, since PowerShell expands them."""
         if sys.platform == "win32":
             return subprocess.list2cmdline([str(path)])

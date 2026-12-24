@@ -54,7 +54,7 @@ BROWSER_SERVERS = ("chrome-devtools", "chrome_devtools", "playwright", "rae-brow
 _PAGE_READS = frozenset(
     {
         "take_snapshot", "take_screenshot", "evaluate_script", "wait_for", "browser_snapshot", "browser_take_screenshot",
-        "browser_evaluate", "browser_run_code", "browser_wait_for", "browser_navigate", "browser_click",
+        "browser_evaluate", "browser_run_code", "browser_run_code_unsafe", "browser_wait_for", "browser_navigate", "browser_click",
     }
 )  # fmt: skip
 

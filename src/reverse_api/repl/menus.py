@@ -135,8 +135,13 @@ class Menus:
         st.model = value
         context.config_manager.set("claude_code_model", value)
         self.session.view.event("model", old, model_label(value), "from the next run" if st.run_open else "")
+        self.fit_effort()
+
+    def fit_effort(self) -> None:
+        """After a change of model: a level it does not take becomes high, as Claude Code itself would do."""
+        st = self.session.st
         if st.effort and st.has_effort and st.effort not in st.efforts:
-            self.set_effort("high")  # what Claude Code itself falls back to
+            self.set_effort("high")
 
     def set_effort(self, value: str | None) -> None:
         if not value or value == self.session.st.effort_label:

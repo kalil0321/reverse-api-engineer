@@ -8,7 +8,7 @@ from rich.live import Live
 from rich.markup import escape
 from rich.text import Text
 
-from . import mcp
+from . import inputs
 from .terminal import ERROR_CTA, LiveHooks, print_session_header
 from .theme import THEME_DIM, THEME_PRIMARY
 
@@ -155,7 +155,7 @@ class OpenCodeUI(LiveHooks):
 
         if is_error:
             self.console.print(f"  [red]![/red] {escape(tool_name.lower())} failed", style=THEME_DIM)
-            if output:
+            if output and not inputs.types_text(tool_name):
                 # Show first 100 chars of error
                 error_preview = str(output)[:100].replace("\n", " ")
                 self.console.print(f"    {escape(error_preview)}", style=THEME_DIM)
@@ -377,7 +377,7 @@ class OpenCodeUI(LiveHooks):
                 return f"[dim]{escape(mn[:70])}{'…' if len(mn) > 70 else ''}[/dim]"
             return ""
         if tool_lower.startswith("mcp"):
-            return mcp.summary(tool_input)
+            return inputs.mcp_summary(tool_input)
 
         if tool_lower in ("read", "file_read"):
             path = tool_input.get("path", tool_input.get("file_path", ""))
@@ -386,7 +386,7 @@ class OpenCodeUI(LiveHooks):
             path = tool_input.get("path", tool_input.get("file_path", ""))
             return f"[dim]→ {escape(self._truncate_path(path))}[/dim]"
         elif tool_lower in ("bash", "shell"):
-            cmd = str(tool_input.get("command", ""))[:60]
+            cmd = inputs.shown_command(str(tool_input.get("command", "")))[:60]
             return f"[dim]$ {escape(cmd)}{'...' if len(cmd) >= 60 else ''}[/dim]"
         elif tool_lower in ("glob", "find"):
             pattern = tool_input.get("pattern", tool_input.get("query", ""))

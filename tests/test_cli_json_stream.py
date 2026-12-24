@@ -119,6 +119,7 @@ class TestJsonStreamContract:
 
         eng = CursorEngineer.__new__(CursorEngineer)
         eng._cursor_started_calls = set()
+        eng._cursor_mcp_names = {}
         eng.interactive = False
         eng._json_event_sink = None
         eng._cursor_thinking_acc = ""

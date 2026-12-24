@@ -8,7 +8,7 @@ from rich.markup import escape
 from rich.padding import Padding
 from rich.text import Text
 
-from . import mcp
+from . import inputs
 from .theme import (
     BRAND_MARK,
     BRAND_WORDMARK,
@@ -113,7 +113,7 @@ class ClaudeUI(LiveHooks):
         tl = tool_name.lower()
         if is_error:
             self.console.print(f"  [dim]![/dim] [red]{escape(self._tool_header_label(tool_name))} failed[/red]")
-            if output and self.verbose:
+            if output and self.verbose and not inputs.types_text(tool_name):
                 err = str(output).strip().replace("\n", " ")
                 if len(err) > 200:
                     err = err[:197] + "..."
@@ -128,6 +128,8 @@ class ClaudeUI(LiveHooks):
                     self.console.print(f"  [dim]│[/dim] [dim]{escape(line)}[/dim]")
                 if len(output_lines) > max_lines:
                     self.console.print(f"  [dim]│[/dim] [dim]... ({len(output_lines) - max_lines} more lines)[/dim]")
+        elif inputs.types_text(tool_name):
+            return  # Playwright answers with the code it ran, the typed text included
         elif output and self.verbose and (tl.startswith("mcp") or "web" in tl or "fetch" in tl):
             preview = str(output).strip()
             if len(preview) > 400:
@@ -288,7 +290,7 @@ class ClaudeUI(LiveHooks):
                 return f"[dim]{escape(mn[:70])}{'…' if len(mn) > 70 else ''}[/dim]"
             return ""
         if tl.startswith("mcp"):
-            return mcp.summary(tool_input)
+            return inputs.mcp_summary(tool_input)
         if tool_name == "Read" or tl == "read":
             path = tool_input.get("file_path") or tool_input.get("path", "")
             return f"[dim]{escape(self._truncate_path(path))}[/dim]"
@@ -300,7 +302,7 @@ class ClaudeUI(LiveHooks):
             return f"[dim]{escape(self._truncate_path(path))}[/dim]"
         elif tool_name == "Bash" or tl in ("bash", "shell"):
             cmd = str(tool_input.get("command", ""))
-            cmd = cmd.replace("\n", " ").strip()
+            cmd = inputs.shown_command(cmd.replace("\n", " ").strip())
             return f"[dim]$ {escape(cmd[:60])}{'...' if len(cmd) > 60 else ''}[/dim]"
         elif tool_name in ("Grep", "Glob") or tl in ("grep", "glob"):
             pattern = tool_input.get("pattern", tool_input.get("query", ""))
