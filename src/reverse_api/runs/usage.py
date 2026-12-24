@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
@@ -12,6 +13,8 @@ def recorded_cost(usage: dict[str, Any] | None) -> float | None:
     for key in ("estimated_cost_usd", "total_cost", "cost"):
         value = usage.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if isinstance(value, float) and not math.isfinite(value):
+                continue
             return value
     return None
 
@@ -38,6 +41,6 @@ def usage_tokens(usage: dict[str, Any] | None) -> int:
     for key in keys:
         try:
             total += int(usage.get(key, 0) or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return total

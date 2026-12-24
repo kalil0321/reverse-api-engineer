@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -43,6 +44,9 @@ def _normalize_usage(raw: dict | None) -> dict:
     """
     if not raw or not isinstance(raw, dict):
         return {}
+    # JSON has no representation for NaN or infinity. Treat invalid counters as absent,
+    # so a later valid alias can still supply the number.
+    raw = {key: value for key, value in raw.items() if not isinstance(value, float) or math.isfinite(value)}
     out: dict = {}
     for stable_key, candidates in _STABLE_USAGE_KEYS.items():
         for c in candidates:

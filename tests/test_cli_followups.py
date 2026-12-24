@@ -303,6 +303,12 @@ class TestSchemaV2Normalization:
         assert out["cache_read_tokens"] == 100
         assert out["total_cost_usd"] == 0.15
 
+    def test_normalize_usage_skips_non_finite_counters(self):
+        from reverse_api.output.payload import _normalize_usage
+
+        out = _normalize_usage({"cache_read_input_tokens": float("inf"), "cache_read_tokens": 5, "estimated_cost_usd": float("nan")})
+        assert out == {"cache_read_tokens": 5, "raw": {"cache_read_tokens": 5}}
+
     def test_normalize_usage_empty(self):
         from reverse_api.output.payload import _normalize_usage
 
