@@ -5,17 +5,19 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from reverse_api import verification_mcp
+from reverse_api.client_check import ClientCheck
 from reverse_api.verification_mcp import ALREADY_RECORDED, DESCRIPTION, RECORDED, TOOL, serve, server_config
 
 
-def ask(*messages: dict[str, Any]) -> list[dict[str, Any]]:
+def ask(*messages: dict[str, Any], check: ClientCheck | None = None) -> list[dict[str, Any]]:
     out = io.StringIO()
-    serve(io.StringIO("".join(json.dumps(m) + "\n" for m in messages)), out)
+    serve(io.StringIO("".join(json.dumps(m) + "\n" for m in messages)), out, check or ClientCheck(Path("nowhere"), None))
     return [json.loads(line) for line in out.getvalue().splitlines()]
 
 
@@ -64,9 +66,17 @@ def test_non_object_params_are_ignored_instead_of_crashing_the_server(params: An
     assert replies[3]["result"]["content"][0]["text"] == RECORDED
 
 
-def test_codex_can_start_it_from_its_config():
-    config = server_config()
-    assert config["args"][-1] == verification_mcp.__name__
+def test_a_client_with_something_left_to_do_is_not_recorded_until_it_is_done(tmp_path):
+    replies = ask(call(1), call(2), call(3), check=ClientCheck(tmp_path, tmp_path / "report.json"))
+    first, second, third = (r["result"] for r in replies)
+    assert first["isError"] and "no run report" in first["content"][0]["text"]
+    assert not second["isError"] and second["content"][0]["text"] == RECORDED  # asked for once
+    assert third["content"][0]["text"] == ALREADY_RECORDED
+
+
+def test_codex_can_start_it_from_its_config(tmp_path):
+    config = server_config(tmp_path, None)
+    assert config["args"][-2:] == [verification_mcp.__name__, str(tmp_path)]
     lines = "".join(json.dumps(m) + "\n" for m in ({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, call(2)))
     done = subprocess.run([config["command"], *config["args"]], input=lines, capture_output=True, text=True, timeout=30)
     replies = [json.loads(line) for line in done.stdout.splitlines()]

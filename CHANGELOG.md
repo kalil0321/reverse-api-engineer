@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
 - Runs no longer share temporary files: each has a folder of its own, deleted when it ends.
+- With Claude and Codex, rae reads the client and the report when the agent says it is done, and sends it back once for what is missing: an unproven list, unclean values, a credential in the code.
 - The agent's first call to `report_client_verified` no longer fails when it gives no summary.
 
 ## [0.19.0] - 2026-12-23

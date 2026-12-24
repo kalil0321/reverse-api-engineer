@@ -81,7 +81,9 @@ REPORT_CLIENT_VERIFIED_INSTRUCTION = (
     "\n\nOnce you have confirmed the generated client actually works via a "
     "real live execution against the target, call the `report_client_verified` "
     "tool exactly once to report that. Call it only after a genuine successful "
-    "run you have actually observed — never before, and never speculatively."
+    "run you have actually observed — never before, and never speculatively. "
+    "If a run report was asked for, write it first: the tool reads it. When the tool "
+    "answers that something is left to do, do it and call the tool again."
 )
 
 

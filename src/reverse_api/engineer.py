@@ -29,6 +29,7 @@ from claude_agent_sdk import (
 )
 
 from .base_engineer import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from .client_check import ClientCheck
 from .repl.bridge import stream_options
 from .utils import SDK_MAX_BUFFER_SIZE, build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
 from .verification_mcp import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECORDED, SERVER, TOOL
@@ -128,12 +129,15 @@ class ClaudeEngineer(BaseEngineer):
         analyze_and_generate starts one.
         """
         already_reported = False
+        check = ClientCheck(self.scripts_dir, self._report_path)
 
         @tool(TOOL, DESCRIPTION, INPUT_SCHEMA)
         async def report_client_verified(args: dict[str, Any]) -> dict[str, Any]:
             nonlocal already_reported
             if already_reported:
                 return {"content": [{"type": "text", "text": ALREADY_RECORDED}]}
+            if left := await asyncio.to_thread(check.left_to_do):
+                return {"content": [{"type": "text", "text": left}], "is_error": True}
             already_reported = True
             # Deliberately no manual message_store/UI logging here — the
             # generic ToolUseBlock/ToolResultBlock handling in
