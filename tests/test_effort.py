@@ -65,15 +65,19 @@ def test_an_effort_picked_in_the_session_takes_over():
     assert context.config_manager.get("claude_effort") == "high"
 
 
-@pytest.mark.parametrize("model,code", [("claude-opus-5-6", 0), ("claude-sonnet-5", 0), ("gpt-5", 2), ("claude", 2), ("--json", 2)])
-def test_any_claude_model_can_be_named(model, code):
-    assert CliRunner().invoke(main, ["agent", "-p", "jobs", "--dry-run", f"--model={model}"]).exit_code == code
+@pytest.mark.parametrize(
+    "model,works",
+    [("claude-opus-5-6", True), ("claude-sonnet-5", True), ("gpt-5", False), ("claude", False), ("--json", False)],
+)
+def test_any_claude_model_can_be_named(model, works):
+    # A dry run also fails on a machine without Node or Chrome, with another code.
+    assert (CliRunner().invoke(main, ["agent", "-p", "jobs", "--dry-run", f"--model={model}"]).exit_code != 2) is works
 
 
 def test_an_empty_level_is_refused_and_a_command_leaves_nothing_to_the_next():
     invoke = CliRunner().invoke
     assert invoke(main, ["agent", "-p", "jobs", "--dry-run", "--effort="]).exit_code == 2
-    assert invoke(main, ["agent", "-p", "jobs", "--dry-run", "-m", "claude-opus-5-5", "--effort", "max"]).exit_code == 0
+    assert invoke(main, ["agent", "-p", "jobs", "--dry-run", "-m", "claude-opus-5-5", "--effort", "max"]).exit_code != 2
     invoke(main, ["agent", "-p", "jobs", "--dry-run"])
     assert context.config_manager.get("claude_effort") is None
 
