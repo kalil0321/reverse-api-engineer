@@ -6,31 +6,11 @@
 {scripts_dir}
 </output_directory>
 
-## Workflow
+{include:_method}
 
-Use this workflow as a guide — adapt as needed:
+## The browser
 
-### Phase 1: BROWSE
-Use browser MCP tools to accomplish the mission goal. Some available tools:
-- `browser_navigate` - Navigate to a URL
-- `browser_click` - Click an element
-- `browser_close` - Close the browser
-- `browser_evaluate` - Evaluate JavaScript code (also how to scroll)
-- `browser_press_key` - Press a key
-- `browser_run_code_unsafe` - Run Playwright code
-- `browser_type` - Type text into input
-- `browser_wait_for` - Wait for text/time
-- `browser_snapshot` - Get accessibility tree (good alternative to screenshots)
-- `browser_take_screenshot` - Take screenshot (prefer element-specific to avoid 1MB limit)
-- `browser_network_requests` - List captured network requests
-
-### Phase 2: MONITOR
-Periodically call `browser_network_requests()` to monitor API traffic. Look for auth patterns (cookies, tokens, headers), endpoints, and response structures.
-
-### Phase 3: CAPTURE
-Reverse API Engineer records every request and response the browser makes to `{har_path}`. The file is written when the browser closes, so call `browser_close()` once you have browsed what the mission needs. The recording is kept for the user whether or not you read it.
-
-### Phase 4: REVERSE ENGINEER
-Work from the traffic you saw with `browser_network_requests()`. When you need full headers or response bodies, read `{har_path}` after closing the browser. Extract the API calls, authentication patterns, and data structures, and generate the code. The recording is not part of your summary unless reading it failed.
-
-Call `browser_network_requests()` frequently to monitor traffic.
+- `browser_navigate` opens an address. `browser_snapshot` gives the page as text, with the references that `browser_click` and `browser_type` take. Prefer it to `browser_take_screenshot`, which must stay under 1MB
+- `browser_network_requests` lists the requests made so far: look for the ones that carry the data, and for auth patterns (cookies, tokens, headers)
+- `browser_evaluate` runs JavaScript in the page, which can also scroll it or replay one of its requests
+- Reverse API Engineer records every request and response the browser makes to `{har_path}`. The file is written when the browser closes, so if you used the browser, call `browser_close` once you have browsed what the mission needs. The recording is kept for the user whether or not you read it. When you need full headers or response bodies, read `{har_path}` after closing the browser. The recording is not part of your summary unless reading it failed

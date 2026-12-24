@@ -15,6 +15,10 @@ from unittest.mock import patch
 
 import pytest
 
+from reverse_api.engines.opencode import client as http_client
+from reverse_api.engines.opencode import managed
+from reverse_api.engines.opencode import server as opencode_server
+
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32" or os.environ.get("RAE_WINDOWS_RUNTIME_E2E") != "1",
     reason="opt-in native Windows runtime acceptance",
@@ -25,7 +29,7 @@ pytestmark = pytest.mark.skipif(
 def test_chrome_capture_finalizes_har(tmp_path, monkeypatch, finish):
     from playwright.sync_api import BrowserType, Page
 
-    from reverse_api.browser import ManualBrowser
+    from reverse_api.browser.manual import ManualBrowser
 
     api_seen = threading.Event()
 
@@ -106,7 +110,6 @@ def test_chrome_capture_finalizes_har(tmp_path, monkeypatch, finish):
 
 
 def test_managed_opencode_releases_listener(tmp_path, monkeypatch):
-    from reverse_api import opencode_runtime
 
     for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR"):
         monkeypatch.setenv(key, str(tmp_path / key))
@@ -118,14 +121,14 @@ def test_managed_opencode_releases_listener(tmp_path, monkeypatch):
     base_url = f"http://127.0.0.1:{port}"
 
     async def start():
-        async with opencode_runtime.opencode_client(base_url) as client:
-            return await opencode_runtime.ensure_opencode_server(client, base_url=base_url)
+        async with http_client.opencode_client(base_url) as client:
+            return await opencode_server.ensure_opencode_server(client, base_url=base_url)
 
     try:
         status = asyncio.run(start())
         assert status.started
     finally:
-        opencode_runtime.stop_managed_opencode_server()
+        managed.stop_managed_opencode_server()
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with socket.socket() as probe:

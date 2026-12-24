@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .engines import effort
+
 DEFAULT_OPENCODE_PROVIDER = "opencode"
 DEFAULT_OPENCODE_MODEL = "big-pickle"
 
@@ -16,12 +18,15 @@ DEFAULT_OPENCODE_MODEL = "big-pickle"
 PLAYWRIGHT_MCP_PACKAGE = "rae-playwright-mcp@0.0.9"
 
 
-def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool) -> list[str]:
+def playwright_mcp_args(run_id: str, har_path: Path, *, headless: bool, isolated: bool = False) -> list[str]:
     """npx arguments for the Playwright MCP. It records to <save-har-path>/<run-id>/recording.har,
-    and defaults to ~/.reverse-api, so the path comes from the run's own `har_path`."""
+    and defaults to ~/.reverse-api, so the path comes from the run's own `har_path`. ``isolated`` leaves its
+    saved profile alone, for a run that starts while another one uses it."""
     args = [PLAYWRIGHT_MCP_PACKAGE, "run-mcp-server", "--run-id", run_id, "--save-har-path", str(har_path.parent.parent)]
     if headless:
         args.append("--headless")
+    if isolated:
+        args.append("--isolated")
     return args
 
 # Saved values rae can no longer use, a moving npm version or OpenCode 1's package: such a config gets today's default.
@@ -58,6 +63,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     # claude_setting_sources is checked where it is read (build_sdk_settings warns and stays isolated),
     # so a value of another type keeps its own warning there. The isolation settings are left out too:
     # isolation.resolve refuses every run on a wrong type, which a fallback to the default would turn off.
+    # The sandbox setting is too: any value but false turns it on.
     "codex_effort": (str, type(None)),
     "codex_home": (str, type(None)),
     "codex_model": (str, type(None)),
@@ -130,7 +136,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
-    # Isolated runs (see isolation.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
+    # Hold the agent's commands and files in a sandbox (Claude SDK only, see engines/sandbox.py). --sandbox turns it on for a run.
+    "sandbox": False,
+    # Isolated runs (see isolation/policy.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
     # --isolated turn it on too; nothing turns it off.
     "isolated": False,
     "allowed_origins": [],  # the origins an isolated capture may reach; [] means the start URL's alone
@@ -157,7 +165,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model"})
+_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model", "sandbox"})
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -258,15 +266,16 @@ class ConfigManager:
         os.replace(temporary, path)
 
     def get(self, key: str, default: Any = None) -> Any:
-        """Get a configuration value."""
-        return self.config.get(key, default)
+        """Get a configuration value; an effort chosen for this process comes before the saved one."""
+        return effort.chosen_for(key) or self.config.get(key, default)
 
     def set(self, key: str, value: Any) -> None:
         """Set a configuration value and save."""
-        self.config[key] = value
-        self.save({key: value})
+        self.update({key: value})
 
     def update(self, settings: dict[str, Any]) -> None:
         """Update multiple settings and save."""
+        if settings:
+            effort.forget(*settings)  # an effort picked in the session takes over from the command line's
         self.config.update(settings)
         self.save(dict(settings))

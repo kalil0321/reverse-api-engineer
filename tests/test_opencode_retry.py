@@ -11,8 +11,8 @@ from unittest.mock import MagicMock
 import httpx2 as httpx
 import pytest
 
-from reverse_api import opencode_runtime
-from reverse_api.opencode_engineer import OpenCodeEngineer
+from reverse_api.engines.opencode import client as http_client
+from reverse_api.engines.opencode.engineer import OpenCodeEngineer
 from tests.fake_opencode import SESSION, FakeOpenCode, event, started, succeeded
 
 
@@ -145,8 +145,8 @@ async def test_a_429_on_the_prompt_is_not_retried_since_opencode_may_have_queued
 async def test_stream_retry_after_longer_than_connect_wait_still_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("reverse_api.opencode_engineer.CONNECT_WAIT", 0.03)
-    monkeypatch.setattr(opencode_runtime, "HTTP_RETRY_MAX_DELAY", 0.5)
+    monkeypatch.setattr("reverse_api.engines.opencode.engineer.CONNECT_WAIT", 0.03)
+    monkeypatch.setattr(http_client, "HTTP_RETRY_MAX_DELAY", 0.5)
     stream_calls = 0
     fake: FakeOpenCode
 

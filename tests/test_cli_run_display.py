@@ -8,10 +8,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import cli, context, history_view, run_command
-from reverse_api.base_engineer import OTHER_OPTION
-from reverse_api.engineer import ClaudeEngineer
-from reverse_api.session import SessionManager
+from reverse_api.cli import commands as cli
+from reverse_api.cli import history as history_view
+from reverse_api.cli import run as run_command
+from reverse_api.cli import runs as cli_runs
+from reverse_api.engines.claude.engineer import ClaudeEngineer
+from reverse_api.engines.questions import OTHER_OPTION
+from reverse_api.runs import context
+from reverse_api.runs.session import SessionManager
 from tests.fake_venv import ready_venv
 
 PROMPT = "get [/api/v1] for [slug]"
@@ -23,7 +27,7 @@ def history(tmp_path, monkeypatch):
     monkeypatch.setattr(context, "session_manager", sm)
     config = MagicMock(get=lambda key, default=None: str(tmp_path / "default") if key == "output_dir" else default)
     monkeypatch.setattr(context, "config_manager", config)
-    for module in (cli, history_view, run_command):  # each prints through its own console
+    for module in (cli_runs, history_view, run_command):  # each prints through its own console
         monkeypatch.setattr(module.console, "_width", 300)
     return sm
 

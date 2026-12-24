@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from reverse_api import codex_engineer, verification_mcp
-from reverse_api.codex_engineer import (
+from reverse_api.checks import server as verification_mcp
+from reverse_api.engines.codex import engineer as codex_engineer
+from reverse_api.engines.codex.agent import CodexAutoEngineer
+from reverse_api.engines.codex.engineer import (
     FILE_EDITS,
     INSTALL_HELP,
     SIGN_IN_HELP,
-    CodexAutoEngineer,
     CodexEngineer,
     CodexSetupError,
     _command_text,
@@ -47,6 +48,10 @@ def turn_end(status: str = "completed", error: str | None = None) -> Notificatio
     if error:
         turn["error"] = {"message": error}
     return Notification("turn/completed", wire.TurnCompletedNotification.model_validate({"threadId": THREAD, "turn": turn}))
+
+
+def verify_server(eng: Any, *, has_browser: bool) -> dict[str, Any]:
+    return verification_mcp.server_config(eng.scripts_dir / "api_client.py", eng._report_path, has_browser=has_browser)
 
 
 class FakeTurn:
@@ -149,7 +154,7 @@ class TestConversation:
         assert fake.started["sandbox"] is openai_codex.Sandbox.full_access
         assert fake.started["approval_mode"] is openai_codex.ApprovalMode.deny_all
         assert fake.started["model"] == "gpt-6.1-sol"
-        assert fake.started["config"] == {"mcp_servers": {"verification": verification_mcp.server_config()}}
+        assert fake.started["config"] == {"mcp_servers": {"verification": verify_server(eng, has_browser=False)}}
         assert fake.started["cwd"] == str(eng.scripts_dir)
         assert sessions == [THREAD] and fake.closed
 
@@ -168,7 +173,7 @@ class TestConversation:
 
     @pytest.mark.parametrize("cls,provider", [(CodexEngineer, None), (CodexAutoEngineer, "agent-browser")])
     def test_codex_asks_in_its_reply_not_with_claudes_ask_tool(self, tmp_path, cls, provider):
-        from reverse_api.auto_engineer import ClaudeAutoEngineer
+        from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
         eng = engineer(tmp_path, cls, **({"agent_provider": provider} if provider else {}))
         prompts = "".join(ClaudeAutoEngineer._build_auto_prompts(eng) if provider else eng._build_prompts())
@@ -187,7 +192,7 @@ class TestConversation:
         await eng.analyze_and_generate()
         assert fake.started is None and fake.resumed is not None and fake.resumed[0] == "thread-0"
         assert "developer_instructions" not in fake.resumed[1]
-        assert fake.messages == ["now add pagination"]
+        assert fake.messages == ["now add pagination" + eng._work_dir_note()]
 
     async def test_without_a_sign_in_no_thread_starts(self, tmp_path, fake_codex):
         fake = fake_codex([], account=None)
@@ -349,6 +354,14 @@ class TestNotifications:
         assert events == [{"event": "client_executed", "script_path": str(eng.scripts_dir / "api_client.py")}]
         assert eng.ui.tool_result.call_args.args[:2] == ("mcp__verification__report_client_verified", False)
 
+    def test_a_client_with_something_left_to_do_is_not_verified(self, eng):
+        events: list[dict[str, Any]] = []
+        eng._json_event_sink = events.append
+        call = {"id": "v1", "type": "mcpToolCall", "server": "verification", "tool": "report_client_verified", "arguments": {}}
+        result = {"content": [{"type": "text", "text": "Not recorded yet."}]}
+        self.run(eng, item("item/completed", **call, status="completed", result=result))
+        assert events == [] and eng.ui.tool_result.call_args.args[:2] == ("mcp__verification__report_client_verified", True)
+
     def test_a_failed_verify_call_reports_nothing(self, eng):
         events: list[dict[str, Any]] = []
         eng._json_event_sink = events.append
@@ -429,19 +442,19 @@ class TestBrowserServers:
         ]
         assert server["startup_timeout_sec"] == codex_engineer.MCP_STARTUP_TIMEOUT_SEC
 
-    @pytest.mark.parametrize("headless,flag", [(False, "--autoConnect"), (True, "--headless")])
-    def test_chrome_mcp_attaches_to_the_users_chrome_unless_headless(self, tmp_path, headless, flag):
-        from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+    @pytest.mark.parametrize("headless,flags", [(False, ["--autoConnect"]), (True, ["--headless", "--isolated"])])
+    def test_chrome_mcp_attaches_to_the_users_chrome_unless_headless(self, tmp_path, headless, flags):
+        from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
 
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=headless)
         args = eng._browser_servers()["chrome-devtools"]["args"]
-        assert args == ["-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", flag]
+        assert args == ["-y", "--ignore-scripts", CHROME_DEVTOOLS_MCP_PACKAGE, "--no-usage-statistics", *flags]
 
     def test_agent_browser_has_no_mcp_server(self, tmp_path):
         assert engineer(tmp_path, CodexAutoEngineer, agent_provider="agent-browser")._browser_servers() == {}
 
     def test_chrome_mcp_attaches_to_a_configured_browser_url(self, tmp_path, monkeypatch):
-        from reverse_api.chrome_mcp import CHROME_DEVTOOLS_MCP_PACKAGE
+        from reverse_api.browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE
 
         monkeypatch.setenv("RAE_CHROME_BROWSER_URL", "http://10.0.0.5:9222")
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="chrome-mcp", headless=False)
@@ -462,7 +475,7 @@ class TestBrowserServers:
         fake = fake_codex([FakeTurn([turn_end()])])
         eng = engineer(tmp_path, CodexAutoEngineer, agent_provider="auto")
         await eng.analyze_and_generate()
-        servers = {**eng._browser_servers(), "verification": verification_mcp.server_config()}
+        servers = {**eng._browser_servers(), "verification": verify_server(eng, has_browser=True)}
         assert fake.started is not None and fake.started["config"] == {"mcp_servers": servers}
         assert "report_client_verified" in fake.started["developer_instructions"] + fake.messages[0]
 

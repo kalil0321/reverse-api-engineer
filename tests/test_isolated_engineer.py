@@ -10,7 +10,10 @@ import httpx2 as httpx
 import pytest
 from click.testing import CliRunner
 
-from reverse_api import cli, context, isolated_engineer
+from reverse_api.cli import commands as cli
+from reverse_api.cli import start as cli_start
+from reverse_api.isolation import engineer as isolated_engineer
+from reverse_api.runs import context
 from tests.fake_secrets import fake_secret
 from tests.test_traffic import Canaries, entry
 
@@ -204,7 +207,7 @@ def test_the_stream_reports_progress_and_the_result_without_the_prompt(ollama, r
 
 
 def test_in_a_terminal_it_says_what_it_does_and_never_opens_the_session(ollama, run, monkeypatch):
-    monkeypatch.setattr(cli, "_in_terminal", lambda: True)
+    monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
     monkeypatch.setattr("reverse_api.repl.app.Session", lambda *a, **k: pytest.fail("the session opened"))
     result = CliRunner().invoke(cli.main, ["engineer", run[0]])
     output = " ".join((result.output + result.stderr).split())

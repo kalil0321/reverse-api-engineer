@@ -151,7 +151,7 @@ class TestEngineerTemplates:
     """Test engineer system/user templates."""
 
     def test_engineer_system_loads(self):
-        from reverse_api.base_engineer import BaseEngineer
+        from reverse_api.engines.base import BaseEngineer
 
         text = load(
             "engineer/system",
@@ -243,6 +243,8 @@ class TestAutoTemplates:
             prompt="browse example.com",
             scripts_dir="/tmp/scripts",
             start_url_block="",
+            browser_kind=load("partials/_browser_own"),
+            no_connection=load("partials/_no_connection_own"),
         )
         assert "browse example.com" in text
         assert "navigate_page" in text

@@ -15,12 +15,22 @@ from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from rich.console import Console
 
-from reverse_api import capture, context, engineering, model_choices
-from reverse_api.codex_engineer import CodexModel
-from reverse_api.repl import bridge as bridge_mod
-from reverse_api.repl.bridge import Bridge, LedgerUI, describe, short_name
+from reverse_api.cli import runs as cli_runs
+from reverse_api.cli import start as cli_start
+from reverse_api.engines import models as model_choices
+from reverse_api.engines.codex.engineer import CodexModel
+from reverse_api.repl import ledger as bridge_mod
+from reverse_api.repl import screen as repl_screen
+from reverse_api.repl import updates
+from reverse_api.repl import words as repl_words
+from reverse_api.repl.code import first_definition
+from reverse_api.repl.describe import describe, short_name
+from reverse_api.repl.ledger import Bridge, LedgerUI
+from reverse_api.repl.state import SessionState, default_effort, model_label
+from reverse_api.repl.text import terminal_safe
 from reverse_api.repl.transcript import Raw, Selection, Transcript, TranscriptControl, TranscriptWriter, highlight, raw_lines, selected_text, text_of
-from reverse_api.repl.view import LedgerView, SessionState, default_effort, first_definition, model_label, terminal_safe
+from reverse_api.repl.view import LedgerView
+from reverse_api.runs import capture, context, engineering
 
 
 def plain(transcript: Transcript) -> str:
@@ -193,7 +203,7 @@ class TestLedgerUI:
             call("tool_start", {"name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}, "call_id": "u1"}),
             call("thinking", "next"),
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         text = plain(session.transcript)
@@ -292,7 +302,7 @@ class TestLedgerUI:
             ui.usage({"input_tokens": 1200, "output_tokens": 0, "estimated_cost_usd": cost})
         text = plain(t)
         assert "1.2k tokens · $0.50" in text and "1.2k tokens · $0.25" in text and "$0.75" not in text
-        assert "$0.75" in "".join(frag[1] for frag in view.status())
+        assert "$0.75" in "".join(frag[1] for frag in view.bar.status())
 
     def test_verified_shows_where_the_files_are(self, session):
         _st, t, _view, b = session
@@ -319,24 +329,24 @@ class TestLedgerUI:
 
     def test_the_status_row_shows_the_run_id(self, session):
         _st, _t, view, b = session
-        assert "run " not in "".join(text for _, text in view.status())
+        assert "run " not in "".join(text for _, text in view.bar.status())
         LedgerUI(b).header("abc123", "prompt", model="claude-sonnet-5-5")
-        assert "run abc123" in "".join(text for _, text in view.status())
+        assert "run abc123" in "".join(text for _, text in view.bar.status())
 
     def test_a_run_id_that_does_not_fit_is_left_out(self, session, monkeypatch):
-        from reverse_api.repl import view as view_module
+        from reverse_api.repl import bar
 
         _st, _t, view, b = session
         LedgerUI(b).header("abc123", "prompt", model="claude-sonnet-5-5")
-        monkeypatch.setattr(view_module, "width", lambda: 40)
-        assert "run abc123" not in "".join(text for _, text in view.status())
+        monkeypatch.setattr(bar, "width", lambda: 40)
+        assert "run abc123" not in "".join(text for _, text in view.bar.status())
 
     def test_folded_output_offers_ctrl_o(self, session):
         st, _t, view, b = session
-        assert "expand" not in "".join(text for _, text in view.status())
+        assert "expand" not in "".join(text for _, text in view.bar.status())
         LedgerUI(b).tool_result("Bash", output="\n".join(f"line {i}" for i in range(10)))
         assert st.folded
-        assert "⌃o expand" in "".join(text for _, text in view.status())
+        assert "⌃o expand" in "".join(text for _, text in view.bar.status())
 
 
 class TestFollowUps:
@@ -406,15 +416,15 @@ class TestViewHelpers:
 class TestEngineHooks:
     def test_engines_use_the_session_ui_and_its_follow_ups(self, session, tmp_path):
         _st, _t, _view, b = session
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         bridge_mod.activate(b)
         try:
             har = tmp_path / "x.har"
             har.touch()
             with (
-                patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-                patch("reverse_api.base_engineer.MessageStore"),
+                patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+                patch("reverse_api.engines.base.MessageStore"),
             ):
                 eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
             assert isinstance(eng.ui, LedgerUI)
@@ -424,12 +434,12 @@ class TestEngineHooks:
             bridge_mod.activate(None)
 
     def test_classic_ui_without_a_session(self, tmp_path):
-        from reverse_api.engineer import ClaudeEngineer
-        from reverse_api.tui import ClaudeUI
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
+        from reverse_api.ui.terminal import ClaudeUI
 
         har = tmp_path / "x.har"
         har.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
         assert type(eng.ui) is ClaudeUI
 
@@ -437,15 +447,15 @@ class TestEngineHooks:
         from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
 
         _st, t, _view, b = session
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         bridge_mod.activate(b)
         try:
             har = tmp_path / "x.har"
             har.touch()
             with (
-                patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-                patch("reverse_api.base_engineer.MessageStore"),
+                patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+                patch("reverse_api.engines.base.MessageStore"),
             ):
                 eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
 
@@ -462,11 +472,11 @@ class TestEngineHooks:
     def test_classic_ui_ignores_user_message_results(self, tmp_path):
         from claude_agent_sdk import ToolResultBlock, UserMessage
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         har = tmp_path / "x.har"
         har.touch()
-        with patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.base_engineer.MessageStore"):
+        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"), patch("reverse_api.engines.base.MessageStore"):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
 
         class Client:
@@ -517,7 +527,7 @@ class TestSmoothStreaming:
         assert text.index("First") < text.index("01  run") < text.index("Second")
 
     def test_partial_messages_and_thinking_only_for_the_session(self, session):
-        from reverse_api.repl.bridge import stream_options
+        from reverse_api.repl.ledger import stream_options
 
         _st, _t, _view, b = session
         assert stream_options("claude-sonnet-5-5") == {}
@@ -554,13 +564,13 @@ class TestSmoothStreaming:
     def test_engine_forwards_text_deltas(self, tmp_path):
         from claude_agent_sdk.types import StreamEvent
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         har = tmp_path / "x.har"
         har.touch()
         with (
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
         ):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
         seen: list[str] = []
@@ -582,13 +592,13 @@ class TestSmoothStreaming:
         from claude_agent_sdk import AssistantMessage, ThinkingBlock
         from claude_agent_sdk.types import StreamEvent
 
-        from reverse_api.engineer import ClaudeEngineer
+        from reverse_api.engines.claude.engineer import ClaudeEngineer
 
         har = tmp_path / "x.har"
         har.touch()
         with (
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
         ):
             eng = ClaudeEngineer(run_id="r1", har_path=har, prompt="p", output_dir=str(tmp_path))
         deltas: list[str] = []
@@ -638,7 +648,8 @@ class TestCommands:
         assert "› /help" in plain(session.transcript) and "unknown command" not in plain(session.transcript)
 
     def test_help_says_what_rae_does_and_lists_modes_commands_and_keys(self, app_session):
-        from reverse_api.repl.app import COMMANDS, KEYS, MODES
+        from reverse_api.repl.menus import COMMANDS, MODES
+        from reverse_api.repl.screen import KEYS
 
         session, _history = app_session
         session.run_command("/help")
@@ -653,23 +664,23 @@ class TestCommands:
         session.run_command("/messages abc123")
         assert "unknown command /messages" in plain(session.transcript)
         session.buf.text = "/me"
-        assert session.palette_items() == []
+        assert session.menus.palette_items() == []
 
     def test_lists_go_around_from_either_end(self, app_session):
-        from reverse_api.repl.app import around
+        from reverse_api.repl.menus import around
 
         session, _history = app_session
-        session.open_picker("choose a mode", [("a", "a", ""), ("b", "b", ""), ("c", "c", "")], "c", lambda value: None)
-        session.move_in_picker(1)
+        session.menus.open_picker("choose a mode", [("a", "a", ""), ("b", "b", ""), ("c", "c", "")], "c", lambda value: None)
+        session.menus.move_in_picker(1)
         assert session.st.picker.index == 0
-        session.move_in_picker(-1)
+        session.menus.move_in_picker(-1)
         assert session.st.picker.index == 2
         assert around(-1, 4) == 3 and around(4, 4) == 0 and around(3, 0) == 0
 
     def test_a_blank_line_parts_the_conversation_from_the_bar(self, app_session):
         session, _history = app_session
         def last_rows() -> list[str]:
-            shown = "".join(text for _, text, *_ in session.transcript_view(MagicMock(render_info=None)))
+            shown = "".join(text for _, text, *_ in session.screen.transcript_view(MagicMock(render_info=None)))
             return [row.rstrip() for row in shown.split("\n")][-3:]
 
         session.view.notice("the last line")
@@ -680,15 +691,15 @@ class TestCommands:
     def test_the_menu_finds_commands_by_alias(self, app_session):
         session, _history = app_session
         session.buf.text = "/qu"
-        assert [c for c, _ in session.palette_items()] == ["/exit"]
+        assert [c for c, _ in session.menus.palette_items()] == ["/exit"]
         session.buf.text = "/c"
-        assert {c for c, _ in session.palette_items()} == {"/clear", "/help"}
+        assert {c for c, _ in session.menus.palette_items()} == {"/clear", "/help"}
 
     def test_an_exact_command_wins_over_longer_ones(self, app_session):
         session, _history = app_session
         session.buf.text = "/mode"
-        assert session.palette_items()[0][0] == "/mode"
-        assert {c for c, _ in session.palette_items()} == {"/mode", "/model"}
+        assert session.menus.palette_items()[0][0] == "/mode"
+        assert {c for c, _ in session.menus.palette_items()} == {"/mode", "/model"}
 
     def test_pickers_echo_once_something_is_picked(self, app_session):
         session, history = app_session
@@ -715,7 +726,7 @@ class TestCommands:
         session.run_command("/clear")
         assert session.transcript.items == []
         assert (st.cost, st.tokens, st.step, st.folded, st.last_client) == (0.0, 0, 0, False, None)
-        assert "$" not in "".join(text for _, text in session.view.status())
+        assert "$" not in "".join(text for _, text in session.view.bar.status())
 
     def test_clear_ends_a_waiting_run_and_waits_for_a_running_one(self, app_session):
         session, _history = app_session
@@ -771,7 +782,7 @@ class TestCommands:
             {"type": "tool_result", "content": {"name": "Bash", "is_error": True, "output": "Traceback"}, "timestamp": "2026-10-25T15:47:21"},
             {"type": "thinking", "content": long_message, "timestamp": "2026-10-25T15:47:22"},
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = log
             session.run_command("/resume abc123")
         text = plain(session.transcript)
@@ -795,7 +806,7 @@ class TestCommands:
             {"type": "tool_start", "content": verify, "timestamp": "2026-11-01T19:17:20"},
             {"type": "result", "content": {"script_path": str(client)}, "timestamp": "2026-11-01T19:17:26"},
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         assert "api_client.py ready" in plain(session.transcript)
@@ -871,7 +882,7 @@ class TestSettings:
         pick(session.st, "cursor_model")
         p = session.st.picker
         assert p.items[p.index][0] == "my-cursor-model"
-        session.choose()
+        session.menus.choose()
         assert config.get("cursor_model") == "my-cursor-model"
 
     def test_typing_a_filter_highlights_the_first_match(self, settings_session):
@@ -880,7 +891,7 @@ class TestSettings:
         session.st.picker.index = 3
         session.buf.text = "out"
         p = session.st.picker
-        assert session.picker_items(p)[p.index][0] == "output_language"
+        assert session.menus.picker_items(p)[p.index][0] == "output_language"
 
     def test_a_typed_value_is_saved(self, settings_session):
         session, config = settings_session
@@ -888,7 +899,7 @@ class TestSettings:
         pick(session.st, "copilot_model")
         assert session.st.picker.typed and session.st.picker.hint
         session.buf.text = "gpt-4.1-mini"
-        session.choose()
+        session.menus.choose()
         assert config.get("copilot_model") == "gpt-4.1-mini" and session.buf.text == ""
 
     def test_the_default_output_directory_is_none(self, settings_session):
@@ -906,7 +917,7 @@ class TestSettings:
         pick(session.st, "chrome_browser_url")
         assert "DevTools address" in session.st.picker.hint
         session.buf.text = "http://127.0.0.1:9222"
-        session.choose()
+        session.menus.choose()
         assert config.get("chrome_browser_url") == "http://127.0.0.1:9222"
         pick(session.st, "chrome_browser_url")
         pick(session.st, "")
@@ -934,7 +945,7 @@ class TestSettings:
                 }
             ],
         }
-        session.pick_opencode_model(catalog, "google")
+        session.preferences.pick_opencode_model(catalog, "google")
         p = session.st.picker
         assert p.items[p.index][0] == "z-current", "enter keeps the model that is set"
 
@@ -971,8 +982,8 @@ class TestSettings:
         p = session.st.picker
         assert p.search and [v for v, _, _ in p.items] == ["opencode", "google", "ollama"]
         session.buf.text = "goo"
-        assert [v for v, _, _ in session.picker_items(p)] == ["google"]
-        session.choose()
+        assert [v for v, _, _ in session.menus.picker_items(p)] == ["google"]
+        session.menus.choose()
         assert session.buf.text == "" and [v for v, _, _ in session.st.picker.items] == ["gemini-3-flash", "gemini-3-pro"]
         pick(session.st, "gemini-3-pro")
         assert (config.get("opencode_provider"), config.get("opencode_model")) == ("google", "gemini-3-pro")
@@ -1000,7 +1011,7 @@ class TestSettings:
         monkeypatch.setenv("OPENCODE_BASE_URL", "https://gpu.example")
         monkeypatch.setattr(app.threading, "Thread", Inline)
         monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value=catalog))
-        monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
+        monkeypatch.setattr("reverse_api.engines.ollama.runtime.ensure_ollama_models", AsyncMock(side_effect=AssertionError("looked here")))
         session.run_command("/settings")
         pick(session.st, "opencode")
         assert [v for v, _, _ in session.st.picker.items] == ["ollama"]  # this machine's models are not the server's
@@ -1029,7 +1040,7 @@ class TestSettings:
         loading = session.st.picker
         assert loading.items == [("", "loading…", "")]
         session.buf.text = "open"
-        session.choose()
+        session.menus.choose()
         assert session.st.picker is loading and not session.st.running
         pick(session.st, None)
         loads[0]()  # the catalog arrives after esc
@@ -1049,7 +1060,8 @@ class TestSettings:
         monkeypatch.setattr(app.threading, "Thread", Inline)
 
     def test_a_password_protected_opencode_says_which_variable_to_set(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api.opencode_runtime import OpenCodeAuthError, _auth_message
+        from reverse_api.engines.opencode.server import _auth_message
+        from reverse_api.engines.opencode.settings import OpenCodeAuthError
 
         session, _config = settings_session
         denied = OpenCodeAuthError(_auth_message("http://127.0.0.1:4096"))
@@ -1067,7 +1079,7 @@ class TestSettings:
     def test_codex_models_come_from_the_account_with_its_default_first(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
         loaded = AsyncMock(return_value=self.CODEX_MODELS)
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", loaded)
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", loaded)
         config.set("codex_home", "/mine")
         session.run_command("/settings")
         pick(session.st, "codex_model")
@@ -1086,7 +1098,7 @@ class TestSettings:
 
     def test_a_saved_codex_model_the_account_lost_stays_selectable(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.set("codex_model", "gpt-5.5-old")
         session.run_command("/settings")
         pick(session.st, "codex_model")
@@ -1095,7 +1107,7 @@ class TestSettings:
 
     def test_codex_models_that_fail_to_load_say_why(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(side_effect=RuntimeError("Codex SDK not installed")))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("Codex SDK not installed")))
         session.run_command("/settings")
         pick(session.st, "codex_model")
         assert "could not load codex models: Codex SDK not installed" in plain(session.transcript)
@@ -1116,7 +1128,7 @@ class TestSettings:
                 pass
 
         monkeypatch.setattr(app.threading, "Thread", Later)
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         session.run_command("/settings")
         pick(session.st, "codex_model")
         assert session.st.picker.items == [("", "loading…", "")]
@@ -1126,20 +1138,50 @@ class TestSettings:
         loads[0]()  # the models arrive after esc
         assert session.st.picker.title.startswith("settings")
 
+    @pytest.mark.parametrize(
+        "model,levels",
+        [("claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"]), ("claude-sonnet-4-6", ["low", "medium", "high", "max"])],
+    )
+    def test_effort_offers_only_what_the_claude_model_takes(self, settings_session, model, levels):
+        session, config = settings_session
+        session.st.sdk, session.st.model, session.st.effort = "claude", model, "high"
+        session.run_command("/effort")
+        assert [value for value, *_ in session.st.picker.items] == levels
+        session.menus.cycle_effort()
+        assert config.get("claude_effort") == levels[levels.index("high") + 1]
+
+    def test_a_model_without_the_chosen_effort_gets_one_it_takes(self, settings_session):
+        session, config = settings_session
+        session.st.sdk, session.st.model, session.st.effort = "claude", "claude-opus-5-5", "xhigh"
+        session.menus.set_model("claude-opus-5")
+        assert session.st.effort == "xhigh"
+        session.menus.set_model("claude-opus-4-6")
+        assert session.st.effort == config.get("claude_effort") == "high"
+        config.update({"claude_code_model": "claude-opus-5-5", "claude_effort": "xhigh"})
+        session.preferences.save_setting("claude_code_model", "claude-opus-4-6")
+        assert session.st.effort == config.get("claude_effort") == "high"
+        config.set("claude_effort", "xhigh")
+        session.preferences.save_setting("generate_cli", not config.get("generate_cli"))
+        assert config.get("claude_effort") == "xhigh"
+        session.preferences.save_setting("sdk", "codex")
+        assert config.get("claude_effort") == "xhigh"
+        session.preferences.save_setting("sdk", "claude")
+        assert config.get("claude_effort") == "high"
+
     def test_effort_that_fails_to_load_says_why_and_closes(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(side_effect=RuntimeError("not signed in")))
         config.set("sdk", "codex")
-        session.reload_settings()
+        session.preferences.reload_settings()
         session.run_command("/effort")
         assert "could not load codex models: not signed in" in plain(session.transcript)
         assert session.st.picker is None, "no list left loading, with no settings to go back to"
 
     def test_effort_lists_what_the_codex_model_offers(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.set("sdk", "codex")
-        session.reload_settings()
+        session.preferences.reload_settings()
         session.run_command("/effort")
         p = session.st.picker
         assert p.title == "how hard gpt-6.1-sol thinks", "no codex_model: the account's default model"
@@ -1151,7 +1193,7 @@ class TestSettings:
 
     def test_effort_from_settings_goes_back_to_settings(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.update({"codex_model": "gpt-6-astra", "codex_effort": "high"})
         session.run_command("/settings")
         pick(session.st, "codex_effort")
@@ -1163,7 +1205,7 @@ class TestSettings:
 
     def test_a_new_codex_model_drops_an_effort_it_does_not_offer(self, settings_session, inline_threads, monkeypatch):
         session, config = settings_session
-        monkeypatch.setattr("reverse_api.codex_engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
         config.set("codex_effort", "ultra")
         session.run_command("/settings")
         pick(session.st, "codex_model")
@@ -1174,17 +1216,18 @@ class TestSettings:
     def test_a_codex_run_shows_its_effort_on_the_card(self, settings_session):
         session, config = settings_session
         config.update({"sdk": "codex", "codex_effort": "xhigh"})
-        session.reload_settings()
+        session.preferences.reload_settings()
         LedgerUI(session.bridge).header("run1", "jobs", "gpt-6.1-sol", "codex")
         assert session.st.run_effort == "xhigh"
 
     def test_ollama_lists_the_installed_models_that_fit(self, settings_session, inline_threads, monkeypatch):
-        from reverse_api.ollama_runtime import OllamaModel, OllamaStatus
+        from reverse_api.engines.ollama.runtime import OllamaModel, OllamaStatus
 
         session, config = settings_session
         model = OllamaModel(name="qwen3:8b", size=5_000_000_000, capabilities=("completion", "tools"), context_length=131_072, parameter_size="8B")
         monkeypatch.setattr(model_choices, "load_opencode_catalog", AsyncMock(return_value={"providers": []}))
-        monkeypatch.setattr("reverse_api.ollama_runtime.ensure_ollama_models", AsyncMock(return_value=OllamaStatus(base_url="", models=(model,))))
+        installed = AsyncMock(return_value=OllamaStatus(base_url="", models=(model,)))
+        monkeypatch.setattr("reverse_api.engines.ollama.runtime.ensure_ollama_models", installed)
         session.run_command("/settings")
         pick(session.st, "opencode")
         pick(session.st, "ollama")
@@ -1215,7 +1258,7 @@ def test_history_details_count_the_tokens_the_card_showed(session):
 
 
 def test_usage_tokens_counts_each_sdks_cache_and_reasoning_names():
-    from reverse_api.utils import usage_tokens
+    from reverse_api.runs.usage import usage_tokens
 
     opencode = {"input_tokens": 100, "output_tokens": 20, "reasoning_tokens": 5, "cache_read_tokens": 1000, "cache_creation_tokens": 300}
     copilot = {"input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 1000, "cache_write_tokens": 300}
@@ -1235,7 +1278,7 @@ def test_long_diff_lines_and_binary_output_stay_readable(session, monkeypatch):
     lines = [line for line in plain(t).splitlines() if line.strip()]
     assert all(line.startswith(" " * 15) for line in lines), lines
     assert "(binary data)" in plain(t) and "\ufffd" not in plain(t)
-    from reverse_api.repl.view import readable
+    from reverse_api.repl.text import readable
 
     assert readable("\x1b[32mPASS\x1b[0m tests/test_api.py") == "\x1b[32mPASS\x1b[0m tests/test_api.py", "colors are text"
     ledger.diff("x" * 200, "y", "python")
@@ -1257,7 +1300,6 @@ def test_a_long_step_stays_on_one_line_at_any_width(session, monkeypatch):
 
 
 def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, monkeypatch):
-    from reverse_api import cli
 
     _st, t, _view, b = session
     out, har = tmp_path / "out", tmp_path / "har"
@@ -1276,8 +1318,8 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
-        cli.run_engineer("a1")
+    with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "api_client.py"), "usage": {}}):
+        cli_runs.run_engineer("a1")
     assert printed.getvalue() == "", "the classic end-of-run lines stay out of the session"
     joined = "".join(line.strip() for line in plain(t).splitlines())
     assert joined.startswith("copied to") and joined.endswith(str(Path("scripts") / "quotes"))
@@ -1286,7 +1328,6 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
 
 @pytest.mark.parametrize("sync", [False, True])
 def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, monkeypatch, sync):
-    from reverse_api import cli
 
     _st, t, _view, b = session
     out, har = tmp_path / "out", tmp_path / "har"
@@ -1305,8 +1346,8 @@ def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, 
     monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
     monkeypatch.setattr(engineering, "console", Console(file=printed))
     monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch("reverse_api.engineer.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
-        cli.run_engineer("a1", output_mode="docs")
+    with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
+        cli_runs.run_engineer("a1", output_mode="docs")
     text = plain(t)
     assert printed.getvalue() == "" and "openapi.yaml documentation ready" in text
     assert ("copied to" in text) is not sync
@@ -1390,11 +1431,11 @@ class TestRunLifecycle:
         session.loop = Loop()
         fut = session.ask_user({"question": "Which board?", "options": [("openai", ""), ("anthropic", "")]})
         session.buf.text = "ramp"
-        session.choose()
+        session.menus.choose()
         assert fut.result() == "ramp" and session.buf.text == "" and session.st.picker is None
         fut = session.ask_user({"question": "Which board?", "options": [("openai", ""), ("anthropic", "")]})
         session.st.picker.index = 1
-        session.choose()
+        session.menus.choose()
         assert fut.result() == "anthropic"
 
     def test_a_question_stopped_before_it_shows_stays_away(self, app_session):
@@ -1417,23 +1458,23 @@ class TestRunLifecycle:
         from reverse_api.repl import app
 
         monkeypatch.setattr(app.sys, "platform", "win32")
-        monkeypatch.setattr(app, "url2pathname", nturl2path.url2pathname)
-        assert app.file_path("file:///C:/Users/test/api_client.py") == "C:\\Users\\test\\api_client.py"
-        assert app.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
+        monkeypatch.setattr(repl_words, "url2pathname", nturl2path.url2pathname)
+        assert repl_words.file_path("file:///C:/Users/test/api_client.py") == "C:\\Users\\test\\api_client.py"
+        assert repl_words.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
         opened: list[str] = []
-        monkeypatch.setattr(app.os, "startfile", opened.append, raising=False)
-        app.open_target("file:///C:/Users/test/api_client.py")
+        monkeypatch.setattr(repl_words.os, "startfile", opened.append, raising=False)
+        repl_words.open_target("file:///C:/Users/test/api_client.py")
         assert opened == ["C:\\Users\\test\\api_client.py"]
 
 
 class TestResume:
     def _auto(self, tmp_path):
-        from reverse_api.auto_engineer import ClaudeAutoEngineer
+        from reverse_api.engines.claude.agent import ClaudeAutoEngineer
 
         with (
-            patch("reverse_api.agent_mode.get_har_dir", return_value=tmp_path / "har"),
-            patch("reverse_api.base_engineer.get_scripts_dir", return_value=tmp_path / "scripts"),
-            patch("reverse_api.base_engineer.MessageStore"),
+            patch("reverse_api.engines.agent.get_har_dir", return_value=tmp_path / "har"),
+            patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"),
+            patch("reverse_api.engines.base.MessageStore"),
         ):
             return ClaudeAutoEngineer(run_id="r1", prompt="jobs", model="claude-sonnet-5-5", output_dir=str(tmp_path))
 
@@ -1499,10 +1540,10 @@ class TestResume:
             made.append(Client(options))
             return made[-1]
 
-        with patch("reverse_api.engineer.ClaudeSDKClient", side_effect=make):
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient", side_effect=make):
             out = asyncio.run(eng.analyze_and_generate())
         assert made[0].options.resume == "s-1"
-        assert queries == ["now add pagination"], "the run's brief is not sent again"
+        assert [q.split("\n\n(Temporary")[0] for q in queries] == ["now add pagination"], "the run's brief is not sent again"
         assert out is not None and out["usage"]["estimated_cost_usd"] == pytest.approx(0.25), "only this stretch's cost"
 
     def test_ending_a_resumed_run_before_a_message_is_not_an_error(self, tmp_path):
@@ -1513,12 +1554,11 @@ class TestResume:
         client.return_value.__aenter__ = AsyncMock(return_value=client.return_value)
         client.return_value.__aexit__ = AsyncMock(return_value=False)
         client.return_value.query = AsyncMock()
-        with patch("reverse_api.engineer.ClaudeSDKClient", client):
+        with patch("reverse_api.engines.claude.engineer.ClaudeSDKClient", client):
             assert asyncio.run(eng.analyze_and_generate()) == {}
         client.return_value.query.assert_not_called()
 
     def test_resume_run_picks_the_engine_from_the_saved_session(self, monkeypatch):
-        from reverse_api import cli
 
         agent = {
             "run_id": "a1",
@@ -1541,17 +1581,18 @@ class TestResume:
         config.get.side_effect = lambda key, default=None: default
         monkeypatch.setattr(context, "session_manager", history)
         monkeypatch.setattr(context, "config_manager", config)
-        with patch.object(cli, "run_auto_capture") as auto, patch.object(cli, "run_engineer") as engineer:
-            cli.resume_run("a1")
-            cli.resume_run("e1")
-            assert cli.resume_run("old") is None
+        with patch.object(cli_runs, "run_auto_capture") as auto, patch.object(cli_runs, "run_engineer") as engineer:
+            cli_runs.resume_run("a1")
+            cli_runs.resume_run("e1")
+            assert cli_runs.resume_run("old") is None
         auto.assert_called_once_with(
-            prompt="jobs", url=None, model="claude-opus-5-5", output_dir="/custom", agent_provider="chrome-mcp", headless=False, resume=agent
+            prompt="jobs", url=None, model="claude-opus-5-5", output_dir="/custom", agent_provider="chrome-mcp", headless=False, resume=agent,
+            max_cost=None,
         )
-        engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run)
+        engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run, max_cost=None)
 
     def test_run_totals_add_up_across_a_resume(self):
-        from reverse_api.run_records import run_totals as _run_totals
+        from reverse_api.runs.records import run_totals as _run_totals
 
         before = {"input_tokens": 100, "output_tokens": 10, "estimated_cost_usd": 1.0, "service_tier": "standard"}
         now = {"input_tokens": 50, "output_tokens": 5, "estimated_cost_usd": 0.25}
@@ -1576,11 +1617,11 @@ class TestResume:
         session, history = app_session
         run = {"run_id": "a1", "prompt": "jobs", "timestamp": "2026-10-25T16:00:00", "sdk_session": {"id": "s", "mode": "agent"}}
         history.get_run.return_value = run
-        session.show_run("a1")
+        session.past.show_run("a1")
         assert session.st.picker.items[0][0] == "resume"
         run.pop("sdk_session")
         session.st.picker = None
-        session.show_run("a1")
+        session.past.show_run("a1")
         assert "resume" not in [v for v, _, _ in session.st.picker.items]
 
     def test_a_resumed_run_replays_its_conversation(self, app_session, tmp_path):
@@ -1609,7 +1650,7 @@ class TestResume:
             {"type": "tool_result", "content": {"name": verify, "is_error": False, "output": "recorded"}, "timestamp": "2026-11-01T19:17:20"},
             {"type": "result", "content": {"script_path": str(client)}, "timestamp": "2026-11-01T19:17:26"},
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work") as work:
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work") as work:
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         text = plain(session.transcript)
@@ -1662,14 +1703,14 @@ class TestResume:
             {"type": "tool_result", "content": {"name": verify, "is_error": False, "output": "recorded"}, "timestamp": "2026-11-11T15:01:00"},
             {"type": "result", "content": {"script_path": str(client)}, "timestamp": "2026-11-11T15:01:05"},
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         text = plain(session.transcript)
         assert "api_client.py ready" in text and "codex" in text and "claude" not in text.split("api_client.py ready")[1]
 
     def test_a_runs_duration_leaves_out_the_days_it_was_set_aside(self):
-        from reverse_api.repl.app import run_duration
+        from reverse_api.repl.words import run_duration
 
         stamps = ["2026-11-01T19:14:19", "2026-11-01T19:16:19", "2026-11-04T10:00:00", "2026-11-04T10:01:00"]
         assert run_duration([{"timestamp": s} for s in stamps]) == 180
@@ -1677,7 +1718,7 @@ class TestResume:
 
     def test_the_users_words_come_out_of_each_engines_brief(self):
         from reverse_api.prompts import load
-        from reverse_api.repl.app import user_words
+        from reverse_api.repl.words import user_words
 
         assert user_words("x <mission>all quotes</mission> y") == "all quotes"
         fields = dict.fromkeys(["har_path", "scripts_dir", "existing_client_guidance", "tag_mode_label", "run_id", "har_parent"], "x")
@@ -1711,7 +1752,7 @@ class TestResume:
             {"type": "tool_start", "content": verify, "timestamp": "2026-11-07T10:00:30"},
             {"type": "result", "content": second, "timestamp": "2026-11-07T10:02:00"},
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         cards = plain(session.transcript).split("api_client.py ready")[1:]
@@ -1735,7 +1776,7 @@ class TestResume:
             {"type": "tool_start", "content": verify, "timestamp": "2026-11-01T19:08:00"},
             {"type": "result", "content": result, "timestamp": "2026-11-01T19:08:30"},
         ]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         text = plain(session.transcript)
@@ -1744,7 +1785,7 @@ class TestResume:
 
 
     def test_a_runs_messages_are_read_from_its_own_folder(self, app_session):
-        from reverse_api.repl.app import run_output_dir
+        from reverse_api.runs.session import run_output_dir
 
         assert run_output_dir({"sdk_session": {"output_dir": "/data/rae"}, "paths": {"har_dir": "/other/har/a1"}}) == "/data/rae"
         assert run_output_dir({"paths": {"har_dir": "/data/rae/har/a1"}}) == str(Path("/data/rae"))
@@ -1752,7 +1793,7 @@ class TestResume:
 
         session, history = app_session
         history.get_run.return_value = {"run_id": "a1", "prompt": "jobs", "sdk_session": {"id": "s", "mode": "agent", "output_dir": "/data/rae"}}
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work"):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work"):
             store.return_value.load.return_value = []
             session.run_command("/resume a1")
         assert store.call_args_list == [call("a1", "/data/rae")]
@@ -1762,12 +1803,12 @@ class TestResume:
         history.get_run.return_value = {"run_id": "a1", "prompt": "jobs", "sdk_session": {"id": "s", "mode": "agent", "sdk": "opencode"}}
         log = [{"type": "thinking", "content": "the jobs come from GraphQL", "timestamp": "2026-10-25T15:47:00"}]
         session.app = MagicMock()
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work") as work:
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work") as work:
             store.return_value.load.return_value = log
             session.run_command("/resume a1")
         assert "GraphQL" in plain(session.transcript) and session.st.running
         session.app.exit.assert_not_called()
-        with patch.object(session.cli, "resume_run") as resume_run:
+        with patch.object(cli_runs, "resume_run") as resume_run:
             work.call_args.args[0]()
         resume_run.assert_called_once_with("a1")
 
@@ -1776,7 +1817,7 @@ class TestResume:
         history.get_run.return_value = {"run_id": "a1", "prompt": "jobs", "sdk_session": {"id": "s", "mode": "agent"}}
         session.st.waiting = True
         with (
-            patch("reverse_api.repl.app.MessageStore") as store,
+            patch("reverse_api.repl.past.MessageStore") as store,
             patch.object(session, "work") as work,
             patch.object(session, "call_soon", side_effect=lambda fn: fn()),
         ):
@@ -1846,7 +1887,7 @@ class TestResume:
         session, history = app_session
         history.get_run.return_value = {"run_id": "old1", "prompt": "jobs", "timestamp": "2026-10-01T10:00:00"}
         log = [{"type": "prompt", "content": "all jobs", "timestamp": "2026-10-01T10:00:00"}]
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work") as work:
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work") as work:
             store.return_value.load.return_value = log
             session.run_command("/resume old1")
         work.assert_not_called()
@@ -1857,7 +1898,7 @@ class TestResume:
         session, history = app_session
         history.get_run.return_value = {"run_id": "old1", "prompt": "jobs", "timestamp": "2026-10-01T10:00:00"}
         session.st.running, session.bridge.stopping = True, True
-        with patch("reverse_api.repl.app.MessageStore") as store:
+        with patch("reverse_api.repl.past.MessageStore") as store:
             store.return_value.load.return_value = [{"type": "prompt", "content": "all jobs", "timestamp": "2026-10-01T10:00:00"}]
             session.run_command("/resume old1")
             assert "all jobs" not in plain(session.transcript) and session.after_run is not None
@@ -1870,7 +1911,7 @@ class TestResume:
         history.get_run.return_value = {"run_id": "old1", "prompt": "jobs", "timestamp": "2026-10-01T10:00:00"}
         session.st.running, session.bridge.stopping, session.st.queue = True, True, []
         started: list[str] = []
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "start", side_effect=started.append):
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "start", side_effect=started.append):
             store.return_value.load.return_value = []
             session.run_command("/resume old1")
             session.st.queue.append("all open jobs on example.com")
@@ -1882,7 +1923,7 @@ class TestResume:
         session, history = app_session
         run = {"run_id": "a1", "prompt": "jobs", "timestamp": "2026-11-01T19:00:00", "sdk_session": {"id": "s", "mode": "agent"}}
         history.get_run.return_value = run
-        with patch("reverse_api.repl.app.MessageStore") as store, patch.object(session, "work") as work:
+        with patch("reverse_api.repl.past.MessageStore") as store, patch.object(session, "work") as work:
             store.return_value.load.side_effect = PermissionError("/Volumes/Ext/rae/messages")
             session.run_command("/resume a1")
         work.assert_called_once()
@@ -1923,7 +1964,7 @@ class TestEntry:
         session, _history = app_session
         run = MagicMock()
         session.first = ("jobs on example.com", run)
-        with patch.object(session, "work") as work, patch("reverse_api.utils.check_for_updates", return_value=None):
+        with patch.object(session, "work") as work, patch("reverse_api.repl.updates.check_for_updates", return_value=None):
             session.start_first()
             session.start_first()
         work.assert_called_once_with(run)
@@ -1938,7 +1979,7 @@ class TestEntry:
         session.st.mode, session.st.sdk = mode, sdk
         run = MagicMock()
         session.first = ("jobs on example.com", run)
-        with patch("reverse_api.utils.check_for_updates", return_value=None), patch.object(session, "work") as work:
+        with patch("reverse_api.repl.updates.check_for_updates", return_value=None), patch.object(session, "work") as work:
             session.start_first()
         session.app.exit.assert_not_called()
         work.assert_called_once_with(run)
@@ -1949,7 +1990,7 @@ class TestEntry:
         threads = []
         with patch("reverse_api.repl.app.threading.Thread", side_effect=lambda target, **_: threads.append(target) or MagicMock()):
             session.start_first()
-        with patch("reverse_api.utils.check_for_updates", return_value="update available: 0.14.0 → 0.15.0"):
+        with patch("reverse_api.repl.updates.check_for_updates", return_value="update available: 0.14.0 → 0.15.0"):
             threads[0]()
         assert "update available: 0.14.0 → 0.15.0" in plain(session.transcript)
 
@@ -1977,15 +2018,15 @@ class TestEngineerTarget:
 
     @staticmethod
     def seam(session) -> str:
-        return "".join(text for _, text in session.view.seam())
+        return "".join(text for _, text in session.view.bar.seam())
 
     def test_engineer_mode_works_on_the_latest_run_with_a_har_and_shows_it(self, runs):
-        runs.set_mode("engineer")
+        runs.menus.set_mode("engineer")
         assert runs.st.engineer_target == ("jobs1", "all open jobs on jobs.ashbyhq.com/openai")
         assert "engineer · jobs1 all open jobs on jobs.ashbyhq.com/openai" in self.seam(runs)
-        assert runs.placeholder().startswith("what should change")
-        runs.set_mode("agent")
-        assert "jobs1" not in self.seam(runs) and runs.placeholder().startswith("describe the API")
+        assert runs.menus.placeholder().startswith("what should change")
+        runs.menus.set_mode("agent")
+        assert "jobs1" not in self.seam(runs) and runs.menus.placeholder().startswith("describe the API")
 
     def test_engineer_lists_the_runs_with_a_har_and_the_choice_holds_until_a_new_capture(self, runs):
         runs.run_command("/engineer")
@@ -1993,12 +2034,12 @@ class TestEngineerTarget:
         pick(runs.st, "nba1")
         assert runs.st.mode == "engineer" and runs.st.engineer_target == ("nba1", "last night's NBA scores")
         assert "last night's NBA scores" in plain(runs.transcript)
-        runs.set_mode("agent")
-        runs.set_mode("engineer")
+        runs.menus.set_mode("agent")
+        runs.menus.set_mode("engineer")
         assert runs.st.engineer_target[0] == "nba1"
         LedgerUI(runs.bridge).header("new1", "jobs", mode="agent")
-        runs.set_mode("agent")
-        runs.set_mode("engineer")
+        runs.menus.set_mode("agent")
+        runs.menus.set_mode("engineer")
         assert runs.st.engineer_target[0] == "jobs1"
 
     def test_the_run_list_waits_for_a_run_wrapping_up_to_record_its_cost(self, runs):
@@ -2023,7 +2064,7 @@ class TestEngineerTarget:
         assert engineer.call_args == call("add pagination", runs.st.model, run_id="nba1")
 
     def test_an_engineer_run_names_the_run_it_changes(self, runs):
-        runs.set_mode("engineer")
+        runs.menus.set_mode("engineer")
         runs.st.run_id = "nba1"  # the previous run
         with patch.object(runs, "work"):
             runs.start("add pagination")
@@ -2047,9 +2088,9 @@ class TestEngineerTarget:
 
     def test_without_any_har_engineer_mode_says_how_to_get_one(self, app_session):
         session, _history = app_session
-        session.set_mode("engineer")
+        session.menus.set_mode("engineer")
         assert session.st.engineer_target is None
-        assert "no run with a HAR yet" in self.seam(session) and session.placeholder().startswith("no HAR yet")
+        assert "no run with a HAR yet" in self.seam(session) and session.menus.placeholder().startswith("no HAR yet")
         session.run_command("/engineer")
         assert session.st.picker is None and "no run has a HAR to engineer yet" in plain(session.transcript)
 
@@ -2058,10 +2099,10 @@ class TestSubcommands:
     def test_agent_in_a_terminal_opens_the_session_with_every_option(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-        with patch.object(cli, "open_session") as session, patch.object(cli, "run_agent_capture") as capture:
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+        with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "run_agent_capture") as capture:
             CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "-u", "https://example.com", "--headless"])
             mode, model, prompt, run, runner = session.call_args.args
             run()
@@ -2073,24 +2114,27 @@ class TestSubcommands:
             "model": None,
             "output_dir": None,
             "headless": True,
+            "max_cost": None,
+            "local_copy": True,
         }
-        assert capture.call_args_list[1].kwargs == {"prompt": "later task", "model": "claude-opus-5-5", "output_dir": None, "headless": True}
+        later = {"prompt": "later task", "model": "claude-opus-5-5", "output_dir": None, "headless": True, "max_cost": None, "local_copy": True}
+        assert capture.call_args_list[1].kwargs == later
 
     def test_engineer_keeps_its_output_dir_for_later_prompts(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-        with patch.object(cli, "open_session") as session, patch.object(cli, "engineer_from_prompt") as later:
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+        with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
             CliRunner().invoke(cli.main, ["engineer", "abc123", "-o", "/out"])
             runner = session.call_args.args[4]
             runner("add pagination", None, "abc123")
         assert session.call_args.kwargs["target"] == "abc123"
-        later.assert_called_once_with("add pagination", None, "/out", "abc123")
+        later.assert_called_once_with("add pagination", None, "/out", "abc123", max_cost=None, local_copy=False)
 
     def test_an_engineer_prompt_is_a_run_id_or_an_instruction_for_its_target(self, monkeypatch, tmp_path):
-        from reverse_api import engineering
+        from reverse_api.runs import engineering
 
         def run(run_id: str, har: bool) -> dict[str, Any]:
             if har:
@@ -2108,9 +2152,10 @@ class TestSubcommands:
             engineering.engineer_from_prompt("abc123", "m", "/out")
             engineering.engineer_from_prompt("add pagination", "m", "/out")
             engineering.engineer_from_prompt("add pagination", "m", "/out", run_id="capture0")
-        assert engineer.call_args_list[0] == call("abc123", model="m", output_dir="/out")
-        assert engineer.call_args_list[1] == call("capture1", model="m", output_dir="/out", additional_instructions="add pagination")
-        assert engineer.call_args_list[2] == call("capture0", model="m", output_dir="/out", additional_instructions="add pagination")
+        limits = {"max_cost": None, "local_copy": True}
+        assert engineer.call_args_list[0] == call("abc123", model="m", output_dir="/out", **limits)
+        assert engineer.call_args_list[1] == call("capture1", model="m", output_dir="/out", additional_instructions="add pagination", **limits)
+        assert engineer.call_args_list[2] == call("capture0", model="m", output_dir="/out", additional_instructions="add pagination", **limits)
         history.history = history.history[:1]
         with pytest.raises(RuntimeError, match="no run has a HAR"):
             engineering.engineer_from_prompt("add pagination")
@@ -2118,10 +2163,10 @@ class TestSubcommands:
     def test_without_a_terminal_a_prompt_is_required(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: False)
-        with patch.object(cli, "open_session") as session:
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: False)
+        with patch.object(cli_start, "open_session") as session:
             agent = CliRunner().invoke(cli.main, ["agent"])
         session.assert_not_called()
         assert agent.exit_code == 2
@@ -2129,10 +2174,10 @@ class TestSubcommands:
     def test_json_never_opens_the_session(self, monkeypatch):
         from click.testing import CliRunner
 
-        from reverse_api import cli
+        from reverse_api.cli import commands as cli
 
-        monkeypatch.setattr(cli, "_in_terminal", lambda: True)
-        with patch.object(cli, "open_session") as session, patch.object(cli, "run_agent_capture", return_value={}):
+        monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
+        with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "run_agent_capture", return_value={}):
             CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "--json"])
         session.assert_not_called()
 
@@ -2144,8 +2189,8 @@ class TestEffortIsClaudeOnly:
         st.sdk, st.model = "copilot", "gpt-5"
         assert not st.has_effort
         assert "effort" not in "".join(text for row in session.view.header_rows(0.0) for _, text in row)
-        assert "⌃e" not in "".join(text for _, text in session.view.status())
-        session.cycle_effort()
+        assert "⌃e" not in "".join(text for _, text in session.view.bar.status())
+        session.menus.cycle_effort()
         assert st.effort is None
         session.run_command("/effort")
         assert st.picker is None and "effort is a claude setting" in plain(session.transcript)
@@ -2162,18 +2207,18 @@ class TestEffortIsClaudeOnly:
         session, _history = app_session
         st = session.st
         st.sdk, st.model = "claude", "claude-opus-5-5"
-        assert st.has_effort and st.effort_label == "medium" and "⌃e" in "".join(text for _, text in session.view.status())
+        assert st.has_effort and st.effort_label == "medium" and "⌃e" in "".join(text for _, text in session.view.bar.status())
         st.model = "claude-haiku-4-5"
         assert not st.has_effort
 
 
 def test_tiny_costs_read_as_under_a_cent(session):
-    from reverse_api.repl.view import money
+    from reverse_api.repl.text import money
 
     st, _t, view, _b = session
     assert (money(0.004), money(0.0), money(0.07)) == ("<$0.01", "$0.00", "$0.07")
     st.cost = 0.004
-    assert "<$0.01" in "".join(text for _, text in view.status())
+    assert "<$0.01" in "".join(text for _, text in view.bar.status())
 
 
 class TestReviewedSession:
@@ -2190,7 +2235,7 @@ class TestReviewedSession:
         st, _t, view, b = session
         LedgerUI(b).header("r1", "p", model="gpt-5", sdk="copilot")
         assert st.model == "claude-sonnet-5-5" and st.live_model_label == "gpt-5" and st.run_effort is None
-        assert "gpt-5" in "".join(text for _, text in view.seam())
+        assert "gpt-5" in "".join(text for _, text in view.bar.seam())
 
     def test_finishing_clears_the_runs_own_model(self, app_session):
         session, _history = app_session
@@ -2201,7 +2246,7 @@ class TestReviewedSession:
     def test_a_model_change_mid_run_says_it_waits_for_the_next_run(self, app_session):
         session, _history = app_session
         session.st.waiting = True
-        session.set_model("claude-opus-5-5")
+        session.menus.set_model("claude-opus-5-5")
         assert "from the next run" in plain(session.transcript)
 
     def test_the_model_picker_keeps_a_current_model_that_left_the_list(self, app_session):
@@ -2265,10 +2310,10 @@ class TestReviewedSession:
         fut = session.ask_user({"question": "Which boards?", "options": [("openai", ""), ("anthropic", ""), ("ramp", "")], "multi": True})
         picker = session.st.picker
         assert picker.multi
-        session.toggle()
+        session.menus.toggle()
         picker.index = 2
-        session.toggle()
-        session.choose()
+        session.menus.toggle()
+        session.menus.choose()
         assert fut.result() == "openai, ramp"
 
     def test_typing_resets_the_command_menu_to_the_first_match(self, app_session):
@@ -2323,13 +2368,13 @@ class TestReviewedSession:
             TranscriptWriter(lambda raw: None).fileno()
 
     def test_dated_model_ids_get_no_adaptive_thinking(self):
-        from reverse_api.repl.bridge import adaptive_thinking
+        from reverse_api.repl.ledger import adaptive_thinking
 
         assert not adaptive_thinking("claude-sonnet-4-20250514") and not adaptive_thinking("claude-opus-4-1")
         assert adaptive_thinking("claude-sonnet-4-6") and adaptive_thinking("claude-opus-5-5")
 
     def test_links_with_brackets_stay_whole(self, session):
-        from reverse_api.repl.view import link
+        from reverse_api.repl.text import link
 
         _st, t, view, _b = session
         markup = link("jobs", "https://example.com/jobs?filter[status]=open")
@@ -2338,7 +2383,7 @@ class TestReviewedSession:
         assert "jobs" in plain(t) and "]=open" not in plain(t)
 
     def test_reasoning_keeps_dunder_names(self):
-        from reverse_api.repl.view import strip_markdown
+        from reverse_api.repl.text import strip_markdown
 
         assert strip_markdown("**Plan** call __init__ in my_module") == "Plan call __init__ in my_module"
 
@@ -2385,9 +2430,9 @@ class TestReviewedAgain:
     def test_the_menu_stays_shut_while_the_agent_awaits_a_typed_answer(self, app_session):
         session, _history = app_session
         session.buf.text = "/tmp/capture"
-        assert session.palette_active()
+        assert session.menus.palette_active()
         session.st.question = Future()
-        assert not session.palette_active()
+        assert not session.menus.palette_active()
 
     def test_quitting_drops_queued_prompts(self, app_session):
         session, _history = app_session
@@ -2401,7 +2446,7 @@ class TestReviewedAgain:
     def test_the_chosen_model_is_saved_and_reaches_the_engine(self, app_session, mode, engine):
         session, _history = app_session
         session.st.mode = mode
-        session.set_model("claude-opus-5-5")
+        session.menus.set_model("claude-opus-5-5")
         context.config_manager.set.assert_called_with("claude_code_model", "claude-opus-5-5")
         with patch.object(session, "work") as work:
             session.start("jobs on example.com")
@@ -2414,7 +2459,7 @@ class TestReviewedAgain:
 class TestPortedScreens:
     def test_opencode_text_parts_stream_and_settle_before_each_step(self, session):
         _st, t, view, b = session
-        from reverse_api.repl.bridge import OpenCodeLedgerUI
+        from reverse_api.repl.opencode import OpenCodeLedgerUI
 
         ui = OpenCodeLedgerUI(b)
         ui.header("r1", "jobs", model="big-pickle", sdk="opencode", mode="engineer")
@@ -2431,7 +2476,7 @@ class TestPortedScreens:
 
     def test_an_opencode_client_without_a_card_says_where_it_is(self, session, tmp_path):
         _st, t, _view, b = session
-        from reverse_api.repl.bridge import OpenCodeLedgerUI
+        from reverse_api.repl.opencode import OpenCodeLedgerUI
 
         client = tmp_path / "api_client.py"
         client.write_text("x = 1\n")
@@ -2465,7 +2510,7 @@ class TestPortedScreens:
                 return tmp_path / "recording.har"
 
         monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
-        with patch("reverse_api.browser.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
+        with patch("reverse_api.browser.manual.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
             result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
         assert result["error"] == "interrupted" and session.bridge.on_stop is None
@@ -2473,7 +2518,7 @@ class TestPortedScreens:
     def test_the_manual_browser_sets_no_signal_handler_in_the_session(self, tmp_path, monkeypatch):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import browser
+        from reverse_api.browser import manual as browser
 
         monkeypatch.setattr(bridge_mod, "_bridge", MagicMock())
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
@@ -2485,7 +2530,7 @@ class TestPortedScreens:
     def test_a_stop_during_the_first_navigation_keeps_the_capture(self, tmp_path):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import browser
+        from reverse_api.browser import manual as browser
 
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
         page = MagicMock()
@@ -2502,7 +2547,7 @@ class TestPortedScreens:
     def test_a_browser_closed_by_the_user_is_not_a_stop(self, tmp_path):
         pytest.importorskip("playwright")  # ships in the [manual] extra only
         pytest.importorskip("playwright_stealth")
-        from reverse_api import browser
+        from reverse_api.browser import manual as browser
 
         b = browser.ManualBrowser(run_id="r1", prompt="jobs", output_dir=str(tmp_path))
         b._context = MagicMock(pages=[])
@@ -2512,7 +2557,7 @@ class TestPortedScreens:
 
     def test_opencode_parts_are_told_apart_by_their_id(self, session):
         _st, t, view, b = session
-        from reverse_api.repl.bridge import OpenCodeLedgerUI
+        from reverse_api.repl.opencode import OpenCodeLedgerUI
 
         ui = OpenCodeLedgerUI(b)
         ui.update_text("Done", "Done", part_id="p1")
@@ -2524,20 +2569,18 @@ class TestPortedScreens:
 
 
 def test_an_update_is_only_a_newer_release():
-    from reverse_api import utils
-
     response = MagicMock(status_code=200)
     response.json.return_value = {"info": {"version": "0.14.0"}}
-    with patch("httpx2.get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
-        assert utils.check_for_updates() is None
+    with patch("httpx2.get", return_value=response), patch.object(updates, "__version__", "0.15.0"):
+        assert updates.check_for_updates() is None
     response.json.return_value = {"info": {"version": "0.15.1"}}
-    with patch("httpx2.get", return_value=response), patch.object(utils, "__version__", "0.15.0"):
-        assert "0.15.0 → 0.15.1" in (utils.check_for_updates() or "")
-    assert utils.version_key("0.10.0") > utils.version_key("0.9.3")
-    assert utils.version_key("0.15.0") > utils.version_key("0.15.0rc1") > utils.version_key("0.15.0.dev1")
-    assert utils.version_key("0.15.0.dev2") > utils.version_key("0.15.0.dev1")
-    assert utils.version_key("0.15.0rc1") > utils.version_key("0.15.0rc1.dev1")
-    assert utils.version_key("0.15.0.post1") > utils.version_key("0.15.0.post1.dev1") > utils.version_key("0.15.0")
+    with patch("httpx2.get", return_value=response), patch.object(updates, "__version__", "0.15.0"):
+        assert "0.15.0 → 0.15.1" in (updates.check_for_updates() or "")
+    assert updates.version_key("0.10.0") > updates.version_key("0.9.3")
+    assert updates.version_key("0.15.0") > updates.version_key("0.15.0rc1") > updates.version_key("0.15.0.dev1")
+    assert updates.version_key("0.15.0.dev2") > updates.version_key("0.15.0.dev1")
+    assert updates.version_key("0.15.0rc1") > updates.version_key("0.15.0rc1.dev1")
+    assert updates.version_key("0.15.0.post1") > updates.version_key("0.15.0.post1.dev1") > updates.version_key("0.15.0")
 
 
 def test_a_kill_quits_the_session_like_ctrl_d(app_session):
@@ -2545,7 +2588,7 @@ def test_a_kill_quits_the_session_like_ctrl_d(app_session):
 
     session, _history = app_session
     loop = MagicMock()
-    with patch("reverse_api.repl.app.asyncio.get_running_loop", return_value=loop), patch.object(session, "build") as build:
+    with patch("reverse_api.repl.app.asyncio.get_running_loop", return_value=loop), patch.object(session.screen, "build") as build:
         build.return_value.run_async = AsyncMock()
         asyncio.run(session.run())
     handlers = {c.args[0]: c.args[1] for c in loop.add_signal_handler.call_args_list}
@@ -2563,86 +2606,83 @@ class TestSelection:
 
     @staticmethod
     def status(session: Any) -> str:
-        return "".join(text for _, text in session.view.status())
+        return "".join(text for _, text in session.view.bar.status())
 
     @pytest.fixture
     def shown(self, app_session, monkeypatch):
         """A session showing two notices, copying at once; returns (session, copies, screen row of each notice)."""
-        from reverse_api.repl import app
 
         session, _history = app_session
         session.loop = Loop()
         copies: list[str] = []
-        monkeypatch.setattr(app.clipboard, "copy", lambda text, write_raw: copies.append(text))
-        session.copier = MagicMock(submit=lambda copy: copy())
+        monkeypatch.setattr(repl_screen.clipboard, "copy", lambda text, write_raw: copies.append(text))
+        session.screen.copier = MagicMock(submit=lambda copy: copy())
         session.view.notice("GET /api/jobs returned 200")
         session.view.notice("the client is ready")
-        session.transcript_view(MagicMock(render_info=None))
-        texts = [text_of(line) for line in session.view_lines]
-        rows = [next(i for i, t in enumerate(texts) if needle in t) - session.view_start for needle in ("GET /api", "the client")]
+        session.screen.transcript_view(MagicMock(render_info=None))
+        texts = [text_of(line) for line in session.screen.view_lines]
+        rows = [next(i for i, t in enumerate(texts) if needle in t) - session.screen.view_start for needle in ("GET /api", "the client")]
         return session, copies, rows
 
     def test_a_drag_copies_what_it_went_over_and_stays_highlighted(self, shown):
         session, copies, (row, _) = shown
-        start = text_of(session.view_lines[session.view_start + row]).index("GET")
-        assert session.drag(self.mouse(MouseEventType.MOUSE_DOWN, start, row)) is False, "a click may still open a link"
-        assert session.drag(self.mouse(MouseEventType.MOUSE_MOVE, start + 5, row))
-        assert session.drag(self.mouse(MouseEventType.MOUSE_UP, start + 12, row))
+        start = text_of(session.screen.view_lines[session.screen.view_start + row]).index("GET")
+        assert session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, start, row)) is False, "a click may still open a link"
+        assert session.screen.drag(self.mouse(MouseEventType.MOUSE_MOVE, start + 5, row))
+        assert session.screen.drag(self.mouse(MouseEventType.MOUSE_UP, start + 12, row))
         assert copies == ["GET /api/jobs"]
-        drawn = session.transcript_view(MagicMock(render_info=None))
+        drawn = session.screen.transcript_view(MagicMock(render_info=None))
         assert "".join(text for style, text, *_ in drawn if "reverse" in style) == "GET /api/jobs"
         assert "copied 13 characters" in self.status(session)
 
     def test_a_drag_over_lines_copies_each_row_without_its_padding(self, shown):
         session, copies, (first, second) = shown
-        session.drag(self.mouse(MouseEventType.MOUSE_DOWN, 30, second))
-        session.drag(self.mouse(MouseEventType.MOUSE_MOVE, 3, first))
-        session.drag(self.mouse(MouseEventType.MOUSE_UP, 3, first))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, 30, second))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_MOVE, 3, first))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_UP, 3, first))
         assert copies == ["GET /api/jobs returned 200\n" + "\n" * (second - first - 1) + "   the client is ready"]
         assert "lines" in self.status(session)
 
     def test_a_click_without_a_drag_leaves_links_to_open(self, shown):
         session, copies, (row, _) = shown
-        assert session.drag(self.mouse(MouseEventType.MOUSE_DOWN, 5, row)) is False
-        assert session.drag(self.mouse(MouseEventType.MOUSE_UP, 5, row)) is False
-        assert session.selection is None and copies == []
+        assert session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, 5, row)) is False
+        assert session.screen.drag(self.mouse(MouseEventType.MOUSE_UP, 5, row)) is False
+        assert session.screen.selection is None and copies == []
 
     def test_a_drag_let_go_under_the_conversation_copies_to_the_end_of_its_last_line(self, shown):
         session, copies, (_, row) = shown
-        start = text_of(session.view_lines[session.view_start + row]).index("the client")
-        session.drag(self.mouse(MouseEventType.MOUSE_DOWN, start, row))
-        session.drag(self.mouse(MouseEventType.MOUSE_MOVE, start + 3, row))
-        assert session.drag_below(self.mouse(MouseEventType.MOUSE_MOVE, 2, 0)), "the input bar passes the drag on"
+        start = text_of(session.screen.view_lines[session.screen.view_start + row]).index("the client")
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, start, row))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_MOVE, start + 3, row))
+        assert session.screen.drag_below(self.mouse(MouseEventType.MOUSE_MOVE, 2, 0)), "the input bar passes the drag on"
         assert copies == []
-        assert session.drag_below(self.mouse(MouseEventType.MOUSE_UP, 2, 0))
-        assert copies == ["the client is ready"] and not session.selection.dragging
+        assert session.screen.drag_below(self.mouse(MouseEventType.MOUSE_UP, 2, 0))
+        assert copies == ["the client is ready"] and not session.screen.selection.dragging
 
     def test_the_rest_of_the_screen_leaves_its_own_mouse_events_alone_without_a_drag(self, shown):
         session, _copies, _rows = shown
-        assert session.drag_below(self.mouse(MouseEventType.MOUSE_UP, 2, 0)) is False
+        assert session.screen.drag_below(self.mouse(MouseEventType.MOUSE_UP, 2, 0)) is False
 
     def test_a_release_the_session_missed_ends_the_drag_on_the_next_move(self, shown):
         session, copies, (row, _) = shown
-        session.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
-        session.drag(self.mouse(MouseEventType.MOUSE_MOVE, 8, row))
-        assert session.drag(self.mouse(MouseEventType.MOUSE_MOVE, 20, row, MouseButton.NONE))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_MOVE, 8, row))
+        assert session.screen.drag(self.mouse(MouseEventType.MOUSE_MOVE, 20, row, MouseButton.NONE))
         assert copies == ["GET /a"]
 
     def test_the_clipboard_is_written_off_the_apps_loop(self, app_session, monkeypatch):
-        from reverse_api.repl import app
 
         session, _history = app_session
-        session.copier = MagicMock()
-        monkeypatch.setattr(app.clipboard, "copy", MagicMock())
+        session.screen.copier = MagicMock()
+        monkeypatch.setattr(repl_screen.clipboard, "copy", MagicMock())
         session.view.notice("GET /api/jobs")
-        session.transcript_view(MagicMock(render_info=None))
-        row = next(i for i, line in enumerate(session.view_lines) if "GET" in text_of(line)) - session.view_start
-        session.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
-        session.drag(self.mouse(MouseEventType.MOUSE_UP, 9, row))
-        assert session.copier.submit.call_count == 1 and not app.clipboard.copy.called
+        session.screen.transcript_view(MagicMock(render_info=None))
+        row = next(i for i, line in enumerate(session.screen.view_lines) if "GET" in text_of(line)) - session.screen.view_start
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_UP, 9, row))
+        assert session.screen.copier.submit.call_count == 1 and not repl_screen.clipboard.copy.called
 
     def test_copies_land_in_order_and_skip_a_selection_already_replaced(self, app_session, monkeypatch):
-        from reverse_api.repl import app
 
         session, _history = app_session
         session.loop = Loop()
@@ -2655,34 +2695,34 @@ class TestSelection:
                 release.wait(5)
             landed.append(text)
 
-        monkeypatch.setattr(app.clipboard, "copy", slow_first)
+        monkeypatch.setattr(repl_screen.clipboard, "copy", slow_first)
         for word in ("one", "two", "three"):
             session.view.notice(word)
-        session.transcript_view(MagicMock(render_info=None))
+        session.screen.transcript_view(MagicMock(render_info=None))
 
         def select(word: str) -> None:
-            i = next(i for i, line in enumerate(session.view_lines) if text_of(line).strip() == word)
-            start = text_of(session.view_lines[i]).index(word)
-            session.drag(self.mouse(MouseEventType.MOUSE_DOWN, start, i - session.view_start))
-            session.drag(self.mouse(MouseEventType.MOUSE_UP, start + len(word) - 1, i - session.view_start))
+            i = next(i for i, line in enumerate(session.screen.view_lines) if text_of(line).strip() == word)
+            start = text_of(session.screen.view_lines[i]).index(word)
+            session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, start, i - session.screen.view_start))
+            session.screen.drag(self.mouse(MouseEventType.MOUSE_UP, start + len(word) - 1, i - session.screen.view_start))
 
         select("one")
         assert first_running.wait(5)
         select("two")
         select("three")
         release.set()
-        session.copier.shutdown(wait=True)
+        session.screen.copier.shutdown(wait=True)
         assert landed == ["one", "three"], "two was replaced before its turn came"
 
     def test_typing_or_a_new_width_drops_the_selection(self, shown, monkeypatch):
         session, _copies, (row, _) = shown
-        session.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
         session.buf.insert_text("x")
-        assert session.selection is None
-        session.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
-        monkeypatch.setattr("reverse_api.repl.app.width", lambda: session.view_width + 10)
-        session.transcript_view(MagicMock(render_info=None))
-        assert session.selection is None
+        assert session.screen.selection is None
+        session.screen.drag(self.mouse(MouseEventType.MOUSE_DOWN, 3, row))
+        monkeypatch.setattr("reverse_api.repl.screen.width", lambda: session.screen.view_width + 10)
+        session.screen.transcript_view(MagicMock(render_info=None))
+        assert session.screen.selection is None
 
     @staticmethod
     def on_screen(session: Any, height: int = 60) -> Any:
@@ -2699,7 +2739,7 @@ class TestSelection:
         from reverse_api.repl.style import width
 
         window = Window(wrap_lines=False)
-        window.content = TranscriptControl(lambda: session.transcript_view(window), session.scroll, session.drag)
+        window.content = TranscriptControl(lambda: session.screen.transcript_view(window), session.screen.scroll, session.screen.drag)
         app = Application(layout=Layout(window), input=DummyInput(), output=DummyOutput())
         with set_app(app):
             for _ in range(2):  # the second pass sizes the conversation to the window the first one measured
@@ -2734,7 +2774,7 @@ class TestSelection:
         screen, send = self.on_screen(session)
         x, y = self.find(screen, "G")  # GET /api/jobs returned 200
         blank = client + 1  # the blank line between the conversation and the bar
-        assert not text_of(session.view_lines[session.view_start + blank])
+        assert not text_of(session.screen.view_lines[session.screen.view_start + blank])
         send(MouseEventType.MOUSE_DOWN, x, y)
         send(MouseEventType.MOUSE_MOVE, 4, blank)
         send(MouseEventType.MOUSE_UP, 4, blank)
@@ -2767,12 +2807,11 @@ class TestInputKeys:
         from prompt_toolkit.input.base import DummyInput
         from prompt_toolkit.output.base import DummyOutput
 
-        from reverse_api.repl import app
 
         session, _history = app_session
-        monkeypatch.setattr(app, "create_output", lambda stdout: DummyOutput())
+        monkeypatch.setattr(repl_screen, "create_output", lambda stdout: DummyOutput())
         with create_app_session(input=DummyInput(), output=DummyOutput()):
-            yield session, session.build()
+            yield session, session.screen.build()
 
     @staticmethod
     def press(app: Any, *keys: Any) -> None:
@@ -2806,7 +2845,7 @@ class TestInputKeys:
         from prompt_toolkit.key_binding.key_processor import KeyPress
         from prompt_toolkit.keys import Keys
 
-        from reverse_api.repl.app import ESC_WAIT
+        from reverse_api.repl.screen import ESC_WAIT
 
         session, app = built
         session.st.running = True
@@ -2821,14 +2860,14 @@ class TestInputKeys:
 
     def test_the_terminal_reader_waits_as_briefly_for_the_key_after_esc(self, built):
         """The reader's own wait for what follows a lone Esc, which keys fed to the key processor never reach."""
-        from reverse_api.repl.app import ESC_WAIT
+        from reverse_api.repl.screen import ESC_WAIT
 
         _session, app = built
         assert app.ttimeoutlen == ESC_WAIT == app.timeoutlen
 
 
 def test_opencode_browser_tools_read_as_the_browser_tools_they_are():
-    from reverse_api.repl.bridge import short_name
+    from reverse_api.repl.describe import short_name
 
     # OpenCode names them after the server, registered under the run's id (an older OpenCode used the session's).
     assert short_name("playwright-0f3a9c2b7d41_browser_navigate") == short_name("browser_navigate")
@@ -2846,16 +2885,72 @@ TYPED = "typed-" + secrets.token_hex(6)  # what the agent types, made up for eac
         ("fill", {"pageId": 1, "uid": "e12", "value": TYPED}, "e12"),
         ("browser_type", {"element": "Password textbox", "ref": "e3", "text": TYPED}, "Password textbox"),
         ("fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}, "a form"),
+        ("browser_fill_form", {"fields": [{"ref": "e1", "value": TYPED}]}, "a form"),
         ("type_text", {"text": TYPED}, "a field"),
         ("press_key", {"key": "Enter"}, "Enter"),
     ],
 )
 def test_a_typing_step_names_the_field_and_never_the_text(name, args, shown):
-    from reverse_api.repl.bridge import describe
+    from reverse_api.repl.describe import describe
 
     verb, target, *_ = describe(name, args)
     assert (verb, target) == ("type", shown) and TYPED not in target
     assert short_name("playwright-ses_abc123_browser_snapshot") == short_name("browser_snapshot")
+
+
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("mcp__playwright__browser_type", {"element": "Password", "ref": "e3", "text": TYPED}),
+        ("mcp__chrome-devtools__fill", {"uid": "e1", "value": TYPED}),
+        ("mcp__chrome-devtools__fill_form", {"elements": [{"uid": "e1", "value": TYPED}]}),
+        ("mcp__other__send", {"arguments": '{"text": "' + TYPED + '"}'}),
+        ("browser_type", {"element": "Password", "text": TYPED}),
+        ("Bash", {"command": f"agent-browser --session a fill @e1 '{TYPED}'"}),
+        ("Bash", {"command": f'agent-browser find label "Pass word" fill "a;{TYPED}" && ls'}),
+        ("Bash", {"command": f"cd x; agent-browser type '#pw' it's{TYPED}"}),
+        ("Bash", {"command": f'agent-browser batch "fill @e1 {TYPED}"'}),
+        ("Bash", {"command": f"agent-browser fill @e1 a\\&{TYPED}"}),
+    ],
+)
+def test_the_terminal_never_shows_what_the_agent_typed(name, args):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from reverse_api.ui.inputs import types_text
+    from reverse_api.ui.opencode import OpenCodeUI
+    from reverse_api.ui.terminal import ClaudeUI
+
+    for display in (ClaudeUI, OpenCodeUI):
+        ui = display()
+        ui.console = Console(file=StringIO(), width=300)
+        ui.tool_start(name, args)
+        if types_text(name):
+            ui.tool_result(name, False, f"await page.locator('#pw').fill('{TYPED}');")
+            ui.tool_result(name, True, f"fill('{TYPED}') timed out")
+        assert TYPED not in ui.console.file.getvalue()
+
+
+def test_the_session_never_shows_what_the_agent_typed(session):
+    from reverse_api.repl.describe import describe
+
+    _, transcript, _, bridge = session
+    ui = LedgerUI(bridge)
+    ui.tool_start("mcp__playwright__browser_type", {"element": "Password", "text": TYPED})
+    ui.tool_result("mcp__playwright__browser_type", False, f"await page.locator('#pw').fill('{TYPED}');")
+    ui.tool_result("mcp__playwright__browser_type", True, f"fill('{TYPED}') timed out")
+    assert TYPED not in plain(transcript)
+    for name, args in (("mystery_tool", {"text": TYPED, "secret": TYPED}), ("Bash", {"command": f"agent-browser fill @e1 {TYPED}"})):
+        assert TYPED not in str(describe(name, args))
+
+
+def test_commands_that_type_nothing_are_shown_whole():
+    from reverse_api.ui.inputs import shown_command
+
+    for command in ("agent-browser open https://a.dev && ls", "python fill it.py", "agent-browser snapshot -i"):
+        assert shown_command(command) == command
+    assert shown_command("agent-browser fill @e1 x && ls") == "agent-browser fill …"
 
 
 def test_code_blocks_keep_the_terminal_background():

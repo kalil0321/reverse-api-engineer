@@ -135,6 +135,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
   "real_time_sync": true,
   "generate_cli": false,
   "generate_mcp": false,
+  "sandbox": false,
   "sdk": "claude"
 }
 ```
@@ -202,6 +203,26 @@ reverse-api-engineer run <run_id> --file api_client.py \
   --no-interactive --auto-install -- --org acme
 ```
 
+Many sites at once, each in its own process and with its own browser:
+
+```bash
+reverse-api-engineer batch sites.txt -p "list every open job of {url}: title, town, link" \
+  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+```
+
+`sites.txt` holds a URL a line, or a JSON object with `url`, its own `prompt` if needed, and anything else you want back as `input` in its result. Each finished run is one NDJSON line: the fields below plus `outcome` (`ok`, `partial`, `unverified` when nothing shows the list to be complete, `empty`, `not_found`, `blocked`, `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version` and `output_dir`. The last line is a summary. `--resume results.ndjson` skips the sites an earlier batch succeeded on.
+
+`--effort high` sets how hard the model thinks for that command, on `agent`, `engineer` and `batch`; a level the model does not take is refused.
+
+`--sandbox` holds the agent, on `agent`, `engineer` and `batch`; `"sandbox": true` in the config does it for every run. Its commands and file edits write only in the run's folders (and the system's temporary folder), read nothing else of your home folder but the tools they need, don't see your API keys, and reach public sites only, plus the host of `--url` when it is a name on your network. A run that cannot be held is refused before it starts.
+- It works with the `claude` SDK, on macOS as it is and on Linux or WSL with `bubblewrap` and `socat` installed. It is not available on Windows.
+- The client can be in Python, JavaScript (Node 24 or later), PHP, Ruby or C: the agent could not test the others in the sandbox.
+- Claude signs in with `ANTHROPIC_API_KEY` or your Claude Code login: `claude_setting_sources` is not loaded, as those settings could let a command out.
+- The browser runs outside it, with an empty profile: rae keeps the agent from opening local files and private addresses with it, but a page's own scripts are held by the browser alone. Headed `chrome-mcp`, which drives your own Chrome, and `agent-browser` are refused.
+- The generated client is held while the agent tests it, not when you run it yourself, `reverse-api-engineer run` included.
+
+`--max-cost` stops a run once it has spent that many USD (`claude` and `opencode` SDKs; a run can go slightly over, by the call in progress). The result keeps its cost, and the client written so far if there is one.
+
 Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout is one JSON document and logs go to stderr.
 
 ### `agent --json` schema
@@ -216,8 +237,27 @@ Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout
 | `mode`           | `string` \| `null`  | `"auto"`, `"chrome-mcp"`, or `"agent-browser"`.                                        |
 | `har_path`       | `string` \| `null`  | Captured HAR.                                                          |
 | `script_path`    | `string` \| `null`  | Generated client; exists whenever `status` is `"ok"`.                 |
+| `report`         | `object` \| `null`  | What the agent found: see below. `null` when it wrote none; see `warnings`. |
+| `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
+| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
 | `usage`          | `object`            | `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_cost_usd}`, each present only when the SDK reports it, plus the SDK's own usage under `raw`. |
 | `error`          | `string` \| `null`  | When `status == "error"`.                                              |
+
+`report` always has the same keys; one that does not apply (a task that returns no list has no `items`), or that the agent could not answer, is `null` or empty:
+
+| Field | Holds |
+|---|---|
+| `outcome`, `reason` | `ok`, `partial`, `empty`, `not_found` (the site does not have what was asked) or `blocked`, and why |
+| `endpoints` | `{method, url, body, purpose}` of each call the client makes, as an example that worked |
+| `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
+| `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |
+| `pagination` | `{type, param, page_size}` |
+| `items` | `{count, repeated, limited, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, the text after a single page's last item, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
+| `item`, `detail` | `{id_field, url_template}` of an item, and `{source, request}` for its full content |
+| `fields`, `sample` | For each field, how many items have a value (`filled`) and how many of those are not what its name says (`wrong`); and the first 3 items as returned |
+| `other_sources` | `{type, url}` of other places with the same data: sitemap, JSON-LD, RSS |
+| `robots` | `{status, crawl_delay, disallowed, blocked_agents, terms_url}`; `status` is `read`, `none`, `unreadable`, or `null` when it was not requested |
+| `notes` | Limits and caveats |
 
 ### Exit codes
 
@@ -238,7 +278,7 @@ concise by default, and `--json` / `--json-stream` stdout remains machine-readab
 ## Output locations
 
 - `~/.reverse-api/runs/scripts/{run_id}/`: permanent storage
-- `./scripts/{descriptive_name}/`: local copy with a readable name
+- `./scripts/{descriptive_name}/`: local copy with a readable name, unless `--json`, `--json-stream` or `--output-dir` is given
 
 ## Caveats
 

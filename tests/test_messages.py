@@ -1,9 +1,9 @@
-"""Tests for messages.py - MessageStore."""
+"""Tests for engines/messages.py - MessageStore."""
 
 import json
 from unittest.mock import patch
 
-from reverse_api.messages import MessageStore
+from reverse_api.engines.messages import MessageStore
 
 
 class TestMessageStoreInit:
@@ -11,7 +11,7 @@ class TestMessageStoreInit:
 
     def test_the_messages_dir_is_made_on_the_first_write(self, tmp_path):
         """Reading a past run's log creates no folder; its first message does."""
-        with patch("reverse_api.messages.get_messages_path", return_value=tmp_path / "messages" / "test.jsonl"):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=tmp_path / "messages" / "test.jsonl"):
             store = MessageStore("test123")
             assert store.load() == [] and not store.messages_path.parent.exists()
             store.save_prompt("hi")
@@ -19,7 +19,7 @@ class TestMessageStoreInit:
 
     def test_run_id_stored(self, tmp_path):
         """MessageStore stores the run_id."""
-        with patch("reverse_api.messages.get_messages_path", return_value=tmp_path / "messages" / "test.jsonl"):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=tmp_path / "messages" / "test.jsonl"):
             store = MessageStore("test123")
             assert store.run_id == "test123"
 
@@ -30,7 +30,7 @@ class TestMessageStoreAppend:
     def test_append_creates_file(self, tmp_path):
         """Append creates the JSONL file."""
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             store.append("test", "content")
             assert msg_path.exists()
@@ -38,7 +38,7 @@ class TestMessageStoreAppend:
     def test_append_writes_jsonl(self, tmp_path):
         """Append writes valid JSONL."""
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             store.append("test", "content")
             lines = msg_path.read_text().strip().split("\n")
@@ -51,7 +51,7 @@ class TestMessageStoreAppend:
     def test_append_multiple_messages(self, tmp_path):
         """Multiple appends create multiple lines."""
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             store.append("type1", "content1")
             store.append("type2", "content2")
@@ -61,7 +61,7 @@ class TestMessageStoreAppend:
     def test_append_with_kwargs(self, tmp_path):
         """Append includes extra kwargs."""
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             store.append("test", "content", extra_field="value")
             data = json.loads(msg_path.read_text().strip())
@@ -73,7 +73,7 @@ class TestMessageStoreSaveHelpers:
 
     def _make_store(self, tmp_path):
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
         return store, msg_path
 
@@ -150,14 +150,14 @@ class TestMessageStoreLoad:
     def test_load_empty_file(self, tmp_path):
         """Load returns empty list when no file."""
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             assert store.load() == []
 
     def test_load_messages(self, tmp_path):
         """Load returns all messages."""
         msg_path = tmp_path / "test.jsonl"
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             store.save_prompt("test")
             store.save_thinking("thinking...")
@@ -174,7 +174,7 @@ class TestMessageStoreLoad:
             f.write('{"type": "valid", "content": "ok", "timestamp": "now"}\n')
             f.write("not valid json\n")
             f.write('{"type": "valid2", "content": "ok2", "timestamp": "now"}\n')
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             messages = store.load()
             assert len(messages) == 2
@@ -191,7 +191,7 @@ class TestMessageStoreLoad:
             '{"type": "valid2", "content": "ok2", "timestamp": "now"}\n',
             encoding="utf-8",
         )
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             messages = MessageStore("test123").load()
         assert [m["type"] for m in messages] == ["valid", "valid2"]
 
@@ -203,7 +203,7 @@ class TestMessageStoreLoad:
             f.write('{"type": "valid", "content": "ok", "timestamp": "now"}\n')
             f.write("\n")
             f.write("   \n")
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
             store = MessageStore("test123")
             messages = store.load()
             assert len(messages) == 1
@@ -217,12 +217,12 @@ class TestMessageStoreExists:
         msg_path = tmp_path / "messages" / "test.jsonl"
         msg_path.parent.mkdir(parents=True, exist_ok=True)
         msg_path.touch()
-        with patch("reverse_api.messages.get_messages_path", return_value=msg_path):
-            with patch("reverse_api.utils.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.engines.messages.get_messages_path", return_value=msg_path):
+            with patch("reverse_api.paths.get_messages_path", return_value=msg_path):
                 assert MessageStore.exists("test") is True
 
     def test_exists_false(self, tmp_path):
         """exists returns False when file doesn't exist."""
         msg_path = tmp_path / "messages" / "nonexistent.jsonl"
-        with patch("reverse_api.utils.get_messages_path", return_value=msg_path):
+        with patch("reverse_api.paths.get_messages_path", return_value=msg_path):
             assert MessageStore.exists("nonexistent") is False

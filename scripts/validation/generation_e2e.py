@@ -21,15 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
 from pathlib import Path
 
-from reverse_api.opencode_runtime import (
-    ensure_opencode_server,
-    get_opencode_model_catalog,
-    opencode_client,
-    opencode_model_is_free,
-    opencode_model_is_selectable,
-    opencode_password,
-    stop_managed_opencode_server,
-)
+from reverse_api import paths
+from reverse_api.engines.opencode.catalog import get_opencode_model_catalog, opencode_model_is_free, opencode_model_is_selectable
+from reverse_api.engines.opencode.client import opencode_client
+from reverse_api.engines.opencode.managed import opencode_password, stop_managed_opencode_server
+from reverse_api.engines.opencode.server import ensure_opencode_server
 
 
 class FixtureServer(ThreadingHTTPServer):
@@ -91,7 +87,7 @@ async def require_free_model(base_url, model_id):
 def invoke_cli(args, cwd, timeout):
     result = subprocess.run(
         [sys.executable, "-c",
-         "import os; from pathlib import Path; import reverse_api.utils as u; "
+         "import os; from pathlib import Path; import reverse_api.paths as u; "
          "u.get_app_dir = lambda: Path(os.environ['RAE_E2E_CONFIG_DIR']); "
          "from reverse_api.cli import main; main()", *args],
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
@@ -123,9 +119,8 @@ def main():
     config_path = config_dir / "config.json"
     if config_path.exists():
         raise SystemExit("Refusing to overwrite an existing RAE configuration")
-    import reverse_api.utils as utils
 
-    utils.get_app_dir = lambda: config_dir
+    paths.get_app_dir = lambda: config_dir
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         base_url = f"http://127.0.0.1:{probe.getsockname()[1]}"

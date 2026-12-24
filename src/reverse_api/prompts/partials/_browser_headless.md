@@ -1,0 +1,1 @@
+You have a headless Chrome of your own through Chrome DevTools MCP. It starts with no session or cookie, and nobody is there to click in it.

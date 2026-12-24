@@ -1,10 +1,10 @@
-"""Tests for pricing.py - Model pricing and cost calculations."""
+"""Tests for engines/pricing.py - Model pricing and cost calculations."""
 
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api.pricing import (
+from reverse_api.engines.pricing import (
     _LITELLM_MODEL_MAP,
     MODEL_PRICING,
     _get_pricing_from_litellm,
@@ -78,14 +78,14 @@ class TestGetModelPricing:
 
     def test_unknown_model_no_litellm(self):
         """Returns None for unknown model when litellm not available."""
-        with patch("reverse_api.pricing._get_pricing_from_litellm", return_value=None):
+        with patch("reverse_api.engines.pricing._get_pricing_from_litellm", return_value=None):
             pricing = get_model_pricing("unknown-model-xyz")
             assert pricing is None
 
     def test_falls_back_to_litellm(self):
         """Falls back to litellm pricing when model not local."""
         mock_pricing = {"input": 1.0, "output": 2.0, "cache_creation": 0, "cache_read": 0, "reasoning": 2.0}
-        with patch("reverse_api.pricing._get_pricing_from_litellm", return_value=mock_pricing):
+        with patch("reverse_api.engines.pricing._get_pricing_from_litellm", return_value=mock_pricing):
             pricing = get_model_pricing("some-litellm-model")
             assert pricing == mock_pricing
 
@@ -246,7 +246,7 @@ class TestCalculateCost:
 
     def test_unknown_model_falls_back_to_sonnet(self):
         """Unknown model uses Claude Sonnet 4.6 pricing."""
-        with patch("reverse_api.pricing._get_pricing_from_litellm", return_value=None):
+        with patch("reverse_api.engines.pricing._get_pricing_from_litellm", return_value=None):
             cost = calculate_cost(
                 model_id="unknown-model",
                 input_tokens=1_000_000,
@@ -271,7 +271,7 @@ class TestCalculateCost:
             "cache_read": 0.1,
             "reasoning": 2.0,
         }
-        with patch("reverse_api.pricing._get_pricing_from_litellm", return_value=litellm_pricing):
+        with patch("reverse_api.engines.pricing._get_pricing_from_litellm", return_value=litellm_pricing):
             cost = calculate_cost(
                 model_id="custom-litellm-model",
                 input_tokens=1_000_000,

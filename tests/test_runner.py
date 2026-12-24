@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from reverse_api import capture, context
-from reverse_api.runner import RunOutcome, run_engine
+from reverse_api.checks.report import RunNotes
+from reverse_api.cli import runs as cli_runs
+from reverse_api.engines.runner import RunOutcome, run_engine
+from reverse_api.runs import capture, context
 
 
 class Engine:
@@ -17,20 +22,24 @@ class Engine:
 
     cost_before = 0.0
     run_id, sdk = "run1", "claude"
+    usage_metadata: dict[str, Any] = {}
+    budget_exceeded = False
 
     def __init__(self, end: Any) -> None:
         self.end = end
-        self.sync: list[str] = []
+        self.steps: list[str] = []
+        self.sync = SimpleNamespace(start=lambda: self.steps.append("start"), stop=lambda: self.steps.append("stop"))
         self.ui = MagicMock()
+        self.work_dir = Path(tempfile.mkdtemp()) / "tmp" / "run1"
 
-    def start_sync(self) -> None:
-        self.sync.append("start")
+    def run_notes(self) -> RunNotes:
+        return RunNotes()
 
-    def stop_sync(self) -> None:
-        self.sync.append("stop")
+    def _run_ended(self) -> None:
+        self.steps.append("ended")
 
     async def analyze_and_generate(self) -> dict[str, Any] | None:
-        self.sync.append("run")
+        self.steps.append("run")
         return await self.end()
 
 
@@ -89,26 +98,26 @@ async def crashed() -> None:
 def test_a_run_ends_with_its_result_and_its_sync_stopped(end, outcome):
     engine = Engine(end)
     assert run_engine(engine) == outcome  # type: ignore[arg-type]
-    assert engine.sync == ["start", "run", "stop"]
+    assert engine.steps == ["start", "run", "stop", "ended"]
 
 
 def test_an_engine_crash_still_stops_the_sync():
     engine = Engine(crashed)
     with pytest.raises(RuntimeError, match="the SDK broke"):
         run_engine(engine)  # type: ignore[arg-type]
-    assert engine.sync == ["start", "run", "stop"]
+    assert engine.steps == ["start", "run", "stop", "ended"]
 
 
 def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, capsys):
     from reverse_api.config import ConfigManager
-    from reverse_api.session import SessionManager
+    from reverse_api.runs.session import SessionManager
 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "real_time_sync": False})
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = Engine(raised_ctrl_c)
-    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: engine)
+    monkeypatch.setattr("reverse_api.engines.claude.agent.ClaudeAutoEngineer", lambda **_: engine)
     result = capture.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
     assert result is not None and result["error"] == "interrupted" and result["script_path"] == PARTIAL["script_path"]
     printed = [call.args[0] for call in engine.ui.console.print.call_args_list]
@@ -119,16 +128,16 @@ def test_an_agent_run_stopped_by_ctrl_c_says_so_once(tmp_path, monkeypatch, caps
 def test_an_engineer_run_stopped_by_the_session_keeps_its_partial_result(tmp_path):
     from unittest.mock import patch
 
-    from reverse_api.engineer import run_reverse_engineering
+    from reverse_api.engines.runner import run_reverse_engineering
 
-    with patch("reverse_api.engineer.ClaudeEngineer", return_value=Engine(cancelled)):
+    with patch("reverse_api.engines.claude.engineer.ClaudeEngineer", return_value=Engine(cancelled)):
         result = run_reverse_engineering(run_id="r1", har_path=tmp_path / "recording.har", prompt="p")
-    assert result == {**PARTIAL, "error": "interrupted"}
+    assert result == {**PARTIAL, "error": "interrupted", **RunNotes().fields()}
 
 
 def engineer_setup(tmp_path, monkeypatch, end: Any, **config: Any) -> Any:
     from reverse_api.config import ConfigManager
-    from reverse_api.session import SessionManager
+    from reverse_api.runs.session import SessionManager
 
     settings = ConfigManager(tmp_path / "config.json")
     settings.config.update({"sdk": "claude", "real_time_sync": False, "output_dir": str(tmp_path), **config})
@@ -152,7 +161,7 @@ def engineer_setup(tmp_path, monkeypatch, end: Any, **config: Any) -> Any:
     async def done() -> dict[str, Any]:
         return partial
 
-    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: Engine({"stopped": stopped, "done": done}[end]))
+    monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeEngineer", lambda **_: Engine({"stopped": stopped, "done": done}[end]))
     monkeypatch.chdir(tmp_path)
     return history, partial
 
@@ -163,7 +172,7 @@ def test_an_interrupted_engineer_json_run_is_reported_as_interrupted_with_what_i
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     _, partial = engineer_setup(tmp_path, monkeypatch, "stopped")
 
@@ -179,11 +188,10 @@ def test_an_interrupted_engineer_json_run_is_reported_as_interrupted_with_what_i
 
 
 def test_a_stopped_engineer_run_is_recorded_and_not_copied(tmp_path, monkeypatch):
-    from reverse_api import cli
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "stopped")
 
-    result = cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
+    result = cli_runs.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
 
     assert result is not None and result["error"] == "interrupted"
     run = history.get_run("run1")
@@ -192,14 +200,13 @@ def test_a_stopped_engineer_run_is_recorded_and_not_copied(tmp_path, monkeypatch
 
 
 def test_a_finished_run_is_recorded_even_when_its_copy_fails(tmp_path, monkeypatch):
-    from reverse_api import cli
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "done")
     monkeypatch.setattr("shutil.copy2", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
-    monkeypatch.setattr("reverse_api.engineering.generate_folder_name", lambda prompt, **_: "jobs_api")
+    monkeypatch.setattr("reverse_api.runs.engineering.generate_folder_name", lambda prompt, **_: "jobs_api")
 
     with pytest.raises(OSError, match="disk full"):
-        cli.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
+        cli_runs.run_engineer("run1", output_dir=str(tmp_path), interactive=False)
 
     assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]
 
@@ -208,13 +215,13 @@ def test_manual_capture_hands_the_session_its_engineering_outcome(tmp_path, monk
     pytest.importorskip("playwright")
     pytest.importorskip("playwright_stealth")
     from reverse_api.config import ConfigManager
-    from reverse_api.session import SessionManager
+    from reverse_api.runs.session import SessionManager
 
     monkeypatch.setattr(context, "config_manager", ConfigManager(tmp_path / "config.json"))
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     browser = MagicMock(stopped=False)
     browser.start.return_value = tmp_path / "recording.har"
-    monkeypatch.setattr("reverse_api.browser.ManualBrowser", lambda **_: browser)
+    monkeypatch.setattr("reverse_api.browser.manual.ManualBrowser", lambda **_: browser)
     monkeypatch.setattr(capture, "run_engineer", lambda **_: {"error": "interrupted", "script_path": None})
 
     assert capture.run_manual_capture(prompt="p", url=None, reverse_engineer=True, output_dir=str(tmp_path)) == {
@@ -227,7 +234,7 @@ def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tm
     pytest.importorskip("playwright")
     pytest.importorskip("playwright_stealth")
     from reverse_api.config import ConfigManager
-    from reverse_api.session import SessionManager
+    from reverse_api.runs.session import SessionManager
 
     monkeypatch.setattr(context, "config_manager", ConfigManager(tmp_path / "config.json"))
     history = SessionManager(tmp_path / "history.json")
@@ -241,7 +248,7 @@ def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tm
         def start(self, start_url=None):
             raise RuntimeError("launch failed")
 
-    monkeypatch.setattr("reverse_api.browser.ManualBrowser", Browser)
+    monkeypatch.setattr("reverse_api.browser.manual.ManualBrowser", Browser)
 
     with pytest.raises(RuntimeError, match="launch failed"):
         capture.run_manual_capture(prompt="p", url=None, reverse_engineer=True, output_dir=str(tmp_path))
@@ -249,7 +256,7 @@ def test_manual_capture_does_not_record_a_run_when_the_browser_fails_to_start(tm
 
 
 async def test_ctrl_c_at_the_terminal_follow_up_prompt_finishes_the_run(tmp_path, monkeypatch):
-    from reverse_api.engineer import ClaudeEngineer
+    from reverse_api.engines.claude.engineer import ClaudeEngineer
 
     eng = ClaudeEngineer(run_id="r1", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path))
     eng.ui = MagicMock()
@@ -257,7 +264,7 @@ async def test_ctrl_c_at_the_terminal_follow_up_prompt_finishes_the_run(tmp_path
     async def cancelled_wait(*_: Any) -> None:
         raise asyncio.CancelledError  # what asyncio.run's SIGINT handler does to the waiting prompt
 
-    monkeypatch.setattr("reverse_api.base_engineer._read_line", cancelled_wait)
+    monkeypatch.setattr("reverse_api.engines.base.read_line", cancelled_wait)
     assert await eng._prompt_follow_up() is None
 
 
@@ -265,12 +272,12 @@ def test_a_stopped_prompt_does_not_keep_the_run_waiting_for_enter(monkeypatch):
     import threading
     import time
 
-    from reverse_api.base_engineer import _read_line
+    from reverse_api.engines.questions import read_line
 
     monkeypatch.setattr("builtins.input", lambda prompt="": threading.Event().wait())  # a user who never presses Enter
 
     async def main() -> None:
-        prompt = asyncio.ensure_future(_read_line("  > "))
+        prompt = asyncio.ensure_future(read_line("  > "))
         await asyncio.sleep(0.05)
         prompt.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -312,7 +319,7 @@ def test_a_run_without_a_result_keeps_what_its_engine_said_and_leaves_its_ui_as_
     engine = RefusedEngine()
     outcome = run_engine(engine)  # type: ignore[arg-type]
     assert outcome == RunOutcome(None, failure=QUOTA)
-    assert outcome.failed() == {"error": QUOTA, "error_kind": "engine_failure", "error_reported": True}
+    assert outcome.failed() == {"error": QUOTA, "error_kind": "engine_failure", "error_reported": True, "usage": {}}
     assert engine.ui.shown == ["first try failed", QUOTA]
     assert "error" not in vars(engine.ui)
 
@@ -333,15 +340,15 @@ def test_an_agent_json_run_refused_by_its_provider_says_why(tmp_path, monkeypatc
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
     from reverse_api.config import ConfigManager
-    from reverse_api.session import SessionManager
+    from reverse_api.runs.session import SessionManager
 
     config = ConfigManager(tmp_path / "config.json")
     config.config.update({"sdk": "claude", "real_time_sync": False, "agent_provider": "auto", "output_dir": str(tmp_path)})
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
-    monkeypatch.setattr("reverse_api.auto_engineer.ClaudeAutoEngineer", lambda **_: RefusedEngine())
+    monkeypatch.setattr("reverse_api.engines.claude.agent.ClaudeAutoEngineer", lambda **_: RefusedEngine())
 
     result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--json", "--headless"])
 
@@ -356,11 +363,11 @@ def test_an_engineer_run_refused_by_its_provider_says_why_and_fails(tmp_path, mo
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     engineer_setup(tmp_path, monkeypatch, "done")
     engine = RefusedEngine()
-    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
+    monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeEngineer", lambda **_: engine)
 
     result = CliRunner().invoke(cli.main, ["engineer", "run1", "--no-interactive", *flags])
 
@@ -384,7 +391,8 @@ def test_a_failure_shown_with_rich_markup_is_reported_as_text():
 def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, monkeypatch, command):
     from click.testing import CliRunner
 
-    from reverse_api import auto_engineer, cli  # auto_engineer first: its classes derive from the engine replaced below
+    from reverse_api.cli import commands as cli  # auto_engineer first: its classes derive from the engine replaced below
+    from reverse_api.engines.claude import agent as auto_engineer
 
     engineer_setup(tmp_path, monkeypatch, "done")
     context.config_manager.config["agent_provider"] = "auto"
@@ -394,7 +402,7 @@ def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, 
         return {"script_path": str(missing), "usage": {}}
 
     engine = Engine(finished_without_a_client)
-    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: engine)
+    monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeEngineer", lambda **_: engine)
     monkeypatch.setattr(auto_engineer, "ClaudeAutoEngineer", lambda **_: engine)
     args = ["engineer", "run1"] if command == "engineer" else ["agent", "-p", "the jobs api", "--headless"]
 
@@ -410,7 +418,7 @@ def test_a_run_that_writes_no_client_fails_in_the_terminal_as_in_json(tmp_path, 
 
 
 def test_a_json_stream_error_event_carries_text_not_markup():
-    from reverse_api.json_stream import StreamingUIWrapper
+    from reverse_api.output.stream import StreamingUIWrapper
 
     events: list[dict[str, Any]] = []
     StreamingUIWrapper(MagicMock(), events.append).error("[bold red]OpenCode refused[/bold red] the session")
@@ -422,7 +430,7 @@ def test_dry_run_checks_the_data_directory_rae_home_names(app_dir):
 
     from click.testing import CliRunner
 
-    from reverse_api import cli
+    from reverse_api.cli import commands as cli
 
     result = CliRunner().invoke(cli.main, ["agent", "-p", "the jobs api", "--dry-run", "--headless"])
     output_dir = next(c for c in json.loads(result.stdout)["checks"] if c["name"] == "output_dir")
@@ -430,7 +438,6 @@ def test_dry_run_checks_the_data_directory_rae_home_names(app_dir):
 
 
 def test_a_re_engineer_that_writes_no_client_keeps_the_one_that_works(tmp_path, monkeypatch):
-    from reverse_api import cli
 
     history, partial = engineer_setup(tmp_path, monkeypatch, "done")
     history.update_run(run_id="run1", paths={"script_path": partial["script_path"]})  # the client a first run wrote
@@ -438,8 +445,8 @@ def test_a_re_engineer_that_writes_no_client_keeps_the_one_that_works(tmp_path, 
     async def wrote_another_file() -> dict[str, Any]:
         return {"script_path": str(tmp_path / "other" / "api_client.py"), "usage": {}}
 
-    monkeypatch.setattr("reverse_api.engineer.ClaudeEngineer", lambda **_: Engine(wrote_another_file))
-    result = cli.run_engineer("run1", output_dir=str(tmp_path / "other"), interactive=False)
+    monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeEngineer", lambda **_: Engine(wrote_another_file))
+    result = cli_runs.run_engineer("run1", output_dir=str(tmp_path / "other"), interactive=False)
 
     assert result is not None and result["error_kind"] == "engine_failure"
     assert history.get_run("run1")["paths"]["script_path"] == partial["script_path"]

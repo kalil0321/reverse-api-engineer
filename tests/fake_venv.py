@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from reverse_api.script_runner import SharedVenv
+from reverse_api.runs.scripts import SharedVenv
 
 
 def ready_venv(venv_dir: Path, *, pip: bool = True) -> SharedVenv:

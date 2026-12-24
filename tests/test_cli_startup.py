@@ -14,12 +14,12 @@ import reverse_api
 HEAVY = ["claude_agent_sdk", "mcp", "questionary", "prompt_toolkit", "watchdog", "httpx2", "markdown_it", "pygments", "asyncio"]
 # The engineer stack belongs to the commands that run a model, not to history reads.
 ENGINE = [
-    "reverse_api.capture",
-    "reverse_api.engineering",
-    "reverse_api.dry_run",
-    "reverse_api.model_choices",
-    "reverse_api.tui",
-    "reverse_api.sdks",
+    "reverse_api.runs.capture",
+    "reverse_api.runs.engineering",
+    "reverse_api.cli.dryrun",
+    "reverse_api.engines.models",
+    "reverse_api.ui.terminal",
+    "reverse_api.engines.registry",
     "setproctitle",
 ]
 
@@ -56,11 +56,11 @@ def test_read_only_commands_skip_heavy_imports(tmp_path, app_dir, args):
         from pathlib import Path
 
         sys.path.insert(0, sys.argv[2])
-        import reverse_api.utils as utils
+        import reverse_api.paths as paths
 
         app, report, heavy, engine, args = Path(sys.argv[1]), Path(sys.argv[3]), json.loads(sys.argv[4]), json.loads(sys.argv[5]), sys.argv[6:]
         # unittest.mock would import asyncio itself.
-        utils.get_app_dir = lambda: app
+        paths.get_app_dir = lambda: app
         from reverse_api.cli import main
 
         try:
