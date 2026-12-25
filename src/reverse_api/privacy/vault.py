@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import quote, quote_plus
 
 from ..paths import get_app_dir
-from .env_lines import decoded, filled, is_misread, statements
+from .env_lines import decoded, filled, is_misread, readable, statements
 
 STAND_IN_RE = re.compile(r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?![0-9a-f])")
 _MAX_VALUES = 20_000
@@ -277,16 +277,17 @@ class Vault:
         """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
 
         ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path."""
-        from .judging import is_written_out, names_a_credential, names_a_password
+        from .judging import is_blank, is_saved_password, is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
             return value
         with self._lock:
             self._catch_up()
-            phrase = (is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")) or (
-                names_a_password(label)
-                and (not _is_a_plain_word(value) if saved else _is_a_particular_word(value) and is_written_out(label, value))
-            )
+            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass") and not (saved and is_blank(value))
+            if saved:
+                phrase = phrase or (is_saved_password(label, value) and not _is_a_plain_word(value))
+            else:
+                phrase = phrase or (names_a_password(label) and _is_a_particular_word(value) and is_written_out(label, value))
             known = self._stand_ins.get(value)
             if known and (not phrase or value in self._phrases):
                 return known
@@ -452,6 +453,7 @@ class EnvFiller:
             if (stat.st_mtime_ns, stat.st_size) == self._seen or os.path.islink(self.env_file):
                 return True
             read = self.env_file.read_bytes()
+            self._know_as_saved(readable(read))
             text = decoded(read)
             full = filled(text, self.vault.fill)
             self._know_as_saved(full)
