@@ -25,7 +25,7 @@ def holds_a_credential(*texts: str | None) -> bool:
         def __init__(self) -> None:
             super().__init__(Path(os.devnull), b"-")
 
-        def hide(self, value: str, label: str) -> str:
+        def hide(self, value: str, label: str, *, saved: bool = False) -> str:
             found.append(label)
             return value
 

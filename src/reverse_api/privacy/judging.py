@@ -9,6 +9,7 @@ from ..checks.secrets import _is_placeholder, reads_as_credential
 from .vault import STAND_IN_RE
 
 _PASSWORD_RE = re.compile(r"(?i)pass(?:word|wd|phrase|code)|^pwd$|^otp$|^pin$|^cvv$")
+_PASSWORD_NAME_RE = re.compile(rf"{_PASSWORD_RE.pattern}|(?:^|[_-])(?:pass|pwd)$")
 # Where a list goes on, and what tells one record from another: the client needs to see how these work.
 _PAGING_RE = re.compile(r"(?i)(?:next|prev|previous|page|paging|continuation|cursor|scroll|sync|resume|after|before)[_-]?\w{0,16}(?:token|key)$")
 # What a file, a record or a style is filed under.
@@ -110,7 +111,8 @@ def is_written_out(name: str, value: str) -> bool:
 
 
 def names_a_password(name: str) -> bool:
-    return _PASSWORD_RE.search(name) is not None or name.lower() == "pass"
+    """Whether a password goes by this name, and not what is said of one."""
+    return _PASSWORD_NAME_RE.search(name) is not None and _ABOUT_RE.search(name) is None
 
 
 def is_code(name: str, value: str) -> bool:

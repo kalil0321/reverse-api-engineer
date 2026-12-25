@@ -74,7 +74,9 @@ def is_a_phrase(value: str) -> bool:
 
 def _is_a_particular_word(value: str) -> bool:
     """Whether a password of one word is no word of the language: letters with a digit or a sign."""
-    return 8 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha() and not any(c.isspace() for c in value)
+    if any(c.isspace() for c in value) or "://" in value or _DATE_RE.match(value):
+        return False
+    return 6 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha()
 
 
 def spellings(value: str) -> set[str]:
@@ -256,8 +258,10 @@ class Vault:
             if "stand_in" in entry:
                 self._learn(entry["stand_in"], entry["value"], entry.get("phrase", False))
 
-    def hide(self, value: str, label: str) -> str:
-        """The stand-in for a value, the same each time. The name it goes by tells a password of several words from a setting."""
+    def hide(self, value: str, label: str, *, saved: bool = False) -> str:
+        """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
+
+        ``saved`` for what the client's .env holds: a password there is one, whatever it looks like."""
         from .judging import is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
@@ -265,7 +269,7 @@ class Vault:
         with self._lock:
             self._catch_up()
             phrase = (is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")) or (
-                _is_a_particular_word(value) and names_a_password(label) and is_written_out(label, value)
+                _is_a_particular_word(value) and names_a_password(label) and (saved or (len(value) >= 8 and is_written_out(label, value)))
             )
             known = self._stand_ins.get(value)
             if known and (not phrase or value in self._phrases):
@@ -401,6 +405,14 @@ class EnvFiller:
         while not self._done.wait(0.1):
             self.fill()
 
+    def _know_as_saved(self, text: str) -> None:
+        """Before a command can print them."""
+        from ..checks.secrets import _parse_dotenv_line
+
+        for pair in filter(None, map(_parse_dotenv_line, statements(text))):
+            if self.vault.knows(pair[1]):
+                self.vault.hide(pair[1], pair[0], saved=True)
+
     def fill(self) -> bool:
         """Whether the file holds its real values, or has none to get."""
         if self._ended:
@@ -412,6 +424,7 @@ class EnvFiller:
             read = self.env_file.read_bytes()
             text = read.decode("utf-8")
             if (full := filled(text, self.vault.fill)) != text:
+                self._know_as_saved(full)
                 if self._ended or not _replace(self.env_file, read, full):
                     return False  # written again meanwhile
                 stat = os.lstat(self.env_file)

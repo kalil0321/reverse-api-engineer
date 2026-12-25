@@ -102,7 +102,7 @@ class RunPrivacy:
             return
         for line in lines:
             if (pair := _parse_dotenv_line(line)) and len(pair[1]) >= 6:
-                self.vault.hide(pair[1], pair[0])
+                self.vault.hide(pair[1], pair[0], saved=True)
 
     @property
     def shown_har(self) -> Path:

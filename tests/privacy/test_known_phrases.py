@@ -129,6 +129,34 @@ def test_a_known_password_of_one_word_is_hidden_wherever_it_stands(run, make, pl
     assert value not in masker.known(place.format(value)) and value not in masker.text(place.format(value))
 
 
+ODD = {
+    "a word and a sign": lambda: f"{word().title()}!",
+    "the word itself": lambda: f"Passw0rd{secrets.randbelow(9)}!",
+    "like a variable": lambda: f"${word().title()}42",
+    "like a name in a program": lambda: f"{word()}_{word()}",
+    "like a call": lambda: f"{word()}(1)",
+    "like a path": lambda: f"/{word()}/{word()}",
+    "six signs": lambda: f"{word()[:5]}1",
+}
+
+
+@pytest.mark.parametrize("name", ["SITE_PASSWORD", "SITE_PASS", "SHOP_PWD", "sitePassword"])
+@pytest.mark.parametrize("kind", ODD)
+def test_a_saved_password_is_hidden_alone_whatever_it_looks_like(run, kind, name):
+    value = ODD[kind]()
+    masker = run(value, name).masker
+    assert [text for text in (value, f"Loaded value: {value}", f"{name}={value}") if value in masker.known(text)] == []
+
+
+def test_a_password_is_hidden_alone_as_soon_as_the_env_file_holds_it(app_dir, tmp_path):
+    for made in ODD.values():
+        vault, value, env = Vault.create(), made(), tmp_path / ".env"
+        env.write_text(f"SITE_PASSWORD={vault.hide(value, 'body')}\n")
+        assert EnvFiller(vault, env).fill() and value in env.read_text().replace("\\", "")
+        assert value not in Masker(Vault.open(vault.path)).known(value)
+        vault.destroy()
+
+
 def test_a_password_that_is_a_plain_word_stays_away_from_its_name(run):
     assert run("sunshine").masker.known("a day of sunshine") == "a day of sunshine"
 
