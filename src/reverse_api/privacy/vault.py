@@ -73,10 +73,20 @@ def is_a_phrase(value: str) -> bool:
 
 
 def _is_a_particular_word(value: str) -> bool:
-    """Whether a password of one word is no word of the language: letters with a digit or a sign."""
+    """Whether a password of one word is no word of the language, such as ``sunshine`` or ``Sunshine``."""
     if any(c.isspace() for c in value) or "://" in value or _DATE_RE.match(value):
         return False
-    return 6 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha()
+    return 6 <= len(value) <= 128 and not (value.isalpha() and (value.islower() or value.isupper() or value.istitle()))
+
+
+def _without_number(text: str, number: str, stand_in: str) -> str:
+    """Not where it is a part of a longer one, and in quotes where a JSON field held it."""
+
+    def put(m: re.Match[str]) -> str:
+        field = _JSON_KEY_RE.search(text, max(m.start() - 40, 0), m.start())
+        return field["quote"] + stand_in + field["quote"] if field else stand_in
+
+    return re.sub(rf"(?<!\d){number}(?!\d)", put, text)
 
 
 def spellings(value: str) -> set[str]:
@@ -261,7 +271,7 @@ class Vault:
     def hide(self, value: str, label: str, *, saved: bool = False) -> str:
         """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
 
-        ``saved`` for what the client's .env holds: a password there is one, whatever it looks like."""
+        ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path."""
         from .judging import is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
@@ -293,7 +303,8 @@ class Vault:
 
         def change(text: str) -> str:
             for spelling, stand_in in known:
-                text = text.replace(spelling, stand_in)
+                if spelling in text:
+                    text = _without_number(text, spelling, stand_in) if spelling.isdigit() else text.replace(spelling, stand_in)
             return text
 
         return in_every_text(value, change) if known else value
