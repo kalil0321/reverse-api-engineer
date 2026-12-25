@@ -1,6 +1,7 @@
 """What rae refuses before a run starts, and what it says of it."""
 
 import json
+import os
 import sys
 from unittest.mock import MagicMock
 
@@ -14,7 +15,7 @@ from reverse_api.cli.options import Amount
 from reverse_api.config import ConfigManager
 from reverse_api.engines.registry import SDKS
 from reverse_api.runs import capture, context, engineering
-from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
+from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS, client_languages
 from tests.fake_secrets import fake_secret
 
 
@@ -110,6 +111,8 @@ def test_ollama_is_looked_at_when_the_run_uses_it(saved):
     assert inputs.refusal(config, "opencode", resume={"sdk_session": {"provider": "opencode"}}) is None
     config = saved(sdk="opencode", opencode_provider="opencode", ollama_base_url="file:///x")
     assert "ollama_base_url" in inputs.refusal(config, "opencode", model="ollama/example")["error"]
+    config = saved(sdk="opencode", opencode_provider="ollama", ollama_base_url="file:///x", opencode_base_url="https://a.example")
+    assert inputs.refusal(config, "opencode") is None
 
 
 def test_an_address_with_a_password_is_not_repeated(saved):
@@ -164,6 +167,19 @@ def test_a_reopened_agent_without_a_client_needs_a_language(saved, tmp_path):
     client.parent.mkdir(parents=True)
     client.write_text("1")
     assert capture._refused_inputs("claude", None, str(tmp_path), resume=resume) is None
+
+
+def test_a_dry_run_takes_the_language_of_the_last_client(saved, tmp_path):
+    saved(output_language="pyton")
+    folder = tmp_path / "scripts" / "aaaaaaaaaaaa"
+    folder.mkdir(parents=True)
+    for at, extension in enumerate((".py", ".js", ".go")):
+        client = folder / f"api_client{extension}"
+        client.write_text("1")
+        os.utime(client, (1000 + at % 2, 1000 + at % 2))
+    said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "-o", str(tmp_path)])
+    assert not [one for one in json.loads(said.stdout)["checks"] if one["name"] == "settings"]
+    assert client_languages("aaaaaaaaaaaa", str(tmp_path))[0] == "javascript"
 
 
 def test_a_dry_run_looks_at_the_folder_it_is_given(saved, tmp_path):

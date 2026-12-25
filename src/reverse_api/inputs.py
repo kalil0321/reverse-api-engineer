@@ -111,6 +111,8 @@ def _seconds(value: Any) -> bool:
 
 def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | None) -> Iterator[tuple[str, str, Any]]:
     """The values a run on ``sdk`` starts with: the setting, what the user knows it by, and its value."""
+    from .engines.opencode.urls import is_local_url
+
     keys = _OF_SDK.get(sdk, ())
     if sdk == "opencode":
         before = (resume or {}).get("sdk_session") or {}
@@ -119,12 +121,14 @@ def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | No
         if (before.get("provider") or named or config.get("opencode_provider")) == "ollama":
             keys += ("ollama_base_url",)
     yield "sdk", "sdk", sdk
+    values: dict[str, Any] = {}
     for key in keys:
-        variable = {**_ADDRESSES, **_SECONDS}.get(key)
+        if key == "ollama_base_url" and (server := values["opencode_base_url"]) and not is_local_url(server):
+            continue  # a server elsewhere reaches an Ollama of its own
+        variable, name, values[key] = {**_ADDRESSES, **_SECONDS}.get(key), key, config.get(key)
         if variable and (text := os.environ.get(variable, "").strip()):
-            yield key, variable, f"http://{text}" if key == "ollama_base_url" and "://" not in text else text
-        else:
-            yield key, key, config.get(key)
+            name, values[key] = variable, f"http://{text}" if key == "ollama_base_url" and "://" not in text else text
+        yield key, name, values[key]
 
 
 def _refused(message: str, kind: str) -> dict[str, Any]:

@@ -229,7 +229,7 @@ def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) ->
     if fresh or not run_id or not _is_run_id(run_id):
         return setting
     written = client_languages(run_id, output_dir)
-    return written[0] if len(written) == 1 else setting
+    return written[0] if written else setting
 
 
 def _settings_check(sdk: Any, **options: Any) -> list[dict[str, str]]:

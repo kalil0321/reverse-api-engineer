@@ -31,9 +31,11 @@ SCRIPT_EXTENSIONS = frozenset(OUTPUT_LANGUAGE_EXTENSIONS.values())
 
 
 def client_languages(run_id: str, output_dir: str | None) -> list[str]:
-    """The languages a run has a client in. Creates no folder."""
+    """The languages a run has a client in, the last written first. Creates no folder."""
     folder = get_base_output_dir(output_dir) / "scripts" / run_id
-    return [name for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items() if (folder / f"api_client{extension}").exists()]
+    clients = {name: folder / f"api_client{extension}" for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items()}
+    there = {name: path.stat().st_mtime for name, path in clients.items() if path.exists()}
+    return sorted(there, key=lambda name: there[name], reverse=True)
 
 
 def resolve_run(identifier: str, session_manager: SessionManager, *, interactive: bool = True) -> dict:
