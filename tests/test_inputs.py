@@ -1,6 +1,7 @@
 """What rae refuses before a run starts, and what it says of it."""
 
 import json
+import sys
 from unittest.mock import MagicMock
 
 import click
@@ -152,8 +153,10 @@ def test_a_dry_run_looks_at_the_folder_it_is_given(saved, tmp_path):
     saved(output_dir=str(tmp_path / "file"))
     said = CliRunner().invoke(main, ["agent", "-p", "p", "--headless", "--dry-run", "-o", str(tmp_path)])
     assert not [one for one in json.loads(said.stdout)["checks"] if one["name"] == "settings"]
-    said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "-o", "~no-such-user-here/runs"])
-    assert said.exit_code == 1 and json.loads(said.stdout)["error"].startswith("output_dir")
+    # Windows takes the home of anyone for a folder.
+    for folder in [str(tmp_path / "file"), *(["~no-such-user-here/runs"] if sys.platform != "win32" else [])]:
+        said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "-o", folder])
+        assert said.exit_code == 1 and "output_dir" in json.loads(said.stdout)["error"]
 
 
 def test_a_value_that_looks_like_an_option_can_be_given(tmp_path):
