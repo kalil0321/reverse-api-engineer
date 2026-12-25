@@ -31,10 +31,10 @@ _ABOUT_RE = re.compile(
 )
 _SETTING_RE = re.compile(
     r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|selector|subject|template|sender|deadline|expiry"
-    r"|ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
+    r"|ms|seconds|minutes|hours|days|timeout|ttl|interval|window|duration|period|cooldown|lifetime|delay|grace|cost|factor|rounds|iterations|attempts|retries|limit)$"
 )
-_ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)(?:[_-]?\d+)?$")
-_ROUTE_OR_ROUND_NUMBER_RE = re.compile(r"/[\w/.-]*|\d+000")
+_ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)$")
+_ROUTE_RE = re.compile(r"/[\w/.-]*")
 _BLANK_RE = re.compile(r"(?i)\b(?:pass\w*|pwd|token|secret|key|value|credentials?)\b")
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
@@ -130,25 +130,34 @@ def is_blank(value: str) -> bool:
     return _is_placeholder(value) and (not words or _BLANK_RE.search(value) is not None)
 
 
+def _in_words(name: str) -> str:
+    """``site_Pass`` for ``sitePass2``: the number is that of a second account."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", re.sub(r"[_-]?\d+$", "", name))
+
+
 def is_saved_password(name: str, value: str) -> bool:
     """Whether a line of a ``.env`` holds a password, and not a route or a duration named after one."""
-    if not names_a_password(name) or is_blank(value):
+    name = _in_words(name)
+    about = _SETTING_RE.search(name) or _ABOUT_RE.fullmatch(re.split("[_-]", name)[-1])  # ACCOUNT does not end with "count"
+    if not _PASSWORD_NAME_RE.search(name) or about or is_blank(value):
         return False
-    return _ENDS_AS_PASSWORD_RE.search(name) is not None or not _ROUTE_OR_ROUND_NUMBER_RE.fullmatch(value)
+    return _ENDS_AS_PASSWORD_RE.search(name) is not None or not _ROUTE_RE.fullmatch(value)
 
 
 def is_saved_credential(name: str, value: str) -> bool:
     """Whether a line of a ``.env`` holds a credential, and not a setting."""
     if is_blank(value):
         return False
-    if _PASSWORD_NAME_RE.search(name):  # PASSWORD_RESET_API_KEY
-        return is_saved_password(name, value) or (any(c.isdigit() for c in value) and any(c.isalpha() for c in value) and is_mixed(value))
+    if _PASSWORD_NAME_RE.search(_in_words(name)):  # PASSWORD_RESET_API_KEY
+        return is_saved_password(name, value) or is_mixed(value)
     return names_a_credential(name) and holds_value(name, value)
 
 
 def is_mixed(value: str) -> bool:
     """Whether one word has letters and digits as a key has, and not as ``user_password2``."""
-    return len(value) >= 8 and not any(c.isspace() or c in "/{}()<>#" for c in value) and _WORDS_AND_NUMBERS_RE.fullmatch(value) is None
+    if len(value) < 8 or value[0] == "#" or any(c.isspace() or c in "/{}()<>" for c in value):
+        return False
+    return any(c.isdigit() for c in value) and any(c.isalpha() for c in value) and _WORDS_AND_NUMBERS_RE.fullmatch(value) is None
 
 
 def is_code(name: str, value: str) -> bool:
