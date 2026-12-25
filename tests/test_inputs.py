@@ -130,11 +130,29 @@ def test_an_address_with_a_password_is_not_repeated(saved):
         ("-o", "--max-total-cost=1"),
         ("-o", "-h"),
         ("-p", "--"),
+        ("-o", "--max_cost=1"),
+        ("-o", "--Max-Cost=1"),
+        ("-o", "-max-cost=1"),
+        ("-o", "\u2014max-cost=1"),
+        ("-o", "\u2013\u2013json"),
     ],
 )
 def test_an_option_is_never_the_value_of_another(command, option, next_one):
     said = CliRunner().invoke(main, [*command, option, next_one], input="https://a.example")
     assert said.exit_code == 2 and ("requires an argument" in said.stderr or "No such option" in said.stderr)
+
+
+def test_the_last_of_several_short_options_takes_no_option(tmp_path):
+    said = CliRunner().invoke(main, ["purge", "-yo", "--dry-run", "--all"])
+    assert said.exit_code == 2 and "'-o' requires an argument" in said.stderr
+    said = CliRunner().invoke(main, ["purge", f"-o{tmp_path}", "--dry-run", "--all"])
+    assert "requires an argument" not in said.stderr
+
+
+@pytest.mark.parametrize("value", ["- a list", "-5 degrees", "--json then more", "-"])
+def test_a_text_that_starts_with_a_dash_is_one(value):
+    said = CliRunner().invoke(main, ["agent", "--dry-run", "--headless", "-p", value])
+    assert "requires an argument" not in said.stderr
 
 
 def test_a_reopened_agent_without_a_client_needs_a_language(saved, tmp_path):

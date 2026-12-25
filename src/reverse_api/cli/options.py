@@ -7,7 +7,8 @@ from typing import Any
 
 import click
 
-_LONG_OPTION_RE = re.compile(r"--(?:[a-z]+(?:-[a-z]+)*(?:=.*)?)?", re.S)
+# Misspelled too, or with the long dash an editor puts for two short ones.
+_LIKE_AN_OPTION_RE = re.compile(r"--|[-\u2013\u2014]{1,2}[A-Za-z][\w-]*(?:=.*)?", re.S)
 
 
 class LazyModelChoice(click.ParamType):
@@ -82,7 +83,9 @@ class Command(click.Command):
         for name, value in zip(args, args[1:], strict=False):
             if name == "--":
                 break
+            if re.fullmatch("-[A-Za-z]{2,}", name) and not any(f"-{letter}" in with_value for letter in name[1:-1]):
+                name = f"-{name[-1]}"  # -yo is -y -o
             # --isolated is left to start.swallowed, which isolates the run all the same.
-            if name in with_value and value != "--isolated" and (value in names or _LONG_OPTION_RE.fullmatch(value)):
+            if name in with_value and value != "--isolated" and (value in names or _LIKE_AN_OPTION_RE.fullmatch(value)):
                 raise click.UsageError(f"Option {name!r} requires an argument, and {value!r} is another option.", ctx)
         return super().parse_args(ctx, args)
