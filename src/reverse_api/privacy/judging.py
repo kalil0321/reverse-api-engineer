@@ -29,7 +29,10 @@ _ABOUT_RE = re.compile(
     r"(?i)(?:type|name|label|hint|help|title|text|message|error|placeholder|field|selector|input|policy|rules?|pattern|regex|format|strength"
     r"|length|min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
 )
-_SETTING_RE = re.compile(r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header)$")
+_SETTING_RE = re.compile(
+    r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header)$"
+    r"|pass(?:word|wd)?[_-]?(?:reset|policy|change|rotation)[_-]"
+)
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
     r"|at least|minimum|digits?\b|letters|character)"
@@ -72,6 +75,8 @@ def is_generated(value: str) -> bool:
     changes, digits = len(_CHANGE_RE.findall(value)), sum(c.isdigit() for c in value)
     if digits <= 3 and len(_WORDS_RE.sub("", value)) <= size * 0.2:  # getTokenFromPage2
         return False
+    if digits >= size / 2:  # a hexadecimal token may have few letters
+        return changes >= 4
     return changes >= 4 and changes >= size * (0.15 if digits else 0.3)
 
 

@@ -14,6 +14,7 @@ from reverse_api.privacy.run import RunPrivacy
 from reverse_api.privacy.shell import _Output
 from reverse_api.privacy.shield import Shield
 from reverse_api.privacy.vault import EnvFiller, Vault
+from tests.fake_secrets import fake_secret
 
 A_DATE = "2026-12-25T10:00:00Z"
 
@@ -182,7 +183,37 @@ def test_a_number_said_of_a_password_stays_elsewhere(run):
         assert shown("[1000, 86400000, 1766650000]") == "[1000, 86400000, 1766650000]"
 
 
-@pytest.mark.parametrize(("name", "value"), [("PASSWORD_KEY", "user_password"), ("PASSWORD_ENDPOINT", "/auth/reset"), ("PASSWORD_CSS", "#passwd")])
+@pytest.mark.parametrize("quotes", ["", '"', "'", "`"])
+def test_a_password_the_user_writes_during_a_run_is_hidden_alone(app_dir, tmp_path, quotes):
+    vault, env = Vault.create(), tmp_path / ".env"
+    filler, value, token = EnvFiller(vault, env), f"{word().title()} {word()[:3]}7!", fake_secret("k7Q")
+    env.write_text("SITE_URL=https://a.example\n")
+    assert filler.fill()
+    env.write_text(f"SITE_URL=https://a.example\nSITE_MODE=headless-9\nSITE_API_KEY={token}\nSITE_PASSWORD={quotes}{value}{quotes}\n")
+    before = env.read_bytes()
+    assert filler.fill() and env.read_bytes() == before
+    shown = Masker(Vault.open(vault.path)).known(f"{value} then {token} on https://a.example in headless-9")
+    assert value not in shown and token not in shown and shown.endswith(" on https://a.example in headless-9")
+
+
+@pytest.mark.parametrize("value", ["your_password", "<your password>", "changeme123", "${SITE_PASSWORD}"])
+def test_a_blank_the_agent_writes_for_a_password_stays_readable(app_dir, tmp_path, value):
+    vault, env = Vault.create(), tmp_path / ".env"
+    env.write_text(f"SITE_PASSWORD={value}\n")
+    assert EnvFiller(vault, env).fill()
+    assert Masker(vault).known(f"put {value} there") == f"put {value} there"
+
+
+SETTINGS = [
+    ("PASSWORD_RESET_SUBJECT", "Reset Password"),
+    ("PASSWORD_RESET_DEADLINE", "2026-12-25"),
+    ("PASSWORD_KEY", "user_password"),
+    ("PASSWORD_ENDPOINT", "/auth/reset"),
+    ("PASSWORD_CSS", "#passwd"),
+]
+
+
+@pytest.mark.parametrize(("name", "value"), SETTINGS)
 def test_a_setting_about_a_password_stays_in_a_program(app_dir, tmp_path, name, value):
     (tmp_path / ".env").write_text(f"{name}={value}\n")
     opened = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")

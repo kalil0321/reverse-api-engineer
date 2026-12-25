@@ -364,6 +364,16 @@ class Vault:
             return STAND_IN_RE.sub(lambda m: self._values.get(m[0]) or self._by_digest.get(m[0][-10:], m[0]), text)
 
 
+def saved_pairs(text: str) -> list[tuple[str, str]]:
+    """The names and values of a ``.env`` that are long enough to be hidden."""
+    from ..checks.secrets import _parse_dotenv_line
+
+    pairs = list(filter(None, map(_parse_dotenv_line, statements(text))))
+    # Node takes backticks for quotes, python-dotenv does not.
+    pairs += [(name, value[1:-1]) for name, value in pairs if value[:1] == value[-1:] == "`"]
+    return [(name, value) for name, value in pairs if len(value) >= 6]
+
+
 _LEFT_RE = re.compile(f"{STAND_IN_RE.pattern}|{re.escape(NOT_KEPT)}")
 
 
@@ -423,12 +433,13 @@ class EnvFiller:
             self.fill()
 
     def _know_as_saved(self, text: str) -> None:
-        """Before a command can print them."""
-        from ..checks.secrets import _parse_dotenv_line
+        """Before a command can print them: the values rae has put there, and the credentials the user has."""
+        from ..checks.secrets import _is_placeholder
+        from .judging import holds_value, names_a_credential
 
-        for pair in filter(None, map(_parse_dotenv_line, statements(text))):
-            if self.vault.knows(pair[1]):
-                self.vault.hide(pair[1], pair[0], saved=True)
+        for name, value in saved_pairs(text):
+            if self.vault.knows(value) or (names_a_credential(name) and holds_value(name, value) and not _is_placeholder(value)):
+                self.vault.hide(value, name, saved=True)
 
     def fill(self) -> bool:
         """Whether the file holds its real values, or has none to get."""
@@ -440,8 +451,9 @@ class EnvFiller:
                 return True
             read = self.env_file.read_bytes()
             text = read.decode("utf-8")
-            if (full := filled(text, self.vault.fill)) != text:
-                self._know_as_saved(full)
+            full = filled(text, self.vault.fill)
+            self._know_as_saved(full)
+            if full != text:
                 if self._ended or not _replace(self.env_file, read, full):
                     return False  # written again meanwhile
                 stat = os.lstat(self.env_file)

@@ -15,7 +15,7 @@ from typing import Any
 from .capture import masked_copy, masked_file
 from .masking import Masker
 from .printed import mask_for, options_for
-from .vault import EnvFiller, Vault
+from .vault import EnvFiller, Vault, saved_pairs
 
 _shown = False
 
@@ -93,16 +93,12 @@ class RunPrivacy:
 
     def _know_saved_values(self, env_file: Path) -> None:
         """A client made before has its values on the disk: they stay hidden when a command shows them."""
-        from ..checks.secrets import _parse_dotenv_line
-        from .env_lines import statements
-
         try:
-            lines = statements(env_file.read_bytes().decode("utf-8"))
+            text = env_file.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError):
             return
-        for line in lines:
-            if (pair := _parse_dotenv_line(line)) and len(pair[1]) >= 6:
-                self.vault.hide(pair[1], pair[0], saved=True)
+        for name, value in saved_pairs(text):
+            self.vault.hide(value, name, saved=True)
 
     @property
     def shown_har(self) -> Path:
