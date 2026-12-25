@@ -176,7 +176,7 @@ It is no guarantee. These reach the model as they are:
 - **The rest of the page**: names, messages, orders; and screenshots.
 - **The earlier turns of a reopened conversation** that began before this feature or with `--show-credentials`. rae says so when it reopens one; a new run starts without them.
 - **What the agent's own commands print**, with the `agy`, `antigravity` and `hermes` SDKs, with an OpenCode server that you started yourself, with `codex`, `copilot` and `cursor` on Windows, and with `cursor` when the output folder is under `/tmp`: rae says so when the run starts. Elsewhere it is masked, except what a tool other than the shell says when it fails.
-- **Some new values that a command prints**: one with nothing around it that says what it is, and a password that reads like ordinary words. A password saved in `.env` under a name that does not say so, such as `SITE_LOGIN`, is not hidden everywhere either.
+- **Some new values that a command prints**: one with nothing around it that says what it is, and a password that reads like ordinary words. A password saved in the client's `.env` is hidden wherever it is printed, unless it is one plain word, such as `sunshine`, or shorter than six characters. One saved under a name that does not say so, such as `SITE_LOGIN`, is not hidden everywhere.
 - **Everything**, with `agent-browser` or an OpenCode server on another machine: rae says so when the run starts.
 
 The HAR and the client's `.env` on your disk hold the real values. `reverse-api-engineer purge` removes what rae recorded of a run, with these copies of its conversation:

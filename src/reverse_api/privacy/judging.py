@@ -29,6 +29,7 @@ _ABOUT_RE = re.compile(
     r"(?i)(?:type|name|label|hint|help|title|text|message|error|placeholder|field|selector|input|policy|rules?|pattern|regex|format|strength"
     r"|length|min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
 )
+_SETTING_RE = re.compile(r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header)$")
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
     r"|at least|minimum|digits?\b|letters|character)"
@@ -112,7 +113,7 @@ def is_written_out(name: str, value: str) -> bool:
 
 def names_a_password(name: str) -> bool:
     """Whether a password goes by this name, and not what is said of one."""
-    return _PASSWORD_NAME_RE.search(name) is not None and _ABOUT_RE.search(name) is None
+    return _PASSWORD_NAME_RE.search(name) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
 
 
 def is_code(name: str, value: str) -> bool:

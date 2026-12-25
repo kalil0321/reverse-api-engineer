@@ -93,7 +93,8 @@ def test_a_known_phrase_is_hidden_wherever_it_stands(run, tmp_path, capfdbinary,
 
 @pytest.mark.parametrize("value", ["new york", "two words", "a b 12"])
 def test_a_short_or_plain_phrase_stays_away_from_a_credentials_name(run, value):
-    masker = run(value).masker
+    masker = run("sunshine").masker
+    masker.vault.hide(value, "password")  # seen on the site, and in no .env
     assert masker.known(f"see {value} here") == f"see {value} here"
     assert value not in masker.known(f"password: {value}") and value not in masker.known(f"SITE_PASSWORD={value}")
 
@@ -136,6 +137,13 @@ ODD = {
     "like a name in a program": lambda: f"{word()}_{word()}",
     "like a call": lambda: f"{word()}(1)",
     "like a path": lambda: f"/{word()}/{word()}",
+    "digits": lambda: str(10_000_000 + secrets.randbelow(80_000_000)),
+    "digits and a sign": lambda: f"{10_000_000 + secrets.randbelow(80_000_000)}!",
+    "two words in one": lambda: word().title() + word().title(),
+    "two short words": lambda: f"{word()[:4].title()} {word()[:3].title()}!",
+    "two words": lambda: f"{word().title()} {word().title()}",
+    "a word and a year": lambda: f"{word().title()} 24",
+    "a date": lambda: f"19{secrets.randbelow(90) + 10}-05-12",
     "six signs": lambda: f"{word()[:5]}1",
 }
 
@@ -155,6 +163,31 @@ def test_a_password_is_hidden_alone_as_soon_as_the_env_file_holds_it(app_dir, tm
         assert EnvFiller(vault, env).fill() and value in env.read_text().replace("\\", "")
         assert value not in Masker(Vault.open(vault.path)).known(value)
         vault.destroy()
+
+
+def test_digits_in_a_longer_number_stay(run):
+    value = str(10_000_000 + secrets.randbelow(80_000_000))
+    masker = run(value).masker
+    assert masker.known(f"id 9{value}3") == f"id 9{value}3"
+    for shown in (masker.known, masker.text):
+        assert json.loads(shown(f'{{"a": 1, "said": {value}, "all": [1, {value}]}}'))["all"][1].startswith("hidden_")
+        assert json.loads(shown(f"[1, {value}, 9{value}]"))[2] == int(f"9{value}")
+
+
+def test_a_number_said_of_a_password_stays_elsewhere(run):
+    masker = run("sunshine").masker
+    for shown in (masker.known, masker.text):
+        shown('{"passwordResetTimeoutMs": 86400000, "passwordChangedAt": 1766650000}')
+        assert shown("const DAY_MS = 86400000;") == "const DAY_MS = 86400000;"
+        assert shown("[1000, 86400000, 1766650000]") == "[1000, 86400000, 1766650000]"
+
+
+@pytest.mark.parametrize(("name", "value"), [("PASSWORD_KEY", "user_password"), ("PASSWORD_ENDPOINT", "/auth/reset"), ("PASSWORD_CSS", "#passwd")])
+def test_a_setting_about_a_password_stays_in_a_program(app_dir, tmp_path, name, value):
+    (tmp_path / ".env").write_text(f"{name}={value}\n")
+    opened = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
+    assert opened.masker.known(f"see {value} here") == f"see {value} here"
+    opened.close()
 
 
 def test_a_password_that_is_a_plain_word_stays_away_from_its_name(run):
