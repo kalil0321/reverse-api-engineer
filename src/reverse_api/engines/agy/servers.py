@@ -32,7 +32,8 @@ def agy_mcp(*args: str) -> subprocess.CompletedProcess[str] | None:
         return subprocess.run(
             resolve_windows_command([binary, "mcp", *args]),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             start_new_session=not windows,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0,

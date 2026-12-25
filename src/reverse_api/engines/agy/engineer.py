@@ -206,7 +206,7 @@ class AgyEngineer(BaseEngineer):
             # One event must fit in a single line, and a tool's output can be a whole HAR.
             limit=SDK_MAX_BUFFER_SIZE,
             # Its own group, so stopping the turn also stops the tools agy started.
-            **NEW_PROCESS_GROUP,  # type: ignore[arg-type]
+            **NEW_PROCESS_GROUP,
         )
         stderr_acc = bytearray()
 
