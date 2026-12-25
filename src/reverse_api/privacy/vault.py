@@ -72,11 +72,16 @@ def is_a_phrase(value: str) -> bool:
     return len(value) >= 16 or (len(value) >= _SHORTEST and any(not c.isalpha() and not c.isspace() for c in value))
 
 
+def _is_a_plain_word(value: str) -> bool:
+    """Whether a password is a word that a page may well hold elsewhere, such as ``sunshine`` or ``Sunshine``."""
+    return len(value) < 6 or (value.isalpha() and (value.islower() or value.isupper() or value.istitle()))
+
+
 def _is_a_particular_word(value: str) -> bool:
-    """Whether a password of one word is no word of the language, such as ``sunshine`` or ``Sunshine``."""
+    """Whether what a site calls a password can be nothing else: a word with a digit or a sign, and no number or date."""
     if any(c.isspace() for c in value) or "://" in value or _DATE_RE.match(value):
         return False
-    return 6 <= len(value) <= 128 and not (value.isalpha() and (value.islower() or value.isupper() or value.istitle()))
+    return 8 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha()
 
 
 def _without_number(text: str, number: str, stand_in: str) -> str:
@@ -279,7 +284,8 @@ class Vault:
         with self._lock:
             self._catch_up()
             phrase = (is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")) or (
-                _is_a_particular_word(value) and names_a_password(label) and (saved or (len(value) >= 8 and is_written_out(label, value)))
+                names_a_password(label)
+                and (not _is_a_plain_word(value) if saved else _is_a_particular_word(value) and is_written_out(label, value))
             )
             known = self._stand_ins.get(value)
             if known and (not phrase or value in self._phrases):

@@ -169,9 +169,8 @@ class Masker:
 
     def known(self, text: str) -> str:
         """A text the site did not write alone, such as a command's output: the code in it stays as it is."""
-        text = self.vault.without_phrases(text)
-        shown = str(self._without_known(self._sure(text, literal=True)))
-        return self._still_json(text, shown, lambda data: self._without_known(self._json(data, "", False)))
+        shown = str(self._without_known(self._sure(self.vault.without_phrases(text), literal=True)))
+        return self._still_json(text, shown, lambda data: self._without_known(self._json(self.vault.without_phrases(data), "", False)))
 
     def _still_json(self, text: str, masked: str, again: Callable[[Any], Any]) -> str:
         """The masked text, made ``again`` from the decoded data when a number replaced in it, or in a text of it, needs quotes."""
@@ -274,7 +273,8 @@ class Masker:
 
     def text(self, text: str, *, cookies: bool = False) -> str:
         """What a page or a request holds, in any format. ``cookies`` when a script read the page's cookies."""
-        return str(self._without_known(self._recognized(self.vault.without_phrases(text), cookies=cookies)))
+        shown = str(self._without_known(self._recognized(self.vault.without_phrases(text), cookies=cookies)))
+        return self._still_json(text, shown, lambda data: self._without_known(self._json(self.vault.without_phrases(data), "", cookies)))
 
     def _recognized(self, text: str, *, cookies: bool = False) -> str:
         """Without the credentials that show by their form or their name; the values known from elsewhere stay."""
