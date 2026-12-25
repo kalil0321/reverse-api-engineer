@@ -224,10 +224,10 @@ def test_an_empty_model_setting_falls_back_to_the_chosen_model(tmp_path, monkeyp
     assert engine.call_args.kwargs[key] == expected
 
 
-def test_an_sdk_name_in_another_case_runs_on_claude(tmp_path, monkeypatch):
-    engine = run_engine(tmp_path, monkeypatch, "Codex", ENGINES[("engineer", "claude")])
-    cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
-    assert engine.call_args.kwargs["sdk"] == "Codex" and engine.call_args.kwargs["model"] == "claude-opus-5-5"
+def test_an_sdk_rae_does_not_know_never_runs_on_claude(tmp_path, monkeypatch):
+    engine = run_engine(tmp_path, monkeypatch, "codx", ENGINES[("engineer", "claude")])
+    result = cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
+    assert engine.call_args is None and result["error_kind"] == "config_invalid"
 
 
 def test_hermes_refuses_agent_mode_before_recording_a_run(tmp_path, monkeypatch):

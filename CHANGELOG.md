@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
+- A run refuses a setting it cannot use, a start address no browser can open, and an output folder that cannot be made, before a browser or a model starts, and says what it expects. An `sdk` rae does not know no longer runs on Claude, and `Python` is read as `python`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
 ### Fixed

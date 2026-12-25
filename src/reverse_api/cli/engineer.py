@@ -8,7 +8,7 @@ import sys
 import click
 
 from . import runs, start
-from .options import LazyModelChoice, Usd
+from .options import Folder, LazyModelChoice, Usd
 from .start import (
     choose_credentials,
     choose_effort,
@@ -82,7 +82,7 @@ Exit codes:
     type=LazyModelChoice(),
     default=None,
 )
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option(
     "--no-interactive",
     is_flag=True,

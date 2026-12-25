@@ -10,6 +10,7 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
+from .. import inputs
 from ..engines import sandbox
 from ..engines.registry import budget_refusal, sdk_for
 from ..isolation import policy as isolation
@@ -134,7 +135,9 @@ def run_engineer(
 
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
     sandboxed = sandbox.wanted(context.config_manager, resume)
-    if refusal := budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
+    if refusal := inputs.refusal(
+        context.config_manager, sdk, output_dir=output_dir or context.config_manager.get("output_dir"), writes=resume is None
+    ) or budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
         console.print(f" [red]error:[/red] {escape(refusal['error'])}")
         return refusal
     enable_sync = local_copy and context.config_manager.get("real_time_sync", True)

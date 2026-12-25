@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .. import inputs
 from ..engines import sandbox
 from ..engines.base import BaseEngineer
 from ..engines.models import default_model_for_configured_sdk
@@ -53,13 +54,14 @@ def build_dry_run_payload(
 
     # 2. URL (optional, but if given it must look reasonable)
     if url:
-        if url.startswith("http://") or url.startswith("https://"):
+        problem = inputs.address_problem(url)
+        if problem is None:
             checks.append({"name": "url", "status": "ok", "message": url})
         else:
             checks.append({
                 "name": "url",
                 "status": "error",
-                "message": f"url must start with http:// or https://, got {url!r}",
+                "message": f"{url!r} cannot be opened: {problem}",
             })
     else:
         checks.append({"name": "url", "status": "ok", "message": "(none — agent will pick a start)"})
@@ -76,7 +78,7 @@ def build_dry_run_payload(
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
-    checks.append(_sdk_check(sdk))
+    checks += [_sdk_check(sdk), *_settings_check(sdk)]
 
     held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
     if sandbox.wanted(context.config_manager):
@@ -231,6 +233,12 @@ def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) ->
     return written[0] if len(written) == 1 else setting
 
 
+def _settings_check(sdk: Any) -> list[dict[str, str]]:
+    """The first setting a run on this SDK could not start with."""
+    refused = inputs.refusal(context.config_manager, sdk) if sdk in SDKS else None
+    return [{"name": "settings", "status": "error", "message": refused["error"]}] if refused else []
+
+
 def _sandbox_check(refused: dict[str, Any] | None) -> dict[str, str]:
     message = refused["error"] if refused else "the agent's commands and files are held in a sandbox"
     return {"name": "sandbox", "status": "error" if refused else "ok", "message": message}
@@ -315,7 +323,7 @@ def build_engineer_dry_run_payload(
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
-    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
+    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer"), *_settings_check(sdk)]
     misuse: tuple[str, ...] = ("run", "har")
     if sandbox.wanted(context.config_manager):
         held = sandbox.refusal(sdk_for(sdk).name, language=_client_language(run_id, output_dir, fresh))

@@ -17,6 +17,7 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
+from .. import inputs
 from ..browser.address import normalize_url
 from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
@@ -83,6 +84,15 @@ def _require_browser(own_chrome: bool) -> None:
             ) from exc
 
 
+def _refused_inputs(sdk: str, url: str | None, output_dir: str | None, *, resumed: bool = False) -> dict[str, Any] | None:
+    refused = inputs.refusal(
+        context.config_manager, sdk, url=normalize_url(url) if url and not resumed else None, output_dir=output_dir, writes=not resumed
+    )
+    if refused:
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+    return refused
+
+
 def run_manual_capture(
     prompt: str | None = None,
     url: str | None = None,
@@ -101,6 +111,9 @@ def run_manual_capture(
     from ..browser.manual import ManualBrowser
     from ..repl.ledger import active
 
+    sdk = context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(sdk, url, output_dir):
+        return refused
     session = active()
     try:
         own_chrome = _manual_browser(session) == "mine"
@@ -110,7 +123,6 @@ def run_manual_capture(
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
-    sdk = context.config_manager.get("sdk", "claude")
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
     if session is not None:
         session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
@@ -263,6 +275,8 @@ def run_auto_capture(
 
     # Read once: /settings may change the SDK while the browser is being prepared.
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(sdk, url, output_dir, resumed=resume is not None):
+        return refused
     spec = sdk_for(sdk)
     if spec.agent is None:
         # Say it before any browser setup: this backend never drives one. A resumed run keeps

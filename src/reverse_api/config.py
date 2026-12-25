@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import inputs
 from .engines import effort
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
@@ -233,7 +234,7 @@ class ConfigManager:
                     del user_config[key]
 
             # Only keep valid keys
-            valid_config = {k: v for k, v in user_config.items() if k in self.config}
+            valid_config = {k: inputs.tidy(k, v) for k, v in user_config.items() if k in self.config}
             self.config.update(valid_config)
 
     def _unreadable(self, why: str) -> None:
