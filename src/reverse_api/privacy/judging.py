@@ -31,7 +31,8 @@ _ABOUT_RE = re.compile(
 )
 _SETTING_RE = re.compile(
     r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header)$"
-    r"|pass(?:word|wd)?[_-]?(?:reset|policy|change|rotation)[_-]"
+    r"|[_-](?:ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
+    r"|pass(?:word|wd)?[_-]?(?:reset|policy|change|rotation)[_-](?!(?:code|token|pin|otp|secret)$)"
 )
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
@@ -119,6 +120,15 @@ def is_written_out(name: str, value: str) -> bool:
 def names_a_password(name: str) -> bool:
     """Whether a password goes by this name, and not what is said of one."""
     return _PASSWORD_NAME_RE.search(name) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
+
+
+def is_saved_credential(name: str, value: str) -> bool:
+    """Whether a line of a ``.env`` holds a credential, and not a setting or the blank to fill in."""
+    if _is_placeholder(value) and (value[0] == "<" or not any(c.isspace() for c in value)):  # "Wish You Were Here" is a password
+        return False
+    if _PASSWORD_NAME_RE.search(name):
+        return names_a_password(name)
+    return names_a_credential(name) and holds_value(name, value)
 
 
 def is_code(name: str, value: str) -> bool:

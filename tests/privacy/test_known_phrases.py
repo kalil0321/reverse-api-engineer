@@ -196,6 +196,44 @@ def test_a_password_the_user_writes_during_a_run_is_hidden_alone(app_dir, tmp_pa
     assert value not in shown and token not in shown and shown.endswith(" on https://a.example in headless-9")
 
 
+WRITTEN_DURING_A_RUN = [
+    ("SITE_PASSWORD", '"Wish You Were Here"', "Wish You Were Here"),
+    ("SITE_PASS", '"Blue Sky!"', "Blue Sky!"),
+    ("SHOP_PWD", '"Autumn Leaves"', "Autumn Leaves"),
+    ("SITE_PASSWORD", "`Blue #42!`", "Blue #42!"),
+    ("PASSWORD_RESET_CODE", "482913", "482913"),
+]
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_a_password_is_known_however_windows_saved_the_file(app_dir, tmp_path, encoding):
+    value, token, vault = f"{word().title()}7!", fake_secret("k7Q"), Vault.create()
+    env = tmp_path / ".env"
+    env.write_bytes(f"SITE_PASSWORD={value}\r\nSITE_API_KEY={vault.hide(token, 'x')}\r\n".encode(encoding))
+    assert EnvFiller(vault, env).fill()
+    assert env.read_text(encoding="utf-8") == f"SITE_PASSWORD={value}\n" + f"SITE_API_KEY={token}\n"
+    env.write_bytes(env.read_text(encoding="utf-8").encode(encoding))
+    later = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
+    try:
+        for masker in (Masker(vault), later.masker):
+            assert value not in masker.known(f"it says {value} here") and token not in masker.known(token)
+    finally:
+        later.close()
+
+
+@pytest.mark.parametrize(("name", "written", "value"), WRITTEN_DURING_A_RUN)
+def test_a_password_is_known_during_a_run_as_it_is_after(app_dir, tmp_path, name, written, value):
+    (tmp_path / ".env").write_text(f"{name}={written}\n")
+    vault = Vault.create()
+    assert EnvFiller(vault, tmp_path / ".env").fill()
+    later = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
+    try:
+        assert value not in Masker(vault).known(f"it says {value} here")
+        assert value not in later.masker.known(f"it says {value} here")
+    finally:
+        later.close()
+
+
 @pytest.mark.parametrize("value", ["your_password", "<your password>", "changeme123", "${SITE_PASSWORD}"])
 def test_a_blank_the_agent_writes_for_a_password_stays_readable(app_dir, tmp_path, value):
     vault, env = Vault.create(), tmp_path / ".env"
@@ -207,6 +245,7 @@ def test_a_blank_the_agent_writes_for_a_password_stays_readable(app_dir, tmp_pat
 SETTINGS = [
     ("PASSWORD_RESET_SUBJECT", "Reset Password"),
     ("PASSWORD_RESET_DEADLINE", "2026-12-25"),
+    ("PASSWORD_TIMEOUT_MS", "86400000"),
     ("PASSWORD_KEY", "user_password"),
     ("PASSWORD_ENDPOINT", "/auth/reset"),
     ("PASSWORD_CSS", "#passwd"),

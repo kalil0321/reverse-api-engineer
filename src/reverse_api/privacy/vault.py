@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import quote, quote_plus
 
 from ..paths import get_app_dir
-from .env_lines import filled, is_misread, statements
+from .env_lines import decoded, filled, is_misread, statements
 
 STAND_IN_RE = re.compile(r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?![0-9a-f])")
 _MAX_VALUES = 20_000
@@ -364,13 +364,16 @@ class Vault:
             return STAND_IN_RE.sub(lambda m: self._values.get(m[0]) or self._by_digest.get(m[0][-10:], m[0]), text)
 
 
+# Node takes backticks for quotes, python-dotenv does not.
+_IN_BACKTICKS_RE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*`([^`]*)`")
+
+
 def saved_pairs(text: str) -> list[tuple[str, str]]:
     """The names and values of a ``.env`` that are long enough to be hidden."""
     from ..checks.secrets import _parse_dotenv_line
 
     pairs = list(filter(None, map(_parse_dotenv_line, statements(text))))
-    # Node takes backticks for quotes, python-dotenv does not.
-    pairs += [(name, value[1:-1]) for name, value in pairs if value[:1] == value[-1:] == "`"]
+    pairs += _IN_BACKTICKS_RE.findall(text)
     return [(name, value) for name, value in pairs if len(value) >= 6]
 
 
@@ -434,11 +437,10 @@ class EnvFiller:
 
     def _know_as_saved(self, text: str) -> None:
         """Before a command can print them: the values rae has put there, and the credentials the user has."""
-        from ..checks.secrets import _is_placeholder
-        from .judging import holds_value, names_a_credential
+        from .judging import is_saved_credential
 
         for name, value in saved_pairs(text):
-            if self.vault.knows(value) or (names_a_credential(name) and holds_value(name, value) and not _is_placeholder(value)):
+            if self.vault.knows(value) or is_saved_credential(name, value):
                 self.vault.hide(value, name, saved=True)
 
     def fill(self) -> bool:
@@ -450,7 +452,7 @@ class EnvFiller:
             if (stat.st_mtime_ns, stat.st_size) == self._seen or os.path.islink(self.env_file):
                 return True
             read = self.env_file.read_bytes()
-            text = read.decode("utf-8")
+            text = decoded(read)
             full = filled(text, self.vault.fill)
             self._know_as_saved(full)
             if full != text:

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .capture import masked_copy, masked_file
+from .env_lines import decoded
 from .masking import Masker
 from .printed import mask_for, options_for
 from .vault import EnvFiller, Vault, saved_pairs
@@ -94,7 +95,7 @@ class RunPrivacy:
     def _know_saved_values(self, env_file: Path) -> None:
         """A client made before has its values on the disk: they stay hidden when a command shows them."""
         try:
-            text = env_file.read_bytes().decode("utf-8")
+            text = decoded(env_file.read_bytes())
         except (OSError, UnicodeDecodeError):
             return
         for name, value in saved_pairs(text):
