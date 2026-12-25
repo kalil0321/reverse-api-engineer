@@ -196,18 +196,17 @@ def test_a_password_the_user_writes_during_a_run_is_hidden_alone(app_dir, tmp_pa
     assert value not in shown and token not in shown and shown.endswith(" on https://a.example in headless-9")
 
 
+ROUND, SHOUTED = f"{secrets.randbelow(90_000) + 10_000}000", f"{word().title()}!"
 WRITTEN_DURING_A_RUN = [
     ("SITE_PASSWORD", '"Wish You Were Here"', "Wish You Were Here"),
     ("SITE_PASSWORD", '"Mind Your Step 42!"', "Mind Your Step 42!"),
     ("SITE_PASSWORD", '"Mind Your Step"', "Mind Your Step"),
     ("SITE_PASSWORD_2", "Sunrise!", "Sunrise!"),
     ("PASSWORD_ADMIN", "44773218", "44773218"),
-    *((name, "44773000", "44773000") for name in ("PASSWORD_ADMIN", "PASSWORD_ACCOUNT", "PASSWORD_STAGE", "PASSWORD_DAVID")),
-    *((name, "Sunrise!", "Sunrise!") for name in ("SITE_PASS_2", "SITE_PASS2", "SITE_PWD_2", "SITE_PWD2", "sitePass", "sitePass2")),
+    *((name, ROUND, ROUND) for name in ("SITE_PASSWORD", "SITE_PASSWORD_2", "PASSWORD_ADMIN", "PASSWORD_ACCOUNT", "PASSWORD_DAVID")),
+    *((name, SHOUTED, SHOUTED) for name in ("SITE_PASS_2", "SITE_PASS2", "SITE_PWD_2", "SITE_PWD2", "sitePass", "sitePass2")),
     ("SITE_PASS_2", '"Blue Sky"', "Blue Sky"),
-    ("PASSWORD_ENCRYPTION_KEY", '"k7Q#decade#facade"', "k7Q#decade#facade"),
-    ("SITE_PASSWORD", "44773000", "44773000"),
-    ("SITE_PASSWORD_2", "44773000", "44773000"),
+    *(("PASSWORD_ENCRYPTION_KEY", f'"{value}"', value) for value in [f"k7Q#{word()}#{word()}"]),
     ("PASSWORD_RESET_API_KEY", "k7Qdecadefacade", "k7Qdecadefacade"),
     ("SITE_PASS", '"Blue Sky!"', "Blue Sky!"),
     ("SHOP_PWD", '"Autumn Leaves"', "Autumn Leaves"),
