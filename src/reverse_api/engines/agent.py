@@ -85,6 +85,9 @@ class AgentMode(BaseEngineer):
     def _page_seen(self) -> bool:
         return self.agent_provider == "agent-browser" or self._browser_log.page_read  # agent-browser runs from the shell, unseen
 
+    def _seen_in_own_chrome(self) -> bool:
+        return self.agent_provider == "chrome-mcp" and not self.headless and (self._browser_log.page_read or self._browser_log.page_opened)
+
     def _browser_summary(self) -> dict[str, Any] | None:
         return None if self.agent_provider == "agent-browser" else self._browser_log.summary()
 

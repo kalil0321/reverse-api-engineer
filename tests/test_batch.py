@@ -18,7 +18,7 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import batch, main
-from reverse_api.cli.batch import Budget, Job, Options, outcome_of, read_jobs
+from reverse_api.cli.batch import Budget, Job, Options, finished_jobs, outcome_of, read_jobs, succeeded
 from reverse_api.runs import context
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
@@ -229,14 +229,32 @@ def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
         ({"status": "ok", "report": {"outcome": "blocked", "reason": "captcha"}}, "blocked"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "incomplete_items", "message": "40 of 71"}]}, "partial"),
         ({"status": "error", "error": "no client", "report": {"outcome": "blocked", "reason": "403 for all"}}, "blocked"),
+        ({"status": "error", "error": "no client", "report": {"outcome": "blocked", "blocked_by": "timeout"}}, "unreachable"),
+        ({"status": "ok", "report": {"outcome": "blocked", "blocked_by": "site_down"}}, "unreachable"),
+        ({"status": "ok", "report": {"outcome": "blocked", "blocked_by": "challenge"}}, "blocked"),
         ({"status": "error", "error": "no client", "report": {"outcome": "ok"}}, "error"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "completeness_unverified", "message": "6"}]}, "unverified"),
         ({"status": "ok", "report": None, "warnings": [{"code": "browser_failed", "message": "x"}]}, "partial"),
+        ({"status": "ok", "report": {"outcome": "partial"}, "warnings": [{"code": "no_items", "message": "none"}]}, "empty"),
+        (
+            {"status": "ok", "report": {"outcome": "ok", "items": {"complete": True}}, "warnings": [{"code": "browser_failed", "message": "x"}]},
+            "ok",
+        ),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "html_in_values", "message": "x"}]}, "ok"),
     ],
 )
 def test_the_outcome_is_the_agents_unless_the_numbers_disagree(payload, outcome):
     assert outcome_of(payload)[0] == outcome
+
+
+@pytest.mark.parametrize(
+    ("outcome", "counts"),
+    [("ok", 1), ("partial", 1), ("unverified", 1), ("blocked", 0), ("unreachable", 0), ("not_found", 0), ("empty", 0)],
+)
+def test_a_client_that_brought_nothing_is_no_success(outcome, counts):
+    row = {"event": "result", "status": "ok", "outcome": outcome, "url": "https://a.example", "prompt": "p", "input": {}}
+    assert succeeded(row) is bool(counts)
+    assert sum(finished_jobs(json.dumps(row)).values()) == counts
 
 
 def test_a_site_listed_twice_is_skipped_as_often_as_it_succeeded(tmp_path, child):

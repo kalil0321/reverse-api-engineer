@@ -81,8 +81,9 @@ reverse-api-engineer batch sites.txt \
 - Each finished run is one NDJSON line, the fields of `agent --json` plus
   `index`, `input`, `outcome` (`ok`, `partial`, `unverified`
   (nothing shows the list to be complete), `empty`, `not_found`, `blocked`,
-  `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version`,
-  `output_dir` and `log_path`. The last line is a summary.
+  `unreachable` (it did not answer or is down: try again later), `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version`,
+  `output_dir` and `log_path`. The last line is a summary, where a run that ended
+  `blocked`, `unreachable`, `not_found` or `empty` counts as failed even when it left a client.
 - `--resume results.ndjson` skips the sites an earlier batch succeeded on.
 - `--max-cost` stops a run once it has spent that many USD, and also works on
   `agent` and `engineer`. It can go slightly over, by the call in progress. Only
@@ -141,12 +142,12 @@ reverse-api-engineer run <run_id> --file api_client.py \
 | Field | Holds |
 |---|---|
 | `outcome`, `reason` | `ok`, `partial`, `empty`, `not_found` (the site does not have what was asked) or `blocked`, and why |
-| `blocked_by` | When `blocked`: `dns`, `timeout`, `refused`, `challenge` (a check meant for a person, such as a captcha), `login` or `other`. After `refused` or `challenge`, a run without `--headless`, in your own Chrome, may get through |
+| `blocked_by`, `to_unblock` | When `blocked`: `dns`, `timeout`, `refused`, `challenge` (a check meant for a person, such as a captcha), `login`, `site_down` (down for everyone, worth another try later) or `other`; and what could get through, such as a run without `--headless` in your own Chrome |
 | `endpoints` | `{method, url, body, purpose}` of each call the client makes, as an example that worked |
 | `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
 | `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |
 | `pagination` | `{type, param, page_size}` |
-| `items` | `{count, repeated, limited, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, the text after a single page's last item, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
+| `items` | `{count, repeated, limited, listed, lists, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose, `listed` then being how many items the list's pages gave without opening each: the size of the list, `count` being only the part opened. `lists` is `{found, read}` when the task covers several, such as one per country. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, the text after a single page's last item, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
 | `item`, `detail` | `{id_field, url_template}` of an item, and `{source, request}` for its full content |
 | `fields`, `sample` | For each field, how many items have a value (`filled`) and how many of those are not what its name says (`wrong`); and the first 3 items as returned |
 | `other_sources` | `{type, url}` of other places with the same data: sitemap, JSON-LD, RSS |

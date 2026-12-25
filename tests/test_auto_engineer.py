@@ -553,10 +553,22 @@ class TestClaudeAutoEngineerAnalyze:
         await eng._first_turn_ended(client)
         assert eng._browser_summary()["status"] == shown
 
+    @pytest.mark.parametrize(("provider", "headless", "own"), [("chrome-mcp", False, True), ("chrome-mcp", True, False), ("auto", False, False)])
+    @pytest.mark.parametrize("tool", ["take_snapshot", "new_page"])
+    def test_the_site_was_seen_in_the_users_chrome_only_once_a_page_was_opened(self, tmp_path, provider, headless, own, tool):
+        eng = self._make_engineer(tmp_path, agent_provider=provider, headless=headless)
+        assert not eng._seen_in_own_chrome()
+        eng._browser_log.record(f"mcp__chrome-devtools__{tool}", False, "the list")
+        assert eng._seen_in_own_chrome() is own
+
     async def test_a_status_claude_does_not_give_changes_nothing(self, tmp_path):
         eng = self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=True)
         await eng._first_turn_ended(MagicMock(get_mcp_status=AsyncMock(side_effect=RuntimeError("closed"))))
         assert eng._browser_summary()["status"] == "unused"
+
+    @pytest.mark.parametrize("provider", ["chrome-mcp", "auto", "agent-browser"])
+    def test_every_run_is_told_to_keep_the_user_out_of_its_requests(self, tmp_path, provider):
+        assert "no name, email address, company or project" in "".join(self._make_engineer(tmp_path, agent_provider=provider)._build_auto_prompts())
 
     def test_a_headless_run_is_not_told_of_the_users_chrome(self, tmp_path):
         own, headless = (self._make_engineer(tmp_path, agent_provider="chrome-mcp", headless=h)._build_auto_prompts()[1] for h in (False, True))

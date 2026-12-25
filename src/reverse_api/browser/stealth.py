@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-# Stealth JavaScript to inject - bypasses common detection methods
 STEALTH_JS = """
 // Override navigator.webdriver
 Object.defineProperty(navigator, 'webdriver', {
