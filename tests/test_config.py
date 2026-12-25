@@ -4,7 +4,23 @@ import json
 
 import pytest
 
-from reverse_api.config import DEFAULT_CONFIG, ConfigManager
+from reverse_api.config import DEFAULT_CONFIG, ConfigManager, seconds_setting
+
+
+@pytest.mark.parametrize("key", ["copilot_silence_limit", "opencode_silence_limit"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(10**400, 42.0), (-(10**400), 42.0), (float("inf"), 42.0), (float("nan"), 42.0), (0, 42.0), (600, 600.0), (12.5, 12.5)],
+    ids=["huge", "negative-huge", "infinity", "nan", "zero", "integer", "decimal"],
+)
+def test_seconds_setting_handles_unrepresentable_values(config_path, monkeypatch, key, value, expected):
+    env_var = "RAE_" + key.upper()
+    monkeypatch.setenv(env_var, "invalid")
+    config_path.write_text(json.dumps({key: value}), encoding="utf-8")
+    cm = ConfigManager(config_path)
+    assert seconds_setting(env_var, lambda: cm.get(key), 42.0) == expected
+    monkeypatch.setenv(env_var, "15")
+    assert seconds_setting(env_var, lambda: cm.get(key), 42.0) == 15.0
 
 
 class TestConfigManagerInit:
