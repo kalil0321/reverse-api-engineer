@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
 - The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
 - The agent is told to stop only the programs it started, by their id, never by name.
+- On Windows: a client kept in OneDrive is no longer taken for a link; the command that runs a client works in Git Bash, cmd and PowerShell; `show` can be piped; clicking a client opens its folder instead of running it; Ctrl-C no longer stops the OpenCode or Ollama server rae started; settings and history are saved while another rae reads them.
+- A settings file written by PowerShell in UTF-16 is read, and a Windows path with single backslashes in it gets an error that says how to write it.
 - Python clients list their packages in a `requirements.txt`, with the versions they were tested with, which `run` installs.
 - The agent waits for its client's last run to end before it reports, or says that it checked only a part.
 - `batch` no longer calls a complete list `partial` because the browser did not open.

@@ -63,8 +63,8 @@ def folder_problem(folder: str, windows: bool = sys.platform == "win32") -> str 
     """Why no folder can be made there; None when one can, or is there."""
     if not folder.strip():
         return "it is empty"
-    if "\0" in folder:
-        return "it holds a null character"
+    if any(ord(c) < 32 for c in folder):
+        return "it holds a control character: in JSON, write a Windows path with / or with two backslashes"
     if windows:
         for part in re.split(r"[\\/]", re.sub(r"^(?:[\\/]{2}[?.][\\/])?(?:[A-Za-z]:)?", "", folder)):
             if part in ("", ".", ".."):

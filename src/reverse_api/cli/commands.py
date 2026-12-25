@@ -259,7 +259,7 @@ Exit codes:
 @click.option("--sign-ins", is_flag=True, help=(
     "Remove the whole saved profile of rae's own Chrome: sign-ins, browsing history, bookmarks and settings."
 ))
-@click.option("--output-dir", "-o", type=Folder(), default=None, help="Only the runs of this folder; without it, those of every folder rae knows.")
+@click.option("--output-dir", "-o", type=str, default=None, help="Only the runs of this folder; without it, those of every folder rae knows.")
 @click.option("--yes", "-y", is_flag=True, help="Do not ask.")
 @click.option("--dry-run", is_flag=True, help="Say what would go, and remove nothing.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")

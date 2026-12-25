@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .sync import _is_link
+from ..system.files import names_another
 
 _MADE_BY_RAE_RE = re.compile(r"[0-9a-f]{12}|crx-[0-9a-f]{8}")
 _LATER_TURN_RE = re.compile(r"(?P<run>[a-zA-Z0-9_-]{1,64})-\d{10}-[0-9a-f]{6}")
@@ -16,7 +16,7 @@ _LATER_TURN_RE = re.compile(r"(?P<run>[a-zA-Z0-9_-]{1,64})-\d{10}-[0-9a-f]{6}")
 
 def is_link(path: Path) -> bool:
     try:
-        return _is_link(path.lstat())
+        return names_another(path.lstat())
     except OSError:
         return False
 

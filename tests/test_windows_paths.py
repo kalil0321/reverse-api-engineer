@@ -33,11 +33,10 @@ def windows(monkeypatch):
 @pytest.mark.parametrize(("tag", "link"), [(SYMLINK, True), (JUNCTION, True), (ONEDRIVE, False), (DEDUPLICATED, False)])
 @pytest.mark.parametrize("kind", [stat.S_IFDIR, stat.S_IFREG])
 def test_a_file_kept_in_onedrive_is_no_link(tag, link, kind):
-    from reverse_api.checks import secrets
-    from reverse_api.runs import sync
+    from reverse_api.system.files import names_another
 
     found = SimpleNamespace(st_mode=kind, st_file_attributes=REPARSE_POINT, st_reparse_tag=tag)
-    assert sync._is_link(found) is link and secrets._is_link(found) is link
+    assert names_another(found) is link
 
 
 def test_the_secret_scan_reads_a_client_kept_in_onedrive(tmp_path, monkeypatch):
@@ -66,9 +65,10 @@ def test_the_shield_starts_npx_by_a_path_windows_can_run(windows, monkeypatch):
 @pytest.mark.parametrize(
     ("path", "written"),
     [
-        (r"C:\Users\me\pom.xml", '"C:/Users/me/pom.xml"'),
+        (r"C:\Users\me\pom.xml", "C:/Users/me/pom.xml"),
+        (r"C:\Users\Zoé\api_client", "C:/Users/Zoé/api_client"),
         (r"C:\Users\Zoé O'Neil & co\pom.xml", '"C:/Users/Zoé O\'Neil & co/pom.xml"'),
-        (r"\\server\share\pom.xml", '"//server/share/pom.xml"'),
+        (r"\\server\share\pom.xml", "//server/share/pom.xml"),
     ],
 )
 def test_the_run_command_survives_git_bash(windows, path, written):
@@ -173,7 +173,7 @@ def test_a_history_that_stays_in_use_is_still_an_error(tmp_path, monkeypatch):
         raise PermissionError(13, "Access is denied")
 
     session = SessionManager(tmp_path / "history.json")
-    monkeypatch.setattr("reverse_api.runs.session.time.sleep", lambda _: None)
+    monkeypatch.setattr("reverse_api.system.files.time.sleep", lambda _: None)
     monkeypatch.setattr(Path, "replace", held)
     with pytest.raises(PermissionError):
         session.add_run("run-1", "a prompt")
@@ -266,3 +266,47 @@ def test_opening_a_client_does_not_run_it(windows, monkeypatch, name):
     words.open_target("file:///C:/runs/README.md")
     words.open_target("https://example.com/api_client.py")
     assert opened == [r"C:\runs", r"C:\runs\README.md", "https://example.com/api_client.py"]
+
+
+def _config(path, capsys):
+    from reverse_api.config import ConfigManager
+
+    return ConfigManager(path), capsys.readouterr().err
+
+
+def test_a_settings_file_written_by_powershell_is_read(tmp_path, capsys):
+    path = tmp_path / "config.json"
+    path.write_bytes(json.dumps({"output_language": "go", "output_dir": "C:/Zoé"}).encode("utf-16"))
+    config, said = _config(path, capsys)
+    assert (config.get("output_language"), config.get("output_dir"), config.isolation_unknown, said) == ("go", "C:/Zoé", None, "")
+    config.set("sdk", "codex")
+    again, _ = _config(path, capsys)
+    assert (again.get("sdk"), again.get("output_language")) == ("codex", "go")
+
+
+def test_a_path_with_single_backslashes_says_how_to_write_it(tmp_path, capsys):
+    from reverse_api.inputs import folder_problem
+
+    path = tmp_path / "config.json"
+    path.write_text(r'{"output_dir": "C:\Users\me"}')
+    config, said = _config(path, capsys)
+    assert r"C:/Users or C:\\Users" in said and r"C:/Users or C:\\Users" in config.isolation_unknown
+    path.write_text(r'{"output_dir": "C:\new\runs"}')  # valid JSON, with a line feed and a carriage return in it
+    config, said = _config(path, capsys)
+    assert said == "" and "two backslashes" in folder_problem(config.get("output_dir"), windows=True)
+
+
+def test_the_settings_are_saved_once_their_reader_is_done(tmp_path, capsys, monkeypatch):
+    config, _ = _config(tmp_path / "config.json", capsys)
+    real, tries = Path.replace, []
+
+    def held(self, target):
+        tries.append(target)
+        if len(tries) < 3:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real(self, target)
+
+    monkeypatch.setattr("reverse_api.system.files.time.sleep", lambda _: None)
+    monkeypatch.setattr(Path, "replace", held)
+    config.set("sdk", "codex")
+    assert len(tries) == 3 and json.loads((tmp_path / "config.json").read_text())["sdk"] == "codex"

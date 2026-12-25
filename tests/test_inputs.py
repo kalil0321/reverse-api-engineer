@@ -141,7 +141,7 @@ def test_a_folder_windows_takes(start, folder):
         assert "Windows" not in (inputs.folder_problem(one, windows=True) or "")
 
 
-@pytest.mark.parametrize("folder", [r"C:\runs\con", r"C:\runs\NUL.txt", "a?b", 'C:\\"runs"', r"C:\a|b", r"C:\x:y", "runs.", r"a \x", "com1", "a\nb"])
+@pytest.mark.parametrize("folder", [r"C:\runs\con", r"C:\runs\NUL.txt", "a?b", 'C:\\"runs"', r"C:\a|b", r"C:\x:y", "runs.", r"a \x", "com1"])
 def test_a_folder_windows_refuses(folder):
     assert "Windows takes no folder named" in inputs.folder_problem(folder, windows=True)
 
@@ -150,7 +150,7 @@ def test_a_folder_that_cannot_be_made(tmp_path):
     file = tmp_path / "file"
     file.write_text("x")
     assert [f"{file} is not a folder"] * 2 == [inputs.folder_problem(str(path)) for path in (file, file / "runs")]
-    assert inputs.folder_problem("") and inputs.folder_problem(" ") and inputs.folder_problem("a\0b")
+    assert inputs.folder_problem("") and inputs.folder_problem(" ") and inputs.folder_problem("a\0b") and inputs.folder_problem("a\nb")
     assert inputs.folder_problem(str(tmp_path / "not" / "there" / "yet")) is None
 
 
@@ -158,7 +158,7 @@ def test_a_folder_that_cannot_be_made(tmp_path):
 @pytest.mark.parametrize("folder", ["", "a\0b"])
 def test_an_empty_output_dir_is_not_the_default_one(command, folder):
     said = CliRunner().invoke(main, [*command, "-o", folder], input="https://a.example")
-    assert said.exit_code == 2 and "cannot be used" in said.output
+    assert said.exit_code == 2 and ("cannot be used" in said.output or "is empty" in said.output)
 
 
 @pytest.mark.parametrize("args", [["purge", "--older-than"], ["check", "x", "--timeout"], ["list", "-n"]])

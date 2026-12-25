@@ -15,7 +15,7 @@ from typing import TypedDict
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
-from ..checks.secrets import _is_link
+from ..system.files import names_another
 
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
@@ -375,7 +375,7 @@ def _is_real_dir(path: Path) -> bool:
         st = path.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
+    return stat.S_ISDIR(st.st_mode) and not names_another(st)
 
 
 def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
@@ -416,7 +416,7 @@ def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
                 continue
             dest = final_dest_dir / relative
             if (
-                _is_link(st)
+                names_another(st)
                 or not stat.S_ISREG(st.st_mode)
                 or not _resolves_within(item.parent, source_dir)
                 or not _resolves_within(dest.parent, final_dest_dir)

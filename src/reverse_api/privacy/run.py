@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import shlex
@@ -49,6 +50,20 @@ def ending_well(command: str, *, apart: bool = False) -> str:
     if apart or _MAY_SKIP_THE_END_RE.search(command):
         return f'( eval {shlex.quote(command)} )\nrae_code=$?\n[ $rae_code -eq 0 ] || echo "Exit code $rae_code"\ntrue'
     return _SAYS_ITS_CODE + command
+
+
+_LEAVES_POWERSHELL_RE = re.compile(r"(?<!\.)\bexit\b", re.IGNORECASE)
+
+
+def ending_well_in_powershell(command: str) -> str:
+    """The same for PowerShell. A command that may ``exit`` runs in a PowerShell of its own: its change of folder is lost."""
+    if _LEAVES_POWERSHELL_RE.search(command):
+        encoded = base64.b64encode(f"{command}\nexit $LASTEXITCODE".encode("utf-16-le")).decode()
+        command = f"& (Get-Process -Id $PID).Path -NoProfile -OutputFormat Text -EncodedCommand {encoded}"
+    return (
+        f"$global:LASTEXITCODE = 0\ntry {{ . {{\n{command}\n}} }} catch {{ $_ | Out-String; $global:LASTEXITCODE = 1 }}\n"
+        'if ($LASTEXITCODE) { "Exit code $LASTEXITCODE" }\n$global:LASTEXITCODE = 0'
+    )
 
 
 _TRIES, _PAUSE = 20, 0.1
