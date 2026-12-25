@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import re
 from collections.abc import Callable
 
@@ -18,6 +19,11 @@ _STATEMENT_RE = re.compile(
     r"""(?:"(?:[^"\\]|\\.){0,65536}"|'[^']{0,65536}')[ \t]{0,64}(?:\#[^\r\n]*)?(?=[\r\n]|\Z)|[^\r\n]+""",
     re.S,
 )
+
+
+def decoded(raw: bytes, errors: str = "strict") -> str:
+    """A ``.env``'s text. PowerShell 5 writes UTF-16 with ``>``, and marks its UTF-8."""
+    return raw.decode("utf-16" if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig", errors)
 
 
 def unescaped(value: str) -> str:

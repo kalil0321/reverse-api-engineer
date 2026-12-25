@@ -29,7 +29,10 @@ _ABOUT_RE = re.compile(
     r"(?i)(?:type|name|label|hint|help|title|text|message|error|placeholder|field|selector|input|policy|rules?|pattern|regex|format|strength"
     r"|length|min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
 )
-_SETTING_RE = re.compile(r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header)$")
+_SETTING_RE = re.compile(
+    r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|subject|template|sender|deadline|expiry"
+    r"|ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
+)
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
     r"|at least|minimum|digits?\b|letters|character)"
@@ -72,6 +75,8 @@ def is_generated(value: str) -> bool:
     changes, digits = len(_CHANGE_RE.findall(value)), sum(c.isdigit() for c in value)
     if digits <= 3 and len(_WORDS_RE.sub("", value)) <= size * 0.2:  # getTokenFromPage2
         return False
+    if digits >= size / 2:  # a hexadecimal token may have few letters
+        return changes >= 4
     return changes >= 4 and changes >= size * (0.15 if digits else 0.3)
 
 
@@ -114,6 +119,15 @@ def is_written_out(name: str, value: str) -> bool:
 def names_a_password(name: str) -> bool:
     """Whether a password goes by this name, and not what is said of one."""
     return _PASSWORD_NAME_RE.search(name) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
+
+
+def is_saved_credential(name: str, value: str) -> bool:
+    """Whether a line of a ``.env`` holds a credential, and not a setting or the blank to fill in."""
+    if _is_placeholder(re.sub(r"(?i)\s+here$", "", value)):  # "Wish You Were Here" is a password
+        return False
+    if _PASSWORD_NAME_RE.search(name):
+        return names_a_password(name) or (is_literal(value) and any(c.isalpha() for c in value))  # PASSWORD_RESET_API_KEY
+    return names_a_credential(name) and holds_value(name, value)
 
 
 def is_code(name: str, value: str) -> bool:

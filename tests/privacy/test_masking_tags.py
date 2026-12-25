@@ -79,6 +79,19 @@ def test_a_token_in_a_tag_is_hidden_however_the_page_is_quoted(masker, shown, ta
     assert masker.vault.fill(stand_in) == secret and read == page.format(stand_in)
 
 
+@pytest.mark.parametrize("shown", ["text", "known"])
+def test_a_token_of_digits_and_few_letters_is_hidden(masker, shown):
+    digits = "".join(secrets.choice("0123456789") for _ in range(30))
+    secret = f"a7{digits[:12]}a{digits[12:20]}c{digits[20:]}/+x=="
+    assert secret not in getattr(masker, shown)(TAGS[3].format(secret))
+
+
+@pytest.mark.parametrize("value", ["2026-12-25T10:30:00.000+01:00", "20261225-103000-v2-1920x1080", "0.12.3456789-20261225103000"])
+def test_a_date_or_a_version_in_a_program_stays(masker, value):
+    program = f'<meta name="build" content="{value}"> const BUILD = "{value}"; {{"build": "{value}"}}'
+    assert masker.known(program) == program
+
+
 @pytest.mark.parametrize("written", WRITTEN)
 def test_the_other_tags_of_a_page_stay(masker, written):
     page = '<meta name="viewport" content="width=device-width"><meta name="build" content="{}"><input name="q" value="{}">'
