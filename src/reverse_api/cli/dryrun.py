@@ -78,7 +78,7 @@ def build_dry_run_payload(
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
-    checks += [_sdk_check(sdk), *_settings_check(sdk, model=model, language=context.config_manager.get("output_language"))]
+    checks += [_sdk_check(sdk), *_settings_check(sdk, model=model, output_dir=output_dir, language=context.config_manager.get("output_language"))]
 
     held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
     if sandbox.wanted(context.config_manager):
@@ -322,11 +322,14 @@ def build_engineer_dry_run_payload(
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
-    options = {"model": model, "output_dir": output_dir, "language": _client_language(run_id, output_dir, fresh)}
-    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer"), *_settings_check(sdk, **options)]
+    if output_dir and (problem := inputs.setting_problem("output_dir", output_dir)):
+        language, checks = None, [{"name": "output_dir", "status": "error", "message": problem}]
+    else:
+        language, checks = _client_language(run_id, output_dir, fresh), _capture_checks(run_id, output_dir)
+        checks += [_sdk_check(sdk, "engineer"), *_settings_check(sdk, model=model, output_dir=output_dir, language=language)]
     misuse: tuple[str, ...] = ("run", "har")
-    if sandbox.wanted(context.config_manager):
-        held = sandbox.refusal(sdk_for(sdk).name, language=_client_language(run_id, output_dir, fresh))
+    if language and sandbox.wanted(context.config_manager):
+        held = sandbox.refusal(sdk_for(sdk).name, language=language)
         checks.append(_sandbox_check(held))
         misuse = ("run", "har", "sandbox") if held and held["error_kind"] == "misuse" else misuse
     error, error_kind = _outcome(checks, misuse)

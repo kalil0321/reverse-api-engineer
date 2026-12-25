@@ -74,7 +74,7 @@ def _refused_inputs(
     if refused := inputs.refusal(config, sdk, output_dir=output_dir, model=model, resume=resume):
         return refused
     # A client that is there keeps its own language.
-    writes = writes and (is_fresh or not client_languages(run_id, output_dir or config.get("output_dir")))
+    writes = writes and (is_fresh or not client_languages(run_id, output_dir))
     return inputs.language_refusal(config.get("output_language")) if writes else None
 
 

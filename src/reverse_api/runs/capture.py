@@ -27,6 +27,7 @@ from ..output.payload import _missing_client_error
 from ..paths import get_har_dir
 from ..ui.terminal import ERROR_CTA
 from . import context
+from .clients import client_languages
 from .engineering import run_engineer
 from .naming import generate_run_id, get_timestamp
 from .records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
@@ -85,12 +86,14 @@ def _require_browser(own_chrome: bool) -> None:
 
 
 def _refused_inputs(
-    sdk: str, url: str | None, output_dir: str | None, *, writes: bool = True, resume: dict[str, Any] | None = None, **options: Any
+    sdk: str | None, url: str | None, output_dir: str | None, *, writes: bool = True, resume: dict[str, Any] | None = None, **options: Any
 ) -> dict[str, Any] | None:
     config = context.config_manager
+    if resume:  # a client that is there keeps its own language
+        writes = not client_languages(str(resume.get("run_id")), output_dir)
     refused = inputs.refusal(
         config, sdk, url=normalize_url(url) if url and not resume else None, output_dir=output_dir,
-        language=config.get("output_language") if writes and not resume else None, resume=resume, **options,
+        language=config.get("output_language") if writes else None, resume=resume, **options,
     )  # fmt: skip
     if refused:
         console.print(f" [red]error:[/red] {escape(refused['error'])}")
@@ -116,7 +119,7 @@ def run_manual_capture(
     from ..repl.ledger import active
 
     sdk = context.config_manager.get("sdk", "claude")
-    if refused := _refused_inputs(sdk, url, output_dir, writes=reverse_engineer, model=model):
+    if refused := _refused_inputs(sdk if reverse_engineer else None, url, output_dir, writes=reverse_engineer, model=model):
         return refused
     session = active()
     try:

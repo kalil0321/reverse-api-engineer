@@ -37,7 +37,7 @@ WRONG = [
     ("claude", {"claude_effort": "hihg"}, "claude_effort 'hihg' must be one of low, "),
     ("codex", {"codex_effort": "zz"}, "codex_effort"),
     ("antigravity", {"antigravity_thinking_level": "max"}, "antigravity_thinking_level"),
-    ("hermes", {"hermes_max_turns": -3}, "hermes_max_turns -3 must be 0 or more"),
+    ("hermes", {"hermes_max_turns": -3}, "hermes_max_turns -3 must be 1 or more"),
     ("cursor", {"cursor_setting_sources": ["project", 1]}, "cursor_setting_sources"),
     ("copilot", {"copilot_silence_limit": 0}, "seconds above 0"),
     ("opencode", {"opencode_silence_limit": 10**400}, "seconds above 0"),
@@ -118,11 +118,42 @@ def test_an_address_with_a_password_is_not_repeated(saved):
 
 @pytest.mark.parametrize("command", [["agent", "-p", "p"], ["engineer", "aaaaaaaaaaaa"], ["batch", "-", "-p", "p"], ["purge", "--all"]])
 @pytest.mark.parametrize(
-    ("option", "next_one"), [("--url", "--dry-run"), ("-o", "--json"), ("--output-dir", "--dry-run"), ("-m", "-o"), ("-p", "--dry-run")]
+    ("option", "next_one"),
+    [
+        ("--url", "--dry-run"),
+        ("-o", "--json"),
+        ("--output-dir", "--dry-run"),
+        ("-m", "-o"),
+        ("-p", "--dry-run"),
+        ("-o", "--max-cost=1"),
+        ("-o", "--max-total-cost=1"),
+        ("-o", "-h"),
+        ("-p", "--"),
+    ],
 )
 def test_an_option_is_never_the_value_of_another(command, option, next_one):
     said = CliRunner().invoke(main, [*command, option, next_one], input="https://a.example")
     assert said.exit_code == 2 and ("requires an argument" in said.stderr or "No such option" in said.stderr)
+
+
+def test_a_reopened_agent_without_a_client_needs_a_language(saved, tmp_path):
+    saved(output_language="pyton")
+    resume = {"run_id": "aaaaaaaaaaaa", "sdk_session": {"id": "s", "sdk": "claude"}}
+    ran = capture.run_auto_capture(prompt="p", output_dir=str(tmp_path), agent_provider="auto", headless=True, resume=resume)
+    assert "output_language 'pyton'" in ran["error"]
+    client = tmp_path / "scripts" / "aaaaaaaaaaaa" / "api_client.py"
+    client.parent.mkdir(parents=True)
+    client.write_text("1")
+    assert capture._refused_inputs("claude", None, str(tmp_path), resume=resume) is None
+
+
+def test_a_dry_run_looks_at_the_folder_it_is_given(saved, tmp_path):
+    (tmp_path / "file").write_text("x")
+    saved(output_dir=str(tmp_path / "file"))
+    said = CliRunner().invoke(main, ["agent", "-p", "p", "--headless", "--dry-run", "-o", str(tmp_path)])
+    assert not [one for one in json.loads(said.stdout)["checks"] if one["name"] == "settings"]
+    said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "-o", "~no-such-user-here/runs"])
+    assert said.exit_code == 1 and json.loads(said.stdout)["error"].startswith("output_dir")
 
 
 def test_a_value_that_looks_like_an_option_can_be_given(tmp_path):

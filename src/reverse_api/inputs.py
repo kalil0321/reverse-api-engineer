@@ -57,7 +57,7 @@ def address_problem(url: str) -> str | None:
         return "its host or its port is not one"
     if parts.scheme.lower() not in ("http", "https"):
         return "it must start with http:// or https://"
-    if not host or host.startswith("-"):  # https://--json, from an option that was given no value
+    if not host or host.startswith("--"):  # https://--json, from an option that was given no value
         return "it has no host"
     return "its port is not one" if port == 0 else None
 
@@ -94,7 +94,7 @@ def setting_problem(key: str, value: Any) -> str | None:
     if key in _SECONDS:
         return None if _seconds(value) else "must be a number of seconds above 0"
     if key == "hermes_max_turns":
-        return None if value >= 0 else "must be 0 or more"
+        return None if value > 0 else "must be 1 or more, or null for the cap of your Hermes settings"
     if key == "cursor_setting_sources":
         return None if all(isinstance(one, str) for one in value) else "must list words only"
     if key == "output_dir":
@@ -114,7 +114,8 @@ def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | No
     keys = _OF_SDK.get(sdk, ())
     if sdk == "opencode":
         before = (resume or {}).get("sdk_session") or {}
-        named = model.partition("/")[0] if model and "/" in model else None
+        chosen = model or config.get("opencode_model") or ""
+        named = chosen.partition("/")[0] if "/" in chosen else None
         if (before.get("provider") or named or config.get("opencode_provider")) == "ollama":
             keys += ("ollama_base_url",)
     yield "sdk", "sdk", sdk
@@ -138,7 +139,7 @@ def language_refusal(language: Any) -> dict[str, Any] | None:
 
 def refusal(
     config: Any,
-    sdk: str,
+    sdk: str | None,
     *,
     url: str | None = None,
     output_dir: str | None = None,
@@ -148,7 +149,7 @@ def refusal(
     resume: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The error of a run whose settings or options cannot work, None when it may start. ``language`` when it writes a
-    new client, ``browser`` when an agent drives one, ``resume`` for the past run it reopens."""
+    new client, ``browser`` when an agent drives one, ``resume`` for the past run it reopens. No ``sdk`` when no model runs."""
     if url and (problem := address_problem(url)):
         return _refused(f"url cannot be opened: {problem}", "misuse")
     folder = output_dir or config.get("output_dir")
@@ -156,7 +157,7 @@ def refusal(
         return _refused(f"output_dir {folder!r} {problem}", "misuse" if output_dir else "config_invalid")
     if refused := language_refusal(language):
         return refused
-    given = [("agent_provider", "agent_provider", browser), *_given(config, sdk, model, resume)]
+    given = [("agent_provider", "agent_provider", browser), *(_given(config, sdk, model, resume) if sdk is not None else ())]
     for key, name, value in given:
         if problem := setting_problem(key, value):
             said = name if key in _ADDRESSES else f"{name} {value!r}"  # an address may hold a password

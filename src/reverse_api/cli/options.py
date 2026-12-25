@@ -7,7 +7,7 @@ from typing import Any
 
 import click
 
-_LONG_OPTION_RE = re.compile(r"--[a-z]+(?:-[a-z]+)*")
+_LONG_OPTION_RE = re.compile(r"--(?:[a-z]+(?:-[a-z]+)*(?:=.*)?)?", re.S)
 
 
 class LazyModelChoice(click.ParamType):
@@ -78,8 +78,10 @@ class Command(click.Command):
         options = [param for param in self.params if isinstance(param, click.Option)]
         names = {name for option in options for name in (*option.opts, *option.secondary_opts)}
         with_value = {name for option in options if not option.is_flag and not option.count for name in option.opts}
-        given = args[: args.index("--")] if "--" in args else args
-        for name, value in zip(given, given[1:], strict=False):
+        names.update(ctx.help_option_names)
+        for name, value in zip(args, args[1:], strict=False):
+            if name == "--":
+                break
             # --isolated is left to start.swallowed, which isolates the run all the same.
             if name in with_value and value != "--isolated" and (value in names or _LONG_OPTION_RE.fullmatch(value)):
                 raise click.UsageError(f"Option {name!r} requires an argument, and {value!r} is another option.", ctx)
