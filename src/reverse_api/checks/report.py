@@ -27,7 +27,7 @@ _PAGER_RE = re.compile(
 # Han text does not separate words with spaces. A negated control is not evidence of another page.
 # Match it together with its label, then check every match in case a separate positive control follows.
 _CJK_PAGER_RE = re.compile(
-    r"(?P<negated>没有|沒有|[无無]|不存在)?\s*(?:下一[页頁]|加[载載]更多|載入更多|查看更多|檢視更多|显示更多|顯示更多)"
+    r"(?P<negated>没有|沒有|[无無]|不存在)?\s*(?:下一[页頁]|加[载載]更多|[载載]入更多|查看更多|[检檢][视視]更多|[显顯]示更多)"
 )
 # "Page 1 of 2", "1–10 of 90", "1 to 10 of 90": how far the page goes, and how far the list does.
 _REACH_RE = re.compile(r"(?i)(?:\b(?:page|seite|página|pagina)|\d\s*(?:[-–—]|to|bis|à|a|al|tot))\s*(\d+)\s*(?:/|of|von|de|sur|di|van)\s*(\d+)")
