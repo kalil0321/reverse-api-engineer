@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import click
+
+_LONG_OPTION_RE = re.compile(r"--[a-z]+(?:-[a-z]+)*")
 
 
 class LazyModelChoice(click.ParamType):
@@ -58,13 +61,26 @@ class Amount(click.FloatRange):
 
 
 class Folder(click.ParamType):
-    """A folder that is there, or can be made."""
+    """A folder's name. An empty one is a variable the shell had no value for, not the default folder."""
 
     name = "FOLDER"
 
     def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> Any:
-        from ..inputs import folder_problem
-
-        if problem := folder_problem(value):
-            self.fail(f"{value!r} cannot be used: {problem}", param, ctx)
+        if not value.strip():
+            self.fail("it is empty", param, ctx)
         return value
+
+
+class Command(click.Command):
+    """A command whose options never take another option for their value: ``--url --dry-run`` would start a run."""
+
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        options = [param for param in self.params if isinstance(param, click.Option)]
+        names = {name for option in options for name in (*option.opts, *option.secondary_opts)}
+        with_value = {name for option in options if not option.is_flag and not option.count for name in option.opts}
+        given = args[: args.index("--")] if "--" in args else args
+        for name, value in zip(given, given[1:], strict=False):
+            # --isolated is left to start.swallowed, which isolates the run all the same.
+            if name in with_value and value != "--isolated" and (value in names or _LONG_OPTION_RE.fullmatch(value)):
+                raise click.UsageError(f"Option {name!r} requires an argument, and {value!r} is another option.", ctx)
+        return super().parse_args(ctx, args)

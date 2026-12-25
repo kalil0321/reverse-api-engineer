@@ -8,7 +8,7 @@ import sys
 import click
 
 from . import runs, start
-from .options import Folder, LazyModelChoice, Usd
+from .options import Command, Folder, LazyModelChoice, Usd
 from .start import (
     break_as_ctrl_c,
     choose_credentials,
@@ -24,6 +24,7 @@ from .start import (
 
 
 @click.command(
+    cls=Command,
     epilog="""\b
 Examples:
   reverse-api-engineer agent

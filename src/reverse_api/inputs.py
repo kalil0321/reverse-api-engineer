@@ -20,6 +20,7 @@ LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php"
 CHOICES = {
     "sdk": ("claude", "codex", "copilot", "cursor", "opencode", "hermes", "agy", "antigravity"),
     "output_language": LANGUAGES,
+    "agent_provider": ("auto", "chrome-mcp", "agent-browser"),
     "manual_browser": ("rae", "mine"),
     **{setting: effort.LEVELS[sdk] for sdk, setting in effort.SETTINGS.items()},
 }
@@ -47,7 +48,7 @@ def tidy(key: str, value: Any) -> Any:
 
 def address_problem(url: str) -> str | None:
     """Why a browser or a request cannot go to an address; None when it can."""
-    if any(char.isspace() or ord(char) < 32 for char in url.partition("://")[2].partition("/")[0]) or "\0" in url:
+    if any(char.isspace() or ord(char) < 32 for char in re.split(r"[/?#]", url.partition("://")[2])[0]) or "\0" in url:
         return "its host holds a space or a control character"
     try:
         parts = urllib.parse.urlsplit(url)
@@ -56,7 +57,9 @@ def address_problem(url: str) -> str | None:
         return "its host or its port is not one"
     if parts.scheme.lower() not in ("http", "https"):
         return "it must start with http:// or https://"
-    return None if host and port != 0 else "it has no host" if not host else "its port is not one"
+    if not host or host.startswith("-"):  # https://--json, from an option that was given no value
+        return "it has no host"
+    return "its port is not one" if port == 0 else None
 
 
 def folder_problem(folder: str, windows: bool = sys.platform == "win32") -> str | None:
@@ -106,30 +109,57 @@ def _seconds(value: Any) -> bool:
         return False
 
 
-def _given(config: Any, sdk: str, *, writes: bool) -> Iterator[tuple[str, str, Any]]:
+def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | None) -> Iterator[tuple[str, str, Any]]:
     """The values a run on ``sdk`` starts with: the setting, what the user knows it by, and its value."""
-    keys = ("sdk", *(("output_language",) if writes else ()), *_OF_SDK.get(sdk, ()))
-    if sdk == "opencode" and config.get("opencode_provider") == "ollama":
-        keys += ("ollama_base_url",)
+    keys = _OF_SDK.get(sdk, ())
+    if sdk == "opencode":
+        before = (resume or {}).get("sdk_session") or {}
+        named = model.partition("/")[0] if model and "/" in model else None
+        if (before.get("provider") or named or config.get("opencode_provider")) == "ollama":
+            keys += ("ollama_base_url",)
+    yield "sdk", "sdk", sdk
     for key in keys:
         variable = {**_ADDRESSES, **_SECONDS}.get(key)
         if variable and (text := os.environ.get(variable, "").strip()):
             yield key, variable, f"http://{text}" if key == "ollama_base_url" and "://" not in text else text
         else:
-            yield key, key, sdk if key == "sdk" else config.get(key)
+            yield key, key, config.get(key)
+
+
+def _refused(message: str, kind: str) -> dict[str, Any]:
+    return {"error": message, "error_kind": kind, "error_reported": True}
+
+
+def language_refusal(language: Any) -> dict[str, Any] | None:
+    """The error of a run that would write its client in a language rae does not know."""
+    problem = setting_problem("output_language", language)
+    return _refused(f"output_language {language!r} {problem}; fix it in /settings or in config.json", "config_invalid") if problem else None
 
 
 def refusal(
-    config: Any, sdk: str, *, url: str | None = None, output_dir: str | None = None, writes: bool = True
+    config: Any,
+    sdk: str,
+    *,
+    url: str | None = None,
+    output_dir: str | None = None,
+    language: Any = None,
+    browser: str | None = None,
+    model: str | None = None,
+    resume: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """The error of a run whose settings or options cannot work, None when it may start. ``writes`` when it writes a new
-    client, in the language of the settings."""
+    """The error of a run whose settings or options cannot work, None when it may start. ``language`` when it writes a
+    new client, ``browser`` when an agent drives one, ``resume`` for the past run it reopens."""
     if url and (problem := address_problem(url)):
-        return {"error": f"url cannot be opened: {problem}", "error_kind": "misuse", "error_reported": True}
-    if output_dir and (problem := setting_problem("output_dir", output_dir)):
-        return {"error": f"output_dir {output_dir!r} {problem}", "error_kind": "misuse", "error_reported": True}
-    for key, name, value in _given(config, sdk, writes=writes):
+        return _refused(f"url cannot be opened: {problem}", "misuse")
+    folder = output_dir or config.get("output_dir")
+    if folder and (problem := setting_problem("output_dir", folder)):
+        return _refused(f"output_dir {folder!r} {problem}", "misuse" if output_dir else "config_invalid")
+    if refused := language_refusal(language):
+        return refused
+    given = [("agent_provider", "agent_provider", browser), *_given(config, sdk, model, resume)]
+    for key, name, value in given:
         if problem := setting_problem(key, value):
+            said = name if key in _ADDRESSES else f"{name} {value!r}"  # an address may hold a password
             where = "" if name != key else "; fix it in /settings or in config.json"
-            return {"error": f"{name} {value!r} {problem}{where}", "error_kind": "config_invalid", "error_reported": True}
+            return _refused(f"{said} {problem}{where}", "config_invalid")
     return None

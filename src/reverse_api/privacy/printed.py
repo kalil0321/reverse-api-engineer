@@ -38,7 +38,7 @@ def options_for(command: str, given: str = "") -> list[str]:
     """How to mask what a tool answers, by the command it was given and the rest of what it was given."""
     names = {name for name in _WORD_RE.findall(command) if name.lower() not in _COMMON_NAMES}
     # A Windows path has backslashes, two of each in JSON.
-    reads_a_capture = any(word in re.sub(r"\\+", "/", text) for word in _CAPTURE_WORDS for text in (command, given))
+    reads_a_capture = any(word in re.sub(r"\\+", "/", text.lower()) for word in _CAPTURE_WORDS for text in (command, given))
     return [*([ALL] if reads_a_capture else []), *([ALONE] if any(names_a_credential(name) for name in names) else [])]
 
 

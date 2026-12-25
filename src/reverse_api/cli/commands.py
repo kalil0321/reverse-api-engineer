@@ -11,7 +11,7 @@ from .. import __version__
 from . import start
 from .agent import agent
 from .engineer import engineer
-from .options import Amount, Folder, LazyModelChoice, Usd
+from .options import Amount, Command, Folder, LazyModelChoice, Usd
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -64,6 +64,7 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
         start.open_session()
 
 
+main.command_class = Command
 main.add_command(agent)
 
 
@@ -147,11 +148,6 @@ def batch(
     except ValueError as e:  # UnicodeDecodeError included
         click.echo(f"error: {e}", err=True)
         sys.exit(2)
-    if refusal := inputs.refusal(
-        context.config_manager, context.config_manager.get("sdk", "claude"), output_dir=output_dir or context.config_manager.get("output_dir")
-    ):
-        click.echo(f"error: {refusal['error']}", err=True)
-        sys.exit(2)
     if refusal := budget_refusal(context.config_manager.get("sdk", "claude"), max_cost or max_total_cost):
         click.echo(f"error: {refusal['error']}", err=True)
         sys.exit(2)
@@ -160,7 +156,11 @@ def batch(
         click.echo(f"error: {refused}", err=True)
         sys.exit(2)
     choose_sandbox(sandbox, isolated=False)
-    if refusal := agent_refusal(context.config_manager, headless=headless):
+    config = context.config_manager
+    if refusal := inputs.refusal(
+        config, config.get("sdk", "claude"), output_dir=output_dir, language=config.get("output_language"), browser=config.get("agent_provider"),
+        model=model,
+    ) or agent_refusal(config, headless=headless):  # fmt: skip
         click.echo(f"error: {refusal['error']}", err=True)
         sys.exit(2)
 

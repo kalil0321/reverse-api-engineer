@@ -172,7 +172,7 @@ def test_a_spent_budget_starts_nothing_more(tmp_path, child):
 
 
 def test_the_child_command_keeps_awkward_values_whole():
-    command = batch._command(Job("https://a.example", "--json then $(x)"), Options("m", "/out dir", True, 1, None, None), 0.5)
+    command = batch._command.__wrapped__(Job("https://a.example", "--json then $(x)"), Options("m", "/out dir", True, 1, None, None), 0.5)
     assert "--prompt=--json then $(x)" in command and "--output-dir=/out dir" in command and "--max-cost=0.5" in command
     assert command[1:4] == ["-P", "-m", "reverse_api.cli"]
 
@@ -304,3 +304,8 @@ async def test_a_run_asked_to_stop_can_still_answer():
     await asyncio.sleep(0.5)
     await batch._stop(proc)
     assert (await proc.stdout.read()).split() == [b"answered"]
+
+
+def test_the_tests_themselves_start_no_agent(tmp_path):
+    said = CliRunner().invoke(main, ["batch", "-", "-p", "p", "-o", str(tmp_path / "runs")], input="https://a.example")
+    assert said.exit_code == 1 and not list(tmp_path.glob("runs/messages/*"))

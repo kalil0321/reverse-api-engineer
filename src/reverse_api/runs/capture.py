@@ -84,10 +84,14 @@ def _require_browser(own_chrome: bool) -> None:
             ) from exc
 
 
-def _refused_inputs(sdk: str, url: str | None, output_dir: str | None, *, resumed: bool = False) -> dict[str, Any] | None:
+def _refused_inputs(
+    sdk: str, url: str | None, output_dir: str | None, *, writes: bool = True, resume: dict[str, Any] | None = None, **options: Any
+) -> dict[str, Any] | None:
+    config = context.config_manager
     refused = inputs.refusal(
-        context.config_manager, sdk, url=normalize_url(url) if url and not resumed else None, output_dir=output_dir, writes=not resumed
-    )
+        config, sdk, url=normalize_url(url) if url and not resume else None, output_dir=output_dir,
+        language=config.get("output_language") if writes and not resume else None, resume=resume, **options,
+    )  # fmt: skip
     if refused:
         console.print(f" [red]error:[/red] {escape(refused['error'])}")
     return refused
@@ -112,7 +116,7 @@ def run_manual_capture(
     from ..repl.ledger import active
 
     sdk = context.config_manager.get("sdk", "claude")
-    if refused := _refused_inputs(sdk, url, output_dir):
+    if refused := _refused_inputs(sdk, url, output_dir, writes=reverse_engineer, model=model):
         return refused
     session = active()
     try:
@@ -275,7 +279,7 @@ def run_auto_capture(
 
     # Read once: /settings may change the SDK while the browser is being prepared.
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
-    if refused := _refused_inputs(sdk, url, output_dir, resumed=resume is not None):
+    if refused := _refused_inputs(sdk, url, output_dir, browser=agent_provider, model=model, resume=resume):
         return refused
     spec = sdk_for(sdk)
     if spec.agent is None:

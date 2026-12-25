@@ -17,6 +17,7 @@ from ..isolation import policy as isolation
 from ..output.payload import _missing_client_error
 from ..paths import get_har_dir
 from . import context
+from .clients import client_languages
 from .naming import _slugify, generate_folder_name, safe_folder_name
 from .records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
 
@@ -66,6 +67,17 @@ def engineer_from_prompt(
     )
 
 
+def _refused_inputs(
+    run_id: str, sdk: str, model: str | None, output_dir: str | None, resume: dict[str, Any] | None, *, writes: bool, is_fresh: bool
+) -> dict[str, Any] | None:
+    config = context.config_manager
+    if refused := inputs.refusal(config, sdk, output_dir=output_dir, model=model, resume=resume):
+        return refused
+    # A client that is there keeps its own language.
+    writes = writes and (is_fresh or not client_languages(run_id, output_dir or config.get("output_dir")))
+    return inputs.language_refusal(config.get("output_language")) if writes else None
+
+
 def run_engineer(
     run_id: str,
     har_path: Path | None = None,
@@ -102,6 +114,10 @@ def run_engineer(
         )
     from ..engines.runner import run_reverse_engineering
 
+    sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(run_id, sdk, model, output_dir, resume, writes=output_mode == "client", is_fresh=is_fresh):
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+        return refused
     if not har_path or not prompt:
         # Load from history if possible
         run_data = context.session_manager.get_run(run_id)
@@ -133,11 +149,8 @@ def run_engineer(
                 console.print(f" [red]error:[/red] {escape(message)}")
                 return {"error": message, "error_kind": "misuse", "error_reported": True}
 
-    sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
     sandboxed = sandbox.wanted(context.config_manager, resume)
-    if refusal := inputs.refusal(
-        context.config_manager, sdk, output_dir=output_dir or context.config_manager.get("output_dir"), writes=resume is None
-    ) or budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
+    if refusal := budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
         console.print(f" [red]error:[/red] {escape(refusal['error'])}")
         return refusal
     enable_sync = local_copy and context.config_manager.get("real_time_sync", True)
