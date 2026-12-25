@@ -15,6 +15,8 @@ from typing import TypedDict
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from ..checks.secrets import _is_link
+
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
     """A new folder under ``base_path``, created here so no two runs ever share one: ``base_name``, or that name with
@@ -366,11 +368,6 @@ def _should_skip_path(relative_path: Path) -> bool:
         return True
 
     return False
-
-
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
 def _is_real_dir(path: Path) -> bool:

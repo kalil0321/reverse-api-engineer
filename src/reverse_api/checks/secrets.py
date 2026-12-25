@@ -169,9 +169,16 @@ class _Unscannable(Exception):
     """A file the scan does not read. The message says why and never holds the file's content."""
 
 
+_NAMES_ANOTHER = 0x20000000
+
+
 def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    """A symlink, or on Windows a reparse point that names another place, a junction included. A file that OneDrive
+    keeps is a reparse point too, with a tag that lacks the bit of those."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse = getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(reparse and getattr(st, "st_reparse_tag", _NAMES_ANOTHER) & _NAMES_ANOTHER)
 
 
 def _is_real_dir(path: str) -> bool:
