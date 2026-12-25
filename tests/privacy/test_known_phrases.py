@@ -198,6 +198,12 @@ def test_a_password_the_user_writes_during_a_run_is_hidden_alone(app_dir, tmp_pa
 
 WRITTEN_DURING_A_RUN = [
     ("SITE_PASSWORD", '"Wish You Were Here"', "Wish You Were Here"),
+    ("SITE_PASSWORD", '"Mind Your Step 42!"', "Mind Your Step 42!"),
+    ("SITE_PASSWORD", '"Mind Your Step"', "Mind Your Step"),
+    ("SITE_PASSWORD_2", "Sunrise!", "Sunrise!"),
+    ("PASSWORD_ADMIN", "44773218", "44773218"),
+    ("SITE_PASSWORD", "44773200", "44773200"),
+    ("PASSWORD_RESET_API_KEY", "k7Qdecadefacade", "k7Qdecadefacade"),
     ("SITE_PASS", '"Blue Sky!"', "Blue Sky!"),
     ("SHOP_PWD", '"Autumn Leaves"', "Autumn Leaves"),
     ("SITE_PASSWORD", "`Blue #42!`", "Blue #42!"),
@@ -250,6 +256,10 @@ SETTINGS = [
     ("PASSWORD_RESET_SUBJECT", "Reset Password"),
     ("PASSWORD_RESET_DEADLINE", "2026-12-25"),
     ("PASSWORD_TIMEOUT_MS", "86400000"),
+    ("PASSWORD_RESET_REDIRECT", "/login"),
+    ("PASSWORD_RESET_COOLDOWN", "300000"),
+    ("PASSWORD_RESET_TOKEN_LIFETIME", "3600000"),
+    ("SITE_PASSWORD", "Enter your password"),
     ("PASSWORD_KEY", "user_password"),
     ("PASSWORD_ENDPOINT", "/auth/reset"),
     ("PASSWORD_CSS", "#passwd"),
@@ -259,8 +269,10 @@ SETTINGS = [
 @pytest.mark.parametrize(("name", "value"), SETTINGS)
 def test_a_setting_about_a_password_stays_in_a_program(app_dir, tmp_path, name, value):
     (tmp_path / ".env").write_text(f"{name}={value}\n")
-    opened = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
-    assert opened.masker.known(f"see {value} here") == f"see {value} here"
+    vault, opened = Vault.create(), RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
+    assert EnvFiller(vault, tmp_path / ".env").fill()
+    for masker in (Masker(vault), opened.masker):
+        assert masker.known(f"see {value} here") == f"see {value} here"
     opened.close()
 
 

@@ -27,12 +27,15 @@ _NOT_PASSWORDS = frozenset({"true", "false", "null", "none", "undefined", "passw
 # What is said of a credential, and not one: passwordHint, token_type.
 _ABOUT_RE = re.compile(
     r"(?i)(?:type|name|label|hint|help|title|text|message|error|placeholder|field|selector|input|policy|rules?|pattern|regex|format|strength"
-    r"|length|min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
+    r"|length|(?<!ad)min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
 )
 _SETTING_RE = re.compile(
     r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|subject|template|sender|deadline|expiry"
     r"|ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
 )
+_ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)\d*$")
+_ROUTE_OR_ROUND_NUMBER_RE = re.compile(r"/[\w/.-]*|\d+00")
+_BLANK_RE = re.compile(r"(?i)\b(?:pass\w*|pwd|token|secret|key|value|credentials?)\b")
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
     r"|at least|minimum|digits?\b|letters|character)"
@@ -121,13 +124,31 @@ def names_a_password(name: str) -> bool:
     return _PASSWORD_NAME_RE.search(name) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
 
 
-def is_saved_credential(name: str, value: str) -> bool:
-    """Whether a line of a ``.env`` holds a credential, and not a setting or the blank to fill in."""
-    if _is_placeholder(re.sub(r"(?i)\s+here$", "", value)):  # "Wish You Were Here" is a password
+def is_blank(value: str) -> bool:
+    """Whether a line of a ``.env`` is still to fill in. ``Mind Your Step 42!`` is a password."""
+    words = any(c.isspace() for c in value) and value[0] != "<"
+    return _is_placeholder(value) and (not words or _BLANK_RE.search(value) is not None)
+
+
+def is_saved_password(name: str, value: str) -> bool:
+    """Whether a line of a ``.env`` holds a password, and not a route or a duration named after one."""
+    if not names_a_password(name) or is_blank(value):
         return False
-    if _PASSWORD_NAME_RE.search(name):
-        return names_a_password(name) or (is_literal(value) and any(c.isalpha() for c in value))  # PASSWORD_RESET_API_KEY
+    return _ENDS_AS_PASSWORD_RE.search(name) is not None or not _ROUTE_OR_ROUND_NUMBER_RE.fullmatch(value)
+
+
+def is_saved_credential(name: str, value: str) -> bool:
+    """Whether a line of a ``.env`` holds a credential, and not a setting."""
+    if is_blank(value):
+        return False
+    if _PASSWORD_NAME_RE.search(name):  # PASSWORD_RESET_API_KEY
+        return is_saved_password(name, value) or (any(c.isdigit() for c in value) and any(c.isalpha() for c in value) and is_mixed(value))
     return names_a_credential(name) and holds_value(name, value)
+
+
+def is_mixed(value: str) -> bool:
+    """Whether one word has letters and digits as a key has, and not as ``user_password2``."""
+    return len(value) >= 8 and not any(c.isspace() or c in "/{}()<>" for c in value) and _WORDS_AND_NUMBERS_RE.fullmatch(value) is None
 
 
 def is_code(name: str, value: str) -> bool:

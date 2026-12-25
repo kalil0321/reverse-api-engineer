@@ -277,16 +277,17 @@ class Vault:
         """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
 
         ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path."""
-        from .judging import is_written_out, names_a_credential, names_a_password
+        from .judging import is_blank, is_saved_password, is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
             return value
         with self._lock:
             self._catch_up()
-            phrase = (is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")) or (
-                names_a_password(label)
-                and (not _is_a_plain_word(value) if saved else _is_a_particular_word(value) and is_written_out(label, value))
-            )
+            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass") and not (saved and is_blank(value))
+            if saved:
+                phrase = phrase or (is_saved_password(label, value) and not _is_a_plain_word(value))
+            else:
+                phrase = phrase or (names_a_password(label) and _is_a_particular_word(value) and is_written_out(label, value))
             known = self._stand_ins.get(value)
             if known and (not phrase or value in self._phrases):
                 return known
