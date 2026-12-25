@@ -111,6 +111,7 @@ def spellings(value: str) -> set[str]:
         value.replace("/", "\\/"),
         value.replace("/", "\\\\/"),
         html.escape(value),
+        "".join(bytes([byte]).decode("cp1252", "ignore") or chr(byte) for byte in raw),  # as PowerShell 5 reads UTF-8
     }
     for signs in ("[<>&]", """[<>&'"=;`\\\\-]"""):
         upper = re.sub(signs, lambda m: f"\\u{ord(m[0]):04X}", value)

@@ -251,6 +251,13 @@ def test_a_password_is_known_in_a_file_with_an_accent_from_an_old_editor(app_dir
         later.close()
 
 
+@pytest.mark.parametrize("letter", ["\u00e9", "\u00c1", "\u00e0", "\u20ac"])
+def test_a_password_with_an_accent_is_known_as_an_old_powershell_shows_it(run, letter):
+    value = f"V{letter}{word()}7!"
+    shown = "".join(chr(byte) if byte in (0x81, 0x8D, 0x8F, 0x90, 0x9D) else bytes([byte]).decode("cp1252") for byte in value.encode())
+    assert shown != value and shown not in run(value).masker.known(f"it says {shown} here")
+
+
 @pytest.mark.parametrize(("name", "written", "value"), WRITTEN_DURING_A_RUN)
 def test_a_password_is_known_during_a_run_as_it_is_after(app_dir, tmp_path, name, written, value):
     (tmp_path / ".env").write_text(f"{name}={written}\n")
