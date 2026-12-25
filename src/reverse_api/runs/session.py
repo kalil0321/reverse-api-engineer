@@ -4,6 +4,7 @@ import contextlib
 import json
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
@@ -42,6 +43,18 @@ def run_output_dir(run: dict[str, Any] | None) -> str | None:
     paths = run.get("paths")
     har_dir = paths.get("har_dir") if isinstance(paths, dict) else None  # <base>/har/<run_id>
     return str(Path(har_dir).parent.parent) if isinstance(har_dir, str) and har_dir else None
+
+
+def _replace(source: Path, target: Path) -> None:
+    """Moves a file over another. Windows refuses while a process reads either one, so it is tried for two seconds."""
+    for left in reversed(range(20)):
+        try:
+            source.replace(target)
+            return
+        except PermissionError:
+            if not left:
+                raise
+        time.sleep(0.1)
 
 
 class SessionManager:
@@ -239,10 +252,10 @@ class SessionManager:
             if (not parses or lossy) and self.history_path.exists():
                 # Kept so that its runs can still be recovered by hand.
                 backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
-                self.history_path.replace(backup)
+                _replace(self.history_path, backup)
                 why = "unreadable history" if not parses else "history, part of which cannot be saved back,"
                 print(f"warning: kept the {why} as {backup}", file=sys.stderr)
-            temp_path.replace(self.history_path)
+            _replace(temp_path, self.history_path)
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import sys
 from typing import Any
@@ -38,6 +39,10 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
     schema can call `reverse-api-engineer
     --json-schema-version`.
     """
+    # A Windows pipe or an old console has a code page of 256 characters: what it lacks is shown as "?".
+    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors == "strict":
+        sys.stdout.reconfigure(errors="replace")
+
     if show_schema_version:
         from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 
