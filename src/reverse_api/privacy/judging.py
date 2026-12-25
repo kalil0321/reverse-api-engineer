@@ -30,11 +30,11 @@ _ABOUT_RE = re.compile(
     r"|length|(?<!ad)min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
 )
 _SETTING_RE = re.compile(
-    r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|subject|template|sender|deadline|expiry"
+    r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|selector|subject|template|sender|deadline|expiry"
     r"|ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
 )
-_ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)\d*$")
-_ROUTE_OR_ROUND_NUMBER_RE = re.compile(r"/[\w/.-]*|\d+00")
+_ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)(?:[_-]?\d+)?$")
+_ROUTE_OR_ROUND_NUMBER_RE = re.compile(r"/[\w/.-]*|\d+000")
 _BLANK_RE = re.compile(r"(?i)\b(?:pass\w*|pwd|token|secret|key|value|credentials?)\b")
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
@@ -148,7 +148,7 @@ def is_saved_credential(name: str, value: str) -> bool:
 
 def is_mixed(value: str) -> bool:
     """Whether one word has letters and digits as a key has, and not as ``user_password2``."""
-    return len(value) >= 8 and not any(c.isspace() or c in "/{}()<>" for c in value) and _WORDS_AND_NUMBERS_RE.fullmatch(value) is None
+    return len(value) >= 8 and not any(c.isspace() or c in "/{}()<>#" for c in value) and _WORDS_AND_NUMBERS_RE.fullmatch(value) is None
 
 
 def is_code(name: str, value: str) -> bool:
