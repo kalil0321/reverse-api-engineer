@@ -2,7 +2,6 @@
 
 import os
 import shlex
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,14 +16,9 @@ from reverse_api.engines.running import RunCommand
 
 
 def _split_run_command(command):
-    """Split generated commands without treating Windows backslashes as escapes.
-
-    These commands contain plain arguments or double-quoted Windows paths;
-    Windows filenames cannot contain literal double quotes.
-    """
-    if sys.platform == "win32":
-        return [token.strip('"') for token in shlex.split(command, posix=False)]
-    return shlex.split(command)
+    """The command's words, as any shell reads them, with the system's own separators in its paths."""
+    words = shlex.split(command)
+    return [str(Path(word)) if "/" in word else word for word in words]
 
 
 class ConcreteEngineer(BaseEngineer):
@@ -533,10 +527,10 @@ class TestBaseEngineerHelpers:
         assert RunCommand.quoted("/tmp/my dir/pom.xml") == "'/tmp/my dir/pom.xml'"
 
     def test_quote_path_windows(self, monkeypatch):
-        """Windows uses list2cmdline double-quoting that cmd.exe/PowerShell parse."""
+        """Double quotes and forward slashes read the same in cmd, PowerShell and Git Bash."""
 
         monkeypatch.setattr(engines_running.sys, "platform", "win32")
-        assert RunCommand.quoted(r"C:\Users\John Smith\pom.xml") == '"C:\\Users\\John Smith\\pom.xml"'
+        assert RunCommand.quoted(r"C:\Users\John Smith\pom.xml") == '"C:/Users/John Smith/pom.xml"'
 
 
 class TestBaseEngineerBuildPrompt:
