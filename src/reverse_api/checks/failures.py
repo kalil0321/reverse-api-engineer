@@ -22,6 +22,7 @@ _SILENT_RE = re.compile(
     r"|name or service not known|nodename nor servname|no such host|getaddrinfo|no address associated"
     r"|name ?resolution|connection (?:refused|reset|aborted|error|closed)|failed to establish|temporarily unavailable|remote end closed"
     r"|\bE(?:CONNREFUSED|CONNRESET|NOTFOUND|AI_AGAIN|TIMEDOUT|HOSTUNREACH|NETUNREACH)\b|\bERR_(?:NAME_NOT|CONNECTION|INTERNET|ADDRESS_UNREACHABLE)"
+    r"|\bWinError 1(?:005[0-4]|006[0145]|100[1-4])\b|actively refused it"
     r"|\b5\d\d\W{1,3}(?:server error|bad gateway|service|gateway|internal)"
     r"|\b(?:HTTP(?:/[\d.]+)?|status|code|HTTP error)\W{0,3}(?:code\W{0,3})?5\d\d\b"
 )

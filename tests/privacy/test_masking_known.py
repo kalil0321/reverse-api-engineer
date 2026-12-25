@@ -4,7 +4,6 @@ import base64
 import codecs
 import json
 import secrets
-import time
 import uuid
 
 import pytest
@@ -13,6 +12,7 @@ from reverse_api.output.stream import StreamingUIWrapper
 from reverse_api.privacy.capture import masked_file
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.vault import STAND_IN_RE, Vault
+from tests.clock import clock
 
 
 @pytest.fixture
@@ -154,9 +154,9 @@ def test_many_values_alike_do_not_slow_the_search(masker, kind):
     def spent():
         times = []
         for _ in range(3):
-            start = time.process_time()
+            start = clock()
             shown = masker.vault.without_known(text)
-            times.append(time.process_time() - start)
+            times.append(clock() - start)
         return min(times), shown
 
     took = {}
@@ -222,8 +222,9 @@ def test_numbers_drawn_at_random_in_a_list_of_tokens(masker):
         assert number not in shown and data["page"] == 1.5
 
 
+A_DATE = "2026-12-25T10:00:00Z"
 FIELDS = {
-    "a password": ("password", lambda: "spring" + secrets.token_hex(2) + "!"),
+    "a password": ("password", lambda: "spring4" + secrets.token_hex(2) + "!"),
     "a word and digits": ("userPassword", lambda: "sunny" + str(1000 + secrets.randbelow(9000))),
     "a passphrase": ("password", lambda: words(4)),
     "a passphrase with capitals": ("password", lambda: words(4).title()),
@@ -232,7 +233,7 @@ FIELDS = {
     "a passphrase with an apostrophe": ("passphrase", lambda: "it's " + words(4)),
     "a password with signs": ("pwd", lambda: "a[" + secrets.token_hex(3) + "$b"),
     "a hexadecimal token": ("access_token", lambda: secrets.token_hex(16)),
-    "a short token": ("csrf_token", lambda: "x94" + secrets.token_hex(3)),
+    "a short token": ("csrf_token", lambda: "x94" + secrets.token_hex(3)[:5]),
     "a UUID": ("session_token", lambda: str(uuid.uuid4())),
     "a code": ("otp", lambda: str(100000 + secrets.randbelow(900000))),
 }
@@ -263,7 +264,7 @@ def test_a_field_a_command_prints_is_hidden_like_in_an_answer(masker, kind, writ
         ("token", "X-Csrf-Token"),
         *(("api_key", value) for value in ("ACME_API_KEY", "x-api-key-2024", "header", "process.env.KEY_12")),
         ("passwordHint", "eight letters, 2 digits"),
-        ("passwordUpdatedAt", "2026-12-25T10:00:00Z"),
+        ("passwordUpdatedAt", A_DATE),
         ("tokenType", "oauth2-bearer-25"),
         ("access_token_url", "https://a.example/oauth2/v2/token"),
     ],

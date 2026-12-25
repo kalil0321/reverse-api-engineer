@@ -72,6 +72,11 @@ def is_a_phrase(value: str) -> bool:
     return len(value) >= 16 or (len(value) >= _SHORTEST and any(not c.isalpha() and not c.isspace() for c in value))
 
 
+def _is_a_particular_word(value: str) -> bool:
+    """Whether a password of one word is no word of the language: letters with a digit or a sign."""
+    return 8 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha() and not any(c.isspace() for c in value)
+
+
 def spellings(value: str) -> set[str]:
     """The ways a page, a request or a program may write a value."""
     raw = value.encode("utf-8", "surrogatepass")
@@ -130,7 +135,7 @@ class Vault:
         self._pieces: dict[str, set[tuple[int, int]]] = {}  # where in a value it may be, and how long that value is
         self._alike: dict[str, str] = {}  # the last value that starts with each piece
         self._by_digest: dict[str, str] = {}
-        self._phrases: dict[str, str] = {}  # the passwords of several words, in each spelling
+        self._phrases: dict[str, str] = {}  # the passwords hidden wherever they stand, in each spelling
         self._plain: dict[str, str] = {}
         self._plain_starts: set[str] = set()
         self._plain_sizes: list[int] = []
@@ -253,13 +258,15 @@ class Vault:
 
     def hide(self, value: str, label: str) -> str:
         """The stand-in for a value, the same each time. The name it goes by tells a password of several words from a setting."""
-        from .judging import names_a_credential
+        from .judging import is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
             return value
         with self._lock:
             self._catch_up()
-            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")
+            phrase = (is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")) or (
+                _is_a_particular_word(value) and names_a_password(label) and is_written_out(label, value)
+            )
             known = self._stand_ins.get(value)
             if known and (not phrase or value in self._phrases):
                 return known
@@ -275,7 +282,7 @@ class Vault:
             return stand_in
 
     def without_phrases(self, value: Any) -> Any:
-        """A text or decoded JSON without the known passwords of several words: what looks for fields would cut one."""
+        """A text or decoded JSON without the known passwords that are no plain word: what looks for fields would cut one."""
         with self._lock:
             self._catch_up()
             known = sorted(self._phrases.items(), key=lambda one: -len(one[0]))

@@ -4,13 +4,13 @@ import base64
 import html
 import json
 import secrets
-import time
 from urllib.parse import quote
 
 import pytest
 
 from reverse_api.privacy.masking import _COOKIE_PAIR_RE, Masker
 from reverse_api.privacy.vault import STAND_IN_RE, Vault
+from tests.clock import clock
 
 
 @pytest.fixture
@@ -181,9 +181,9 @@ RUNS = [
 def _least(work):
     times = []
     for _ in range(2):
-        start = time.process_time()
+        start = clock()
         work()
-        times.append(time.process_time() - start)
+        times.append(clock() - start)
     return min(times)
 
 

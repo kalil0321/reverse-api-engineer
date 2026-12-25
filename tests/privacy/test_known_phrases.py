@@ -15,6 +15,8 @@ from reverse_api.privacy.shell import _Output
 from reverse_api.privacy.shield import Shield
 from reverse_api.privacy.vault import EnvFiller, Vault
 
+A_DATE = "2026-12-25T10:00:00Z"
+
 
 def word():
     return "".join(secrets.choice("bcdfgklmnprst") + secrets.choice("aeiou") for _ in range(3))
@@ -117,3 +119,30 @@ def test_a_password_that_starts_with_a_date_is_hidden(run):
 def test_a_saved_date_stays_in_what_the_site_shows(run):
     masker = run("2026-12-25 10:30:00", "SITE_TOKEN_DATE").masker
     assert masker.known("posted 2026-12-25 10:30:00") == "posted 2026-12-25 10:30:00"
+
+
+@pytest.mark.parametrize("make", [lambda: f"{word().title()}{secrets.randbelow(90) + 10}!", lambda: f"{word()}{secrets.randbelow(900) + 100}"])
+@pytest.mark.parametrize("place", ["{}", "Loaded value: {}", "['{}']", "user:{}@host"])
+def test_a_known_password_of_one_word_is_hidden_wherever_it_stands(run, make, place):
+    value = make()
+    masker = run(value).masker
+    assert value not in masker.known(place.format(value)) and value not in masker.text(place.format(value))
+
+
+def test_a_password_that_is_a_plain_word_stays_away_from_its_name(run):
+    assert run("sunshine").masker.known("a day of sunshine") == "a day of sunshine"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("passwordUpdatedAt", A_DATE),
+        ("password_field", "user_password"),
+        ("password", "current-password"),
+        ("passwordUrl", "/account/password-reset-2"),
+    ],
+)
+def test_what_is_said_of_a_password_stays_elsewhere(run, name, value):
+    masker = run("sunshine").masker
+    masker.text(json.dumps({name: value}))
+    assert masker.known(f"see {value} here") == f"see {value} here"

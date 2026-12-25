@@ -25,9 +25,16 @@ def age(path: Path, days: float = 40.0) -> None:
     when = time.time() - days * 86_400
     for folder, _, names in os.walk(path, topdown=False):
         for name in names:
-            os.utime(os.path.join(folder, name), (when, when), follow_symlinks=False)
+            _date(Path(folder) / name, when)
         os.utime(folder, (when, when))
-    os.utime(path, (when, when), follow_symlinks=False)
+    _date(path, when)
+
+
+def _date(path: Path, when: float) -> None:
+    if os.utime in os.supports_follow_symlinks:
+        os.utime(path, (when, when), follow_symlinks=False)
+    elif not path.is_symlink():
+        os.utime(path, (when, when))
 
 
 def write(path: Path, text: str = "x") -> Path:

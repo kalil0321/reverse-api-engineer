@@ -55,7 +55,8 @@ def _texts(result: Any) -> list[str]:
 
 def _names(said: str, path: Path) -> bool:
     """Whether an answer gives a file as written: by its whole path, or in Playwright's link to it."""
-    return any(whole.lower() in said.lower() for whole in (str(path), os.path.realpath(path))) or f"/{path.name})" in said
+    text = said.lower().replace("\\", "/")
+    return any(whole.lower().replace("\\", "/") in text for whole in (str(path), os.path.realpath(path))) or f"/{path.name})" in said
 
 
 @dataclass(frozen=True)

@@ -109,6 +109,10 @@ def is_written_out(name: str, value: str) -> bool:
     return True
 
 
+def names_a_password(name: str) -> bool:
+    return _PASSWORD_RE.search(name) is not None or name.lower() == "pass"
+
+
 def is_code(name: str, value: str) -> bool:
     """Whether a number is a password or a one-time code, by its name."""
     return bool(_PASSWORD_RE.search(name)) and 4 <= len(value) <= 64

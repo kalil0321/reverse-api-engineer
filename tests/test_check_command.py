@@ -2,7 +2,6 @@
 
 import json
 import sys
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +11,7 @@ from reverse_api.checks.failures import last_words, what_it_met, why_it_failed
 from reverse_api.checks.health import broken_since, items_of, news_since, shape_of
 from reverse_api.cli import main
 from reverse_api.runs.session import SessionManager
+from tests.clock import clock
 from tests.fake_secrets import fake_secret
 
 RUN = "abc123def456"
@@ -104,6 +104,7 @@ def test_no_value_of_the_site_is_kept():
         ("error: HTTP 501", "unreachable"),
         ("urllib.error.URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>", "unreachable"),
         ("requests.exceptions.ConnectionError: Max retries exceeded (Caused by NameResolutionError(...))", "unreachable"),
+        ("URLError: <urlopen error [WinError 10061] No connection could be made because the target machine actively refused it>", "unreachable"),
         ("TypeError: fetch failed\n    at node:internal/deps/undici:1:2\n  [cause]: Error: connect ECONNREFUSED 127.0.0.1:1", "unreachable"),
         ("refused: the site asks for its browser check again (403, 3 sessions tried)", "blocked"),
         ("error: the browser did not get past the site's check: Page.goto: Timeout 45000ms exceeded.", "blocked"),
@@ -293,7 +294,16 @@ def test_an_address_in_an_error_loses_its_query(client):
     assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
 
 
-@pytest.mark.parametrize("kept", ["{", "[]", '{"at": "x", "shape": {}}', "[" * 100_000, '{"at": "x", "shape": {"count": 1, "fields": {}}}'])
+DAMAGED = {
+    "cut": "{",
+    "a list": "[]",
+    "no shape": '{"at": "x", "shape": {}}',
+    "too deep": "[" * 100_000,
+    "no date": '{"at": "x", "shape": {"count": 1, "fields": {}}}',
+}
+
+
+@pytest.mark.parametrize("kept", DAMAGED.values(), ids=DAMAGED)
 def test_a_damaged_past_is_no_past(client, tmp_path, kept):
     client(JOBS)
     (past,) = (tmp_path / "checks" / RUN).glob("*.json")
@@ -406,9 +416,9 @@ def test_an_error_beside_the_items_is_no_failure(client):
 
 def test_many_records_a_line_are_read_in_a_time_that_follows_their_number():
     logged = "page 1\n" + "\n".join(json.dumps(job) for job in JOBS * 3000)
-    started = time.process_time()
+    started = clock()
     assert len(items_of(logged)[0]) == 30_000
-    assert time.process_time() - started < 5
+    assert clock() - started < 5
 
 
 def test_a_past_kept_before_texts_were_counted_is_still_read(client, tmp_path):

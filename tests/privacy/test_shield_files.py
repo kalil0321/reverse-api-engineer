@@ -126,7 +126,8 @@ def test_a_file_the_answer_does_not_give_as_written_is_left_alone(call, tmp_path
     says = f"could not write {path}" if failed else "done"
     answer = call(tool, given, lambda: path.write_text(call.held), says, isError=failed)
     assert path.read_text() == call.held
-    assert says in _said(answer) and "do not read" in _said(answer).lower() and str(path) in _said(answer).split(says)[1]
+    said, whole = _said(answer), json.dumps(str(path))[1:-1]
+    assert json.dumps(says)[1:-1] in said and "do not read" in said.lower() and whole in said.split(json.dumps(says)[1:-1])[1]
 
 
 def test_a_call_refused_by_the_server_rewrites_nothing(call, tmp_path):
@@ -211,4 +212,4 @@ def test_what_the_server_puts_in_its_temporary_folder_is_masked_there(call, tmp_
     for path in (report, profile):
         path.parent.mkdir(parents=True)
     answer = call("lighthouse_audit", {}, lambda: [path.write_text(call.held) for path in (report, profile)], f"- {report}")
-    assert str(report) in _said(answer) and call.secret not in report.read_text() and profile.read_text() == call.held
+    assert json.dumps(str(report))[1:-1] in _said(answer) and call.secret not in report.read_text() and profile.read_text() == call.held
