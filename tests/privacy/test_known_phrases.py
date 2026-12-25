@@ -231,6 +231,21 @@ def test_a_password_is_known_however_windows_saved_the_file(app_dir, tmp_path, e
         later.close()
 
 
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-16-le", "utf-16-be"])
+def test_a_password_is_known_in_a_file_with_an_accent_from_an_old_editor(app_dir, tmp_path, encoding):
+    value, vault = f"{word().title()}7!", Vault.create()
+    env = tmp_path / ".env"
+    env.write_bytes(f"# le mot de passe cr\u00e9\u00e9 hier\nSITE_PASSWORD={value}\n".encode(encoding))
+    before = env.read_bytes()
+    EnvFiller(vault, env).fill()
+    later = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
+    try:
+        assert env.read_bytes() == before
+        assert value not in Masker(vault).known(f"it says {value} here") and value not in later.masker.known(f"it says {value} here")
+    finally:
+        later.close()
+
+
 @pytest.mark.parametrize(("name", "written", "value"), WRITTEN_DURING_A_RUN)
 def test_a_password_is_known_during_a_run_as_it_is_after(app_dir, tmp_path, name, written, value):
     (tmp_path / ".env").write_text(f"{name}={written}\n")

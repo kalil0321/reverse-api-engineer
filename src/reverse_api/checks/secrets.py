@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ..privacy.env_lines import decoded, statements, unescaped
+from ..privacy.env_lines import readable, statements, unescaped
 from .vocabulary import (
     BINARY_EXTENSIONS,
     CAPTURED_COOKIE_NAMES,
@@ -267,7 +267,7 @@ def _is_dotenv_style(name: str) -> bool:
 def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
     """Return ``(var_name, value)`` pairs from ``scripts_dir/.env`` worth scanning for."""
     try:
-        content = decoded(_read_bounded(str(scripts_dir / ".env"))[:_MAX_FILE_BYTES], "replace")
+        content = readable(_read_bounded(str(scripts_dir / ".env"))[:_MAX_FILE_BYTES])
     except _Unscannable:
         return []
 

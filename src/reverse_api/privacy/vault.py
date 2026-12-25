@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import quote, quote_plus
 
 from ..paths import get_app_dir
-from .env_lines import decoded, filled, is_misread, statements
+from .env_lines import decoded, filled, is_misread, readable, statements
 
 STAND_IN_RE = re.compile(r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?![0-9a-f])")
 _MAX_VALUES = 20_000
@@ -453,6 +453,7 @@ class EnvFiller:
             if (stat.st_mtime_ns, stat.st_size) == self._seen or os.path.islink(self.env_file):
                 return True
             read = self.env_file.read_bytes()
+            self._know_as_saved(readable(read))
             text = decoded(read)
             full = filled(text, self.vault.fill)
             self._know_as_saved(full)

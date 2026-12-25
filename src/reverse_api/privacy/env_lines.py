@@ -21,9 +21,21 @@ _STATEMENT_RE = re.compile(
 )
 
 
-def decoded(raw: bytes, errors: str = "strict") -> str:
+def decoded(raw: bytes) -> str:
     """A ``.env``'s text. PowerShell 5 writes UTF-16 with ``>``, and marks its UTF-8."""
-    return raw.decode("utf-16" if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig", errors)
+    if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+        return raw.decode("utf-16")
+    if b"\0" in raw[:2]:
+        return raw.decode("utf-16-be" if raw[:1] == b"\0" else "utf-16-le")
+    return raw.decode("utf-8-sig")
+
+
+def readable(raw: bytes) -> str:
+    """The same, for a file to look in and not to write back: one of an old Windows editor has a code page of its own."""
+    try:
+        return decoded(raw)
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
 
 
 def unescaped(value: str) -> str:
