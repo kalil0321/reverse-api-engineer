@@ -71,7 +71,7 @@ def masked_file(source: Path, destination: Path, masker: Masker) -> None:
 def masked_copy(source: Path, destination: Path, masker: Masker) -> None:
     """A masked copy of a recording's folder. The HAR goes first: it says which values the other files may repeat."""
     shutil.rmtree(destination, ignore_errors=True)
-    destination.mkdir(parents=True, mode=0o700)
+    destination.mkdir(parents=True, mode=0o700, exist_ok=True)  # Windows keeps a folder with an open file
     pairs = [(p, destination / p.relative_to(source)) for p in sorted(source.rglob("*")) if p.is_file() and not p.is_symlink()]
     for _, copy in pairs:
         copy.parent.mkdir(parents=True, exist_ok=True)
