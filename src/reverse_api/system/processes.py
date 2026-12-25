@@ -42,7 +42,7 @@ async def stop_process(proc: asyncio.subprocess.Process) -> None:
 
 
 # Spawn options that put a child and everything it starts in a group of their own, for stop_process_tree.
-NEW_PROCESS_GROUP: dict[str, object] = (
+NEW_PROCESS_GROUP: dict[str, Any] = (
     {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if sys.platform == "win32" else {"start_new_session": True}
 )
 

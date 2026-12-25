@@ -343,7 +343,7 @@ class Batch:
                     stdout=stdout,
                     stderr=stderr,
                     env=env,
-                    **NEW_PROCESS_GROUP,  # type: ignore[arg-type]
+                    **NEW_PROCESS_GROUP,
                 )
                 self._running.add(proc)
                 try:

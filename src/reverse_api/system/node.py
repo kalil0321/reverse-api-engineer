@@ -98,7 +98,7 @@ def _install_later(spec: str, root: Path) -> None:
     """Starts ``install`` in a process of its own, which outlives this run and never delays it."""
     detach: dict[str, Any]
     if sys.platform == "win32":
-        flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW  # DETACHED_PROCESS would open a window for npm
         detach = {"creationflags": flags}
     else:
         detach = {"start_new_session": True}

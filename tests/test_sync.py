@@ -779,6 +779,7 @@ def test_sync_directory_once_skips_windows_directory_junctions(tmp_path):
             fake = MagicMock(wraps=st)
             fake.st_mode = st.st_mode
             fake.st_file_attributes = reparse_flag
+            fake.st_reparse_tag = 0xA0000003  # a junction
             return fake
         return st
 
