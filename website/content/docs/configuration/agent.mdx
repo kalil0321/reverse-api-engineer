@@ -105,6 +105,38 @@ Or edit `~/.reverse-api/config.json`:
 }
 ```
 
+## Hidden credentials
+
+rae recognizes the cookies, tokens, keys and passwords of a site by their name,
+their place or their form, and hides those it recognizes from the model. The
+model works with stand-ins such as `hidden_session_3fa2b7c901`, and the real
+values go into the client's `.env`, on your machine. This is on by default with
+`chrome-mcp` and `auto`, and in engineer mode.
+
+It is no guarantee. These reach the model as they are:
+
+- your prompt and the start address
+- the rest of a page (names, messages, orders) and screenshots
+- the earlier turns of a reopened conversation that began without hiding
+- what the agent's own commands print, with the SDKs whose commands rae cannot
+  mask, and with every SDK, what a tool other than the shell says when it fails
+- a bare new value printed with nothing that says what it is
+- everything, with `agent-browser` or an OpenCode server on another machine
+
+rae says so when a run starts with a browser, an SDK or a conversation it cannot
+cover. The [README](https://github.com/kalil0321/reverse-api-engineer#hidden-credentials)
+says which SDKs are covered.
+
+Turn it off for one command with `--show-credentials`, or for every run in the
+config. In a session opened with the flag, it stays off until you change the
+setting in `/settings`:
+
+```json
+{
+  "hide_credentials": false
+}
+```
+
 ## Reasoning model
 
 The agent's reasoning model is the same as your configured SDK model. See

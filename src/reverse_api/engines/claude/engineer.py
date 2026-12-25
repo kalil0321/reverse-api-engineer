@@ -9,6 +9,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     CLINotFoundError,
+    HookMatcher,
     McpSdkServerConfig,
     PermissionResult,
     PermissionResultAllow,
@@ -30,9 +31,11 @@ from claude_agent_sdk import (
 
 from ...checks.client import ClientCheck
 from ...checks.server import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECORDED, SERVER, TOOL
+from ...privacy.run import ending_well
 from ...repl.ledger import stream_options
 from ...system.processes import SDK_MAX_BUFFER_SIZE
 from ..base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from ..hiding import masked_answer
 from .options import build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
 from .sandbox import Sandbox, outside_env
 
@@ -44,6 +47,9 @@ _REPORT_MISSING = (
     "This run has no report yet. Write it now to {path}, as described above, with the outcome as it is: `blocked`, `not_found` or"
     " `partial` with its reason when there is no working client. Change nothing else, and do not try the site again."
 )
+
+# Seconds. Claude Code shows the answer as it is when a hook takes longer.
+MASKING_TIMEOUT = 600.0
 
 
 class ClaudeEngineer(BaseEngineer):
@@ -302,6 +308,19 @@ class ClaudeEngineer(BaseEngineer):
 
         return None
 
+    masks_commands = True
+
+    async def _mask_answer(self, given: Any, _tool_use_id: str | None, _context: Any) -> Any:
+        answer = given.get("tool_response")
+        shown = await masked_answer(self.privacy, str(given["tool_name"]), given.get("tool_input"), answer) if self.privacy else answer
+        return {} if shown == answer else {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": shown}}
+
+    async def _show_its_code(self, given: Any, _tool_use_id: str | None, _context: Any) -> Any:
+        asked = given["tool_input"]
+        if not isinstance(command := asked.get("command"), str):
+            return {}
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {**asked, "command": ending_well(command)}}}
+
     # Engineer runs accept the agent's edits; agent runs also drive a browser, so nothing waits for approval.
     permission_mode: Literal["acceptEdits", "bypassPermissions"] = "acceptEdits"
     names_folder_with_claude = True
@@ -353,6 +372,12 @@ class ClaudeEngineer(BaseEngineer):
                 **build_sdk_settings(),
             }
         )
+        if self.privacy:
+            before = held.get("hooks", {}).get("PreToolUse", [])
+            held["hooks"] = {
+                "PreToolUse": [*before, HookMatcher(matcher="Bash", hooks=[self._show_its_code])],
+                "PostToolUse": [HookMatcher(hooks=[self._mask_answer], timeout=MASKING_TIMEOUT)],
+            }
         options = ClaudeAgentOptions(
             max_buffer_size=SDK_MAX_BUFFER_SIZE,
             system_prompt=system_prompt,

@@ -1,0 +1,89 @@
+"""Writes values in a ``.env`` so that python-dotenv, node and rae read them back as they are."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+_LINE_RE = re.compile(
+    r"""(?P<lead>\s{0,64}(?:export\s{1,16})?[A-Za-z_][\w.-]{0,255}\s{0,16}=[ \t]{0,64})"""
+    r"""(?:"(?P<double>(?:[^"\\]|\\[\s\S]){0,65536})"|'(?P<single>[^']{0,65536})'|(?P<bare>(?!["']).{0,65536}?))(?P<rest>\s{0,64}(?(bare)(?:(?<=\s)\#.*)?|(?:\#.*)?))"""
+)
+_ESCAPED_RE = re.compile(r"""\\([\\'"abfnrtv])""")
+_LETTERS = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+LINE_END_RE = re.compile(r"\r\n|\n|\r")
+# A quoted value may go on over several lines; anything else ends with its line.
+_STATEMENT_RE = re.compile(
+    r"""[ \t]{0,64}(?:export[ \t]{1,16})?[A-Za-z_][\w.-]{0,255}[ \t]{0,16}=[ \t]{0,64}"""
+    r"""(?:"(?:[^"\\]|\\.){0,65536}"|'[^']{0,65536}')[ \t]{0,64}(?:\#[^\r\n]*)?(?=[\r\n]|\Z)|[^\r\n]+""",
+    re.S,
+)
+
+
+def unescaped(value: str) -> str:
+    """What stands between double quotes, as python-dotenv reads it."""
+    return _ESCAPED_RE.sub(lambda m: _LETTERS.get(m[1], m[1]), value)
+
+
+def statements(text: str) -> list[str]:
+    """The file's assignments, comments and other lines, without what ends them."""
+    return _STATEMENT_RE.findall(text)
+
+
+def _within(quote: str, value: str) -> str | None:
+    """The value between these quotes, or None when a reader would take something else."""
+    if "\r" in value:  # node drops it
+        return None
+    if quote == '"':
+        inside = value.replace("\n", "\\n")  # the one escape node knows, and the readers agree on
+        fits = '"' not in value and not value.endswith("\\") and unescaped(inside) == value
+        return f'"{inside}"' if fits else None
+    if quote == "'":
+        return None if "'" in value or "\\\\" in value or value.endswith("\\") else f"'{value}'"
+    plain = "#" not in value and "\n" not in value and value == value.strip() and value[:1] not in ("'", '"', "`")
+    return value if plain else None
+
+
+def _agreed(value: str, preferred: str = "") -> str | None:
+    """The value in a form each reader takes as it is, or None when there is none."""
+    forms = (_within(quote, value) for quote in (preferred, "", '"' if "\n" in value else "'", "'", '"'))
+    return next((form for form in forms if form is not None), None)
+
+
+def is_misread(value: str) -> bool:
+    """Whether a reader gives something else, however the value is written: python-dotenv replaces ``${NAME}``
+    whatever the quotes, and node knows no escape but the line's end."""
+    return "${" in value or _agreed(value) is None
+
+
+def written(value: str, preferred: str = "") -> str:
+    """The value as it stands after ``NAME=``: with the quotes it has, or none, when they do."""
+    if (form := _agreed(value, preferred)) is not None:
+        return form
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
+    return f'"{escaped}"'
+
+
+def each_statement(text: str, change: Callable[[str], str]) -> str:
+    """The file with each of its statements changed."""
+    return _STATEMENT_RE.sub(lambda m: change(m[0]), text)
+
+
+def filled(text: str, fill: Callable[[str], str]) -> str:
+    """The file with the stand-ins in it filled."""
+    return each_statement(text, lambda line: filled_line(line, fill))
+
+
+def filled_line(line: str, fill: Callable[[str], str]) -> str:
+    """A line of the file with its stand-ins filled, its value quoted when it has to be."""
+    match = _LINE_RE.fullmatch(line)
+    if match is None:
+        return line if LINE_END_RE.search(changed := fill(line)) else changed
+    quote = "" if match["bare"] is not None else '"' if match["double"] is not None else "'"
+    raw = match["bare"] or match["double"] or match["single"] or ""
+    plain = unescaped(raw) if quote == '"' else raw
+    value = fill(plain)
+    if value == plain:
+        return line
+    after = " " if match["rest"].startswith("#") else ""  # without quotes, a comment needs a space before it
+    return match["lead"] + written(value, quote) + after + match["rest"]

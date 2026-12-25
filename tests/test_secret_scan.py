@@ -235,9 +235,9 @@ def test_a_long_line_of_jwt_prefixes_scans_in_linear_time(tmp_path: Path) -> Non
     best = dict.fromkeys(clients, float("inf"))
     for _ in range(3):  # alternated, so a busy machine slows both sizes alike
         for size, client in clients.items():
-            started = time.perf_counter()
+            started = time.process_time()
             assert scan_output_dir(client) == []
-            best[size] = min(best[size], time.perf_counter() - started)
+            best[size] = min(best[size], time.process_time() - started)
     assert best[1024 * 1024] < max(best[256 * 1024] * 8, 0.05)
 
 
@@ -613,9 +613,9 @@ def test_names_are_masked_once_per_scan_when_every_line_matches(tmp_path: Path) 
         # The best of three: a busy runner slows one scan, not the shape of the curve.
         best = float("inf")
         for _ in range(3):
-            started = time.perf_counter()
+            started = time.process_time()
             assert len(scan_output_dir(client)) == lines
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = timed(2000), timed(8000)
@@ -781,6 +781,6 @@ def test_calls_and_header_lines_without_a_literal_credential_are_not_findings(tm
 def test_a_long_line_of_partial_calls_and_headers_scans_in_linear_time(tmp_path: Path, unit: str) -> None:
     client = tmp_path / "api_client.js"
     client.write_text(unit * (256 * 1024 // len(unit)), encoding="utf-8")
-    started = time.perf_counter()
+    started = time.process_time()
     assert scan_output_dir(client) == []
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3

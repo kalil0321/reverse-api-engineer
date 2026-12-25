@@ -306,3 +306,11 @@ def test_each_language_gets_its_own_anti_bot_library(language, library):
 def test_the_agent_prompt_no_longer_pushes_a_python_library_on_every_language():
     raw = (Path(__file__).parents[1] / "src/reverse_api/prompts/auto/system.md").read_text()
     assert "httpcloak" not in raw
+
+
+def test_the_agent_checks_that_its_stand_ins_were_replaced():
+    from reverse_api.prompts import load
+
+    told = load("partials/_hidden_credentials", scripts_dir="/runs/x")
+    assert "grep -cE 'hidden_|credential-not-kept' /runs/x/.env" in told and "always" not in told
+    assert "not one rae knows" in told and "could not write the file" in told

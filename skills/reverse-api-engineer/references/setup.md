@@ -25,7 +25,7 @@ rae calls a model through the SDK selected in its config:
 
 ## Settings
 
-Settings live in `~/.reverse-api/config.json`. Only two have per-run flags on `agent`: `-o/--output-dir` and `-m/--model` (for the `claude` SDK). Change the others by editing that file, and only with the user's agreement since it affects every later run. Keys that matter most:
+The settings are the user's: read them, never write them. For one run, use the options of the command: `-m/--model`, `--effort`, `-o/--output-dir`, `--max-cost`, `--sandbox`. For anything else, tell the user which setting to change and why; they do it by running `reverse-api-engineer` and typing `/settings`. `agent --dry-run` shows the ones in use. The settings that matter most:
 
 | Key | Values |
 |---|---|
@@ -34,7 +34,5 @@ Settings live in `~/.reverse-api/config.json`. Only two have per-run flags on `a
 | `sdk` | `claude`, `opencode`, `copilot`, `cursor`, `codex`, `hermes`, `agy`, `antigravity` |
 | `claude_code_model` | Model for the `claude` SDK; `agent -m` overrides it per run |
 | `output_dir` | Where runs are stored; `null` means `~/.reverse-api/runs` |
-
-The user can also change them interactively by running `reverse-api-engineer` and typing `/settings`.
 
 Language notes: C needs a POSIX toolchain with libcurl headers. PowerShell needs `pwsh` 7+.

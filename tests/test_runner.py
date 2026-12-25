@@ -22,8 +22,12 @@ class Engine:
 
     cost_before = 0.0
     run_id, sdk = "run1", "claude"
+    privacy = None
     usage_metadata: dict[str, Any] = {}
     budget_exceeded = False
+
+    def _credentials_shown_by(self) -> str:
+        return "a test"
 
     def __init__(self, end: Any) -> None:
         self.end = end

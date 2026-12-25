@@ -148,8 +148,8 @@ def run_engineer(
     spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(context.config_manager, model, resume)
-    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode, sandboxed=sandboxed)
     options = spec.options(context.config_manager, session_model, resume)
+    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode, sandboxed=sandboxed, options=options)
     result = run_reverse_engineering(
         run_id=run_id,
         har_path=har_path,

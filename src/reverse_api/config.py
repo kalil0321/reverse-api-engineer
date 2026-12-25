@@ -140,6 +140,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
+    # The model sees stand-ins in place of the cookies, tokens, keys and passwords of a site; only the client's .env gets
+    # the values. --show-credentials turns it off for a run (privacy/run.py).
+    "hide_credentials": True,
     # Hold the agent's commands and files in a sandbox (Claude SDK only, see engines/sandbox.py). --sandbox turns it on for a run.
     "sandbox": False,
     # Isolated runs (see isolation/policy.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
@@ -169,7 +172,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model", "sandbox"})
+_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model", "sandbox", "hide_credentials"})
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

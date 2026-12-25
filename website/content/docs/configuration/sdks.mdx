@@ -141,6 +141,12 @@ so WebFetch/WebSearch and configured tools match your desktop setup.
 }
 ```
 
+While a site's credentials are hidden, which is the default, Cursor runs its
+commands through rae and loads none of your Cursor settings or MCP servers,
+unless you set `cursor_setting_sources`. Its commands do not go through rae on
+Windows, nor when the output folder is under `/tmp`: what they print is then not
+masked, and rae says so when the run starts.
+
 ## Codex
 
 Uses the [OpenAI Codex SDK](https://github.com/openai/codex/tree/main/sdk/python)

@@ -723,9 +723,9 @@ def test_redacting_a_very_long_url_takes_linear_time():
     import time
 
     path = "a1" * 32_000
-    started = time.perf_counter()
+    started = time.process_time()
     shown = redact.redact_urls(f"see https://u:{SECRET}@host.example/{path}?token={SECRET} and {'a.' * 32_000}")
-    assert time.perf_counter() - started < 0.05
+    assert time.process_time() - started < 0.05
     assert SECRET not in shown
 
 

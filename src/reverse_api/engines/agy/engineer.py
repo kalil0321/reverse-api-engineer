@@ -83,7 +83,7 @@ class AgyEngineer(BaseEngineer):
             "stream-json",
             "--dangerously-skip-permissions",
             "--add-dir",
-            str(self.har_path.parent),
+            str(self._shown_har.parent),
         ]
         if self.agy_model:
             argv += ["--model", self.agy_model]

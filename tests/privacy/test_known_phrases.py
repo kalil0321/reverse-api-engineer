@@ -1,0 +1,119 @@
+"""A known password of several words is hidden wherever it stands."""
+
+import asyncio
+import json
+import secrets
+
+import pytest
+
+from reverse_api.engines.hiding import masked_answer
+from reverse_api.privacy import shell
+from reverse_api.privacy.capture import masked_file
+from reverse_api.privacy.masking import Masker
+from reverse_api.privacy.run import RunPrivacy
+from reverse_api.privacy.shell import _Output
+from reverse_api.privacy.shield import Shield
+from reverse_api.privacy.vault import EnvFiller, Vault
+
+
+def word():
+    return "".join(secrets.choice("bcdfgklmnprst") + secrets.choice("aeiou") for _ in range(3))
+
+
+PHRASES = {
+    "words, a number and a sign": lambda: f"{word().title()} {word()} {secrets.randbelow(90) + 10}!",
+    "a bracket first": lambda: f"[{word().title()}] {word().title()} {secrets.randbelow(90) + 10}",
+    "a sign, short": lambda: f"{word()} & {word()}",
+    "words alone": lambda: " ".join(word() for _ in range(3)),
+    "quotes": lambda: f"""it's "{word()}" & {word()} é""",
+    "what ends a cookie": lambda: f"{word()}; {word()}={word()}, 7",
+    "two lines": lambda: f"{word()} {word()}\n{word()} 12",
+}
+PLACES = {
+    "after words": lambda value: f"Loaded value: {value}\n",
+    "alone": lambda value: value,
+    "a field": lambda value: json.dumps({"password": value, "page": 2}),
+    "a field of another name": lambda value: json.dumps({"title": value}),
+    "a dict of Python": lambda value: repr({"password": value}),
+    "a field in a text": lambda value: json.dumps({"body": json.dumps({"pwd": value})}),
+    "a cookie": lambda value: f"Cookie: a={value}; b=2",
+    "inside a word": lambda value: f"x{value}y",
+}
+
+
+@pytest.fixture
+def run(app_dir, tmp_path):
+    def opened(value, name="SITE_PASSWORD"):
+        vault = Vault.create()
+        (tmp_path / "scripts").mkdir()
+        env = tmp_path / "scripts" / ".env"
+        env.write_text(f"{name}={vault.hide(value, 'x')}\n")
+        assert EnvFiller(vault, env).fill()
+        vault.destroy()
+        made.append(RunPrivacy(tmp_path / "scripts", tmp_path / "work", tmp_path / "har" / "recording.har"))
+        assert made[0].vault.knows(value)
+        return made[0]
+
+    made = []
+    yield opened
+    made[0].close()
+
+
+def gone(value, shown):
+    parts = [value, *value.split()]
+    return not any(len(part) > 4 and part in shown for part in parts)
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("kind", PHRASES)
+def test_a_known_phrase_is_hidden_wherever_it_stands(run, tmp_path, capfdbinary, monkeypatch, kind, place):
+    value = PHRASES[kind]()
+    hidden, text = run(value), PLACES[place](value)
+    masker = hidden.masker
+    shown = [masker.known(text), masker.text(text), json.dumps(masker.json({"items": [text]}))]
+    shown.append(asyncio.run(masked_answer(hidden, "Bash", {"command": "make"}, {"stdout": text}))["stdout"])
+    log, copy = tmp_path / "log.jsonl", tmp_path / "copy.jsonl"
+    log.write_text(json.dumps({"type": "tool_result", "content": {"output": text}}) + "\n")
+    masked_file(log, copy, masker)
+    shown.append(copy.read_text())
+    answer = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}
+    shown.append(json.dumps(Shield(Masker(Vault.open(hidden.vault.path)), None).answered(answer)))
+    monkeypatch.setattr(shell, "_PARTIAL", 0)
+    for at in (0, len(text) // 2, text.index(text.strip()[0]) + len(text) - 3):
+        output = _Output(masker.known, hidden.vault.whole)
+        for piece in (text[:at], text[at:]):
+            output.add(piece.encode())
+            output.show_what_is_due()
+        output.show_all()
+        shown.append(capfdbinary.readouterr().out.decode())
+    assert all("hidden_site_password_" in one for one in shown) and [at for at, one in enumerate(shown) if not gone(value, one)] == []
+
+
+@pytest.mark.parametrize("value", ["new york", "two words", "a b 12"])
+def test_a_short_or_plain_phrase_stays_away_from_a_credentials_name(run, value):
+    masker = run(value).masker
+    assert masker.known(f"see {value} here") == f"see {value} here"
+    assert value not in masker.known(f"password: {value}") and value not in masker.known(f"SITE_PASSWORD={value}")
+
+
+@pytest.mark.parametrize("value", ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1", "New York, United States"])
+def test_a_setting_of_several_words_stays_in_what_the_site_shows(run, value):
+    masker = run(value, "SITE_LOCALE").masker
+    assert masker.text(f"see {value} here") == masker.known(f"see {value} here") == f"see {value} here"
+    masker.vault.hide(value, "password")
+    assert value not in masker.known(f"see {value} here")
+
+
+@pytest.mark.parametrize("value", ["(digit 7)", "<River> 7"])
+def test_a_known_password_in_a_quoted_field_is_hidden_whatever_it_looks_like(run, value):
+    assert value not in run(value).masker.known(json.dumps({"password": value}))
+
+
+def test_a_password_that_starts_with_a_date_is_hidden(run):
+    value = f"2026-12-25 {word().title()} {word()} 34!"
+    assert value not in run(value).masker.known(f"Loaded value: {value}")
+
+
+def test_a_saved_date_stays_in_what_the_site_shows(run):
+    masker = run("2026-12-25 10:30:00", "SITE_TOKEN_DATE").masker
+    assert masker.known("posted 2026-12-25 10:30:00") == "posted 2026-12-25 10:30:00"

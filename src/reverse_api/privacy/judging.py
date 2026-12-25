@@ -1,0 +1,124 @@
+"""Tells a credential from the rest, by the name it goes by and the way it is written."""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+
+from ..checks.secrets import _is_placeholder, reads_as_credential
+from .vault import STAND_IN_RE
+
+_PASSWORD_RE = re.compile(r"(?i)pass(?:word|wd|phrase|code)|^pwd$|^otp$|^pin$|^cvv$")
+# Where a list goes on, and what tells one record from another: the client needs to see how these work.
+_PAGING_RE = re.compile(r"(?i)(?:next|prev|previous|page|paging|continuation|cursor|scroll|sync|resume|after|before)[_-]?\w{0,16}(?:token|key)$")
+# What a file, a record or a style is filed under.
+_FILED_RE = re.compile(
+    r"(?i)(?:css|cache|sort|object|s3|file|image|photo|video|media|asset|storage|route|url|query|partition|row|group|item|index|component|module"
+    r"|listing|product|record|entity)[_-]?key$"
+)
+_PLAIN_KEYS = frozenset({"key", "keys", "pass", "sig", "signature", "translationkey", "i18nkey", "primarykey"})
+# Names that say little alone, but hold what signs a user in when an address or a form carries them.
+_SIGN_IN_PARAMETERS = frozenset({"code", "state", "ticket", "assertion", "code_verifier", "samlresponse", "samlrequest", "samlart"})
+_SIGNING_PARAMETERS = frozenset({"key", "sig", "signature"})
+_COOKIE_ATTRIBUTES = frozenset({"path", "domain", "expires", "max-age", "samesite", "priority", "version", "comment"})
+_NOT_PASSWORDS = frozenset({"true", "false", "null", "none", "undefined", "password", "text", "off", "on"})
+
+# What is said of a credential, and not one: passwordHint, token_type.
+_ABOUT_RE = re.compile(
+    r"(?i)(?:type|name|label|hint|help|title|text|message|error|placeholder|field|selector|input|policy|rules?|pattern|regex|format|strength"
+    r"|length|min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
+)
+_ITS_WORDS_RE = re.compile(
+    r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
+    r"|at least|minimum|digits?\b|letters|character)"
+)
+# A variable, a type, a dotted name, a label of one word. Two of them with a digit are still no password.
+_IDENTIFIER_RE = re.compile(r"[A-Za-z_$][\w$]*(?:(?:[.:/-]|::|->)[A-Za-z_$][\w$]*)*[!?:*]?")
+# A template, a call, a selector, a pattern.
+_CODE_RE = re.compile(
+    r"^[$%^<]|[$#{]\{|\w\(.*\)|\(\?|^\{.*\}$|\[[\w-]+[*^$~|]?=.*\]|\w\[[\w-]*\]|^\[[\w-]+\]$"
+    r"|^[#.][A-Za-z][\w-]*(?:[\s.#>:].*)?$|=>|%s|\\"
+)
+# [Lake] View 59, and neither a list nor [object Object].
+_BRACKETED_RE = re.compile(r"\[[A-Za-z]\w*\][^\[\],]*[^\s\[\],]$")
+_WORDS_AND_NUMBERS_RE = re.compile(r"[A-Za-z]+(?:[-_.:/]?\d{1,4})?(?:[-_.:/](?:[A-Za-z]+\d{0,2}|\d{1,4}))*")
+
+# A digit beside a letter, or a capital after a small letter: words have few of these, generated values many.
+_CHANGE_RE = re.compile(r"[a-z](?=[A-Z0-9])|[A-Z](?=[0-9])|[0-9](?=[A-Za-z])")
+_WORDS_RE = re.compile(r"[A-Z]?[a-z]{2,}")
+_CODE_CHARACTERS = frozenset("{}$()[]<>`|\\")
+_DATE_RE = re.compile(r"\d{4}-\d\d-\d\d(?:$|[T ])")
+_FILE_RE = re.compile(r"\.(?:js|mjs|ts|css|py|json|html?|png|jpe?g|svg|webp|gif|woff2?|har|txt|md)$", re.I)
+
+
+@lru_cache(maxsize=65_536)
+def names_a_credential(name: str) -> bool:
+    if _PASSWORD_RE.search(name):
+        return True
+    if re.sub(r"[_.-]", "", name.lower()) in _PLAIN_KEYS or _PAGING_RE.search(name) or _FILED_RE.search(name):
+        return False
+    return reads_as_credential(name)
+
+
+def is_generated(value: str) -> bool:
+    """Whether a value was drawn at random, unlike a word, a name of the code, a date or a path."""
+    size = len(value)
+    if size < 16 or value[0] == "/" or STAND_IN_RE.search(value) or _FILE_RE.search(value):
+        return False
+    if value.isdigit():
+        return size >= 20
+    changes, digits = len(_CHANGE_RE.findall(value)), sum(c.isdigit() for c in value)
+    if digits <= 3 and len(_WORDS_RE.sub("", value)) <= size * 0.2:  # getTokenFromPage2
+        return False
+    return changes >= 4 and changes >= size * (0.15 if digits else 0.3)
+
+
+def is_literal(value: str) -> bool:
+    """Whether a value beside a credential's own header is one, and not the code or the words that stand for it."""
+    if len(value) < 6 or any(c.isspace() or c in _CODE_CHARACTERS for c in value) or STAND_IN_RE.search(value) or _is_placeholder(value):
+        return False
+    return sum(c.isdigit() for c in value) >= 2 or is_generated(value)
+
+
+def holds_value(name: str, value: str) -> bool:
+    """Whether a field named like a credential holds one, and not a word, a number of seconds or a sentence."""
+    if STAND_IN_RE.search(value) or (value[:1] in ("{", "[") and not _BRACKETED_RE.match(value)):
+        return False  # its own fields are looked at one by one
+    if _PASSWORD_RE.search(name):
+        return value.lower() not in _NOT_PASSWORDS
+    if len(value) < 6 or any(c.isspace() for c in value) or value.lower().startswith(("http://", "https://", "/", "${")):
+        return False
+    return len(value) >= 16 or any(c.isdigit() for c in value) or not (value.islower() or value.istitle() or value.isupper())
+
+
+def is_written_out(name: str, value: str) -> bool:
+    """Whether a quoted field in what a command prints holds a credential, and not what a program, a schema or a form says of it."""
+    if not holds_value(name, value) or _ABOUT_RE.search(name) or _is_placeholder(value) or _CODE_RE.search(value) or _DATE_RE.match(value):
+        return False
+    if not _PASSWORD_RE.search(name):
+        return is_literal(value) and not _WORDS_AND_NUMBERS_RE.fullmatch(value)
+    if len(value) < 4 or value.startswith(("http://", "https://", "/")):
+        return False
+    if any(c.isspace() for c in value):  # a passphrase, and not a sentence or a label
+        if _ITS_WORDS_RE.search(value) or "|" in value:
+            return False
+        titled = value.istitle() and len(value.split()) >= 4
+        return titled or any(c.isdigit() for c in value) or not (value[:1].isupper() or value[-1] in ".?!:…")
+    if _IDENTIFIER_RE.fullmatch(value):
+        return any(c.isdigit() for c in value) and not _ITS_WORDS_RE.search(value)
+    return True
+
+
+def is_code(name: str, value: str) -> bool:
+    """Whether a number is a password or a one-time code, by its name."""
+    return bool(_PASSWORD_RE.search(name)) and 4 <= len(value) <= 64
+
+
+def is_cookie_attribute(name: str) -> bool:
+    return name.strip().lower() in _COOKIE_ATTRIBUTES
+
+
+def signs_in(name: str, value: str) -> bool:
+    """Whether a parameter of an address or a form is a credential though its name is a common one."""
+    low = name.lower()
+    return low in _SIGN_IN_PARAMETERS | _SIGNING_PARAMETERS and is_generated(value)

@@ -73,6 +73,8 @@ Outside the session, you can use direct subcommands:
 | `list`        | List generated scripts and runs; supports `--json`.        |
 | `show`        | Inspect one run; supports `--json`.                        |
 | `run`         | Execute a generated client with its language toolchain.    |
+| `check`       | Run a client again and say whether its site has changed.   |
+| `purge`       | Remove what was recorded of your runs.                     |
 
 In a terminal, `agent` and `engineer` open the session in their mode and
 start the run, keeping options such as `--headless` and `--output-dir` for
@@ -89,6 +91,29 @@ variables whose names look like a key, token, secret, password or session, and
 those of cloud and coding-agent tools, are left out. The client reads its own
 credentials from the `.env` beside it. To hand it one from your shell anyway,
 name it in `RAE_RUN_PASS_ENV`, for example `RAE_RUN_PASS_ENV=ACME_API_KEY`.
+
+`purge` removes the traffic of the runs you name and their conversations with
+the model, after you confirm. The clients stay, unless you add `--clients`: then
+their whole folders go, with all you put in them. The copies synced into your
+projects always stay, with their `.env`. Of the
+conversations, it removes rae's own copy and those of some SDKs. The others keep
+theirs, as does Codex when you set a `codex_home`: the
+[README](https://github.com/kalil0321/reverse-api-engineer#hidden-credentials)
+says which.
+
+```bash
+reverse-api-engineer purge <run_id>
+reverse-api-engineer purge --older-than 30 --dry-run
+reverse-api-engineer purge --all --clients --sign-ins
+```
+
+`--sign-ins` removes the whole saved profile of rae's own Chrome: the sign-ins,
+but also its browsing history, bookmarks and settings. Your usual Chrome is not
+touched.
+
+With `--output-dir`, only the runs of that folder go. In any folder other than
+rae's own, `purge` removes only the files rae wrote for the runs of its history,
+and with `--clients` the folders of their clients. It shows what it keeps.
 
 Manual mode is available only inside the interactive session because it opens a
 visible browser for human-driven capture.

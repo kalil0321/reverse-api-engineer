@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from rich.markup import escape
+
 from ..checks.report import RunNotes
 from ..ui.markup import markup_to_text
+from .hiding import CannotHide, hide_credentials
 
 if TYPE_CHECKING:
     from .base import BaseEngineer
@@ -93,15 +95,34 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
             outcome = replace(outcome, client=str(client))
         return outcome
     finally:
+        _clean_up(engineer)
+
+
+def _clean_up(engineer: BaseEngineer) -> None:
+    """Each step runs whatever becomes of the one before; what holds credentials and stayed is named."""
+    from ..privacy.run import remove_folder
+
+    stayed: Path | None = None
+    try:
         engineer._run_ended()
-        shutil.rmtree(engineer.work_dir, ignore_errors=True)
+    finally:
+        try:
+            stayed = engineer.privacy.close() if engineer.privacy else None
+        finally:
+            left = [path for path in (stayed, None if remove_folder(engineer.work_dir) else engineer.work_dir) if path]
+            for path in left:
+                engineer.ui.console.print(f"  [yellow]could not be removed, delete it yourself:[/yellow] {escape(str(path))}")
 
 
 def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
     engineer.sync.start()
     try:
+        hide_credentials(engineer)
         result = asyncio.run(engineer.analyze_and_generate())
         return RunOutcome(result, failure=errors[-1] if errors else None)
+    except CannotHide as error:
+        engineer.ui.error(str(error))
+        return RunOutcome(None, failure=str(error))
     except KeyboardInterrupt as exc:
         result = getattr(exc, "partial_result", None)
         # Python 3.11+ Runner translates SIGINT cancellation to KeyboardInterrupt,
@@ -114,7 +135,13 @@ def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
     except asyncio.CancelledError as exc:
         return RunOutcome(getattr(exc, "partial_result", None), "cancelled")
     finally:
-        engineer.sync.stop()
+        try:
+            if engineer.privacy:
+                engineer.privacy.filler.stop()
+        finally:
+            if engineer.privacy:
+                engineer.stand_ins_left = tuple(engineer.privacy.filler.left_over)
+            engineer.sync.stop()
 
 
 def run_reverse_engineering(

@@ -5,7 +5,7 @@ Failed runs return `status: "error"` with an `error` message and an `error_kind`
 | `error_kind` | Usual cause | What to do |
 |---|---|---|
 | `misuse` | Missing `-p` in scripted mode, bad flag, invalid URL, `engineer` on a run without a HAR | Fix the command; `--dry-run` shows which check fails |
-| `config_invalid` | Bad value in `~/.reverse-api/config.json`, unknown SDK or provider | Run `agent --dry-run`, fix the named key |
+| `config_invalid` | Bad value in `~/.reverse-api/config.json`, unknown SDK or provider | Run `agent --dry-run`, and tell the user which setting it names, to correct in `/settings` |
 | `permission_denied` | The OS or host refused a file or process ("permission denied") | Check write access to `~/.reverse-api` and the working directory |
 | `network` | Site or model API unreachable, a request timed out, proxy issues | Retry once; if it persists, check connectivity before rerunning |
 | `engine_failure` | The browser tooling or model session failed mid-run | Rerun with `RAE_DEBUG=1` to get a traceback on stderr |

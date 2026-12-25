@@ -16,6 +16,7 @@ from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
 from ..ui.opencode import OpenCodeUI
 from ..ui.terminal import THEME_PRIMARY, ClaudeUI
 from .existing import ExistingClient
+from .hiding import HidesCredentials, mark_session, reopened_note
 from .messages import MessageStore
 from .questions import Questions, read_line
 from .running import RunCommand
@@ -53,7 +54,7 @@ REPORT_CLIENT_VERIFIED_INSTRUCTION = (
 )
 
 
-class BaseEngineer(ABC):
+class BaseEngineer(HidesCredentials, ABC):
     """Abstract base class for API reverse engineering implementations."""
 
     # Single source of truth lives in runs/clients.py's OUTPUT_LANGUAGE_EXTENSIONS so
@@ -86,6 +87,8 @@ class BaseEngineer(ABC):
             self.sdk_session_id = sid
             if self.on_session is not None:
                 self.on_session(sid)
+                if self.privacy and not self.credentials_in_earlier_turns:  # an SDK can reopen a session under a new id
+                    mark_session(self, hidden=True)
 
     def _report_usage(self) -> None:
         """Gives the full-screen session the run's tokens and cost, for its spend chip and card."""
@@ -107,7 +110,8 @@ class BaseEngineer(ABC):
         self._emit_json_event({"event": "client_executed", "script_path": str(self.scripts_dir / self._get_client_filename())})
 
     def _work_dir_note(self) -> str:
-        return f"\n\n(Temporary files now go in `{self.work_dir}`, which exists and is deleted when this run ends.)"
+        note = f"\n\n(Temporary files now go in `{self.work_dir}`, which exists and is deleted when this run ends.)"
+        return note + reopened_note(self)
 
     async def _opening_message(self, brief: str) -> str | None:
         """The first message of the run: its brief, or when resuming, the user's next message."""
@@ -191,7 +195,7 @@ class BaseEngineer(ABC):
 
     def _capture_dirs(self) -> list[Path]:
         """What the run recorded, which its sandbox lets it read."""
-        return [self.har_path.parent]
+        return [] if self.privacy else [self.har_path.parent]
 
     def _over_budget(self) -> bool:
         """Whether the run has spent its budget, from the cost reported so far."""
@@ -237,7 +241,7 @@ class BaseEngineer(ABC):
             browser["error"] = shown_error(browser["error"], self.scripts_dir)
         if browser and browser["status"] == "failed":
             warnings = [{"code": "browser_failed", "message": f"the browser never worked: {browser['error']}"}, *warnings]
-        return RunNotes(report, browser, warnings)
+        return RunNotes(report, browser, [*warnings, *self._privacy_warnings()])
 
     def _run_ended(self) -> None:
         """Lets go of what the run held, however it ended."""
@@ -359,6 +363,8 @@ class BaseEngineer(ABC):
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
         if self.sandboxed:
             work_dir += load("partials/_sandbox", scripts_dir=str(self.scripts_dir), work_dir=str(self.work_dir))
+        if self.privacy:
+            work_dir += load("partials/_hidden_credentials", scripts_dir=str(self.scripts_dir))
         if self.output_mode == "docs":
             return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + work_dir
 
@@ -444,16 +450,16 @@ class BaseEngineer(ABC):
 
         user_message = load(
             "engineer/user",
-            har_path=str(self.har_path),
+            har_path=str(self._shown_har),
             prompt=self.prompt,
             scripts_dir=str(self.scripts_dir),
             existing_client_guidance=self.existing.guidance(),
             additional_instructions=additional_instructions,
             tag_mode_label="Documentation" if is_docs else "Re-engineer",
             run_id=self.run_id,
-            har_parent=str(self.har_path.parent),
+            har_parent=str(self._shown_har.parent),
             existing_label="docs" if is_docs else "scripts",
-            messages_path=str(self.message_store.messages_path.parent),
+            messages_path=str(self._shown_logs()),
             is_fresh=str(self.is_fresh).lower(),
             existing_artifact="documentation" if is_docs else "script",
         )

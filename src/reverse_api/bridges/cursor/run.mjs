@@ -1,10 +1,12 @@
 /**
  * JSON-over-stdio bridge for the Cursor TypeScript SDK.
- * stdin: one JSON object (see CursorEngineer._one_turn in engines/cursor/engineer.py).
+ * stdin: one JSON object on a line (see CursorEngineer._one_turn in engines/cursor/engineer.py). When it asks for the
+ * credentials to be hidden, rae's answers to { "type": "ask" } follow, a line each.
  * stdout: newline-delimited JSON events, ending with { "type": "done", ... } or { "type": "error", ... }.
  */
-import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { Agent } from "@cursor/sdk";
+import { maskedDisk, maskedShell, stopCommands } from "./hidden.mjs";
 
 function emit(obj) {
   process.stdout.write(`${JSON.stringify(obj)}\n`);
@@ -44,7 +46,8 @@ function summarizeEvent(ev) {
   }
 }
 
-const raw = readFileSync(0, "utf-8");
+const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+const raw = (await lines.next()).value ?? "";
 let input;
 try {
   input = JSON.parse(raw);
@@ -75,11 +78,48 @@ if (!prompt || typeof prompt !== "string") {
 }
 
 const settingSources =
-  Array.isArray(input.settingSources) && input.settingSources.length > 0
+  Array.isArray(input.settingSources)
     ? input.settingSources
     : input.cursorWebSearch === false
       ? ["project", "user"]
       : ["project", "user", "plugins", "team"];
+
+const asked = new Map();
+let lastAsked = 0;
+let answering = false;
+
+/** What rae makes of a text the model is about to see, or of one it writes. It fails when rae cannot answer. */
+function ask(kind, payload) {
+  return new Promise((resolve, reject) => {
+    if (!answering) return reject(new Error("rae could not check this answer for credentials, so it is not shown"));
+    const id = ++lastAsked;
+    asked.set(id, { resolve, reject });
+    emit({ type: "ask", id, kind, ...payload });
+  });
+}
+
+async function takeAnswers() {
+  answering = true;
+  try {
+    for (let line = await lines.next(); !line.done; line = await lines.next()) {
+      const { id, answer, error } = JSON.parse(line.value);
+      const { resolve, reject } = asked.get(id);
+      asked.delete(id);
+      if (error === undefined) resolve(answer);
+      else reject(new Error(error));
+    }
+  } catch {
+    // Nothing more can be checked.
+  }
+  answering = false;
+  for (const { reject } of asked.values()) reject(new Error("rae is gone"));
+  stopCommands();
+}
+
+process.on("SIGTERM", () => {
+  stopCommands();
+  process.exit(143);
+});
 
 const usageAgg = {
   input_tokens: 0,
@@ -119,6 +159,15 @@ try {
   };
   if (resumeAgentId && mcpServers) {
     sendOptions.mcpServers = mcpServers;
+  }
+  if (input.hidden) {
+    takeAnswers();
+    // Given with the message, so that the agent can also be reopened by a run that hides nothing.
+    sendOptions.local = {
+      fs: maskedDisk(ask, input.hidden.masked),
+      reportedWorkspacePath: cwd,
+      customTools: { shell: maskedShell(ask, cwd) },
+    };
   }
 
   const run = await agent.send(prompt, sendOptions);
@@ -162,8 +211,10 @@ try {
     message: String(e?.message || e),
     stack: typeof e?.stack === "string" ? e.stack : undefined,
   });
+  stopCommands();
   process.exit(1);
 } finally {
+  stopCommands();
   if (agent) {
     try {
       const ad = agent[Symbol.asyncDispose];
@@ -181,3 +232,5 @@ try {
     }
   }
 }
+// rae keeps stdin open for its answers.
+process.stdin.destroy();

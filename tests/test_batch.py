@@ -20,6 +20,7 @@ from click.testing import CliRunner
 from reverse_api.cli import batch, main
 from reverse_api.cli.batch import Budget, Job, Options, finished_jobs, outcome_of, read_jobs, succeeded
 from reverse_api.runs import context
+from reverse_api.system import processes
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
 CHILD = """
@@ -281,10 +282,10 @@ async def test_a_hung_run_takes_down_what_it_started_elsewhere(tmp_path, monkeyp
     pid = int(await proc.stdout.readline())
     await batch._stop(proc)
     for _ in range(40):  # init reaps it
-        if pid not in batch._processes():
+        if pid not in processes.running():
             break
         await asyncio.sleep(0.05)
-    assert pid not in batch._processes()
+    assert pid not in processes.running()
 
 
 async def test_a_run_asked_to_stop_can_still_answer():

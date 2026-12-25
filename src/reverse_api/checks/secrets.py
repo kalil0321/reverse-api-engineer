@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..privacy.env_lines import statements, unescaped
 from .vocabulary import (
     BINARY_EXTENSIONS,
     CAPTURED_COOKIE_NAMES,
@@ -39,7 +40,7 @@ _NON_WORD_RE = re.compile(r"[^a-z0-9]")
 _INTERPOLATION_RE = re.compile(r"\{[^{}\n]{0,256}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
 # A key that is not an identifier is not an assignment, and as a name it could show a value.
 _DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=")
-_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"')
+_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"', re.S)
 _SINGLE_QUOTED_RE = re.compile(r"'([^']{0,65536})'")
 _INLINE_COMMENT_RE = re.compile(r"\s#")
 _COOKIE_PAIR_RE = re.compile(r"\s{0,16}[A-Za-z0-9_.-]{1,128}=(?!=)")
@@ -249,7 +250,8 @@ def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
     raw = line[match.end() :]
     value = raw.lstrip()
     if value.startswith('"'):
-        quoted = _DOUBLE_QUOTED_RE.match(value)
+        if quoted := _DOUBLE_QUOTED_RE.match(value):
+            return match["key"], unescaped(quoted[1])
     elif value.startswith("'"):
         quoted = _SINGLE_QUOTED_RE.match(value)
     else:
@@ -270,7 +272,7 @@ def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
         return []
 
     secrets: list[tuple[str, str]] = []
-    for line in content.splitlines():
+    for line in statements(content):
         pair = _parse_dotenv_line(line)
         # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
         if pair and (_url_secret(pair[1]) if _is_url(pair[1]) else reads_as_credential(pair[0]) and _is_nontrivial_env_value(pair[1])):
@@ -289,14 +291,18 @@ def _iter_scannable_files(scripts_dir: Path) -> Iterator[Path]:
                 yield Path(dirpath, name)
 
 
-def _read_text_lines(path: Path) -> list[str]:
+def _read_text(path: Path) -> str:
     raw = _read_bounded(str(path))
     if len(raw) > _MAX_FILE_BYTES:
         raise _Unscannable("over 2 MiB")
     if b"\x00" in raw:
         raise _Unscannable("binary")
     # Credentials are ASCII, so a file in another encoding is still scanned whole.
-    return raw.decode("utf-8", errors="replace").splitlines()
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_text_lines(path: Path) -> list[str]:
+    return _read_text(path).splitlines()
 
 
 def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, str] | None:

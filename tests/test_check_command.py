@@ -2,12 +2,14 @@
 
 import json
 import sys
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.checks.health import broken_since, items_of, news_since, shape_of, why_it_failed
+from reverse_api.checks.failures import last_words, what_it_met, why_it_failed
+from reverse_api.checks.health import broken_since, items_of, news_since, shape_of
 from reverse_api.cli import main
 from reverse_api.runs.session import SessionManager
 from tests.fake_secrets import fake_secret
@@ -24,6 +26,14 @@ JOBS = [{"title": f"Job {n}", "url": f"https://a.example/{n}", "salary": 1000 + 
         (json.dumps({"name": "one record"}), 1),
         ("\n".join(json.dumps(job) for job in JOBS), 10),
         ("[]", 0),
+        ("\ufeff" + json.dumps(JOBS), 10),
+        ("page 1\n" + json.dumps({"level": "info"}) + "\n" + json.dumps({"jobs": JOBS}), 10),
+        ("1\n2\n3", 3),
+        ('{"id": 1}\n{"name": "two"}', 2),
+        ('{"id": 1}\n42', 2),
+        ('page 1\n{"id": 1}\n{"name": "two"}', 2),
+        ("[3] pages read", None),
+        ('{"jobs": [', None),
         ("done", None),
         ("", None),
     ],
@@ -92,6 +102,15 @@ def test_no_value_of_the_site_is_kept():
         ("requests.exceptions.HTTPError: 503 Server Error: Service Unavailable", "unreachable"),
         ("error: HTTP/2 403", "blocked"),
         ("error: HTTP 501", "unreachable"),
+        ("urllib.error.URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>", "unreachable"),
+        ("requests.exceptions.ConnectionError: Max retries exceeded (Caused by NameResolutionError(...))", "unreachable"),
+        ("TypeError: fetch failed\n    at node:internal/deps/undici:1:2\n  [cause]: Error: connect ECONNREFUSED 127.0.0.1:1", "unreachable"),
+        ("refused: the site asks for its browser check again (403, 3 sessions tried)", "blocked"),
+        ("error: the browser did not get past the site's check: Page.goto: Timeout 45000ms exceeded.", "blocked"),
+        ("error: the session cookie has expired", "blocked"),
+        ("urllib.error.HTTPError: HTTP Error 429: ", "blocked"),
+        ("error: 500 jobs were expected, 3 came", "failed"),
+        ("error: no job with the number 403", "failed"),
         ("KeyError: 'captcha'", "failed"),
         ("KeyError: 'jobs' at https://a.example/item/403", "failed"),
         ("Traceback (most recent call last):\n  File \"c.py\", line 3\n    get(url, timeout=30)\nKeyError: 'captcha'", "failed"),
@@ -101,6 +120,87 @@ def test_no_value_of_the_site_is_kept():
 )
 def test_why_a_client_stopped(said, status):
     assert why_it_failed(said) == status
+
+
+NODE_FAULT = """/home/me/api_client.js:3
+    const jobs = data.jobs.map((job) => job.id);
+                           ^
+
+TypeError: Cannot read properties of undefined (reading 'map')
+    at main (/home/me/api_client.js:3:28)
+
+Node.js v22.4.0"""
+PYTHON_FAULT = """Traceback (most recent call last):
+  File "/home/me/api_client.py", line 3, in <module>
+    page.goto(url)
+playwright._impl._errors.TimeoutError: Page.goto: Timeout 45000ms exceeded.
+Call log:
+  - navigating to "https://a.example/", waiting until "load"
+"""
+
+
+@pytest.mark.parametrize(
+    ("output", "words"),
+    [
+        (NODE_FAULT, "TypeError: Cannot read properties of undefined (reading 'map')"),
+        (PYTHON_FAULT, "playwright._impl._errors.TimeoutError: Page.goto: Timeout 45000ms exceeded."),
+        ("page 1\nerror: HTTP 403\n\n", "error: HTTP 403"),
+        ("", ""),
+    ],
+)
+def test_the_words_shown_are_those_that_say_why(output, words):
+    assert last_words(output) == words
+
+
+@pytest.mark.parametrize(
+    ("words", "code"),
+    [
+        ("AttributeError: 'list' object has no attribute 'get'", "unexpected_answer"),
+        ("KeyError: 'jobs'", "unexpected_answer"),
+        ("json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)", "not_json"),
+        ("requests.exceptions.HTTPError: 404 Client Error: Not Found for url: https://a.example/jobs", "not_found"),
+        ("ValueError: bad date", None),
+    ],
+)
+def test_what_the_client_met_is_named(words, code):
+    assert (what_it_met(words) or {}).get("code") == code
+
+
+def test_a_product_is_one_record_whatever_the_number_of_its_pictures():
+    product = {"name": "Chair", "price": 5, "stock": 3, "pictures": ["a", "b", "c", "d", "e", "f", "g"]}
+    items, _ = items_of(json.dumps(product))
+    now, _ = items_of(json.dumps({**product, "pictures": ["a"]}), shape_of(items))
+    assert broken_since(shape_of(items), shape_of(now)) == []
+    empty, _ = items_of(json.dumps({**product, "price": None}), shape_of(items))
+    assert [f["message"] for f in broken_since(shape_of(items), shape_of(empty))] == ["price is empty everywhere, 100% of the items had it"]
+
+
+def test_the_fields_beside_a_list_are_watched(client):
+    product = {"name": "Chair", "price": 5, "brand": "Acme", "reviews": JOBS}
+    client(product)
+    assert client({**product, "price": 9, "brand": None})[1]["status"] == "ok"  # one alone may go, as a page's next cursor does
+    client(product)
+    _, result = client({**product, "price": None, "brand": None})
+    assert [f["message"] for f in result["findings"]] == ["brand, price are empty beside the list"]
+
+
+@pytest.mark.parametrize("wrap", [lambda jobs: {"data": {"jobs": jobs}}, lambda jobs: {"by": {str(n): job for n, job in enumerate(jobs)}}])
+def test_a_list_deeper_in_the_answer_is_followed(client, wrap):
+    assert client(wrap(JOBS))[1]["count"] == 10
+    assert client(wrap(JOBS[:9]))[1]["removed"] == 1
+    assert [f["code"] for f in client(wrap(JOBS[:2]))[1]["findings"]] == ["fewer_items"]
+    assert [f["code"] for f in client(wrap([]))[1]["findings"]] == ["no_items"]
+
+
+def test_short_lists_move_without_alarm():
+    few = [{**job, "bonus": 5 if n else None} for n, job in enumerate(JOBS[:2])]
+    assert broken_since(shape_of(JOBS[:4]), shape_of(JOBS[:1])) == []
+    assert broken_since(shape_of(few), shape_of(JOBS[5:7])) == []
+
+
+def test_an_object_whose_keys_are_data_is_one_field():
+    before, now = [{"id": 1, "rates": {"2026-01-01": 1.0}}], [{"id": 1, "rates": {"2026-01-02": 1.0}}]
+    assert broken_since(shape_of(before), shape_of(now)) == []
 
 
 @pytest.fixture
@@ -193,7 +293,7 @@ def test_an_address_in_an_error_loses_its_query(client):
     assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
 
 
-@pytest.mark.parametrize("kept", ["{", "[]", '{"at": "x", "shape": {}}', '{"at": "x", "shape": {"count": 1, "fields": {}, "ids": []}}'])
+@pytest.mark.parametrize("kept", ["{", "[]", '{"at": "x", "shape": {}}', "[" * 100_000, '{"at": "x", "shape": {"count": 1, "fields": {}}}'])
 def test_a_damaged_past_is_no_past(client, tmp_path, kept):
     client(JOBS)
     (past,) = (tmp_path / "checks" / RUN).glob("*.json")
@@ -201,6 +301,143 @@ def test_a_damaged_past_is_no_past(client, tmp_path, kept):
     assert client(JOBS)[1]["compared_with"] is None
 
 
+def test_items_that_hold_nothing_are_no_good_answer(client):
+    code, result = client([{"title": None, "url": ""}] * 3)
+    assert (code, result["status"], result["error"]) == (1, "failed", "every field of every item is empty")
+    assert client(JOBS)[1]["compared_with"] is None
+
+
+def test_a_past_that_cannot_be_written_stops_nothing(client, tmp_path):
+    (tmp_path / "checks").write_text("")
+    code, result = client(JOBS)
+    assert (code, result["status"], result["count"]) == (0, "ok", 10) and "could not be kept" in result["error"]
+    code, result = client(JOBS, "--accept")
+    assert (code, result["status"], result["error_kind"]) == (1, "failed", "permission_denied")
+    assert "kept as the answer" not in CliRunner().invoke(main, ["check", RUN]).output
+
+
+def test_a_past_of_the_first_version_raises_no_alarm(client, tmp_path):
+    """Its fields stop at the first level, and a text that stands for nothing counts as filled."""
+    answer = {"data": {"name": "Chair", "price": 5}, "note": "undefined"}
+    first = {"count": 1, "listed_in": None, "fields": {"data": {"object": 1}, "note": {"text": 1}}, "id_field": None, "ids": []}
+    client(answer)
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    past.write_text(json.dumps({"at": "2026-01-02T03:04:05", "shape": first}))
+    assert [f["code"] for f in client({"note": "undefined"})[1]["findings"]] == ["field_gone"]
+    code, result = client(answer)
+    assert (code, result["status"], result["compared_with"]) == (0, "ok", "2026-01-02T03:04:05")
+    kept = json.loads(past.read_text())["shape"]
+    assert kept["version"] == 3 and "data.name" in kept["fields"]
+
+
+def test_a_past_of_a_later_version_is_not_read(client, tmp_path):
+    client(JOBS)
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    entry = json.loads(past.read_text())
+    entry["shape"]["version"] = 99
+    past.write_text(json.dumps(entry))
+    assert client(JOBS)[1]["compared_with"] is None
+
+
+@pytest.mark.parametrize("answer", [
+    {"errors": [{"message": "HTTP 403"}]},
+    {"data": None, "errors": ["HTTP 403"]},
+    {"error": {"message": "HTTP 403"}},
+    {"error": True, "message": "HTTP 403"},
+    {"error": "HTTP 403", "timestamp": 1, "request_id": "x"},
+    {"error": "HTTP 403", "region": "eu", "attempts": 3, "timestamp": 1},
+    [{"error": "HTTP 403", "id": 1}, {"error": "HTTP 403", "id": 2}],
+])  # fmt: skip
+def test_an_answer_that_is_only_an_error_is_never_a_good_one(client, answer):
+    code, result = client(answer)
+    assert (code, result["status"]) == (1, "blocked") and "HTTP 403" in result["error"]
+    assert client(JOBS)[1]["compared_with"] is None
+
+
+def test_errors_are_not_counted_as_items(client):
+    answer = {"jobs": JOBS[:1], "errors": [{"message": "page 2 was skipped"}, {"message": "page 3 was skipped"}]}
+    code, result = client(answer)
+    assert (code, result["status"], result["count"]) == (0, "ok", 1)
+
+
+def test_a_record_with_a_word_on_what_it_lacks_is_an_answer(client):
+    assert client({"name": "Chair", "price": 5, "error": "no picture"})[1]["status"] == "ok"
+
+
+@pytest.mark.parametrize("answer", [
+    {"data": {"a/b": [{"id": 1}, {"id": 2}]}},
+    {"a~1b/*": [{"id": 1}, {"id": 2}]},
+    {"a.b": 1, "a": {"b": 2}},
+    {"a\\.b": 1, "a.b": 2, "a": {"b": 3, "": 4}},
+])  # fmt: skip
+def test_the_same_answer_is_the_same_whatever_its_keys(client, answer):
+    client(answer)
+    code, result = client(answer)
+    assert (code, result["status"], result["findings"]) == (0, "ok", []) and result["compared_with"]
+
+
+def test_a_past_of_the_second_version_raises_no_alarm(client, tmp_path):
+    """It joined names as they were, and forgot nothing else that is known now."""
+    answer = {"total.all": 3, "page": 1, "data": {"a/b": [{"id": n, "price.eur": n + 1} for n in range(6)]}}
+    client(answer)
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    shape = json.loads(past.read_text())["shape"]
+    shape |= {"version": 2, "listed_in": "data/a/b", "fields": {"id": {"number": 6}, "price.eur": {"number": 6}}}
+    past.write_text(json.dumps({"at": "2026-01-02T03:04:05", "shape": shape}))
+    code, result = client(answer)
+    assert (code, result["compared_with"], result["findings"], result["count"]) == (0, "2026-01-02T03:04:05", [], 6)
+    kept = json.loads(past.read_text())["shape"]
+    assert (kept["version"], kept["listed_in"]) == (3, "data/a~1b")
+
+
+@pytest.mark.parametrize(("said", "status"), [("HTTP 403", "blocked"), ("connection timed out", "unreachable"), ("error: no key", "failed")])
+def test_an_empty_answer_after_an_error_is_never_accepted(client, said, status):
+    code, result = client([], "--accept", stderr=said)
+    assert (code, result["status"]) == (1, status) and said in result["error"] and "--accept does not take" in result["error"]
+    client(JOBS)
+    assert client([], "--accept", stderr=said)[0] == 1
+    assert client(JOBS)[1]["added"] == 0
+    assert client([], "--accept", stderr="0 errors, the site lists no job")[1]["status"] == "ok"
+
+
+def test_an_error_beside_the_items_is_no_failure(client):
+    assert client({"data": {"jobs": JOBS}, "errors": [{"message": "one page was skipped"}]})[1]["count"] == 10
+
+
+def test_many_records_a_line_are_read_in_a_time_that_follows_their_number():
+    logged = "page 1\n" + "\n".join(json.dumps(job) for job in JOBS * 3000)
+    started = time.process_time()
+    assert len(items_of(logged)[0]) == 30_000
+    assert time.process_time() - started < 5
+
+
+def test_a_past_kept_before_texts_were_counted_is_still_read(client, tmp_path):
+    client(JOBS)
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    entry = json.loads(past.read_text())
+    del entry["shape"]["version"], entry["shape"]["texts"], entry["shape"]["around"]
+    past.write_text(json.dumps(entry))
+    assert client(JOBS)[1]["compared_with"]
+
+
+def test_an_empty_answer_with_a_refusal_beside_it_is_a_refusal(client):
+    client(JOBS)
+    _, result = client([], stderr="warning: HTTP Error 403: Forbidden")
+    assert (result["status"], result["error"]) == ("blocked", "the client returned no items; it said: warning: HTTP Error 403: Forbidden")
+
+
 def test_a_run_that_does_not_exist_is_misuse(client):
     result = CliRunner().invoke(main, ["check", "nosuchrun", "--json"])
     assert result.exit_code == 2 and json.loads(result.stdout)["error_kind"] == "misuse"
+
+
+def test_a_client_that_prints_a_table_is_pointed_to_its_json_option(tmp_path):
+    from reverse_api.cli.check import _judge
+
+    script = tmp_path / "api_client.py"
+    ran = {"run_id": RUN, "script_path": str(script), "returncode": 0, "stdout": "Job 1\t1000\n", "stderr": "1 job\n"}
+    hint = f"reverse-api-engineer check {RUN} -- --json"
+    script.write_text('parser.add_argument("--json", action="store_true")\n')
+    assert hint in _judge(ran, (), False)["error"] and hint not in _judge(ran, ("--json",), False)["error"]
+    script.write_text("print('Job 1')\n")
+    assert hint not in _judge(ran, (), False)["error"]
