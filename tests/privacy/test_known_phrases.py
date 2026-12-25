@@ -202,6 +202,10 @@ WRITTEN_DURING_A_RUN = [
     ("SHOP_PWD", '"Autumn Leaves"', "Autumn Leaves"),
     ("SITE_PASSWORD", "`Blue #42!`", "Blue #42!"),
     ("PASSWORD_RESET_CODE", "482913", "482913"),
+    ("PASSWORD_RESET_VERIFICATION_CODE", "482913", "482913"),
+    ("PASSWORD_RESET_NEW_PASSWORD", '"Summer Hill 42!"', "Summer Hill 42!"),
+    ("PASSWORD_CHANGE_OLD_PASSWORD", '"Summer Hill 42!"', "Summer Hill 42!"),
+    *((name, value, value) for name in ("PASSWORD_RESET_API_KEY", "PASSWORD_RESET_CLIENT_SECRET") for value in [fake_secret("k7Q")]),
 ]
 
 
@@ -234,7 +238,7 @@ def test_a_password_is_known_during_a_run_as_it_is_after(app_dir, tmp_path, name
         later.close()
 
 
-@pytest.mark.parametrize("value", ["your_password", "<your password>", "changeme123", "${SITE_PASSWORD}"])
+@pytest.mark.parametrize("value", ["your_password", "Enter your password", "your password here", "changeme123", "${SITE_PASSWORD}"])
 def test_a_blank_the_agent_writes_for_a_password_stays_readable(app_dir, tmp_path, value):
     vault, env = Vault.create(), tmp_path / ".env"
     env.write_text(f"SITE_PASSWORD={value}\n")

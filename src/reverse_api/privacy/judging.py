@@ -30,9 +30,8 @@ _ABOUT_RE = re.compile(
     r"|length|min|max|count|required|enabled|visible|updated|changed|reset|at|date|age|expir\w{0,8}|url|uri|link|path|page|id)$"
 )
 _SETTING_RE = re.compile(
-    r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header)$"
-    r"|[_-](?:ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
-    r"|pass(?:word|wd)?[_-]?(?:reset|policy|change|rotation)[_-](?!(?:code|token|pin|otp|secret)$)"
+    r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|subject|template|sender|deadline|expiry"
+    r"|ms|seconds|minutes|hours|days|timeout|ttl|rounds|iterations|attempts|retries|limit)$"
 )
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
@@ -124,10 +123,10 @@ def names_a_password(name: str) -> bool:
 
 def is_saved_credential(name: str, value: str) -> bool:
     """Whether a line of a ``.env`` holds a credential, and not a setting or the blank to fill in."""
-    if _is_placeholder(value) and (value[0] == "<" or not any(c.isspace() for c in value)):  # "Wish You Were Here" is a password
+    if _is_placeholder(re.sub(r"(?i)\s+here$", "", value)):  # "Wish You Were Here" is a password
         return False
     if _PASSWORD_NAME_RE.search(name):
-        return names_a_password(name)
+        return names_a_password(name) or (is_literal(value) and any(c.isalpha() for c in value))  # PASSWORD_RESET_API_KEY
     return names_a_credential(name) and holds_value(name, value)
 
 
