@@ -105,9 +105,10 @@ def test_a_private_key_keeps_its_lines(vault, masker, newline, ends):
         assert vault.fill(shown) == text
 
 
+@pytest.mark.parametrize("start", ["", "/", "//"], ids=["drawn", "a slash first", "two slashes first"])
 @pytest.mark.parametrize("escape", [str, lambda text: text.replace("/", "\\/")], ids=["plain", "slashes escaped"])
-def test_a_private_key_in_a_field(masker, escape):
-    lines = private_key()
+def test_a_private_key_in_a_field(masker, escape, start):
+    lines = [start + line[len(start) :] for line in private_key()]
     pem = "\n".join([f"-----BEGIN {'EC'} PRIVATE KEY-----", *lines, "-----END EC PRIVATE KEY-----"])
     shown = masker.text(escape(json.dumps({"pem": pem, "id": 7})))
     assert json.loads(shown)["id"] == 7
