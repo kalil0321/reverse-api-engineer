@@ -22,7 +22,23 @@ _PLAIN_KEYS = frozenset({"key", "keys", "pass", "sig", "signature", "translation
 _SIGN_IN_PARAMETERS = frozenset({"code", "state", "ticket", "assertion", "code_verifier", "samlresponse", "samlrequest", "samlart"})
 _SIGNING_PARAMETERS = frozenset({"key", "sig", "signature"})
 _COOKIE_ATTRIBUTES = frozenset({"path", "domain", "expires", "max-age", "samesite", "priority", "version", "comment"})
-_NOT_PASSWORDS = frozenset({"true", "false", "null", "none", "undefined", "password", "text", "off", "on"})
+_NOT_PASSWORDS = frozenset({"true", "false", "null", "none", "undefined", "password", "text", "off", "on", "required", "invalid"})
+_LONGEST_MESSAGE = 200
+# What a site says of a password in the field that bears its name: a mistake in a form, a label. Whole sentences only,
+# for a password made of words may hold some of these: "you must be kidding".
+_SAID_OF_ONE_RE = re.compile(
+    r"(?i)\b(?:must|should|may|cannot|can't|can not|doit|doivent)\s(?:\w+\s)?(?:be|have|contain|include|exceed|contenir|avoir|comporter|être|faire)\b"
+    r".*\b(?:least|most|char\w*|digits?|letters?|numbers?|symbols?|same|different|between|longer|shorter|strings?|valid|provided|specified|empty|blank|null"
+    r"|caract\w*|chiffres?|lettres?|majuscules?|vide)\b"
+    r"|\b(?:is|are|est)\s(?:required|invalid|incorrect|wrong|missing|blank|empty|not valid|not correct|requis|obligatoire|invalide|incorrecte?)[.!]?$"
+    r"|(?:^|\b(?:is|est)\s)(?:too|trop)\s(?:short|long|weak|common|courte?|longue?|faible)(?:\s\([^()]*\))?[.!]?$"
+    r"|\b(?:do not|does not|don't|doesn't)\smatch[.!]?$|^(?:at least|minimum(?: of)?|au moins)\s\d+\s(?:char|letter|digit|caract)\w*[.!]?$"
+    r"|^(?:(?:please|the|your|a|new|current|old|enter|choose|create|confirm|repeat|forgot|reset|change|show|hide|wrong|invalid|incorrect"
+    r"|le|votre|un|nouveau|ancien|saisissez|entrez|choisissez|confirmez)\s){0,4}"
+    r"(?:password|passcode|passphrase|mot de passe)(?:\s(?:again|oublié|actuel))?\s?[.?!:*…]{0,3}$"
+)
+# "The password is SHA256" says how it is kept.
+_ALGORITHM_RE = re.compile(r"(?i)(?:sha|md|aes|rsa|base|utf|ascii|argon|bcrypt|scrypt|pbkdf)[-_]?\d")
 
 # What is said of a credential, and not one: passwordHint, token_type.
 _ABOUT_RE = re.compile(
@@ -95,7 +111,7 @@ def holds_value(name: str, value: str) -> bool:
     if STAND_IN_RE.search(value) or (value[:1] in ("{", "[") and not _BRACKETED_RE.match(value)):
         return False  # its own fields are looked at one by one
     if _PASSWORD_RE.search(name):
-        return value.lower() not in _NOT_PASSWORDS
+        return value.lower() not in _NOT_PASSWORDS and not (len(value) <= _LONGEST_MESSAGE and _SAID_OF_ONE_RE.search(value))
     if len(value) < 6 or any(c.isspace() for c in value) or value.lower().startswith(("http://", "https://", "/", "${")):
         return False
     return len(value) >= 16 or any(c.isdigit() for c in value) or not (value.islower() or value.istitle() or value.isupper())
@@ -158,6 +174,13 @@ def is_mixed(value: str) -> bool:
     if len(value) < 8 or value[0] == "#" or any(c.isspace() or c in "/{}()<>" for c in value):
         return False
     return any(c.isdigit() for c in value) and any(c.isalpha() for c in value) and _WORDS_AND_NUMBERS_RE.fullmatch(value) is None
+
+
+def is_told(value: str, *, spoken: bool) -> bool:
+    """Whether what follows "password:" in a text is one. ``spoken`` after "password is", where no code stands."""
+    if STAND_IN_RE.search(value) or _is_placeholder(value) or _CODE_RE.search(value) or _ALGORITHM_RE.match(value):
+        return False
+    return is_mixed(value) or (spoken and sum(c.isdigit() for c in value) >= 2 and any(c.isalpha() for c in value))
 
 
 def is_code(name: str, value: str) -> bool:
