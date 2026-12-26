@@ -462,9 +462,9 @@ class Session:
             worker.join(moment)
         if not worker.is_alive():
             return
+        with contextlib.suppress(KeyboardInterrupt, OSError, UnicodeError):  # nor does a closed terminal cut the run short
+            print(" saving the run… ctrl+c leaves now and can lose it", file=self.real_err, flush=True)
         with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
-            with contextlib.suppress(OSError, UnicodeError):  # a closed terminal does not cut the run short
-                print(" saving the run… ctrl+c leaves now and can lose it", file=self.real_err, flush=True)
             worker.join(timeout - moment)
 
     def end_worker(self) -> None:

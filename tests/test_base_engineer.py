@@ -877,12 +877,23 @@ class TestSyncFolderNaming:
         eng.sync.stop()
         assert bool(list(tmp_path.glob("scripts/*/api_client.py"))) == copied and (tmp_path / "scripts").exists() == copied
 
+    def test_a_stopped_run_that_cannot_be_copied_keeps_its_result(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync._unopened = "jobs_api"
+        monkeypatch.setattr("reverse_api.engines.syncing.has_files", MagicMock(side_effect=PermissionError("no")))
+        eng.sync.stop()
+        eng.ui.sync_error.assert_called_once()
+
     def test_a_run_stopped_in_a_session_stays_stopped_once_the_session_is_gone(self, tmp_path, monkeypatch):
         eng = self._engineer(tmp_path, monkeypatch)
-        monkeypatch.setattr("reverse_api.repl.ledger._bridge", MagicMock(stopping=True))
-        assert eng.sync.was_stopped()
+        session = MagicMock(stopping=False)
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", session)
+        monkeypatch.setattr(eng.sync, "folder_name", lambda: "jobs_api")
+        eng.sync.start()
+        session.stopping = True
         monkeypatch.setattr("reverse_api.repl.ledger._bridge", None)
         assert eng.sync.was_stopped()
+        eng.sync.stop()
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
         import threading

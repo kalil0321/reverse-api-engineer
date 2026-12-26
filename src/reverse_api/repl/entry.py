@@ -51,9 +51,9 @@ def run_session(
             left = True
         finally:
             # The loop's handlers went with it; another kill while the run wraps up still exits normally, so atexit runs.
-            for name in ("SIGTERM", "SIGHUP"):
-                if hasattr(signal, name):
-                    signal.signal(getattr(signal, name), exit_on_signal)
+            signal.signal(signal.SIGTERM, exit_on_signal)
+            if hasattr(signal, "SIGHUP"):
+                signal.signal(signal.SIGHUP, lambda *_: None)  # the terminal closes: the run is saved all the same
             session.end_worker()  # done already, unless the app itself failed
             try:
                 # At once: the run can take a moment to close. The terminal can be gone, or the user press ctrl+c again.

@@ -3,6 +3,7 @@
 import asyncio
 import io
 import secrets
+import signal
 import threading
 import time
 from concurrent.futures import Future
@@ -2859,6 +2860,30 @@ class TestReviewedSession:
             session.wait_for_run(timeout=5)
         except KeyboardInterrupt:
             pytest.fail("the ctrl+c escaped, so the transcript would not print")
+
+    @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no SIGHUP")
+    def test_closing_the_terminal_while_the_run_is_saved_loses_nothing(self, app_session, monkeypatch):
+        import os
+
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+        saved: list = []
+
+        async def left():
+            session.worker = threading.Thread(target=lambda: (__import__("time").sleep(0.3), saved.append(True)), daemon=True)
+            session.worker.start()
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", left)
+        monkeypatch.setattr(session, "print_transcript", lambda over=True: over or os.kill(os.getpid(), signal.SIGHUP))
+        before = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
+        try:
+            entry.run_session()
+        finally:
+            for signum, handler in before.items():
+                signal.signal(signum, handler)
+        assert saved == [True]
 
     def test_a_hurried_second_ctrl_c_loses_nothing_before_the_user_is_told(self, app_session, monkeypatch):
         session, _history = app_session
