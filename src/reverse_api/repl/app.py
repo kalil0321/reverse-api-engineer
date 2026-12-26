@@ -15,7 +15,6 @@ import time
 import warnings
 from collections.abc import Callable
 from concurrent.futures import Future
-from pathlib import Path
 from typing import IO, Any, cast
 
 from prompt_toolkit.application import Application
@@ -90,8 +89,7 @@ class Session:
 
     def open(self, target: str) -> None:
         """A clicked link, or /open: read at each click, so a changed setting counts at once."""
-        folders = [folder for folder in (*(self.bridge.workspace or ()), Path.cwd()) if folder]
-        if not open_target(target, context.config_manager.get("editor"), folders):
+        if not open_target(target, context.config_manager.get("editor")):
             self.view.notice(f"this link cannot be opened from here · {target}")
             self.invalidate()
 
@@ -298,12 +296,14 @@ class Session:
         self.worker.start()
 
     def report(self, error: str) -> None:
-        """An error that ended a run. It is shown even when /new left that run: a capture may be lost."""
-        if self.st.leaving:
+        """What went wrong in a run. It is shown even when /new left that run: a capture may be lost."""
+        with self.bridge.turn:  # /new does not come in between
+            left = self.st.leaving
+            if not left:
+                self.view.error(error)
+        if left:
             self.late.append(f"the run you left: {error}")
             self.call_soon(self.tell_late)
-        else:
-            self.view.error(error)
 
     def tell_late(self) -> None:
         while self.late:
@@ -382,7 +382,7 @@ class Session:
         """Queued messages go back to the user: they were written for another conversation than the next one."""
         if not messages:
             return
-        if self.buf.text or len(messages) > 1:
+        if self.buf.text or self.st.picker is not None or len(messages) > 1:  # a picker reads the bar too
             self.view.notice(f"{why} · not sent, ↑ brings back: {' · '.join(messages)}")
         else:
             self.buf.text = messages[0]
@@ -412,7 +412,7 @@ class Session:
     def interrupt(self) -> None:
         """ctrl+c: stop the run, then leave; with no run, clear the bar, then leave."""
         st = self.st
-        if st.running and self.bridge.stopping:
+        if st.running and self.bridge.stopping and not st.queue:
             self.quit()  # quitting waits for the run's cleanup instead of cutting it short
         elif st.running or st.waiting:
             self.stop()

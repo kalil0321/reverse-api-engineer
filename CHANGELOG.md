@@ -62,7 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual mode says how many answers it could not read and marks them in the capture, and tells you when a later tab could not be recorded.
 - A message sent to a session that fails before it answers comes back to the bar, with those queued behind it, instead of being lost or starting another run.
 - Esc at the very start of a Claude run also stops the short request that names its folder.
-- A link opens the file it names when that name holds an emoji, and a link such as `README.md` opens from the client's folder.
+- A link opens the file it names when that name holds an emoji.
 
 ## [0.19.0] - 2026-12-23
 

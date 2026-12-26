@@ -24,7 +24,7 @@ def typed_address(text: str) -> str:
     text = text.strip()
     if has_scheme(text):
         return re.sub(r"\s", "%20", text)
-    marked = re.search(r"[/\\=@\[]|[?:]\S", text)
+    marked = re.search(r"[/\\=@\[]|[?:]\S|\S#\S|^\S*\.\S*[?#]", text)
     if not marked and (re.search(r"\s", text) or not re.search(r"[.#]", text) and text.lower() != "localhost"):
         return f"https://www.google.com/search?q={quote_plus(text)}"
     text = re.sub(r"\s", "%20", text.lstrip("/"))

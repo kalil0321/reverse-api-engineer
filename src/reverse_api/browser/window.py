@@ -20,11 +20,11 @@ _RELATED = [{"type": "service_worker", "exclude": True}, {"type": "shared_worker
 
 
 def _warn(message: str) -> None:
-    """Says what a capture lacks, also when /new left its run: what it prints then is not shown."""
+    """Says what a capture lacks, also when /new left its run: what is printed then is not shown."""
     from ..repl.ledger import active
 
     session = active()
-    if session is not None and session.st.leaving:
+    if session is not None:
         session.report(message)
     else:
         print(message)
@@ -140,15 +140,16 @@ class WindowRecording:
 
     async def _empty_tab(self) -> str:
         """The tab rae's own Chrome opens on. The tabs of an earlier time can come before it, or in its place."""
-        asked = False
-        for tenth in range(100):
+        asked, tenth, last = False, 0, 100
+        while tenth < last:
             for tab, session in self.tabs.items():
                 if session and self._pages.get(tab) in ("", "about:blank"):
                     return tab
             if tenth >= 20 and self.tabs and not asked:
-                asked = True
+                asked, last = True, tenth + 80
                 await self.chrome.call("Target.createTarget", {"url": "about:blank"})
             await asyncio.sleep(0.1)
+            tenth += 1
         raise DevToolsError("Chrome opened no tab")
 
     async def _ask_where(self, session: str) -> None:

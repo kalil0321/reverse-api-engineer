@@ -1,6 +1,7 @@
 """What a click in the session opens, and which paths of the agent's words can be clicked."""
 
 import nturl2path
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,8 @@ def started(monkeypatch):
 def on(monkeypatch, platform, *editors):
     monkeypatch.setattr(opening.sys, "platform", platform)
     monkeypatch.setattr(opening, "installed_editors", lambda: list(editors))
+    if platform == "linux" and os.name == "nt":  # which calls every file executable
+        monkeypatch.setattr(opening.os, "access", lambda *_args: False)
 
 
 @pytest.fixture

@@ -43,7 +43,7 @@ class PastRuns:
             closing = self.session.st.running and self.session.bridge.stopping
             # A run wrapping up records its cost last: the list waits for it rather than show the cost before,
             # unless a conversation or a prompt already waits for that.
-            if closing and self.session.after_run is None and not self.session.st.queue:
+            if closing and self.session.after_run is None and not self.session.st.queue and not self.session.undelivered:
                 self.session.after_run = lambda: self.pick_run(cmd, title, then, keep, empty, current)
                 return
         runs = context.session_manager.get_history(limit=len(context.session_manager.history))

@@ -444,10 +444,7 @@ class LedgerUI:
         _ = message
 
     def sync_error(self, message: str) -> None:
-        if self.st.leaving:
-            self.b.report(f"sync error: {message}")
-        else:
-            self.view.notice(f"sync error: {message}")
+        self.b.report(f"sync error: {message}")
         self._changed()
 
 

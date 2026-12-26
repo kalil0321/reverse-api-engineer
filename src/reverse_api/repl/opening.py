@@ -8,10 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 from markdown_it import MarkdownIt
@@ -56,17 +55,14 @@ def _installed(app: str, command: str) -> bool:
         return shutil.which(command) is not None
 
 
-def open_target(target: str, editor: str | None = None, folders: Sequence[Path] = ()) -> bool:
+def open_target(target: str, editor: str | None = None) -> bool:
     """Opens a clicked link: a web page, or a file or folder of this machine. An answer can hold any other link,
-    which is left alone. Without an ``editor`` that is there, the system opens a file it shows, else shows where it is.
-    A link such as README.md is looked for in ``folders``."""
+    which is left alone. Without an ``editor`` that is there, the system opens a file it shows, else shows where it is."""
     try:
         if target.lower().startswith(("http://", "https://")):
             _system(target)
             return True
         path = Path(file_path(target) if target.lower().startswith("file:") else target)
-        if not path.is_absolute():
-            path = next((there for folder in folders if (there := folder / unquote(target)).exists()), path)
         if not path.is_absolute() or on_another_machine(str(path)) or not path.exists():
             return False
         real = path.resolve()  # what a link leads to is what opens

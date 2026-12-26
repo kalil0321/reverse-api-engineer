@@ -1574,15 +1574,37 @@ class TestRunLifecycle:
         start.assert_not_called()
         assert session.buf.text == "then the prices" and not session.st.run_open
 
-    def test_a_link_beside_the_client_opens_from_its_folder(self, app_session, tmp_path):
+    def test_a_message_given_back_does_not_land_in_a_setting(self, app_session):
         session, _history = app_session
-        (tmp_path / "READ ME.md").write_text("x")
-        session.bridge.workspace = (tmp_path, None)
-        with patch("reverse_api.repl.opening._show") as show:
-            session.open("READ%20ME.md")
-            session.open("absent.md")
-        show.assert_called_once_with((tmp_path / "READ ME.md").resolve())
-        assert "cannot be opened from here · absent.md" in plain(session.transcript)
+        session.loop = Loop()
+        session.st.running, session.continuing, session.st.queue = True, True, ["add pagination"]
+        session.st.picker = MagicMock(question=False)
+        session.finish({"error": "no such thread"})
+        assert session.buf.text == "" and "↑ brings back: add pagination" in plain(session.transcript)
+
+    def test_the_list_of_runs_does_not_separate_messages_of_a_failed_session(self, app_session):
+        session, history = app_session
+        history.history, history.get_history.return_value = [], []
+        later: list = []
+        session.loop = type("Later", (), {"call_soon_threadsafe": lambda self, fn: later.append(fn)})()
+        session.st.running, session.continuing, session.st.queue = True, True, ["first"]
+        from_the_run(session.finish, {"error": "no such thread"})
+        session.run_command("/history")
+        session.submit("second")
+        with patch.object(session, "start") as start:
+            for call in later:
+                call()
+        start.assert_not_called()
+        assert "↑ brings back: first · second" in plain(session.transcript)
+
+    def test_ctrl_c_with_a_prompt_waiting_drops_it_before_it_quits(self, app_session):
+        session, _history = app_session
+        session.st.running, session.bridge.stopping, session.st.queue = True, True, ["next"]
+        with patch.object(session, "quit") as leave:
+            session.interrupt()
+            assert session.st.queue == [] and not leave.called
+            session.interrupt()
+        leave.assert_called_once()
 
     def test_a_prompt_typed_after_esc_is_a_run_of_its_own(self, app_session):
         session, _history = app_session

@@ -198,6 +198,9 @@ async def test_without_an_address_a_page_asks_for_one(tmp_path, typed, opened):
         ("//payroll", "http://payroll"),
         ("payroll.internal? ticket=example", "https://payroll.internal?%20ticket=example"),
         ("C:\\HR\\pay report.xlsx", "https://C:\\HR\\pay%20report.xlsx"),
+        ("payroll.internal#Q1 draft", "https://payroll.internal#Q1%20draft"),
+        ("payroll.internal? token", "https://payroll.internal?%20token"),
+        ("jobs in C# and Java", "https://www.google.com/search?q=jobs+in+C%23+and+Java"),
         ("jobs in C# in Paris?", "https://www.google.com/search?q=jobs+in+C%23+in+Paris%3F"),
         ("jobs at example.com & co", "https://www.google.com/search?q=jobs+at+example.com+%26+co"),
     ],
@@ -888,12 +891,11 @@ async def test_a_later_tab_that_cannot_be_recorded_is_told(capsys, closed):
     assert ("could not be recorded" in capsys.readouterr().out) == (not closed)
 
 
-@pytest.mark.parametrize("left", [False, True])
-def test_what_a_capture_lacks_is_told_even_after_new(monkeypatch, capsys, left):
+@pytest.mark.parametrize("in_session", [False, True])
+def test_what_a_capture_lacks_goes_to_the_session_or_the_terminal(monkeypatch, capsys, in_session):
     from reverse_api.browser import window
 
     session = MagicMock()
-    session.st.leaving = left
-    monkeypatch.setattr("reverse_api.repl.ledger.active", lambda: session)
+    monkeypatch.setattr("reverse_api.repl.ledger.active", lambda: session if in_session else None)
     window._warn("part of the traffic could not be read")
-    assert session.report.called == left and ("part of" in capsys.readouterr().out) != left
+    assert session.report.called == in_session and ("part of" in capsys.readouterr().out) != in_session

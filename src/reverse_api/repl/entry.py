@@ -44,13 +44,15 @@ def run_session(
         session.st.engineer_target, session.st.engineer_chosen = (str(target), str(run.get("prompt") or "")), True
     session.menus.find_target()
     try:
-        with contextlib.suppress(KeyboardInterrupt):
-            asyncio.run(session.run())
-        # The loop's handlers went with it; another kill while the run wraps up still exits normally, so atexit runs.
-        for name in ("SIGTERM", "SIGHUP"):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), exit_on_signal)
-        session.wait_for_run()
+        try:
+            with contextlib.suppress(KeyboardInterrupt):
+                asyncio.run(session.run())
+        finally:
+            # The loop's handlers went with it; another kill while the run wraps up still exits normally, so atexit runs.
+            for name in ("SIGTERM", "SIGHUP"):
+                if hasattr(signal, name):
+                    signal.signal(getattr(signal, name), exit_on_signal)
+            session.wait_for_run()
     finally:
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session
     session.print_transcript()

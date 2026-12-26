@@ -305,7 +305,7 @@ def nothing_starts(monkeypatch):
         "reverse_api.browser.chrome.check_auto_connect",
         "reverse_api.browser.chrome.check_browser_url",
         "reverse_api.repl.updates.check_for_updates",
-        "reverse_api.repl.app.Session",
+        "reverse_api.repl.entry.Session",
         "reverse_api.cli.run.run",
         "subprocess.run",
     ):
