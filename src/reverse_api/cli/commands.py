@@ -10,7 +10,7 @@ from .. import __version__
 from . import start
 from .agent import agent
 from .engineer import engineer
-from .options import LazyModelChoice, Usd
+from .options import Count, LazyModelChoice, Usd
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -92,7 +92,7 @@ Exit codes:
 )
 @click.argument("file", type=click.File("r", encoding="utf-8"))
 @click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
-@click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
+@click.option("--parallel", "-j", type=Count(16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
 @click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
@@ -187,7 +187,7 @@ JSON output (--json) is always a flat array (possibly empty []).
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
 @click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
-@click.option("--limit", "-n", type=click.IntRange(min=0), default=None, help="Limit number of results.")
+@click.option("--limit", "-n", type=Count(), default=None, help="Limit number of results.")
 @click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")

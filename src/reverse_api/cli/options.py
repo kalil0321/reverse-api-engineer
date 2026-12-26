@@ -32,6 +32,24 @@ class LazyModelChoice(click.ParamType):
         return self._load().shell_complete(ctx, param, incomplete)
 
 
+class Count(click.ParamType):
+    """A whole number from 1, up to ``most`` when there is one."""
+
+    name = "number"
+
+    def __init__(self, most: int | None = None) -> None:
+        self.most = most
+
+    def convert(self, value: Any, param: click.Parameter | None, ctx: click.Context | None) -> int:
+        try:
+            number = int(value)
+        except ValueError:
+            number = 0
+        if number < 1 or (self.most and number > self.most):
+            self.fail(f"please enter a whole number from 1 to {self.most}" if self.most else "please enter a positive number", param, ctx)
+        return number
+
+
 class Usd(click.ParamType):
     """A positive, finite amount."""
 

@@ -114,8 +114,17 @@ class WindowRecording:
             target = next((tab for tab, session in self.tabs.items() if session), "")
         if target not in self.tabs:
             raise DevToolsError("Chrome opened no tab")
+        await self._ready(self.tabs[target])
         # Not awaited: a slow page, or one the user leaves at once for another, is no reason to stop.
         self._do(self.chrome.call("Page.navigate", {"url": start_url}, self.tabs[target]))
+
+    async def _ready(self, session: str | None) -> None:
+        """Waits for a new, empty tab to be idle: sent to a page before that, Chrome can leave out its first requests."""
+        idle = "new Promise(done => requestIdleCallback(() => done(), {timeout: 1000}))"
+        try:
+            await self.chrome.call("Runtime.evaluate", {"expression": idle, "awaitPromise": True}, session, timeout=3.0)
+        except DevToolsError:
+            pass  # it is opened all the same
 
     async def _new_window(self) -> str:
         opening = asyncio.ensure_future(self.chrome.call("Target.createTarget", {"url": "about:blank", "newWindow": True}))
