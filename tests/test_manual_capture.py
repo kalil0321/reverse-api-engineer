@@ -500,3 +500,27 @@ def test_a_capture_without_a_har_is_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr("signal.signal", lambda *_: None)
     with pytest.raises(RuntimeError, match="before its traffic could be saved"):
         ManualBrowser("r1", "p", output_dir=str(tmp_path)).start()
+
+
+async def test_devtools_open_uses_bounded_ws_message_size(monkeypatch):
+    from reverse_api.browser import devtools
+
+    seen = {}
+
+    class FakeSession:
+        async def ws_connect(self, url, max_msg_size):
+            seen["url"] = url
+            seen["max_msg_size"] = max_msg_size
+            raise devtools.aiohttp.ClientError("stop")
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(devtools.aiohttp, "ClientSession", FakeSession)
+    client = devtools.DevTools("ws://127.0.0.1:9222/devtools/browser/test", lambda *_: None)
+    with pytest.raises(devtools.DevToolsError):
+        await client.open(timeout=1.0)
+    await client.close()
+
+    assert seen["max_msg_size"] == devtools.MAX_WS_MESSAGE_SIZE
+    assert seen["max_msg_size"] > 0
