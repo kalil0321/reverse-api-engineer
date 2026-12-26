@@ -10,6 +10,7 @@ from ..config import DEFAULT_OPENCODE_PROVIDER
 from ..engines.claude.options import build_sdk_effort, predates_effort
 from ..paths import get_base_output_dir
 from . import context
+from .clients import client_languages
 from .session import with_session
 
 
@@ -29,7 +30,7 @@ def output_dir_for(run_id: str, given: str | None) -> str | None:
     paths = run.get("paths")
     recorded = paths.get("script_path") if isinstance(paths, dict) else None
     folder = Path(recorded).parent if isinstance(recorded, str) and recorded else None
-    if folder and folder.is_dir() and (folder.parent.name, folder.name) == ("scripts", run_id):
+    if folder and (folder.parent.name, folder.name) == ("scripts", run_id) and client_languages(run_id, str(folder.parent.parent)):
         return str(folder.parent.parent)
     saved: str | None = context.config_manager.get("output_dir")
     return saved

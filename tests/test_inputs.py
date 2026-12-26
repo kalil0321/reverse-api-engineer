@@ -451,6 +451,19 @@ class TestEngineerDryRun:
         _, payload = self.run("abc123", "--dry-run", *(["-o", asked] if asked else []))
         assert tmp_path / payload["would_run"]["output_dir"] == tmp_path / expected
 
+    def test_a_client_that_was_moved_is_engineered_where_it_went(self, saved, tmp_path, monkeypatch):
+        old, new = (tmp_path / base / "scripts" / "abc123" for base in ("first", "second"))
+        old.mkdir(parents=True)
+        new.mkdir(parents=True)
+        (old / "notes.txt").touch()
+        (new / "api_client.js").touch()
+        context.session_manager.add_run("abc123", "p", paths={"har_dir": str(self.har(tmp_path)), "script_path": str(old / "api_client.js")})
+        saved(output_dir=str(tmp_path / "second"))
+        run = MagicMock(return_value={})
+        monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", run)
+        engineering.run_engineer("abc123")
+        assert run.call_args.kwargs["output_dir"] == str(tmp_path / "second")
+
     def test_a_malformed_history_entry_is_a_missing_har(self):
         context.session_manager.add_run("abc123", "the jobs", paths=42)
         assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
