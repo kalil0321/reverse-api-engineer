@@ -54,13 +54,15 @@ def run_session(
                     signal.signal(getattr(signal, name), exit_on_signal)
             session.end_worker()  # done already, unless the app itself failed
             try:
-                with contextlib.suppress(OSError):  # the terminal can be gone
-                    session.print_transcript()  # at once: the run can take a moment to close
+                # At once: the run can take a moment to close. The terminal can be gone, or the user press ctrl+c again.
+                with contextlib.suppress(OSError, KeyboardInterrupt):
+                    session.print_transcript(over=False)
             finally:
                 session.wait_for_run()
     finally:
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session
-    session.print_transcript()
+        with contextlib.suppress(OSError):
+            session.print_transcript()
 
 
 def exit_on_signal(signum: int, _frame: Any) -> None:

@@ -80,7 +80,7 @@ async def _generate_folder_name_in_time(prompt: str, wanted: Callable[[], bool])
     if naming.done():
         return naming.result()
     naming.cancel()
-    await asyncio.wait({naming})
+    await asyncio.gather(naming, return_exceptions=True)
     return _slugify(prompt)
 
 

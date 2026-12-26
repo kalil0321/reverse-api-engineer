@@ -1,5 +1,6 @@
 """Tests for engines/base.py - BaseEngineer abstract class."""
 
+import asyncio
 import os
 import shlex
 import sys
@@ -836,6 +837,30 @@ class TestSyncFolderNaming:
         assert not asked[0].pop("wanted")(), "the run is over"
         assert eng.sync.watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
+
+    @pytest.mark.parametrize("stop", [KeyboardInterrupt, asyncio.CancelledError])
+    def test_a_stopped_run_says_so_to_the_one_that_names_its_folder(self, tmp_path, monkeypatch, stop):
+        import time
+
+        from reverse_api.engines.runner import _run
+
+        gave_up = []
+
+        def slow_name(prompt, wanted, **kwargs):
+            deadline = time.monotonic() + 5
+            while wanted() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            gave_up.append(not wanted())
+            return "jobs_api"
+
+        async def stopped():
+            raise stop
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", slow_name)
+        monkeypatch.setattr(eng, "analyze_and_generate", stopped)
+        _run(eng, [])
+        assert gave_up == [True]
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
         import threading

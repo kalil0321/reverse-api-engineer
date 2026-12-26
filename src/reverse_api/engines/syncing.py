@@ -22,6 +22,7 @@ class ClientSync:
         self._naming: threading.Thread | None = None
         self._lock = threading.Lock()
         self._closed = False
+        self.stopped = False  # the run was stopped: a name for its folder is no longer waited for
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
@@ -33,7 +34,7 @@ class ClientSync:
         paid = self.engineer.max_cost is None and not self.engineer.resume_session
 
         def wanted() -> bool:
-            return not (self.is_closed() or (session and session.stopping))
+            return not (self.stopped or self.is_closed() or (session and session.stopping))
 
         if self.engineer.names_folder_with_claude and paid and wanted():
             name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False, wanted=wanted)

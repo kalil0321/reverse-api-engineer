@@ -413,9 +413,11 @@ class Session:
     def interrupt(self) -> None:
         """ctrl+c: stop the agent, then leave; when it is not working, clear the bar, then leave."""
         st = self.st
-        if st.running and self.bridge.stopping and not (st.queue or self.undelivered):
+        asked = bool(st.queue or self.undelivered)
+        working = st.running and not (st.opening or st.leaving)
+        if working and self.bridge.stopping and not asked:
             self.quit()  # quitting waits for the run's cleanup instead of cutting it short
-        elif st.running:
+        elif working or asked:
             self.stop()
         elif self.buf.text:
             self.buf.reset()
@@ -455,9 +457,10 @@ class Session:
         if worker is None:
             return
         with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
-            worker.join(min(timeout, 0.5))
+            worker.join(0.5)
             if worker.is_alive():
-                print(" saving the run… ctrl+c to leave without waiting", file=self.real_err, flush=True)
+                with contextlib.suppress(OSError, UnicodeError):  # a closed terminal does not cut the run short
+                    print(" saving the run… ctrl+c to leave without waiting", file=self.real_err, flush=True)
                 worker.join(timeout)
 
     def end_worker(self) -> None:
@@ -498,17 +501,18 @@ class Session:
         finally:
             sys.stdout, sys.stderr = self.real_out, self.real_err
 
-    def print_transcript(self) -> None:
-        """Leave the session in the terminal's history, like a normal command's output. Again: what came since."""
+    def print_transcript(self, over: bool = True) -> None:
+        """Leave the session in the terminal's history, like a normal command's output. Again: what came since.
+        Until it is ``over``, a message still being written is left for the next time."""
         self.tell_late()
-        self.view.flush_live()
+        if over:
+            self.view.flush_live()
         console = Console(force_terminal=sys.stdout.isatty(), highlight=False, theme=THEME)
         if self.printed is None:
             self.printed = 0
             for line in self.view.header_text():
                 console.print(line)
-        items = self.transcript.items[self.printed :]
-        self.printed += len(items)
-        for item in items:
+        for item in self.transcript.items[self.printed :]:
             renderable: RenderableType = Text.from_ansi(item.text) if isinstance(item, Raw) else item
             console.print(renderable)
+            self.printed += 1

@@ -2531,7 +2531,7 @@ class TestEngineerTarget:
         monkeypatch.setattr(entry, "Session", lambda: runs)
         monkeypatch.setattr(runs, "run", AsyncMock())
         monkeypatch.setattr(runs, "wait_for_run", lambda: None)
-        monkeypatch.setattr(runs, "print_transcript", lambda: None)
+        monkeypatch.setattr(runs, "print_transcript", lambda over=True: None)
         entry.run_session(mode="engineer", target="nba1")
         assert runs.st.engineer_target == ("nba1", "last night's NBA scores")
 
@@ -2731,6 +2731,17 @@ class TestReviewedSession:
         session.app.exit.assert_called_once()
         assert session.bridge.follow_ups.get_nowait() is None
 
+    @pytest.mark.parametrize("state", ["reopening", "leaving"])
+    def test_ctrl_c_leaves_at_once_when_the_agent_has_nothing_to_do(self, app_session, state):
+        session, _history = app_session
+        session.app, session.st.running, session.buf.text = MagicMock(), True, "half a message"
+        setattr(session.st, state, True)
+        session.bridge.stopping = state == "leaving"
+        session.interrupt()
+        assert session.buf.text == "" and not session.app.exit.called
+        session.interrupt()
+        session.app.exit.assert_called_once()
+
     def test_the_conversation_is_in_the_terminal_before_the_run_has_closed(self, app_session, monkeypatch, capsys):
         from reverse_api.repl import entry
 
@@ -2741,7 +2752,7 @@ class TestReviewedSession:
         async def left():
             return None
 
-        def closing(timeout=60):
+        def closing():
             printed.append(capsys.readouterr().out)
             session.view.notice("the history is full")
 
@@ -2759,21 +2770,54 @@ class TestReviewedSession:
         session.print_transcript()
         assert capsys.readouterr().out == ""
 
-    def test_a_terminal_that_is_gone_does_not_cut_the_run_short(self, app_session, monkeypatch):
+    @pytest.mark.parametrize("error", [OSError("gone"), KeyboardInterrupt()], ids=["closed terminal", "ctrl+c again"])
+    def test_leaving_never_cuts_the_run_short(self, app_session, monkeypatch, error):
         from reverse_api.repl import entry
 
         session, _history = app_session
-        waited: list = []
+        saved: list = []
 
         async def left():
-            return None
+            session.worker = threading.Thread(target=lambda: (__import__("time").sleep(0.8), saved.append(True)), daemon=True)
+            session.worker.start()
 
         monkeypatch.setattr(entry, "Session", lambda: session)
         monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "wait_for_run", lambda: waited.append(True))
-        monkeypatch.setattr(session, "print_transcript", MagicMock(side_effect=[OSError("gone"), None]))
+        monkeypatch.setattr(session, "real_err", MagicMock(write=MagicMock(side_effect=OSError("gone"))))
+        shown = MagicMock(side_effect=[error, None])
+        monkeypatch.setattr(session, "print_transcript", shown)
         entry.run_session()
-        assert waited == [True]
+        assert saved == [True] and shown.call_count == 2
+
+    def test_what_was_not_printed_yet_is_printed_the_next_time(self, app_session, monkeypatch, capsys):
+        from rich.console import Console
+
+        session, _history = app_session
+        for text in ("one", "two", "three"):
+            session.transcript.add(text)
+        real = Console.print
+
+        def cut(console, *args, **kwargs):
+            if args == ("two",):
+                raise KeyboardInterrupt
+            real(console, *args, **kwargs)
+
+        with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+            patched.setattr(Console, "print", cut)
+            session.print_transcript()
+        first = capsys.readouterr().out
+        session.print_transcript()
+        rest = capsys.readouterr().out
+        assert "one" in first and "one" not in rest and rest.split() == ["two", "three"]
+
+    def test_a_message_still_being_written_is_printed_once(self, app_session, capsys):
+        session, _history = app_session
+        session.view.stream("the whole ans")
+        session.print_transcript(over=False)
+        assert "the whole" not in capsys.readouterr().out
+        session.view.stream_done("the whole answer")
+        session.print_transcript()
+        assert capsys.readouterr().out.count("the whole answer") == 1
 
     def test_ctrl_c_while_quitting_stops_waiting_for_the_run(self, app_session):
         session, _history = app_session
