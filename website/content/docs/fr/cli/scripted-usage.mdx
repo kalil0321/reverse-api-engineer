@@ -25,7 +25,7 @@ La commande `show` affiche la dernière entrée de l’historique. Pour retrouve
 | `-s`, `--search` | Rechercher une partie du prompt sans tenir compte de la casse. |
 | `--model` | Rechercher une partie du nom du modèle sans tenir compte de la casse. |
 | `-m`, `--mode` | Rechercher le mode exact enregistré, par exemple `manual`, `auto`, `chrome-mcp` ou `agent-browser`. Ici, `-m` désigne le mode. |
-| `-n`, `--limit` | Limiter le nombre d’entrées après filtrage. Utilisez un entier positif ou nul. |
+| `-n`, `--limit` | Limiter le nombre d’entrées après filtrage. Utilisez un entier supérieur à zéro. |
 
 Chaque entrée de `list --json` contient `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`, `script_dir`, `files`, `file_count` et `local_path`. Consultez `script_dir` et `files` pour savoir ce que l’exécution a réellement produit. rae repère les copies dans le projet par nom de fichier, ce qui peut rendre `local_path` ambigu.
 
@@ -33,7 +33,7 @@ En cas de succès, `show --json` ajoute les champs suivants.
 
 | Champs | Signification |
 | --- | --- |
-| `url`, `output_mode` | Adresse de départ si elle a été enregistrée et type de sortie, généralement `client`. |
+| `url` | Adresse de départ si elle a été enregistrée. |
 | `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` | Consommation enregistrée. Les compteurs manquants valent zéro. |
 | `har_dir`, `har_entries`, `messages_path` | Dossier de l’enregistrement, nombre de requêtes si la lecture est possible et chemin du journal des messages. |
 | `har_dir_exists`, `messages_path_exists`, `script_dir_exists` | Indique si chaque chemin existe. |

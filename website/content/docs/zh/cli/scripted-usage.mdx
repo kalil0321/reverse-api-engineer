@@ -25,7 +25,7 @@ reverse-api-engineer show --json
 | `-s`、`--search` | 按 prompt 片段匹配，忽略大小写。 |
 | `--model` | 匹配模型名称的一部分，忽略大小写。 |
 | `-m`、`--mode` | 精确匹配记录中的模式，比如 `manual`、`auto`、`chrome-mcp` 或 `agent-browser`。这里的 `-m` 指模式。 |
-| `-n`、`--limit` | 限制筛选后保留的记录数。请使用非负整数。 |
+| `-n`、`--limit` | 限制筛选后保留的记录数。请使用正整数。 |
 
 `list --json` 的每条记录都包含 `run_id`、`prompt`、`timestamp`、`model`、`mode`、`sdk`、`cost`、`script_dir`、`files`、`file_count` 和 `local_path`。查看 `script_dir` 和 `files` 就能知道这次运行实际生成了哪些文件。rae 按文件名匹配项目副本，所以 `local_path` 可能对应多个匹配项。
 
@@ -33,7 +33,7 @@ reverse-api-engineer show --json
 
 | 字段 | 含义 |
 | --- | --- |
-| `url`、`output_mode` | 起始地址（如果有记录）和输出类型，通常是 `client`。 |
+| `url` | 起始地址（如果有记录）。 |
 | `input_tokens`、`output_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens` | 保存的用量。缺失的计数显示为零。 |
 | `har_dir`、`har_entries`、`messages_path` | 录制目录、请求数量（能读取时）和消息日志路径。 |
 | `har_dir_exists`、`messages_path_exists`、`script_dir_exists` | 各个路径是否存在。 |

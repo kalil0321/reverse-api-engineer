@@ -67,6 +67,19 @@ Lancez une nouvelle tâche. Si vous reprenez une conversation, elle conserve ses
   </Tab>
 </Tabs>
 
+## Autorisation et limites
+
+Le README de chaque nouveau client se termine par cette section, intitulée « Permission and limits ». L’agent l’écrit d’après ce qu’il a vu et ce que fait le code.
+
+| Ligne | Ce qu’elle vous apprend |
+| --- | --- |
+| Autorisation, conditions et robots.txt | Ce que le client lit et ce qu’en dit le fichier robots.txt du site. |
+| Rythme et arrêt | Le délai entre deux requêtes, le maximum par exécution et ce qui se passe quand le site refuse. |
+| Identité et modifications | Le User-Agent envoyé et les requêtes qui écrivent sur le site. |
+| Données personnelles | Les champs qui concernent des personnes dans les résultats. |
+
+Lisez-la avant de lancer le client. Sauf si vous le lui avez dit, l’agent ne peut pas savoir si vous avez l’autorisation : c’est à vous de le vérifier, avec les conditions du site. Pour vous passer de cette section, désactivez **permission and limits in the readme** dans `/settings` ou mettez `generate_receipt` à `false`.
+
 ## Choisir où enregistrer les fichiers
 
 Par défaut, le dossier de données est `~/.reverse-api`. La variable `RAE_HOME` change l’emplacement de ce dossier, paramètres et historique compris. Un dossier de sortie configuré séparément conserve son emplacement.
@@ -93,7 +106,6 @@ Par défaut, le dossier de données est `~/.reverse-api`. La variable `RAE_HOME`
 | --- | --- |
 | `har/<run_id>/recording.har` | Capture brute si disponible. Le mode manuel écrit aussi `metadata.json`. |
 | `scripts/<run_id>/` | Client généré et fichiers associés. Les [clients isolés](/docs/configuration/isolated-runs) vont dans le sous-dossier `isolated/`. |
-| `docs/<run_id>/openapi.json` | Fichier attendu pour les entrées de l’historique où `output_mode` vaut `docs`. La CLI ne propose aucune option pour demander ce format. |
 | `messages/<run_id>.jsonl` | Messages de la session et activité des outils enregistrés. |
 | `checks/<run_id>/` | [Références de comparaison](/docs/cli/check). |
 | `batch/` | [Résultats et logs des traitements par lot](/docs/cli/batch). |
@@ -121,7 +133,7 @@ reverse-api-engineer show abc123def456 --json
 ```
 
 1. Arrêtez les tâches en cours et retrouvez l’identifiant exact de l’exécution. Utilisez `har_dir`, `script_dir` et `messages_path` pour localiser les fichiers. Sauvegardez ce que vous souhaitez conserver.
-2. Dans votre gestionnaire de fichiers, supprimez les dossiers de cette exécution sous `har/`, `scripts/`, `checks/` et `docs/` s’ils existent. Supprimez séparément le fichier `messages/<run_id>.jsonl` correspondant.
+2. Dans votre gestionnaire de fichiers, supprimez les dossiers de cette exécution sous `har/`, `scripts/` et `checks/` s’ils existent. Supprimez séparément le fichier `messages/<run_id>.jsonl` correspondant.
 3. Supprimez séparément les copies dans le projet et les logs des lots dont vous n’avez plus besoin. Conservez les profils de navigateur et les environnements partagés.
 
 Supprimer un client laisse intacts l’entrée de l’historique et le profil du navigateur. Pour un travail temporaire, utilisez un dossier `RAE_HOME` distinct et gardez la trace des fichiers de sortie placés ailleurs.
