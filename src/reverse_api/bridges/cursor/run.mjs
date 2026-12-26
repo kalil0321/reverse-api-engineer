@@ -160,7 +160,6 @@ try {
   emit({
     type: "error",
     message: String(e?.message || e),
-    stack: typeof e?.stack === "string" ? e.stack : undefined,
   });
   process.exit(1);
 } finally {
