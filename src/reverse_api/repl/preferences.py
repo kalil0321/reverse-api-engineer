@@ -41,8 +41,8 @@ class Preferences:
             if key == "chrome_browser_url" and value and not is_browser_url(value):
                 self.session.view.notice(f"not saved: {INVALID_BROWSER_URL}")
             elif value is not None:
-                # "" clears the setting, not sets it: the default folder, the Hermes or agy default model, auto-connect.
-                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url")
+                # "" clears the setting, not sets it: the default folder or app, the Hermes or agy default model, auto-connect.
+                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url", "editor")
                 self.save_setting(key, None if key in cleared and not value else value)
             self.open_settings(key)
 

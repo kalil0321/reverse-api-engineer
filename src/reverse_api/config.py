@@ -76,6 +76,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "copilot_silence_limit": (int, float, type(None)),
     "opencode_silence_limit": (int, float, type(None)),
     "manual_browser": (str, type(None)),
+    "editor": (str, type(None)),
     "output_dir": (str, type(None)),
     "generate_cli": (bool,),
     "generate_mcp": (bool,),
@@ -119,6 +120,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chrome_browser_url": None,
     # What manual capture records: "rae" (a Chrome of rae's own) or "mine" (a new window of yours). None asks the first time.
     "manual_browser": None,
+    # What opens a folder or a file clicked in the session: "cursor", "vscode", "windsurf" or "zed". None is the system's own.
+    "editor": None,
     "agent_browser_notes": "",  # extra instructions merged into agent-browser prompt / RAE_AGENT_BROWSER_NOTES env
     "agent_browser_npx_package": "agent-browser@0.45.1",
     "antigravity_model": "gemini-4-hydrogen",  # Model for Google Antigravity SDK (Gemini)

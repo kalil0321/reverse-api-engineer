@@ -1,39 +1,14 @@
-"""What a session reads in a line of text or in a past run: a link, a host, the user's own words, a duration."""
+"""What a session reads in a line of text or in a past run: a host, the user's own words, a duration."""
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
-import sys
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 from .describe import first_line
 
 URL_IN_PROMPT = re.compile(r"https?://([^/\s]+)|\b((?:[\w-]+\.)+(?:com|io|co|ch|de|fr|uk|org|net|dev|ai|app|so|sh|eu|jobs))\b")
-
-
-def file_path(target: str) -> str:
-    """A file:// link as a local path: url2pathname turns /C:/x into C:\\x on Windows, and a host makes a UNC path."""
-    parsed = urlparse(target)
-    path = url2pathname(parsed.path)
-    if parsed.netloc and parsed.netloc != "localhost":
-        sep = "\\" if sys.platform == "win32" else "/"
-        path = f"{sep}{sep}{parsed.netloc}{path}"
-    return path
-
-
-def open_target(target: str) -> None:
-    """Open a clicked link: files with the system's default app, URLs in the browser."""
-    path = file_path(target) if target.startswith("file://") else target
-    if sys.platform == "win32":
-        os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
-        return
-    opener = "open" if sys.platform == "darwin" else "xdg-open"
-    subprocess.Popen([opener, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
 
 
 def host_in(prompt: str) -> str:

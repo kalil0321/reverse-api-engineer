@@ -119,6 +119,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
   "claude_code_model": "claude-sonnet-5-6",
   "claude_setting_sources": [],
   "manual_browser": null,
+  "editor": null,
   "ollama_auto_start": true,
   "ollama_base_url": "http://127.0.0.1:11434",
   "opencode_auto_start": true,
@@ -191,7 +192,7 @@ The reduction keeps names that read as structure, so a username written in lower
 `reverse-api-engineer` opens a full-screen session; `agent` and `engineer` open it too when run in a terminal, and stay plain with `--json` or `--no-interactive`. Type `/` for the commands:
 - `/model`, `/effort`, `/mode`: switch the model, how hard it thinks, and the mode (also Shift+Tab, ctrl+e).
 - `/engineer [run_id]`: the run engineer mode works on, by default the latest with a HAR.
-- `/settings`: SDK, agent provider, models, output and sync, changed in place in the session.
+- `/settings`: SDK, agent provider, models, output and sync, changed in place in the session. "Open files with" picks what a click on a folder or a file opens: Cursor, VS Code, Windsurf, Zed or the system's own app (`editor` in the config).
 - `/history`: past runs with their details, to resume or re-engineer.
 - `/resume [run_id]`: show a past run's conversation as it was and continue it where it stopped, on any SDK. Works for agent and engineer runs from this version on, which save their SDK session.
 - `/output` (ctrl+o): everything from the session, unfolded. `/open`: the latest client.

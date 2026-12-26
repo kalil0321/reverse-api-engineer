@@ -23,6 +23,7 @@ from ..runs.usage import recorded_cost, usage_tokens
 from .bar import KIND_TINT, InputBar
 from .code import LANGUAGE_NAMES, first_definition
 from .logo import LOGO_COLS, logo_rows
+from .opening import link_paths
 from .state import SessionState, model_label
 from .style import (
     AMBER,
@@ -51,11 +52,12 @@ TOP_PADDING = 1
 
 
 class AgentMarkdown(Markdown):
-    """Markdown without HTML, so placeholders like /lst/<make>/<model> stay visible."""
+    """Markdown without HTML, so placeholders like /lst/<make>/<model> stay visible, and with links on the paths it names."""
 
     def __init__(self, markup: str, **kwargs: Any) -> None:
         super().__init__(markup, **kwargs)
-        self.parsed = MarkdownIt().enable("strikethrough").enable("table").disable(["html_inline", "html_block"]).parse(markup)
+        parser = MarkdownIt().enable("strikethrough").enable("table").disable(["html_inline", "html_block"])
+        self.parsed = link_paths(parser.parse(markup))
 
 
 def run_summary(run: dict[str, Any]) -> str:
