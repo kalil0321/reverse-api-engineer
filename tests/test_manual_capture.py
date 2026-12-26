@@ -639,6 +639,19 @@ async def test_a_redirect_without_headers_of_its_own_does_not_take_the_next_ones
     assert old["request"]["cookies"] == [] and new["request"]["cookies"] == [{"name": "next", "value": "1"}]
 
 
+async def test_every_cookie_reaches_the_har_whatever_its_neighbours_hold(tmp_path):
+    traffic = await Traffic().follow("s")
+    traffic.ask("1")
+    traffic("requestWillBeSentExtraInfo", "1", headers={"Cookie": 'prefs={"theme":"dark"}; a[b]=1; bare; q="x y"; path=/x; sid=a=b=='})
+    lines = ["sid=1; Path=/; Priority=High", "cf=2; Secure; Partitioned", 'prefs={"n":1}; Expires=Wed, 21 Oct 2026 07:28:00 GMT', "gone=; Max-Age=0"]
+    traffic("responseReceivedExtraInfo", "1", statusCode=200, headers={"Set-Cookie": "\n".join(lines)})
+    (entry,) = await traffic.entries(tmp_path)
+    assert [(c["name"], c["value"]) for c in entry["request"]["cookies"]] == [
+        ("prefs", '{"theme":"dark"}'), ("a[b]", "1"), ("q", '"x y"'), ("path", "/x"), ("sid", "a=b=="),
+    ]  # fmt: skip
+    assert [(c["name"], c["value"]) for c in entry["response"]["cookies"]] == [("sid", "1"), ("cf", "2"), ("prefs", '{"n":1}'), ("gone", "")]
+
+
 async def test_an_answer_kept_from_the_page_has_its_status(tmp_path):
     traffic = await Traffic().follow("s")
     traffic.ask("1")
