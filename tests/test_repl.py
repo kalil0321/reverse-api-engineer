@@ -2706,13 +2706,12 @@ class TestReviewedSession:
         session.run_command("/model")
         assert session.st.picker.items[0][0] == "claude-sonnet-4-6" and session.st.picker.index == 0
 
-    @pytest.mark.parametrize("waiting", [True, False], ids=["waiting for a follow-up", "mid-turn"])
-    def test_a_second_ctrl_c_leaves_without_cutting_the_runs_cleanup_short(self, app_session, waiting):
+    def test_a_second_ctrl_c_leaves_without_cutting_the_runs_cleanup_short(self, app_session):
         session, _history = app_session
         bridge = session.bridge
         bridge.loop, bridge.task = MagicMock(), MagicMock(done=MagicMock(return_value=False))
         session.app = MagicMock()
-        session.st.waiting, session.st.running = waiting, not waiting
+        session.st.running = True
         session.interrupt()
         assert bridge.stopping and not session.app.exit.called
         cancels = bridge.loop.call_soon_threadsafe.call_count
@@ -2720,6 +2719,61 @@ class TestReviewedSession:
         session.app.exit.assert_called_once()
         assert bridge.loop.call_soon_threadsafe.call_count == cancels, "the run was not cancelled again"
         assert "still wrapping up" not in plain(session.transcript)
+
+    @pytest.mark.parametrize("typed", ["", "half a message"])
+    def test_ctrl_c_leaves_at_once_when_the_agent_is_done(self, app_session, typed):
+        session, _history = app_session
+        session.app, session.st.waiting, session.buf.text = MagicMock(), True, typed
+        if typed:
+            session.interrupt()
+            assert session.buf.text == "" and session.st.waiting and not session.app.exit.called
+        session.interrupt()
+        session.app.exit.assert_called_once()
+        assert session.bridge.follow_ups.get_nowait() is None
+
+    def test_the_conversation_is_in_the_terminal_before_the_run_has_closed(self, app_session, monkeypatch, capsys):
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+        session.view.message("here is the client")
+        printed: list[str] = []
+
+        async def left():
+            return None
+
+        def closing(timeout=60):
+            printed.append(capsys.readouterr().out)
+            session.view.notice("the history is full")
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", left)
+        monkeypatch.setattr(session, "wait_for_run", closing)
+        entry.run_session()
+        rest = capsys.readouterr().out
+        assert "here is the client" in printed[0] and "here is the client" not in rest and "the history is full" in rest
+
+    def test_an_empty_session_is_printed_once(self, app_session, capsys):
+        session, _history = app_session
+        session.print_transcript()
+        assert capsys.readouterr().out.strip()
+        session.print_transcript()
+        assert capsys.readouterr().out == ""
+
+    def test_a_terminal_that_is_gone_does_not_cut_the_run_short(self, app_session, monkeypatch):
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+        waited: list = []
+
+        async def left():
+            return None
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", left)
+        monkeypatch.setattr(session, "wait_for_run", lambda: waited.append(True))
+        monkeypatch.setattr(session, "print_transcript", MagicMock(side_effect=[OSError("gone"), None]))
+        entry.run_session()
+        assert waited == [True]
 
     def test_ctrl_c_while_quitting_stops_waiting_for_the_run(self, app_session):
         session, _history = app_session

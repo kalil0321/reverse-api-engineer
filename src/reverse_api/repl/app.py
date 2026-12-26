@@ -76,6 +76,7 @@ class Session:
         self.limits: dict[str, Any] = {}
         self.worker: threading.Thread | None = None
         self.update_checked = False
+        self.printed: int | None = None  # how much of the transcript the terminal has, once the user left
         self.buf.on_text_changed += self.menus.reset_palette
         self.buf.on_text_changed += self.screen.drop_selection
         # Stray prints read as notices: dim and indented like the rest of the ledger.
@@ -410,11 +411,11 @@ class Session:
             self.view.notice("this run cannot be stopped from here")
 
     def interrupt(self) -> None:
-        """ctrl+c: stop the run, then leave; with no run, clear the bar, then leave."""
+        """ctrl+c: stop the agent, then leave; when it is not working, clear the bar, then leave."""
         st = self.st
         if st.running and self.bridge.stopping and not (st.queue or self.undelivered):
             self.quit()  # quitting waits for the run's cleanup instead of cutting it short
-        elif st.running or st.waiting:
+        elif st.running:
             self.stop()
         elif self.buf.text:
             self.buf.reset()
@@ -451,9 +452,12 @@ class Session:
     def wait_for_run(self, timeout: float = 60) -> None:
         """After quitting: let a stopped run close its SDK session, sync its files and save its history."""
         worker = self.worker
-        if worker is not None and worker.is_alive():
-            print(" stopping the run…", file=self.real_err, flush=True)
-            with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
+        if worker is None:
+            return
+        with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
+            worker.join(min(timeout, 0.5))
+            if worker.is_alive():
+                print(" saving the run… ctrl+c to leave without waiting", file=self.real_err, flush=True)
                 worker.join(timeout)
 
     def end_worker(self) -> None:
@@ -495,12 +499,16 @@ class Session:
             sys.stdout, sys.stderr = self.real_out, self.real_err
 
     def print_transcript(self) -> None:
-        """Leave the session in the terminal's history, like a normal command's output."""
+        """Leave the session in the terminal's history, like a normal command's output. Again: what came since."""
         self.tell_late()
         self.view.flush_live()
         console = Console(force_terminal=sys.stdout.isatty(), highlight=False, theme=THEME)
-        for line in self.view.header_text():
-            console.print(line)
-        for item in self.transcript.items:
+        if self.printed is None:
+            self.printed = 0
+            for line in self.view.header_text():
+                console.print(line)
+        items = self.transcript.items[self.printed :]
+        self.printed += len(items)
+        for item in items:
             renderable: RenderableType = Text.from_ansi(item.text) if isinstance(item, Raw) else item
             console.print(renderable)

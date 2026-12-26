@@ -70,9 +70,18 @@ def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: boo
 
 
 async def _generate_folder_name_in_time(prompt: str, wanted: Callable[[], bool]) -> str:
+    """The model's name for the folder, or the prompt's own words once the run is stopped or the model takes too long."""
     import asyncio
 
-    return await asyncio.wait_for(_generate_folder_name_async(prompt, wanted), FOLDER_NAME_WAIT)
+    naming = asyncio.ensure_future(_generate_folder_name_async(prompt, wanted))
+    deadline = asyncio.get_running_loop().time() + FOLDER_NAME_WAIT
+    while not naming.done() and wanted() and asyncio.get_running_loop().time() < deadline:
+        await asyncio.wait({naming}, timeout=0.1)
+    if naming.done():
+        return naming.result()
+    naming.cancel()
+    await asyncio.wait({naming})
+    return _slugify(prompt)
 
 
 async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = lambda: True) -> str:
@@ -101,9 +110,10 @@ async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = 
 
     folder_name = ""
 
+    from ..engines.claude.stopping import interrupted_first
     from ..prompts import FOLDER_NAME_PROMPT
 
-    async with ClaudeSDKClient(options=options) as client:
+    async with ClaudeSDKClient(options=options) as client, interrupted_first(client):
         if not wanted():  # stopped while the SDK started: nothing is asked, nor paid for
             return _slugify(prompt)
         await client.query(FOLDER_NAME_PROMPT.format(prompt=prompt))
