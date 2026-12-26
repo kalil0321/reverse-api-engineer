@@ -43,6 +43,41 @@ def saved_run(base, run_id, folder="scripts", file="api_client.py"):
     return {"har_dir": str(base / "har" / run_id), "script_path": str(base / folder / run_id / file)}
 
 
+@pytest.mark.parametrize(("mode", "folder", "file"), [("client", "scripts", "api_client.py"), ("docs", "docs", "openapi.json")])
+@pytest.mark.parametrize("recorded", [False, True], ids=["default-path", "recorded-path"])
+def test_history_keeps_listing_when_a_run_folder_is_now_a_file(history, tmp_path, monkeypatch, mode, folder, file, recorded):
+    monkeypatch.chdir(tmp_path)
+    base = tmp_path / ("custom" if recorded else "default")
+    run_dir = base / folder / "collision"
+    run_dir.parent.mkdir(parents=True)
+    run_dir.write_text("local file")
+    paths = {"script_path": str(run_dir / file)} if recorded else {}
+
+    history.add_run("healthy", "p", paths=saved_run(tmp_path / "healthy", "healthy"))
+    history.add_run("collision", "p", output_mode=mode, paths=paths)
+
+    runner = CliRunner()
+    listed = runner.invoke(cli.main, ["list", "--json"])
+    assert listed.exit_code == 0, listed.exception
+    by_id = {entry["run_id"]: entry for entry in json.loads(listed.output)}
+    assert by_id["healthy"]["files"] == ["api_client.py"]
+    assert by_id["collision"]["files"] == []
+    assert by_id["collision"]["file_count"] == 0
+    assert by_id["collision"]["local_path"] is None
+    assert by_id["collision"]["script_dir"] == str(run_dir)
+
+    shown = runner.invoke(cli.main, ["show", "collision", "--json"])
+    assert shown.exit_code == 0, shown.exception
+    details = json.loads(shown.output)
+    assert details["status"] == "ok"
+    assert details["script_dir_exists"] is False
+    assert details["files"] == []
+    assert details["file_count"] == 0
+    assert runner.invoke(cli.main, ["list", "--full"]).exit_code == 0
+    assert runner.invoke(cli.main, ["show", "collision"]).exit_code == 0
+    assert run_dir.read_text() == "local file"
+
+
 @pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["show"], ["run", "run1", "--ls"]])
 def test_a_prompt_with_brackets_shows_as_typed(history, tmp_path, args):
     history.add_run("run1", PROMPT, timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
