@@ -78,7 +78,7 @@ def test_history_keeps_listing_when_a_run_folder_is_now_a_file(history, tmp_path
     assert run_dir.read_text() == "local file"
 
 
-@pytest.mark.parametrize("denied", ["root", "child"])
+@pytest.mark.parametrize("denied", ["root", "child", "late_root"])
 def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, monkeypatch, denied):
     monkeypatch.chdir(tmp_path)
     history.add_run("run1", "p", paths=saved_run(tmp_path / "default", "run1"))
@@ -91,7 +91,13 @@ def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, m
     denied_dir = blocked if denied == "child" else blocked.parent
     real_iterdir = Path.iterdir
 
+    def partial_root():
+        yield healthy
+        raise OSError("interrupted local scripts enumeration")
+
     def iterdir(path):
+        if denied == "late_root" and path == denied_dir:
+            return partial_root()
         if path == denied_dir:
             raise PermissionError("unreadable local scripts")
         return real_iterdir(path)
@@ -101,8 +107,9 @@ def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, m
     listed = runner.invoke(cli.main, ["list", "--json"])
     assert listed.exit_code == 0, listed.exception
     entry = json.loads(listed.stdout)[0]
+    assert entry["run_id"] == "run1"
     assert entry["files"] == ["api_client.py"]
-    assert entry["local_path"] == ("./scripts/healthy/" if denied == "child" else None)
+    assert entry["local_path"] == (None if denied == "root" else "./scripts/healthy/")
     assert "could not read local scripts" in listed.stderr
     shown = runner.invoke(cli.main, ["show", "run1", "--json"])
     assert shown.exit_code == 0, shown.exception
