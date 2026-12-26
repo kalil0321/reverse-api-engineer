@@ -70,22 +70,14 @@ def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: boo
 
 
 async def _generate_folder_name_in_time(prompt: str, wanted: Callable[[], bool]) -> str:
-    """The model's name for the folder, or the prompt's own words once the run is stopped or the model takes too long."""
     import asyncio
 
-    naming = asyncio.ensure_future(_generate_folder_name_async(prompt, wanted))
-    deadline = asyncio.get_running_loop().time() + FOLDER_NAME_WAIT
-    while not naming.done() and wanted() and asyncio.get_running_loop().time() < deadline:
-        await asyncio.wait({naming}, timeout=0.1)
-    if naming.done():
-        return naming.result()
-    naming.cancel()
-    await asyncio.gather(naming, return_exceptions=True)
-    return _slugify(prompt)
+    return await asyncio.wait_for(_generate_folder_name_async(prompt, wanted), FOLDER_NAME_WAIT)
 
 
 async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = lambda: True) -> str:
     """Async helper to generate folder name using Claude Agent SDK."""
+    import asyncio
     import logging
 
     from claude_agent_sdk import (
@@ -108,22 +100,33 @@ async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = 
         **build_sdk_settings(),
     )
 
-    folder_name = ""
-
-    from ..engines.claude.stopping import interrupted_first
+    from ..engines.claude.stopping import interrupt
     from ..prompts import FOLDER_NAME_PROMPT
 
-    async with ClaudeSDKClient(options=options) as client, interrupted_first(client):
-        if not wanted():  # stopped while the SDK started: nothing is asked, nor paid for
-            return _slugify(prompt)
-        await client.query(FOLDER_NAME_PROMPT.format(prompt=prompt))
-
+    async def answer(client: ClaudeSDKClient) -> str:
+        folder_name = ""
         async for message in client.receive_response():
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):
                         folder_name = block.text.strip().lower()
                         break
+        return folder_name
+
+    async with ClaudeSDKClient(options=options) as client:
+        if not wanted():  # stopped while the SDK started: nothing is asked, nor paid for
+            return _slugify(prompt)
+        await client.query(FOLDER_NAME_PROMPT.format(prompt=prompt))
+        reading = asyncio.ensure_future(answer(client))
+        try:
+            while not reading.done():
+                await asyncio.wait({reading}, timeout=0.1)
+                if not (reading.done() or wanted()):  # stopped since: the client still closes its own way
+                    await interrupt(client)
+                    return _slugify(prompt)
+            folder_name = reading.result()
+        finally:
+            reading.cancel()
 
     # Clean up the name to be filesystem-safe
     name = re.sub(r"[^a-z0-9_]", "_", folder_name)

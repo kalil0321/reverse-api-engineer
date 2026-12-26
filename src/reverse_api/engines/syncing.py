@@ -26,15 +26,12 @@ class ClientSync:
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
-        from ..repl.ledger import active
-
-        session = active()
         # A model is asked, outside any budget. Not for a session only opened, which is to cost nothing until it is
         # written to, nor for a run already stopped.
         paid = self.engineer.max_cost is None and not self.engineer.resume_session
 
         def wanted() -> bool:
-            return not (self.stopped or self.is_closed() or (session and session.stopping))
+            return not (self.is_closed() or self.was_stopped())
 
         if self.engineer.names_folder_with_claude and paid and wanted():
             name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False, wanted=wanted)
@@ -51,8 +48,8 @@ class ClientSync:
         def name_then_open() -> None:
             try:
                 name = self.folder_name()
-                if self.is_closed():
-                    return
+                if self.is_closed() or self.was_stopped() and not any(self.engineer.scripts_dir.glob("*")):
+                    return  # a run stopped before it wrote anything leaves no empty folder
                 watcher, local_dir = self.open_watcher(name)
                 with self._lock:
                     closed = self._closed
@@ -67,6 +64,12 @@ class ClientSync:
 
         self._naming = threading.Thread(target=name_then_open, daemon=True)
         self._naming.start()
+
+    def was_stopped(self) -> bool:
+        from ..repl.ledger import active
+
+        session = active()
+        return self.stopped or session is not None and session.stopping
 
     def is_closed(self) -> bool:
         with self._lock:

@@ -861,6 +861,7 @@ class TestSyncFolderNaming:
         monkeypatch.setattr(eng, "analyze_and_generate", stopped)
         _run(eng, [])
         assert gave_up == [True]
+        assert not (tmp_path / "scripts").exists(), "nothing was written, so nothing is copied"
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
         import threading

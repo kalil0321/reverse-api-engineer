@@ -1755,7 +1755,7 @@ class TestRunLifecycle:
         entry.run_session()
         assert closed == [True] and "interrupted" not in plain(session.transcript)
 
-    def test_a_run_that_waits_ends_when_the_session_breaks(self, app_session, monkeypatch):
+    def test_a_run_that_waits_ends_when_the_session_breaks(self, app_session, monkeypatch, capsys):
         from reverse_api.repl import entry
 
         session, _history = app_session
@@ -1772,6 +1772,7 @@ class TestRunLifecycle:
         with pytest.raises(RuntimeError):
             entry.run_session()
         assert told == [None]
+        assert capsys.readouterr().out == "", "a session that breaks does not print its conversation"
 
     def test_the_session_is_over_however_it_ends(self, app_session, monkeypatch):
         from reverse_api.repl import entry

@@ -11,6 +11,11 @@ from claude_agent_sdk import ClaudeSDKClient
 INTERRUPT_WAIT = 2.0  # seconds Claude Code gets to answer an interrupt
 
 
+async def interrupt(client: ClaudeSDKClient) -> None:
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(client.interrupt(), INTERRUPT_WAIT)
+
+
 @contextlib.asynccontextmanager
 async def interrupted_first(client: ClaudeSDKClient) -> AsyncIterator[None]:
     """Interrupts the turn of a cancelled run before its client closes: closed in mid-turn, Claude Code is given five
@@ -18,6 +23,5 @@ async def interrupted_first(client: ClaudeSDKClient) -> AsyncIterator[None]:
     try:
         yield
     except asyncio.CancelledError:
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(client.interrupt(), INTERRUPT_WAIT)
+        await interrupt(client)
         raise
