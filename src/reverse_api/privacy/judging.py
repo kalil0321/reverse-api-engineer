@@ -50,7 +50,7 @@ _SETTING_RE = re.compile(
     r"|expires[_-]in|ms|seconds|minutes|hours|days|timeout|ttl|interval|window|duration|period|cooldown|lifetime|delay|grace|cost|factor|rounds|iterations|attempts|retries|limit)$"
 )
 _ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)$")
-_ROUTE_RE = re.compile(r"/[\w/.-]*")
+_ROUTE_RE = re.compile(r"/[A-Za-z_./-]*")  # /River42 is a password
 _BLANK_RE = re.compile(r"(?i)\b(?:pass\w*|pwd|token|secret|key|value|credentials?)\b")
 _ITS_WORDS_RE = re.compile(
     r"(?i)pass|pwd|token|secret|\b(?:your|enter|must\b|required|invalid|forgot|field|input|user|string|number|or\b"
@@ -142,6 +142,7 @@ def names_a_password(name: str) -> bool:
 
 def is_blank(value: str) -> bool:
     """Whether a line of a ``.env`` is still to fill in. ``Mind Your Step 42!`` is a password."""
+    value = re.sub(r"(?<=\w)\.{3}(?=\w)", "", value)  # sk-... is to fill in, Red...7! is not
     words = any(c.isspace() for c in value) and value[0] != "<"
     return _is_placeholder(value) and (not words or _BLANK_RE.search(value) is not None)
 
