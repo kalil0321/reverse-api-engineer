@@ -184,6 +184,8 @@ class Bridge:
         st = self.st
         st.reopening = False
         self.flush_card()
+        if self.stopping:
+            return None  # ended while its session was opening: what is queued since is for the next run
         if st.queue:
             text: str | None = st.queue.pop(0)
             self.view.user(text or "")

@@ -76,7 +76,7 @@ class PastRuns:
         st = self.session.st
         run = context.session_manager.get_run(run_id)
         self.session.view.command("/resume", run_id)
-        if st.running and not self.session.bridge.stopping:
+        if st.busy and not self.session.bridge.stopping:
             self.session.view.notice("a run is in progress · esc stops it")
         elif run is None:
             self.session.view.notice(f"no run {run_id}")
@@ -89,14 +89,14 @@ class PastRuns:
                 self.session.view.notice(f"run {run_id} saved no session, so it cannot continue · /history re-engineers it")
                 self.session.invalidate()
 
-            if st.running:
+            if st.busy:
                 self.session.after_run = show  # a run still closing: its last lines and the replayed ones would interleave
             else:
                 show()
         elif st.running or st.waiting:
             # The open conversation only waits for a follow-up, or is already closing: end it, then switch.
             self.session.after_run = lambda: self.reopen(run_id, run)
-            if st.waiting:
+            if st.waiting or st.opening:
                 self.session.end_run()
         else:
             self.reopen(run_id, run)

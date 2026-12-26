@@ -57,6 +57,7 @@ class SessionState:
     running: bool = False  # the agent is working
     waiting: bool = False  # a run is open and waits for a follow-up
     reopening: bool = False  # running, but only to open a past session: nothing is asked of the model yet
+    leaving: bool = False  # running, but only to close the conversation /new left
     verb: str = "thinking"
     kind: str = "other"
     started: float = 0.0
@@ -126,9 +127,14 @@ class SessionState:
         return self.running or self.waiting
 
     @property
+    def opening(self) -> bool:
+        """Whether a past session is being opened with no message for it yet."""
+        return self.running and self.reopening and not self.queue
+
+    @property
     def busy(self) -> bool:
-        """Whether a message is being worked on, which opening a past session is not."""
-        return self.running and (not self.reopening or bool(self.queue))
+        """Whether a message is being worked on, which opening or closing a session is not."""
+        return self.running and not self.opening and (not self.leaving or bool(self.queue))
 
     def elapsed(self) -> str:
         secs = int(time.time() - self.started) if self.started else 0

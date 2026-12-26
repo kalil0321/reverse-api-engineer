@@ -731,11 +731,13 @@ class TestCommands:
 
     def test_clear_ends_a_waiting_run_and_waits_for_a_running_one(self, app_session):
         session, _history = app_session
+        session.loop = Loop()
         st = session.st
         st.waiting = True
         session.run_command("/clear")
         assert session.bridge.follow_ups.get_nowait() is None
-        st.waiting, st.running = False, True
+        session.finish({})
+        st.running = True
         session.view.user("keep me")
         session.run_command("/clear")
         assert "keep me" in plain(session.transcript) and "a run is in progress" in plain(session.transcript)
@@ -1435,6 +1437,41 @@ class TestRunLifecycle:
         assert st.busy, "a message sent meanwhile is work"
         assert asyncio.run(session.bridge.follow_up()) == "add pagination"
         assert st.busy and not st.reopening
+
+    def test_a_new_page_does_not_wait_for_a_past_session_to_open(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        st = session.st
+        session.view.user("all jobs on example.com")
+        st.running, st.reopening = True, True
+        session.run_command("/new")
+        assert session.transcript.items == [] and st.run_open
+        assert not st.busy and "/ commands" in "".join(text for _, text in session.view.bar.status())
+        session.submit("the next capture")
+        assert st.busy, "the next prompt waits for the session to close"
+        assert asyncio.run(session.bridge.follow_up()) is None, "the closing session does not take the next run's prompt"
+        with patch.object(session, "start") as start:
+            session.finish({})
+        start.assert_called_once_with("the next capture")
+        assert session.transcript.items == []
+
+    def test_a_message_for_a_past_session_is_not_dropped_by_a_new_page(self, app_session):
+        session, _history = app_session
+        session.st.running, session.st.reopening, session.st.queue = True, True, ["add pagination"]
+        session.run_command("/new")
+        assert "a run is in progress" in plain(session.transcript) and session.st.queue == ["add pagination"]
+
+    def test_another_past_session_can_be_picked_while_one_opens(self, app_session):
+        session, history = app_session
+        session.loop = Loop()
+        history.get_run.return_value = {"run_id": "b2", "prompt": "jobs", "sdk_session": {"id": "s", "mode": "agent"}}
+        session.st.running, session.st.reopening = True, True
+        with patch.object(session, "work") as work:
+            session.run_command("/resume b2")
+            work.assert_not_called()
+            assert asyncio.run(session.bridge.follow_up()) is None
+            session.finish({})
+        work.assert_called_once()
 
     def test_a_past_session_that_does_not_open_leaves_nothing_behind(self, app_session):
         session, _history = app_session

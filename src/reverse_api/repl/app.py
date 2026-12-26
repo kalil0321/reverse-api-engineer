@@ -135,17 +135,20 @@ class Session:
         cmd, arg = cmd.lower(), arg.strip()
         cmd = ALIASES.get(cmd, cmd)
         st, view = self.st, self.view
-        if cmd not in PICKER_COMMANDS | {"/exit"} and (cmd != "/new" or st.running):
+        at_work = st.busy and not self.bridge.stopping
+        if cmd not in PICKER_COMMANDS | {"/exit"} and (cmd != "/new" or at_work):
             view.command(cmd, arg)
         if cmd == "/exit":
             self.quit()
         elif cmd == "/new":
             self.after_run = None  # a /resume asked for while a run wrapped up no longer applies
-            if st.running:
+            if at_work:
                 view.notice("a run is in progress · esc stops it")
             else:
-                if st.waiting:
+                if st.waiting or st.opening:
                     self.end_run()
+                if st.running:
+                    st.leaving = True
                     self.after_run = self.clean_page  # again, for what the run says as it closes
                 self.clean_page()
         elif cmd == "/help":
@@ -291,10 +294,10 @@ class Session:
         self.worker.start()
 
     def end_run(self) -> None:
-        """End a run that waits for a follow-up. It stays busy until its worker has wrapped up,
+        """End a run that waits for a message. It stays busy until its worker has wrapped up,
         so a prompt sent meanwhile is queued for after it instead of racing its cleanup."""
         st = self.st
-        st.waiting, st.running, st.verb, st.kind = False, True, "wrapping up", "other"
+        st.waiting, st.reopening, st.running, st.verb, st.kind = False, False, True, "wrapping up", "other"
         self.bridge.stopping = True
         self.bridge.follow_ups.put(None)
 
@@ -315,7 +318,7 @@ class Session:
         while not self.bridge.follow_ups.empty():
             self.bridge.follow_ups.get_nowait()
         st.run_model = st.run_sdk = st.run_effort = None
-        st.waiting = st.reopening = False
+        st.waiting = st.reopening = st.leaving = False
         after, self.after_run = self.after_run, None
         if after is not None:
             # A run asked for while this one wrapped up, such as /resume; it takes the queued prompts as its messages.
