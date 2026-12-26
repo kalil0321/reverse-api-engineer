@@ -65,7 +65,7 @@ COMMON = {
         "is_fresh": False,
         "output_language": "go",
         "output_mode": "client",
-        "extras": (),
+        "extras": ("receipt",),
         "interactive": False,
     },
     "agent": {
@@ -74,7 +74,7 @@ COMMON = {
         "agent_provider": "auto",
         "enable_sync": False,
         "output_language": "go",
-        "extras": (),
+        "extras": ("receipt",),
         "interactive": False,
         "headless": True,
         "start_url": "https://jobs.example",
