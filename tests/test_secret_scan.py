@@ -777,10 +777,88 @@ def test_calls_and_header_lines_without_a_literal_credential_are_not_findings(tm
     assert scan_output_dir(client) == []
 
 
-@pytest.mark.parametrize("unit", ['("a-', "a-", '("token", ', '"token: ', "CURLOPT_"])
+@pytest.mark.parametrize("unit", ['("a-', "a-", '("token", ', '"token: ', "CURLOPT_", r'\"', r'\\"'])
 def test_a_long_line_of_partial_calls_and_headers_scans_in_linear_time(tmp_path: Path, unit: str) -> None:
     client = tmp_path / "api_client.js"
     client.write_text(unit * (256 * 1024 // len(unit)), encoding="utf-8")
     started = time.perf_counter()
     assert scan_output_dir(client) == []
     assert time.perf_counter() - started < 3
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        r'headers = {{"Cookie": "theme=\"dark\"; acme_session={}"}}',
+        r'headers = {{"Cookie": "acme_session=\"{}\""}}',
+        r'req.Header.Set("Cookie", "theme=\"dark\"; acme_session={}")',
+        r'curl_easy_setopt(curl, CURLOPT_COOKIE, "theme=\"dark\"; acme_session={}");',
+        r'headers = curl_slist_append(headers, "Cookie: theme=\"dark\"; acme_session=\"{}\"");',
+        r'headers = {{"Authorization": "OAuth oauth_token=\"{}\""}}',
+        r'req.Header.Set("Authorization", "Digest username=\"alice\", response=\"{}\"")',
+        r'headers = curl_slist_append(headers, "Authorization: OAuth oauth_consumer_key=\"ck\",oauth_token=\"{}\"");',
+        r'API_KEY = "\"{}\""',
+        r'headers = {{"X-Path": "C:\\temp\\", "X-Api-Key": "{}"}}',
+        r'cmd = "curl -H \"Cookie: acme_session={}\" https://api.acme.test"',
+    ],
+    ids=[
+        "cookie after escaped quote",
+        "escaped quoted cookie value",
+        "Go header escaped cookie",
+        "C CURLOPT_COOKIE escaped",
+        "C header list escaped cookie",
+        "OAuth escaped quotes",
+        "Digest escaped quotes",
+        "comma-separated OAuth escaped",
+        "escaped quoted API key",
+        "escaped backslash before next key",
+        "nested escaped curl cookie",
+    ],
+)
+def test_escaped_quotes_do_not_hide_hardcoded_credentials(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.py"
+    token = _token() + "9a"
+    client.write_text(line.format(token) + "\n", encoding="utf-8")
+
+    findings = scan_output_dir(client)
+    assert [(f.line, f.reason) for f in findings] == [(1, "hardcoded credential literal")]
+    assert token not in format_findings(findings)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        """headers = {'Cookie': 'theme="abcdef"'}""",
+        r'headers = {"Cookie": "theme=\"dark\""}',
+        r'headers = {"Cookie": "acme_session=\"YOUR_SESSION_HERE\""}',
+        r'headers = {"Cookie": "acme_session=\"{sid}\""}',
+        r'headers = {"Authorization": "Digest realm=\"api.acme.test\", username=\"{user}\", response=\"{resp}\""}',
+        """headers = {'Authorization': 'Digest realm="api.acme.test", response="{resp}"'}""",
+    ],
+)
+def test_short_or_interpolated_quoted_values_are_not_findings(tmp_path: Path, line: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(line + "\n", encoding="utf-8")
+
+    assert scan_output_dir(client) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'headers = {{"Cookie": "acme_session=\\"{}\\""}}',
+        "headers = {{'Cookie': 'acme_session=\"{}\"'}}",
+        'cmd = "curl -H \\"Cookie: acme_session={}\\" https://api.acme.test"',
+    ],
+    ids=["escaped quoted cookie", "raw quoted cookie", "nested escaped curl cookie"],
+)
+def test_quoted_secret_literal_is_masked_in_filename(tmp_path: Path, line: str) -> None:
+    token = fake_secret("s3ss")
+    client = tmp_path / "api_client.py"
+    client.write_text("import os\n", encoding="utf-8")
+    (tmp_path / f"notes-{token}.py").write_text(line.format(token) + "\n", encoding="utf-8")
+
+    findings = scan_output_dir(client)
+    assert len(findings) == 1
+    assert token not in str(findings[0].path)
+    assert token not in format_findings(findings)
