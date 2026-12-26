@@ -1721,9 +1721,11 @@ class TestRunLifecycle:
         session.end_worker()
         assert ended.wait(5)
 
+    @pytest.mark.parametrize("earlier", [False, True], ids=["first error", "after another"])
     @pytest.mark.parametrize("left", [False, True])
-    def test_an_error_the_page_did_not_show_is_told(self, app_session, capsys, left):
+    def test_an_error_the_page_did_not_show_is_told(self, app_session, capsys, left, earlier):
         session, _history = app_session
+        session.bridge.failed = earlier
         session.st.running, session.st.leaving = True, left
         from_the_run(session.finish, {"error": "no space left on device", "error_reported": True})
         session.print_transcript()

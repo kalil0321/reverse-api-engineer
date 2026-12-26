@@ -333,7 +333,7 @@ class Session:
             if result["error"] in ("interrupted", "Agent analysis cancelled."):
                 if not (self.continuing and self.after_run):  # left for another one while it opened
                     self.view.interrupted(kept=result.get("kept", True))
-            elif not self.bridge.failed:
+            elif st.leaving or not self.bridge.failed:
                 self.report(str(result["error"]))
         with self.bridge.turn:
             self.bridge.task = None
