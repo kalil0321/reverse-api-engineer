@@ -198,6 +198,7 @@ def test_a_password_the_user_writes_during_a_run_is_hidden_alone(app_dir, tmp_pa
 
 
 ROUND, SHOUTED = f"{secrets.randbelow(90_000) + 10_000}000", f"{word().title()}!"
+DOTTED, SLASHED = f"{word().title()}...7!", f"/{word().title()}42"
 WRITTEN_DURING_A_RUN = [
     ("SITE_PASSWORD", '"Wish You Were Here"', "Wish You Were Here"),
     ("SITE_PASSWORD", '"Mind Your Step 42!"', "Mind Your Step 42!"),
@@ -208,6 +209,7 @@ WRITTEN_DURING_A_RUN = [
     *((name, SHOUTED, SHOUTED) for name in ("SITE_PASS_2", "SITE_PASS2", "SITE_PWD_2", "SITE_PWD2", "sitePass", "sitePass2")),
     *((name, SHOUTED, SHOUTED) for name in ("PassWord", "sitePassWord", "sitePassWord2", "userPassPhrase")),
     ("userPassCode", "834921", "834921"),
+    *((name, value, value) for name in ("SITE_PASSWORD_2", "PASSWORD_ADMIN") for value in (DOTTED, SLASHED)),
     ("SITE_PASS_2", '"Blue Sky"', "Blue Sky"),
     *(("PASSWORD_ENCRYPTION_KEY", f'"{value}"', value) for value in [f"k7Q#{word()}#{word()}"]),
     ("PASSWORD_RESET_API_KEY", "k7Qdecadefacade", "k7Qdecadefacade"),
@@ -340,7 +342,7 @@ def test_a_password_is_known_during_a_run_as_it_is_after(app_dir, tmp_path, name
         later.close()
 
 
-@pytest.mark.parametrize("value", ["your_password", "Enter your password", "your password here", "changeme123", "${SITE_PASSWORD}"])
+@pytest.mark.parametrize("value", ["your_password", "Enter your password", "your password here", "changeme123", "${SITE_PASSWORD}", "abc..."])
 def test_a_blank_the_agent_writes_for_a_password_stays_readable(app_dir, tmp_path, value):
     vault, env = Vault.create(), tmp_path / ".env"
     env.write_text(f"SITE_PASSWORD={value}\n")
@@ -362,6 +364,7 @@ SETTINGS = [
     ("SITE_PASSWORD", "Enter your password"),
     ("PASSWORD_KEY", "user_password"),
     ("PASSWORD_ENDPOINT", "/auth/reset"),
+    ("PASSWORD_RESET", "/api/resetPassword/"),
     ("PASSWORD_CSS", "#passwd"),
 ]
 
