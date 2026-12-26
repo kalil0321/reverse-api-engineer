@@ -9,6 +9,8 @@ from typing import Any
 
 import aiohttp
 
+MAX_WS_MESSAGE_SIZE = 200 * 1024 * 1024  # 200 MiB cap to avoid unbounded memory use
+
 
 class DevToolsError(Exception):
     """Chrome refused a command, or the connection to it is gone."""
@@ -32,7 +34,10 @@ class DevTools:
         """``timeout`` covers the time the user takes to accept, when Chrome asks."""
         self._http = aiohttp.ClientSession()
         try:
-            self._socket = await asyncio.wait_for(self._http.ws_connect(self.url, max_msg_size=0), timeout)
+            self._socket = await asyncio.wait_for(
+                self._http.ws_connect(self.url, max_msg_size=MAX_WS_MESSAGE_SIZE),
+                timeout,
+            )
         except TimeoutError as error:
             raise DevToolsError("Chrome did not accept the connection") from error
         except aiohttp.ClientError as error:
