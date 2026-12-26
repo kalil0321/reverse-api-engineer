@@ -1,0 +1,166 @@
+---
+title: Utilisation dans un script
+description: Pilotez la CLI depuis un autre agent ou un script avec --no-interactive et --json.
+---
+
+Vous pouvez piloter la CLI depuis un autre agent, une tâche de CI ou un
+script. Utilisez `agent --json` ou `engineer --json` pour obtenir un résultat
+unique exploitable par programme, `list --json` et `show --json` pour consulter
+l’historique et `run --json` pour exécuter les scripts générés sans ajouter de
+texte parasite sur stdout. Pour les agents de programmation, le
+[skill](/docs/cli/coding-agents) prend en charge ces conventions.
+
+Avec `--json` :
+
+- **stdout** contient exactement un document JSON (le résultat final).
+- **stderr** reçoit les journaux de Rich et les indications de progression.
+- Le processus se termine avec un **code de sortie stable**.
+
+Avec `--json-stream` (sur `agent`, `engineer` et `run`) :
+
+- **stdout** reçoit du **NDJSON** : un objet JSON par ligne au fil de l’exécution, puis une dernière ligne `{"event":"result",...}` avec les mêmes champs qu’avec `--json`.
+- **stderr** reçoit les journaux de Rich (comme avec `--json`).
+- Le mode **non interactif** est automatiquement activé. En mode engineer, `AskUserQuestion` reçoit une réponse prédéfinie pour ce mode. En mode agent, la CLI ne demande rien sur stdin et ignore les réponses humaines. Lors de l’exécution d’un script, elle n’ouvre jamais les menus de sélection de l’exécution ou du script et ne demande jamais de confirmer une installation.
+
+## Exemples
+
+### Lancer une capture autonome et lire le résultat en JSON
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --json | jq
+```
+
+### Suivre la progression en NDJSON depuis un agent de supervision
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --json-stream
+```
+
+Les événements courants pour `agent` et `engineer` sont `run_started` (contient `run_id` et `sdk`, auxquels s’ajoutent `mode`, `url` et `command` en mode agent), `tool_start`, `tool_end`, `thinking`, `ask_user_skipped`, `client_executed` et `result`.
+
+L’événement `client_executed` (`{"event": "client_executed", "script_path": "..."}`)
+est émis quand l’agent appelle l’outil dédié `report_client_verified` après
+avoir indiqué qu’il a exécuté le client généré en conditions réelles et vérifié
+son bon fonctionnement. L’outil émet cet événement au plus une fois par session
+du SDK. Il consigne le compte rendu de vérification de l’agent sans exécuter
+lui-même le client. Ce signal permet aux scripts de réagir avant la fin de
+l’exécution. Une longue session peut en effet se poursuivre par des tâches de
+nettoyage ou de documentation sans rapport avec la vérification. Seuls Claude
+et Codex émettent cet événement. OpenCode, Copilot, Cursor et Hermes ne
+l’émettent pas.
+
+### Vérifier une exécution en mode agent sans lancer de navigateur
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --dry-run | jq
+```
+
+L’option `--dry-run` active `--json`, vérifie le prompt, l’URL, la configuration
+et l’environnement, puis renvoie `would_run` et `checks`. Le code de sortie
+est `0` si toutes les vérifications réussissent ou `1` si au moins l’une
+d’elles indique `status: "error"`.
+
+### Traiter plusieurs sites avec un budget
+
+```bash
+reverse-api-engineer batch sites.txt \
+  --prompt "list every open job of {url}: title, town, link" \
+  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+```
+
+- Dans `sites.txt`, indiquez sur chaque ligne une URL ou un objet JSON contenant `url`, un `prompt` propre au site si nécessaire et toute autre donnée que vous souhaitez retrouver dans le résultat. Utilisez `-` pour lire sur stdin.
+- Chaque exécution terminée produit une ligne NDJSON. Elle contient les champs de `agent --json` ainsi que `index`, `input`, `outcome` (`ok`, `partial`, `unverified` (rien ne confirme que la liste est complète), `empty`, `not_found`, `blocked`, `unreachable` (le site n’a pas répondu ou est indisponible, réessayez plus tard), `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version`, `output_dir` et `log_path`. La dernière ligne récapitule les résultats. Elle compte comme un échec toute exécution qui se termine par `blocked`, `unreachable`, `not_found` ou `empty`, même si elle a produit un client.
+- `--resume results.ndjson` ignore les sites déjà traités avec succès lors d’un lot précédent.
+- `--max-cost` arrête une exécution dès que son coût atteint le montant indiqué en dollars américains. Cette option fonctionne aussi avec `agent` et `engineer`. L’appel en cours peut entraîner un léger dépassement. Seuls les SDK `claude` et `opencode` communiquent le coût en cours d’exécution. Les autres refusent cette option.
+- `--max-total-cost` fixe un budget commun à toutes les exécutions. Une fois ce budget épuisé, chaque site restant reçoit une ligne avec `error_kind: "budget_exceeded"`.
+
+### Lister et consulter les exécutions
+
+```bash
+# si l’historique est vide, la commande renvoie []
+reverse-api-engineer list --json
+
+# consulter une exécution
+reverse-api-engineer show <run_id> --json
+```
+
+### Exécuter un script généré depuis un autre agent
+
+```bash
+reverse-api-engineer run <run_id> --file api_client.py \
+  --json --auto-install -- --org acme
+```
+
+- `--json` : inclut les sorties stdout et stderr du script généré dans le résultat et active `--no-interactive`.
+- `--json-stream` : émet des événements NDJSON comme `run_resolved`, `script_selected`, `process_started` et l’événement final `result`.
+- `--no-interactive` : n’ouvre jamais les menus de sélection de l’exécution ou du script et ne demande jamais de confirmer une installation.
+- `--auto-install` : installe les dépendances manquantes à la tentative suivante sans demander de confirmation.
+- Tout ce qui suit `--` est transmis au script exécuté.
+
+## Schéma de sortie de `agent --json`
+
+| Champ | Type | Remarques |
+|------------------|---------------------|------------------------------------------------------------------------|
+| `schema_version` | `int` | Actuellement `1`. Augmente à chaque changement incompatible avec les versions précédentes. |
+| `status` | `"ok" \| "error"` | Résultat global. |
+| `run_id` | `string \| null` | Identifiant stable pour les appels ultérieurs à `show`, `engineer` ou `run`. |
+| `prompt` | `string` | Prompt fourni. |
+| `url` | `string \| null` | URL de départ facultative. |
+| `mode` | `string \| null` | Fournisseur (`"auto"`, `"chrome-mcp"`, `"agent-browser"`). |
+| `har_path` | `string \| null` | Chemin absolu du fichier HAR de la capture (`recording.har`). |
+| `script_path` | `string \| null` | Chemin absolu du client généré. Le fichier existe toujours si `status` vaut `"ok"`. Si l’exécution se termine sans l’avoir écrit, elle signale `engine_failure`. |
+| `report` | `object` \| `null` | Résultats de l’analyse de l’agent (voir ci-dessous). Vaut `null` si l’agent n’a rédigé aucun rapport. Voir `warnings`. |
+| `browser` | `object` \| `null` | `{status, calls, error}`, avec le statut `"ok"`, `"failed"` (aucun appel n’a abouti) ou `"unused"`. Vaut `null` avec `agent-browser`. |
+| `warnings` | `array` | Chaque avertissement prend la forme `{code, message}`. Codes possibles : `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. Une exécution peut avoir le statut `"ok"` malgré des avertissements. |
+| `usage` | `object` | Consommation de tokens et coût au format normalisé (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_cost_usd`), ainsi que les données brutes du SDK dans `raw`. |
+| `error` | `string \| null` | Message d’erreur destiné à l’utilisateur quand `status == "error"`. |
+| `error_kind` | `string \| null` | Catégorie d’erreur exploitable par programme, par exemple `misuse`, `network` ou `engine_failure`. |
+
+Le champ `report` contient toujours les mêmes clés. Si une clé ne s’applique
+pas (par exemple, une tâche qui ne renvoie pas de liste n’a pas d’éléments à renseigner dans `items`) ou si l’agent
+n’a pas pu la renseigner, sa valeur est `null` ou vide :
+
+| Champ | Contenu |
+|---|---|
+| `outcome`, `reason` | `ok`, `partial`, `empty`, `not_found` (le site ne propose pas ce qui a été demandé) ou `blocked`, avec la raison de ce résultat |
+| `blocked_by`, `to_unblock` | Si le résultat est `blocked`, le premier champ indique la cause du blocage : `dns`, `timeout`, `refused`, `challenge` (vérification destinée à une personne, par exemple un captcha), `login`, `site_down` (site indisponible pour tout le monde, réessayez plus tard) ou `other`. Le second indique ce qui pourrait lever le blocage, par exemple une exécution sans `--headless` dans votre navigateur Chrome habituel |
+| `endpoints` | `{method, url, body, purpose}` pour chaque appel du client, avec un exemple qui a fonctionné |
+| `platform` | `{vendor, tenant, url}` : produit sur lequel repose le site et identifiant du site dans ce produit |
+| `auth`, `access` | Ce dont le client a besoin. La valeur de `access.needs` est `http`, `browser_tls`, `session` ou `browser` |
+| `pagination` | `{type, param, page_size}` |
+| `items` | `{count, repeated, limited, listed, lists, site_total, total_source, complete, check}` : comparaison entre les éléments renvoyés par le client et ceux du site. Le champ `limited` indique que la vérification n’a volontairement récupéré qu’une partie des éléments. Dans ce cas, `listed` indique le nombre d’éléments recensés sur les pages de la liste sans ouvrir chaque fiche, donc la taille de la liste. Le champ `count` ne comptabilise que les fiches ouvertes. Si la tâche porte sur plusieurs listes, par exemple une par pays, `lists` contient `{found, read}`. Le champ `complete` vaut `true` si le total du site ou la vérification `check` (`{method, source, count}` : page qui suit la dernière, marqueur de fin du site, texte après le dernier élément d’une liste d’une seule page ou seconde source) confirme que la liste est complète. Il vaut `false` si le client ne peut pas renvoyer tous les éléments et `null` si rien ne permet de trancher |
+| `item`, `detail` | `{id_field, url_template}` pour un élément et `{source, request}` pour son contenu intégral |
+| `fields`, `sample` | Pour chaque champ, nombre d’éléments où le champ est renseigné (`filled`) et, parmi eux, nombre de valeurs qui ne correspondent pas au nom du champ (`wrong`). Les trois premiers éléments sont fournis tels que le client les a renvoyés |
+| `other_sources` | `{type, url}` pour les autres sources des mêmes données : plan du site, JSON-LD, RSS |
+| `robots` | `{status, crawl_delay, disallowed, blocked_agents, terms_url}`. Le champ `status` vaut `read`, `none`, `unreadable` ou `null` si aucune requête n’a été faite |
+| `notes` | Limites et réserves |
+
+La commande `engineer --json` reprend les mêmes champs de premier niveau,
+sans ceux propres au mode agent (`url`, `mode`, `har_path`), et ajoute `fresh`.
+La commande `run --json` reprend les champs `schema_version`, `status`, `error`
+et `error_kind` et ajoute `identifier`, `run_id`, `script_path`, `script_args`,
+`returncode`, `stdout`, `stderr` et `scripts`. La commande `show --json` inclut
+`schema_version`, `status`, `error` et `error_kind` en plus des détails de l’exécution.
+
+## Codes de sortie
+
+| Code | Signification |
+|------|--------------------------------------------------------------------------|
+| `0` | Succès. |
+| `1` | Erreur d’exécution (échec de la capture ou de la génération, détails dans `error`). |
+| `2` | Erreur d’utilisation : argument obligatoire manquant avec `--no-interactive` ou `--json`. |
+
+Si `run` exécute un script, son code de sortie est celui du script. La commande
+renvoie `1` si elle ne trouve aucun script, si aucun script précis n’a été
+sélectionné ou si l’option `--no-interactive` empêche de poser une question nécessaire.
+Avec `--json`, les sorties stdout et stderr du script généré sont enregistrées
+dans des champs JSON au lieu d’être écrites directement sur stdout.

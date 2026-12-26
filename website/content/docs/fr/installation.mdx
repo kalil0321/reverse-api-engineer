@@ -1,0 +1,85 @@
+---
+title: Installation
+description: Installez Reverse API Engineer avec uv ou pip. Ajoutez l’extension [manual] pour les captures en mode manuel.
+---
+
+<Callout type="info" title="Prérequis">
+- **Python 3.11+**
+- Les identifiants du SDK choisi. Pour le SDK Claude, utilisé par défaut, définissez **`ANTHROPIC_API_KEY`**.
+- **Node.js avec npm et npx** pour les outils du mode agent. Avec `auto` ou `chrome-mcp`, les outils MCP du navigateur sont installés dans `~/.reverse-api/node`, une seule fois par version spécifiée. **`npx`** assure le démarrage initial de **`agent-browser`**. `chrome-mcp` cible Node.js 20.19+.
+- Quelques minutes
+</Callout>
+
+## Installer la CLI
+
+Nous recommandons `uv` pour accélérer l’installation et bien isoler les outils.
+Choisissez l’une des deux méthodes.
+
+<Tabs items={['uv (recommandé)', 'pip']}>
+  <Tab value="uv (recommandé)">
+    ```bash
+    uv tool install reverse-api-engineer
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install reverse-api-engineer
+    ```
+  </Tab>
+</Tabs>
+
+## Mode manuel : installer les outils du navigateur
+
+Le mode agent (par défaut) utilise des outils Node.js pour piloter la capture
+dans le navigateur. Il s’appuie sur les serveurs MCP du navigateur (Playwright
+ou Chrome DevTools), que rae installe dans `~/.reverse-api/node`
+une seule fois par version spécifiée, ou sur la CLI `agent-browser` de Vercel. Il ne nécessite
+aucun paquet Python supplémentaire. Le **mode manuel** pilote un navigateur
+Playwright local fourni avec l’extension facultative `[manual]`. Installez
+l’extension, puis téléchargez la version de Chromium correspondante :
+
+<Tabs items={['uv (recommandé)', 'pip']}>
+  <Tab value="uv (recommandé)">
+    ```bash
+    uv tool install "reverse-api-engineer[manual]"
+    playwright install chromium
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install "reverse-api-engineer[manual]"
+    playwright install chromium
+    ```
+  </Tab>
+</Tabs>
+
+## Vérifier l’installation
+
+```bash
+reverse-api-engineer --version
+```
+
+Le numéro de version devrait s’afficher. Sinon, vérifiez que le `PATH` de
+votre shell contient `~/.local/bin` (pour `uv tool`) ou le répertoire où
+`pip` installe les scripts de l’utilisateur.
+
+## Où les données sont-elles stockées ?
+
+```text
+~/.reverse-api/
+├── config.json              # vos paramètres
+└── runs/
+    └── scripts/{run_id}/    # clients générés (versions de référence)
+```
+
+Une copie locale est aussi enregistrée dans `./scripts/{descriptive_name}/`,
+sous le répertoire d’où vous avez lancé la CLI. Les fichiers générés se
+retrouvent ainsi dans le projet sur lequel vous travaillez.
+
+## Étapes suivantes
+
+<Cards>
+  <Card title="Démarrage rapide" href="/docs/quick-start" description="De `pip install` à un client opérationnel." />
+  <Card title="Configurer votre modèle" href="/docs/configuration/models" description="Choisissez le modèle à utiliser avec votre SDK." />
+  <Card title="Utiliser la CLI depuis votre agent de programmation" href="/docs/cli/coding-agents" description="Installez le skill pour Claude Code, Codex, Cursor et d’autres agents." />
+</Cards>

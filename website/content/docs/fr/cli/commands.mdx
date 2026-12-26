@@ -1,0 +1,104 @@
+---
+title: Commandes slash
+description: Commandes et raccourcis clavier de la session interactive.
+---
+
+La commande `reverse-api-engineer` ouvre une session en plein écran. La
+conversation défile au-dessus d’une barre de saisie fixe en bas de l’écran.
+Tapez `/` pour ouvrir le menu des commandes. La touche `Tab` complète la
+commande et `Enter` exécute la commande en surbrillance.
+
+| Commande | Fonction |
+|------------------------|---------------------------------------------------------------------|
+| `/new` | Termine l’exécution en cours et lance une nouvelle capture. |
+| `/model` | Permet de choisir le modèle. |
+| `/effort` | Règle l’effort de raisonnement de l’agent, de `low` à `max` sur Claude et selon les niveaux proposés par le modèle sur Codex. |
+| `/mode` | Permet de passer d’un mode à l’autre (agent, manual et engineer). |
+| `/engineer [run_id]` | Sélectionne l’exécution à traiter en mode engineer. Par défaut, c’est la dernière qui dispose d’un fichier HAR. |
+| `/settings` | Permet de modifier sans quitter la session le SDK, le fournisseur de l’agent, les modèles, la sortie et la synchronisation. |
+| `/history` | Affiche les exécutions passées et leur coût. Ouvrez-en une pour la reprendre ou régénérer son client. |
+| `/resume [run_id]` | Rétablit la conversation d’une exécution passée et permet de la poursuivre, quel que soit le SDK. |
+| `/output` | Affiche l’intégralité de la session en dépliant toutes les étapes. |
+| `/open` | Ouvre le dernier client généré. |
+| `/clear` | Efface la conversation et remet son coût à zéro. |
+| `/help` | Présente rae, ses modes, ses commandes et ses raccourcis clavier. Alias : `/commands`. |
+| `/exit` | Quitte la CLI. Alias : `/quit`. |
+
+La commande `/resume` fonctionne si la session du SDK a été enregistrée.
+C’est le cas des exécutions en mode agent ou engineer à partir de cette version.
+Les exécutions antérieures ne peuvent pas être reprises.
+
+## Raccourcis clavier
+
+| Touche | Fonction |
+|----------------------|------------------------------------------------------------|
+| `Enter` | Envoie le message. Si l’agent travaille, le message est mis en attente. |
+| `Esc` | Arrête l’exécution ou ferme un menu. |
+| `↑` / `↓` | Parcourt les prompts précédents. Dans un menu, parcourt les options en boucle dans les deux sens. |
+| `Tab` | Complète une commande. |
+| `Shift+Tab` | Passe au mode suivant : agent → manual → engineer. |
+| `Ctrl+E` | Passe au niveau d’effort suivant. |
+| `Ctrl+O` | Affiche la sortie complète des étapes repliées. |
+| `PageUp` / `PageDown` | Fait défiler la conversation. La touche `End` ramène au dernier message. |
+| `Option+Delete` | Supprime le mot qui précède le curseur (comme `Ctrl+W`). |
+| `Ctrl+U` | Efface le texte jusqu’au début de la saisie. |
+| `Ctrl+C` | Arrête l’exécution (appuyez à nouveau pour quitter). Si rien n’est en cours, efface la saisie ou quitte si elle est vide. |
+| `Ctrl+D` | Quitte la CLI. |
+
+Pour que `Option+Delete` fonctionne, le terminal doit transmettre Option comme
+touche Meta. Dans Terminal, ouvrez Réglages > Profils > Clavier > Utiliser
+Option comme touche Meta. Ni Terminal ni Warp ne transmettent `Cmd+Delete`
+à la session. Utilisez `Ctrl+U`.
+
+Cliquez sur un fichier ou une URL dans la conversation pour l’ouvrir.
+Sélectionnez du texte en faisant glisser la souris. Dès que vous relâchez le
+bouton, le texte est copié dans le presse-papiers. RAE utilise `pbcopy` sous
+macOS et `wl-copy`, `xclip` ou `xsel` sous Linux. Dans les autres cas et via SSH,
+RAE demande au terminal d’effectuer la copie (OSC 52), ce que savent faire la
+plupart des terminaux modernes.
+
+La ligne d’état sous la barre de saisie affiche l’identifiant de l’exécution.
+Vous pouvez le passer à `/resume` et à `reverse-api-engineer show`. Une fois
+le client vérifié par l’agent, l’étape de vérification affiche le chemin complet
+du dossier de l’exécution et, si la synchronisation en temps réel est activée,
+celui de la copie synchronisée dans `./scripts`.
+
+Quand l’agent pose une question, les réponses possibles s’affichent sous la
+barre de saisie. Choisissez-en une avec les flèches, appuyez sur `Space` pour
+en sélectionner plusieurs si la question le permet ou saisissez votre propre réponse.
+
+## Sous-commandes directes
+
+En dehors de la session, vous pouvez utiliser directement ces sous-commandes :
+
+| Commande | Fonction |
+|---------------|------------------------------------------------------------|
+| `agent` | Lance une capture autonome dans le navigateur et génère le client. |
+| `batch` | Lance l’agent sur une liste de sites et en traite plusieurs à la fois. |
+| `engineer` | Relance la génération à partir d’une capture existante. |
+| `list` | Liste les scripts générés et les exécutions. Accepte `--json`. |
+| `show` | Affiche le détail d’une exécution. Accepte `--json`. |
+| `run` | Exécute un client généré avec la chaîne d’outils du langage utilisé. |
+
+Dans un terminal, `agent` et `engineer` ouvrent la session dans le mode
+correspondant et lancent l’exécution. Les options comme `--headless` et
+`--output-dir` sont conservées pour les prompts que vous saisissez ensuite.
+Avec `--json`, `--json-stream` ou `--no-interactive`, ces commandes écrivent
+le résultat en texte brut sans ouvrir la session.
+
+Les options utilisables dans un script dépendent de la commande. Les commandes
+`agent`, `engineer` et `run` acceptent `--json` et `--json-stream`. Les commandes
+`list` et `show` acceptent `--json`. La commande `run` accepte aussi
+`--no-interactive` pour éviter les questions sur le choix du script et ses
+dépendances. Voir [Utilisation dans un script](/docs/cli/scripted-usage).
+
+La commande `run` lance le client sans lui transmettre les identifiants des
+autres outils de votre environnement. Elle exclut les variables dont le nom
+évoque une clé, un token, un secret, un mot de passe ou une session, ainsi que
+les variables des outils cloud et des agents de programmation. Le client lit
+ses propres identifiants dans le fichier `.env` du même répertoire. Pour lui
+transmettre malgré tout une variable de votre shell, indiquez son nom dans
+`RAE_RUN_PASS_ENV`, par exemple `RAE_RUN_PASS_ENV=ACME_API_KEY`.
+
+Le mode manuel est réservé à la session interactive, car il ouvre une fenêtre
+de navigateur que vous pilotez vous-même pendant la capture.

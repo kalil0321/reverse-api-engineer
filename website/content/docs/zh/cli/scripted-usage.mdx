@@ -1,0 +1,138 @@
+---
+title: 脚本调用
+description: 使用 --no-interactive 和 --json 从其他 agent 或封装脚本调用 CLI。
+---
+
+可以从其他 agent、CI 任务或封装脚本调用 CLI。用 `agent --json` 或 `engineer --json` 获取单个机器可读的结果，用 `list --json` 和 `show --json` 查看历史记录，用 `run --json` 执行生成的脚本，避免脚本输出混入 stdout。[agent 技能](/docs/cli/coding-agents)为编程 agent 封装了这套接口。
+
+使用 `--json` 时：
+
+- **stdout** 只输出一份 JSON 文档（最终结果）。
+- **stderr** 接收 Rich 日志和进度更新。
+- 进程退出时返回**稳定的退出码**。
+
+使用 `--json-stream` 时（适用于 `agent`、`engineer` 和 `run`）：
+
+- **stdout** 输出 **NDJSON**。运行过程中每行输出一个 JSON 对象，最后一行为 `{"event":"result",...}`，字段与 `--json` 相同。
+- **stderr** 接收 Rich 日志（与 `--json` 相同）。
+- 自动启用**非交互式模式**。在 engineer 模式下，工具会用固定的非交互式消息回复 `AskUserQuestion`。在 agent 模式下，工具不会通过 stdin 提问，也会跳过人工回答。运行脚本时不会打开运行记录或脚本选择器，也不会提示确认安装。
+
+## 示例
+
+### 自动抓包并以 JSON 格式读取结果
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --json | jq
+```
+
+### 以 NDJSON 格式实时输出进度（供上层 agent 使用）
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --json-stream
+```
+
+`agent` 和 `engineer` 的常见事件类型包括 `run_started`（包含 `run_id`、`sdk`，运行 agent 时还包含 `mode`、`url`、`command`）、`tool_start`、`tool_end`、`thinking`、`ask_user_skipped`、`client_executed` 和 `result`。
+
+`client_executed` 事件（`{"event": "client_executed", "script_path": "..."}`）在 agent 调用专用工具 `report_client_verified` 时触发。在此之前，agent 会先报告它已实际运行生成的客户端并确认其工作正常。该工具在每个 SDK 会话中最多发出一次此事件。它只记录 agent 的验证报告，本身不运行客户端。长会话可能还要继续处理无关的清理或文档工作。封装脚本可以在收到此事件时提前作出响应，无需等待整个任务结束。Claude 和 Codex 后端会发出此事件，OpenCode、Copilot、Cursor 和 Hermes 后端不会。
+
+### 在不启动浏览器的情况下预检 agent 任务
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --dry-run | jq
+```
+
+`--dry-run` 会自动启用 `--json`，检查提示词、URL、配置和环境，返回 `would_run` 和 `checks`。退出码为 `0` 表示所有检查均已通过，`1` 表示至少有一项检查的结果为 `status: "error"`。
+
+### 批量处理网站并设置预算
+
+```bash
+reverse-api-engineer batch sites.txt \
+  --prompt "list every open job of {url}: title, town, link" \
+  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+```
+
+- `sites.txt` 每行写一个 URL 或一个 JSON 对象。对象中包含 `url`，还可以按需指定该网站专用的 `prompt`，以及希望结果原样返回的其他内容。使用 `-` 从 stdin 读取。
+- 每次运行结束后输出一行 NDJSON。除 `agent --json` 的字段外，还包含 `index`、`input`、`outcome`（取值为 `ok`、`partial`、`unverified`（无法确认列表是否完整）、`empty`、`not_found`、`blocked`、`unreachable`（网站无响应或已宕机，请稍后重试）、`budget` 或 `error`）、`reason`、`cost_usd`、`duration_s`、`model`、`rae_version`、`output_dir` 和 `log_path`。最后一行是汇总结果。结果为 `blocked`、`unreachable`、`not_found` 或 `empty` 的运行即使生成了客户端，也计为失败。
+- `--resume results.ndjson` 会跳过之前批次中已成功处理的网站。
+- `--max-cost` 设置单次运行的费用上限（美元），达到上限即停止运行。此选项也适用于 `agent` 和 `engineer`。正在进行的调用可能会让费用略超上限。只有 `claude` 和 `opencode` SDK 会在运行过程中报告费用，其他 SDK 会拒绝此选项。
+- `--max-total-cost` 设置所有运行共享的总预算。预算用完后，每个剩余网站都会对应一行包含 `error_kind: "budget_exceeded"` 的结果。
+
+### 列出并查看运行记录
+
+```bash
+# 没有历史记录时返回 []
+reverse-api-engineer list --json
+
+# 查看单次运行的详情
+reverse-api-engineer show <run_id> --json
+```
+
+### 从其他 agent 运行生成的脚本
+
+```bash
+reverse-api-engineer run <run_id> --file api_client.py \
+  --json --auto-install -- --org acme
+```
+
+- `--json`：将生成脚本的 stdout 和 stderr 收集到结果中，并自动启用 `--no-interactive`。
+- `--json-stream`：输出 NDJSON 事件，例如 `run_resolved`、`script_selected`、`process_started` 和最后的 `result`。
+- `--no-interactive`：不打开运行记录或脚本选择器，也不提示确认安装。
+- `--auto-install`：重试时自动安装缺少的依赖，无需确认。
+- `--` 后的所有参数都会原样传给底层脚本。
+
+## `agent --json` 输出结构
+
+| 字段 | 类型 | 说明 |
+|------------------|---------------------|------------------------------------------------------------------------|
+| `schema_version` | `int`               | 当前为 `1`。发生不兼容的变更时递增。 |
+| `status`         | `"ok" \| "error"`   | 顶层结果。 |
+| `run_id`         | `string \| null`    | 稳定的运行 ID，供后续调用 `show`、`engineer` 或 `run` 时使用。 |
+| `prompt`         | `string`            | 传入的提示词。 |
+| `url`            | `string \| null`    | 可选的起始 URL。 |
+| `mode`           | `string \| null`    | 浏览器后端（`"auto"`、`"chrome-mcp"`、`"agent-browser"`）。 |
+| `har_path`       | `string \| null`    | 抓包生成的 HAR 文件（`recording.har`）的绝对路径。 |
+| `script_path`    | `string \| null`    | 生成的客户端文件的绝对路径。`status` 为 `"ok"` 时，该文件一定存在。如果运行结束时仍未写入文件，则会报告 `engine_failure`。 |
+| `report`         | `object` \| `null`  | agent 的分析结果，详见下文。如果未写入报告，则为 `null`，详见 `warnings`。 |
+| `browser`        | `object` \| `null`  | `{status, calls, error}`，状态为 `"ok"`、`"failed"`（没有一次调用成功）或 `"unused"`。另一个可能的值是 `null`，用于 `agent-browser` 后端。 |
+| `warnings`       | `array`             | 每项的格式为 `{code, message}`。警告代码包括 `browser_failed`、`report_missing`、`report_unreadable`、`secret_in_report`、`html_in_values`、`no_items`、`incomplete_items`、`completeness_unverified`、`sample_missing`、`wrong_values`、`mostly_empty_fields`。即使有警告，运行状态也可以是 `"ok"`。 |
+| `usage`          | `object`            | 统一格式的 token 用量和费用（`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens`、`total_cost_usd`），以及 `raw` 中的 SDK 原始用量数据。 |
+| `error`          | `string \| null`    | `status == "error"` 时供人阅读的错误消息。 |
+| `error_kind`     | `string \| null`    | 供程序识别的错误类别，例如 `misuse`、`network` 或 `engine_failure`。 |
+
+`report` 的键始终相同。如果某个键不适用（例如不返回列表的任务没有 `items`），或 agent 无法给出答案，对应的值就是 `null` 或空值：
+
+| 字段 | 内容 |
+|---|---|
+| `outcome`, `reason` | `ok`、`partial`、`empty`、`not_found`（网站上没有所请求的内容）或 `blocked`，以及相应的原因。 |
+| `blocked_by`, `to_unblock` | 结果为 `blocked` 时，记录受阻原因：`dns`、`timeout`、`refused`、`challenge`（需要人工完成的检查，如验证码）、`login`、`site_down`（所有人都无法访问，可稍后重试）或 `other`。还会说明可能的解决办法，例如用自己的 Chrome 运行，不加 `--headless`。 |
+| `endpoints` | 客户端每次调用的成功示例，格式为 `{method, url, body, purpose}`。 |
+| `platform` | `{vendor, tenant, url}`：网站使用的产品，以及网站在该产品中的 ID。 |
+| `auth`, `access` | 客户端的运行要求。`access.needs` 的值为 `http`、`browser_tls`、`session` 或 `browser`。 |
+| `pagination` | `{type, param, page_size}` |
+| `items` | `{count, repeated, limited, listed, lists, site_total, total_source, complete, check}`：对比客户端返回的条目与网站上的实际条目。如果检查时有意只抓取一部分条目，`limited` 会标明这一点。此时，`listed` 是无需逐条打开就能从各列表页获取的条目总数，即列表大小。`count` 只统计实际打开的条目。如果任务涉及多个列表（例如每个国家一个列表），`lists` 的格式为 `{found, read}`。`complete` 为 `true` 表示网站给出的总数或 `check` 能证明结果完整。后者 的格式为 `{method, source, count}`，依据可以是末页的下一页、网站自身的结束标记、单页列表最后一项之后的文字或第二个数据源。如果客户端无法返回所有条目，完整性标记为 `false`。无法判断时为 `null`。 |
+| `item`, `detail` | 单个条目的 `{id_field, url_template}`，以及获取完整内容所用的 `{source, request}`。 |
+| `fields`, `sample` | 按字段统计有值的条目数（`filled`），以及其中与字段名含义不符的条目数（`wrong`）。另附原样返回的前 3 个条目。 |
+| `other_sources` | 提供相同数据的其他来源（站点地图、JSON-LD、RSS），格式为 `{type, url}`。 |
+| `robots` | `{status, crawl_delay, disallowed, blocked_agents, terms_url}`。`status` 为 `read`、`none` 或 `unreadable`，未发起请求时为 `null`。 |
+| `notes` | 限制和注意事项。 |
+
+`engineer --json` 使用相同的顶层结构，去掉了 agent 专用的字段（`url`、`mode`、`har_path`），增加了 `fresh`。`run --json` 沿用 `schema_version`、`status`、`error` 和 `error_kind` 字段，另有 `identifier`、`run_id`、`script_path`、`script_args`、`returncode`、`stdout`、`stderr` 和 `scripts`。`show --json` 除了运行详情，还包含 `schema_version`、`status`、`error` 和 `error_kind`。
+
+## 退出码
+
+| 退出码 | 含义 |
+|------|--------------------------------------------------------------------------|
+| `0`  | 成功。 |
+| `1`  | 运行时错误（抓包或生成客户端失败，详见 `error`）。 |
+| `2`  | 用法错误：使用 `--no-interactive` / `--json` 时缺少必填参数。 |
+
+使用 `run` 时，如果执行了脚本，退出码就是底层脚本的返回码。以下情况的退出码为 `1`：没有找到脚本、未明确选定某个脚本，或使用 `--no-interactive` 时遇到了需要交互的情况。使用 `--json` 时，生成脚本的 stdout 和 stderr 会被收集到 JSON 字段中，不会直接写入 stdout。

@@ -1,0 +1,74 @@
+---
+title: 安装
+description: 使用 uv 或 pip 安装 Reverse API Engineer。要在 manual 模式下抓包，还需安装可选依赖 [manual]。
+---
+
+<Callout type="info" title="准备工作">
+- **Python 3.11+**
+- 所选后端的 SDK 凭据。如果使用默认的 Claude SDK，请设置 **`ANTHROPIC_API_KEY`**。
+- agent 模式所需的 **Node.js、npm 和 npx**。`auto` 和 `chrome-mcp` 使用的浏览器 MCP 工具会安装在 `~/.reverse-api/node` 下，每个指定版本只安装一次。**`npx`** 可用于启动 **`agent-browser`**。`chrome-mcp` 要求 Node.js 20.19+。
+- 几分钟时间
+</Callout>
+
+## 安装 CLI
+
+任选一种方式安装。推荐使用 `uv`，安装更快，还能隔离各个工具的运行环境。
+
+<Tabs items={['uv（推荐）', 'pip']}>
+  <Tab value="uv（推荐）">
+    ```bash
+    uv tool install reverse-api-engineer
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install reverse-api-engineer
+    ```
+  </Tab>
+</Tabs>
+
+## manual 模式：安装浏览器工具
+
+默认的 agent 模式通过 Node.js 浏览器工具抓包，无需额外的 Python 包。可以使用浏览器 MCP 服务器（Playwright 或 Chrome DevTools）。rae 会将这些服务器安装到 `~/.reverse-api/node` 下，每个指定版本只安装一次。也可以使用 Vercel 的 `agent-browser` CLI。**manual 模式**使用本地 Playwright 浏览器，需要安装可选依赖 `[manual]`。先安装这组依赖，再下载 Chromium：
+
+<Tabs items={['uv（推荐）', 'pip']}>
+  <Tab value="uv（推荐）">
+    ```bash
+    uv tool install "reverse-api-engineer[manual]"
+    playwright install chromium
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install "reverse-api-engineer[manual]"
+    playwright install chromium
+    ```
+  </Tab>
+</Tabs>
+
+## 验证安装
+
+```bash
+reverse-api-engineer --version
+```
+
+命令应输出版本号。如果没有，请检查 shell 的 `PATH` 是否包含 `~/.local/bin`（使用 `uv tool` 时）或 `pip` 存放用户脚本的目录。
+
+## 数据存放在哪里？
+
+```text
+~/.reverse-api/
+├── config.json              # 个人设置
+└── runs/
+    └── scripts/{run_id}/    # 生成的客户端（主目录）
+```
+
+CLI 还会在启动目录下的 `./scripts/{descriptive_name}/` 中保存一份本地副本，方便您直接在当前项目中使用。
+
+## 下一步
+
+<Cards>
+  <Card title="快速开始" href="/docs/quick-start" description="从 `pip install` 到运行第一个客户端。" />
+  <Card title="配置模型" href="/docs/configuration/models" description="为所用的 SDK 选择模型。" />
+  <Card title="通过编程 agent 调用 CLI" href="/docs/cli/coding-agents" description="为 Claude Code、Codex、Cursor 等安装 agent 技能。" />
+</Cards>

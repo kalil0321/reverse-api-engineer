@@ -1,0 +1,134 @@
+---
+title: 选择 SDK
+description: 选择用于生成代码的 SDK 后端。
+---
+
+Reverse API Engineer 可以通过 Claude、OpenCode、Codex、Copilot 或 Cursor 生成代码。
+
+## Claude（默认）
+
+使用您的 Anthropic API 密钥直接调用 Anthropic 的 Claude API。推荐大多数用户使用。
+
+```json
+{
+  "sdk": "claude",
+  "claude_code_model": "claude-sonnet-5-6",
+  "claude_setting_sources": []
+}
+```
+
+Claude 会话不会加载您的 Claude Code 设置文件、`CLAUDE.md`、钩子、插件、权限规则或 MCP 服务器，以免个人配置影响 agent 的行为。组织管理的策略仍然生效，Claude Code 也仍会读取自身的状态信息，例如 `~/.claude.json` 和自动记忆。如果您的身份验证依赖 `~/.claude/settings.json`（通过 `apiKeyHelper`，或 `env` 下的 Bedrock、Vertex 或代理变量），请在 `claude_setting_sources` 中指定要加载的设置层级，例如 `["user"]` 或 `["user", "project", "local"]`。列出的每一层都会完整加载，包括其中的钩子、插件、权限规则和 MCP 服务器。
+
+## OpenCode
+
+使用本地运行的 [OpenCode SDK](https://opencode.ai)。如果您想通过自己的模型网关转发请求、运行开放权重模型，或使用 Anthropic 以外的提供方，可以选择此后端。
+
+```json
+{
+  "sdk": "opencode",
+  "opencode_auto_start": true,
+  "opencode_base_url": "http://127.0.0.1:4096",
+  "opencode_model": "big-pickle",
+  "opencode_npx_package": "@opencode/cli@2.6.6",
+  "opencode_provider": "opencode"
+}
+```
+
+RAE 需要 OpenCode 2，已在 2.6.6 版上通过测试。如果已有 OpenCode 服务器在监听 `opencode_base_url`，RAE 会复用该服务器。否则，RAE 会使用指定版本 `@opencode/cli@2.6.6`。它会通过 `npx` 下载并启动该版本，单独设置密码，并在退出时停止该子进程。无需全局安装 OpenCode。自动配置需要 Node.js 20+。首次运行时会下载 OpenCode 的 npm 包，后续运行会使用 npm 缓存。新配置默认使用免费模型 `opencode/big-pickle`。
+
+如果自行管理服务器，请将 `opencode_auto_start` 设为 `false`。环境变量 `OPENCODE_BASE_URL`、`RAE_OPENCODE_PACKAGE` 和 `RAE_OPENCODE_AUTO_START` 会覆盖对应设置。提供方凭据和模型标识仍由 OpenCode 管理。OpenCode 2 始终要求使用用户名 `opencode` 和密码登录。如果自行启动服务器，请在运行 RAE 的环境中设置 `OPENCODE_PASSWORD`。可以使用 `opencode serve` 输出的密码，也可以在启动服务器时将 `OPENCODE_PASSWORD` 设为自选密码。详见 [OpenCode 提供方](https://opencode.ai/docs/providers/)和 [models.dev](https://models.dev)。
+
+### 在另一台机器上运行 OpenCode
+
+RAE 可以调用远程 OpenCode 服务器。在目标机器上运行 `OPENCODE_PASSWORD=<a password> opencode serve --hostname 0.0.0.0 --port 4096` 启动服务器，然后在 RAE 中指定服务器地址并关闭自动启动：
+
+```json
+{
+  "sdk": "opencode",
+  "opencode_base_url": "https://opencode.example.com",
+  "opencode_auto_start": false
+}
+```
+
+在运行 RAE 的环境中设置相同的 `OPENCODE_PASSWORD`。agent 的文件操作和 shell 命令都在 OpenCode 服务器上执行，不在 RAE 本机执行。agent 会按 RAE 提供的路径读取抓包记录并写入客户端。因此，两台机器必须能通过同一路径访问 RAE 的输出目录。您可以使用共享挂载，也可以直接在 OpenCode 服务器上运行 RAE。在 agent 模式下，浏览器也会在 OpenCode 服务器上打开。
+
+创建会话之前，RAE 会根据 OpenCode 已连接的提供方列表，检查配置中的提供方和模型是否匹配。如果组合无效，RAE 会立即报错，列出可用的替代组合和当前可用且支持工具调用的免费模型。RAE 会拒绝连接 OpenCode 1 服务器，并提示如何处理。您可以停止该服务器，让 RAE 自行启动一个，也可以用 `npm i -g @opencode/cli` 升级。如果 OpenCode 2 的版本低于测试版本，或主版本号高于 2，RAE 会发出警告并继续使用。遇到服务器缺少的路由时，RAE 会一并报告版本差异。
+
+### 通过 OpenCode 使用 Ollama
+
+在 `/settings` 中将 OpenCode 提供方设为 `ollama`。RAE 会连接配置的 Ollama 守护进程（默认地址为 `http://127.0.0.1:11434`），列出已安装且声明支持工具调用和至少 64k 上下文的模型。选定模型后，`opencode_provider` 和 `opencode_model` 会一起更新。
+
+```json
+{
+  "sdk": "opencode",
+  "opencode_provider": "ollama",
+  "opencode_model": "qwen3.5",
+  "ollama_auto_start": true,
+  "ollama_base_url": "http://127.0.0.1:11434"
+}
+```
+
+RAE 会复用正在运行的 Ollama 守护进程。如果守护进程尚未运行且已安装 CLI，RAE 会启动 `ollama serve`。OpenCode 2 能自动发现默认地址上的 Ollama 模型。如果 Ollama 使用其他地址，或 RAE 启动的 Ollama 使用了较短的上下文，RAE 会将提供方配置以内联方式传给它启动的 OpenCode 服务器，不会覆盖 `opencode.json`。如果您自行运行 OpenCode，服务器必须已经列出所选的 Ollama 模型。否则，RAE 会提示如何处理。
+
+模型可能会占用数 GB 甚至更多空间，因此需要手动下载。请先运行 `ollama pull <model>`，然后再选择模型。可用 `RAE_OLLAMA_BASE_URL` 指定守护进程地址，取代自动查找，也可用 `RAE_OLLAMA_AUTO_START=0` 禁用自动启动。有关 Ollama 对上下文窗口大小的建议，详见其 [OpenCode 集成文档](https://docs.ollama.com/integrations/opencode)。
+
+## Copilot
+
+安装 Copilot 可选依赖并配置 token 后，即可使用 GitHub Copilot SDK。
+
+```json
+{
+  "sdk": "copilot",
+  "copilot_model": "gpt-5"
+}
+```
+
+## Cursor
+
+通过桥接层使用 Cursor SDK。Cursor 还可以加载更多层级的设置，让 WebFetch、WebSearch 和已配置的工具与桌面端保持一致。
+
+```json
+{
+  "sdk": "cursor",
+  "cursor_model": "composer-2.5",
+  "cursor_web_search": true,
+  "cursor_setting_sources": null
+}
+```
+
+## Codex
+
+使用您的 Codex 登录凭据调用 [OpenAI Codex SDK](https://github.com/openai/codex/tree/main/sdk/python)。请安装可选依赖，其中自带 Codex 运行时（约 170 MB）：
+
+```bash
+uv tool install "reverse-api-engineer[codex]"
+# 或者
+pip install "reverse-api-engineer[codex]"
+```
+
+```json
+{
+  "sdk": "codex",
+  "codex_model": null,
+  "codex_effort": null,
+  "codex_home": null
+}
+```
+
+通过 `codex login` 或 Codex 应用登录一次即可。RAE 在独立的主目录 `~/.reverse-api/codex` 中运行 Codex。该目录下的 `auth.json` 链接到您原有的 Codex 主目录（`~/.codex` 或 `$CODEX_HOME`）中的同名文件，两者共用登录状态。RAE 不会加载您原有的 Codex 配置文件 `config.toml`、MCP 服务器、钩子、技能和 `AGENTS.md`，也不会加载您的 ChatGPT 账号已连接的应用（如 Gmail 或 Drive）。这样，个人配置就不会影响 agent 的行为，RAE 的运行记录也不会出现在您的 Codex 历史记录中。共享登录状态适用于 Codex 默认的文件凭据存储方式。如果 Codex 将登录凭据保存在系统密钥环中（`cli_auth_credentials_store`），请将 `codex_home` 设为您原有的 Codex 主目录。
+
+- `codex_model`：设为 `null` 时，使用 Codex 为您的账号指定的默认模型。`/settings` 中的 **codex model** 会列出您的账号可用的模型。
+- `codex_effort`：设为 `null` 时，使用模型默认的推理强度。在会话中输入 `/effort` 可查看模型支持的档位。
+- `codex_home`：指定要直接使用的 Codex 主目录，例如 `"~/.codex"`。该目录中的配置、模型提供方、MCP 服务器、钩子和 `AGENTS.md` 都会加载。在 Windows 上，RAE 需要有创建符号链接的权限（开发人员模式）才能共享登录状态。如果没有此权限，请将 `codex_home` 设为您原有的 Codex 主目录。
+
+与 RAE 的其他后端一样，agent 运行时不使用 Codex 的沙箱，也不会弹出审批提示，因此可以安装依赖、运行生成的客户端和启动 `agent-browser`。`agent --dry-run` 会检查是否已安装 SDK 以及是否已登录。
+
+## 切换 SDK
+
+在 CLI 中切换：
+
+```text
+/settings then "sdk"
+```
+
+或直接编辑 `~/.reverse-api/config.json`。

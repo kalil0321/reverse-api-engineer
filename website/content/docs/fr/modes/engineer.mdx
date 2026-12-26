@@ -1,0 +1,79 @@
+---
+title: Mode engineer
+description: Relancez la génération par l’IA à partir d’une capture existante sans refaire le parcours dans le navigateur.
+---
+
+Le mode engineer saute l’étape de capture. Il reprend les données d’une
+exécution précédente (fichier HAR et métadonnées) et relance la génération
+par l’IA. Vous pouvez ainsi essayer un autre modèle, un autre prompt ou un
+autre langage de sortie sans refaire le parcours dans le navigateur.
+
+Ce mode nécessite le fichier HAR de l’exécution. Il fonctionne donc avec les
+fournisseurs `auto` et `agent-browser` et avec les captures manuelles. Le
+fournisseur par défaut, `chrome-mcp`, n’enregistre aucun fichier HAR. Dans ce
+cas, `engineer` s’arrête immédiatement (`error_kind: misuse`, code de sortie 2).
+Relancez alors `agent`.
+
+## Quand l’utiliser ?
+
+- Il manque quelque chose dans le premier résultat. Essayez Opus 4.6 ou ajustez le prompt.
+- Vous voulez exporter la même capture dans un autre langage (de Python à TS).
+- Vous voulez retravailler le client généré sans avoir à payer une nouvelle capture du site.
+
+## Comment le lancer ?
+
+En mode interactif :
+
+```bash
+reverse-api-engineer
+# passez en mode engineer avec Shift+Tab
+```
+
+Le mode engineer utilise la dernière exécution qui dispose d’un fichier HAR.
+La ligne au-dessus de la barre de saisie indique son identifiant et son prompt.
+Saisissez les changements souhaités, par exemple `add pagination`. L’outil rae
+régénère le client de cette exécution en tenant compte de votre demande. Pour choisir une
+autre exécution, tapez `/engineer`. La commande liste celles qui disposent
+d’un fichier HAR. Si vous tapez uniquement l’identifiant d’une exécution, rae
+régénère le client avec les paramètres d’origine.
+
+Le coût de l’exécution affiché dans `/history` inclut toutes les régénérations.
+La fiche du client indique le coût de la dernière.
+
+En ligne de commande :
+
+```bash
+reverse-api-engineer engineer <run_id>
+```
+
+Depuis un autre agent ou un script d’intégration continue :
+
+```bash
+reverse-api-engineer engineer <run_id> \
+  --prompt "add pagination support" \
+  --json-stream
+```
+
+Utilisez `--json` si seul le résultat final vous intéresse. Les deux modes JSON
+désactivent les questions de suivi et réservent stdout aux données lisibles
+par programme.
+
+Pour retrouver le `run_id` d’une exécution précédente :
+
+```bash
+reverse-api-engineer list
+```
+
+Ou ajoutez `--json` pour obtenir une liste exploitable par programme :
+
+```bash
+reverse-api-engineer list --json | jq
+```
+
+## Fichiers régénérés
+
+L’IA régénère tous les fichiers qu’elle a produits : `api_client.*`,
+`example_usage.*` et `README.md`. Le fichier HAR reste intact. Le mode engineer
+réécrit les scripts dans le répertoire de l’exécution d’origine. Pour comparer les
+versions côte à côte, utilisez un système de gestion de versions ou faites
+d’abord une copie des fichiers générés.

@@ -1,0 +1,133 @@
+---
+title: Mode agent
+description: La navigation est entièrement autonome. L’IA navigue, capture le trafic et écrit le client de bout en bout.
+---
+
+En mode agent, vous confiez la navigation à l’IA. Décrivez votre objectif en
+anglais courant. Les fournisseurs comme Playwright MCP ou Chrome DevTools MCP
+transmettent les actions au navigateur via MCP. **`agent-browser`** appelle
+directement la CLI d’origine dans le shell. Reverse API Engineer détermine
+d’abord quel exécutable utiliser (**`agent-browser`** dans le PATH, à défaut
+**`npm install -g <pin>`**, puis **`npx -y`** en dernier recours) et quelles
+instructions des skills intégrer au prompt.
+
+<Demo
+  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif"
+  alt="Le mode agent transforme la page des classements de Steam en client d’API"
+  caption="Mode agent : la capture et la génération de code s’enchaînent automatiquement."
+/>
+
+## Quand l’utiliser ?
+
+- Vous voulez tout automatiser sans avoir à naviguer vous-même.
+- Le parcours sur le site est stable et prévisible (sites d’emploi publics, sites de documentation, API marketing).
+- Vous automatisez les captures depuis un autre agent, une tâche cron ou une chaîne de CI.
+
+## Exécution interactive
+
+```bash
+reverse-api-engineer
+# la session démarre en mode agent
+> all open jobs on jobs.ashbyhq.com/openai
+```
+
+Vous pouvez aussi utiliser la sous-commande `agent`. Dans un terminal, elle
+ouvre la même session et lance immédiatement l’exécution. Elle conserve les
+options pour les prompts que vous saisissez ensuite.
+
+```bash
+reverse-api-engineer agent --prompt "all open jobs on jobs.ashbyhq.com/openai" --headless
+```
+
+Les étapes, les messages et le raisonnement de l’agent s’affichent au fil de
+l’eau dans la conversation. Vous pouvez compléter votre demande quand l’agent
+a terminé, répondre à ses questions dans la barre de saisie ou appuyer sur
+`Esc` pour l’arrêter. Si la session du SDK a été enregistrée, `/resume`
+reprend l’exécution là où elle s’était arrêtée.
+
+## Exécution non interactive
+
+Avec `--json`, `--json-stream` ou `--no-interactive`, `agent` n’ouvre jamais
+la session. La commande écrit le résultat en texte brut puis se termine, ce
+qui convient aux scripts et aux autres agents.
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --json | jq
+```
+
+Avec l’option `--json`, la commande écrit un seul document JSON sur stdout.
+Voir [Utilisation dans un script](/docs/cli/scripted-usage) pour le schéma et
+les codes de sortie.
+
+Utilisez `--json-stream` pour qu’un agent de supervision reçoive les événements
+de progression en NDJSON tout au long de la boucle de navigation et de génération :
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --json-stream
+```
+
+Pour effectuer les vérifications depuis un script ou en CI sans lancer de navigateur :
+
+```bash
+reverse-api-engineer agent \
+  --prompt "capture the public jobs api" \
+  --url https://example.com/jobs \
+  --dry-run
+```
+
+L’option `--dry-run` active la sortie JSON et vérifie le prompt, l’URL, la
+configuration du SDK, les outils de navigation et les droits d’écriture dans
+le répertoire de sortie.
+
+## Fournisseurs de l’agent
+
+Dans `/settings`, sélectionnez « agent provider », puis choisissez le fournisseur.
+
+<Tabs items={['chrome-mcp (par défaut)', 'auto', 'agent-browser']}>
+  <Tab value="chrome-mcp (par défaut)">
+    Pilote **votre navigateur Chrome habituel** via
+    [Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp),
+    avec vos sessions, vos cookies et vos données d’authentification.
+    C’est le fournisseur par défaut des nouvelles configurations. Aucun
+    fichier HAR n’est enregistré. La commande `engineer <run_id>` ne peut
+    donc pas régénérer le client de ces exécutions. Avec `--headless`, une
+    instance distincte de Chrome démarre sans interface graphique et sans
+    vos sessions.
+
+    **Prérequis :**
+    - Node.js 20.19+ (avec ou sans interface graphique)
+    - Pour les exécutions avec interface graphique uniquement : ouvrez Chrome 146+ et activez la connexion automatique dans `chrome://inspect/#remote-debugging`. Acceptez la demande de connexion de Chrome au démarrage de l’exécution.
+    - Autre possibilité : une instance de Chrome sur une autre machine ou dans un conteneur, via `chrome_browser_url` (voir [Configuration de l’agent](/docs/configuration/agent)).
+
+    Si Chrome est inaccessible, l’exécution s’interrompt avant le lancement.
+    La CLI indique comment configurer Chrome et renvoie
+    `error_kind: config_invalid`. La commande `agent --dry-run` donne le
+    résultat de la même vérification.
+  </Tab>
+  <Tab value="auto">
+    **Playwright MCP** automatise la navigation avec le SDK configuré. Il
+    pilote le navigateur, reconstitue l’API en temps réel et enregistre un
+    fichier HAR en une seule opération. Aucune configuration de Chrome n’est
+    nécessaire. Utilisez `--headless` sur les machines sans écran.
+  </Tab>
+  <Tab value="agent-browser">
+    **`agent-browser`** est la [CLI autonome de Vercel](https://github.com/vercel-labs/agent-browser). Reverse API Engineer affiche un bandeau lorsqu’il installe la version spécifiée avec **`npm install -g`**, puis vérifie **`--help`**. D’une exécution à l’autre, il privilégie le lanceur du PATH et ne se rabat sur **`npx`** qu’en cas d’échec de npm. Il intègre au prompt **`skills get core --full`**, **`network har …`**, les instantanés `@eN` et, lorsqu’il est question de services cloud, **`skills list` / `skills get`** (voir **`agent_browser_notes`**). La version est définie par **`agent_browser_npx_package`** / **`RAE_AGENT_BROWSER_PACKAGE`**. Avec le SDK Claude, l’accès au shell passe en priorité par Bash.
+  </Tab>
+</Tabs>
+
+## Modèle de raisonnement
+
+L’agent utilise pour son raisonnement le modèle configuré pour votre SDK.
+Pour en changer, voir [Choix du modèle](/docs/configuration/models).
+
+<Callout type="info" title="Conseils pour rédiger vos prompts">
+- **Soyez précis.** Préférez *« Capture the search endpoint »* à *« scrape the site »*.
+- **Indiquez une URL avec `--url`.** Vous épargnez à l’agent une étape de navigation et limitez le risque qu’il s’écarte de l’objectif.
+- **Utilisez `--json`** depuis un autre agent : un seul document JSON sur stdout, les journaux sur stderr et des codes de sortie stables.
+</Callout>

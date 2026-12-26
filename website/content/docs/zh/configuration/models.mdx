@@ -1,0 +1,90 @@
+---
+title: 选择模型
+description: 为 Claude、OpenCode、Codex、Copilot 或 Cursor 选择模型。
+---
+
+## Claude 模型
+
+| 模型 | 适用场景 |
+|---------------|--------------------------------------------------------------------------|
+| **Sonnet 5.6** | 默认模型，兼顾费用和质量。 |
+| **Sonnet 5.5** | 上一版 Sonnet，价格相同。 |
+| **Opus 5.6**  | 适合复杂的 API（接口多、身份验证有多层嵌套、响应具有多种结构）。 |
+| **Opus 5.5**  | 上一版 Opus，价格相同。 |
+| **Opus 4.6**  | 较早的 Opus 版本，适合做对比，或用于指定了此版本的任务。 |
+| **Haiku 5.5** | 价格最低，速度最快。适合简单的接口或快速迭代。 |
+
+模型选择器中已不再列出 Sonnet 4.6 和 Haiku 4.5，但仍可通过 `--model` 和 `config.json` 指定这两个模型。
+
+## 更改模型
+
+在会话中输入 `/model`。
+
+也可以直接在命令中指定模型：
+
+```bash
+reverse-api-engineer agent --prompt "capture the jobs api" --model claude-opus-5-6
+```
+
+或直接编辑 `~/.reverse-api/config.json`：
+
+```json
+{
+  "claude_code_model": "claude-opus-5-5"
+}
+```
+
+## 推理强度
+
+Claude 模型的推理强度从 `low` 到 `max` 可调。这项设置决定 agent 执行操作前的思考深度。强度越高，速度越慢，费用也越高，但有助于完成复杂的抓包任务。在会话中可用 `/effort` 或 `Ctrl+E` 调整，也可在配置文件中设置 `claude_effort`。如果只想对单次运行生效，可以加上 `--effort high`。此选项适用于 `agent`、`engineer` 和 `batch`。不设置时沿用各模型的默认值。Sonnet 5.6、Opus 5.6、Opus 5.5 和 Haiku 5.5 默认为 `medium`，其他模型默认为 `high`。Haiku 4.5 不支持设置推理强度。
+
+## 配置文件参考
+
+完整的默认配置如下：
+
+```json
+{
+  "agent_provider": "chrome-mcp",
+  "agent_browser_notes": "",
+  "agent_browser_npx_package": "agent-browser@0.45.1",
+  "claude_code_model": "claude-sonnet-5-6",
+  "claude_setting_sources": [],
+  "claude_effort": null,
+  "cursor_model": "composer-2.5",
+  "cursor_web_search": true,
+  "cursor_setting_sources": null,
+  "copilot_model": "gpt-5",
+  "codex_model": null,
+  "codex_effort": null,
+  "codex_home": null,
+  "opencode_model": "big-pickle",
+  "opencode_provider": "opencode",
+  "opencode_auto_start": true,
+  "opencode_base_url": "http://127.0.0.1:4096",
+  "opencode_npx_package": "@opencode/cli@2.6.6",
+  "ollama_auto_start": true,
+  "ollama_base_url": "http://127.0.0.1:11434",
+  "output_dir": null,
+  "output_language": "python",
+  "real_time_sync": true,
+  "sdk": "claude"
+}
+```
+
+## 使用 OpenCode
+
+如果已配置 OpenCode SDK，请在 `/settings` 中选择 **opencode provider / model**。RAE 会从 OpenCode 服务器加载已连接的提供方和已启用且支持工具调用的模型，标出 OpenCode 的免费选项，并将所选的提供方和模型一起保存。高级用户仍可直接编辑 `opencode_model` 和 `opencode_provider`。使用默认的 `opencode` 提供方时，`opencode_model` 也接受完整的 OpenCode 模型标识，例如 `llama-server-local/qwen3-coder`。此时，第一部分指定提供方，`ollama/<model>` 对应的提供方就是 `ollama`。
+
+使用 OpenRouter 时，先为 OpenCode 服务器设置 `OPENROUTER_API_KEY`（或运行 `opencode auth login`），再将 `opencode_provider` 设为 `openrouter`，将 `opencode_model` 设为 OpenRouter 模型 ID，例如 `anthropic/claude-sonnet-5.5`。
+
+使用 Ollama 时，将 `opencode_provider` 设为 `ollama`。`/settings` 会自动查找已安装的模型，只列出声明支持工具调用且满足 OpenCode 的 64k 上下文要求的模型。运行前，RAE 还会检查 Ollama 实际使用的上下文长度。Ollama 应用默认使用 4,096 个 token，请将 Context length 设为至少 64k。RAE 不会自动下载模型。
+
+## 使用 Codex
+
+Codex 使用 `codex_model`。默认值为 `null`，即使用 Codex 为您的账号指定的默认模型。可以在 `/settings` 中选择 **codex model**，从您的账号可用的模型中选择，也可以在配置文件中指定模型 ID，例如 `"gpt-6.1-sol"`。
+
+各个 Codex 模型支持的推理强度档位有所不同。在 Codex 会话中输入 `/effort`，或在 `/settings` 中选择 **codex effort**，即可查看当前模型支持的档位。`codex_effort: null` 表示沿用模型的默认值。切换模型时，如果新模型不支持当前档位，这项设置会被清除。
+
+## 使用 Copilot 和 Cursor
+
+Copilot 使用 `copilot_model`（默认为 `gpt-5`）。Cursor 使用 `cursor_model`（默认为 `composer-2.5`），还通过 `cursor_web_search` / `cursor_setting_sources` 控制加载哪些层级的 Cursor 设置。

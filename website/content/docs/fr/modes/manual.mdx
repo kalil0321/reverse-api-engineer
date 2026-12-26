@@ -1,0 +1,83 @@
+---
+title: Mode manuel
+description: Vous pilotez le navigateur, l’IA écrit le client.
+---
+
+En mode manuel, toutes les étapes s’enchaînent et vous gardez la main sur la navigation.
+
+<Demo
+  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
+  alt="Démonstration du mode manuel"
+  caption="Pilotez vous-même le navigateur et récupérez le client une fois la navigation terminée."
+/>
+
+<Callout type="info" title="Extension Playwright requise">
+Le mode manuel pilote un navigateur Playwright local fourni avec l’extension
+facultative `[manual]`. Le mode agent n’en a pas besoin. Il suffit de l’installer
+une fois :
+
+```bash
+uv tool install "reverse-api-engineer[manual]"   # ou : pip install "reverse-api-engineer[manual]"
+playwright install chromium
+```
+</Callout>
+
+## Fonctionnement
+
+<Steps>
+  <Step>
+    Lancez la session interactive :
+    ```bash
+    reverse-api-engineer
+    ```
+
+    À l’invite du mode agent (par défaut), appuyez une fois sur
+    **`Shift+Tab`** pour passer en mode manuel. Ce mode est réservé à la
+    session interactive, car vous devez piloter vous-même le navigateur dans
+    une fenêtre visible.
+  </Step>
+  <Step>
+    Décrivez la tâche, par exemple *« Fetch Apple job listings »*.
+  </Step>
+  <Step>
+    Si vous le souhaitez, indiquez une URL de départ.
+  </Step>
+  <Step>
+    Parcourez le site : cliquez, lancez des recherches, faites défiler le contenu et passez d’une page à l’autre.
+  </Step>
+  <Step>
+    Fermez le navigateur quand vous avez terminé. Si vous appuyez sur `Esc`
+    dans la session, vous interrompez l’exécution. La capture effectuée jusque-là
+    est conservée. Vous pourrez la traiter plus tard en mode engineer depuis `/history`.
+  </Step>
+  <Step>
+    L’IA lit le fichier HAR et génère automatiquement le client d’API.
+  </Step>
+</Steps>
+
+## Quand l’utiliser ?
+
+- Vous connaissez exactement le parcours à capturer et préférez éviter que l’agent improvise.
+- Le site exige une connexion, une authentification multifacteur (MFA) ou une intervention humaine.
+- Vous voulez capturer uniquement un sous-ensemble *précis* des requêtes.
+
+## Emplacements des fichiers générés
+
+```text
+~/.reverse-api/runs/scripts/{run_id}/   # stockage permanent
+./scripts/{descriptive_name}/           # copie locale au nom lisible
+```
+
+## Ce que voit l’IA
+
+Tout ce qu’a vu le navigateur : le fichier HAR complet avec les en-têtes,
+les cookies et les corps des requêtes et des réponses. Les en-têtes
+d’authentification sensibles (cookies, tokens Bearer) restent sur votre
+machine. Ils ne sont envoyés qu’au modèle que vous avez configuré pour
+générer le client.
+
+<Callout type="info" title="Conseils">
+- **Testez les cas limites.** Utilisez la pagination et les filtres, provoquez des erreurs. Le client généré reproduit les opérations que vous avez effectuées.
+- **Limitez la navigation au nécessaire.** Les requêtes parasites (mesure d’audience, suivi marketing) n’empêchent pas la génération, mais une capture ciblée donne un client plus précis.
+- **Relancez la génération en mode engineer** si le premier résultat ne vous convient pas. Inutile de refaire la capture.
+</Callout>

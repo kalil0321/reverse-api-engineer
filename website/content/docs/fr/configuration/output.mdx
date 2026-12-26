@@ -1,0 +1,87 @@
+---
+title: Langage de sortie et synchronisation
+description: Choisissez le langage du client généré et réglez la synchronisation des fichiers en temps réel.
+---
+
+## Langage de sortie
+
+Vous pouvez générer des clients d’API dans neuf langages :
+
+- **python** *(par défaut)*
+- **javascript**
+- **typescript**
+- **go**
+- **java**
+- **csharp** (C#)
+- **php**
+- **ruby**
+- **c**
+
+Pour changer de langage dans la CLI :
+
+```text
+/settings then "output language"
+```
+
+Ou dans `~/.reverse-api/config.json` :
+
+```json
+{
+  "output_language": "typescript"
+}
+```
+
+Les exemples générés (`example_usage.*`) et le README s’adaptent aussi au
+langage choisi.
+
+Pour exécuter un client généré, vous devez disposer de la chaîne d’outils du
+langage choisi. La CLI utilise Node.js pour JavaScript, `npx tsx` pour
+TypeScript et, selon le cas, Go, Maven, .NET, PHP ou Ruby. Pour le C, il faut
+un compilateur et les en-têtes de libcurl (sous macOS ou Linux, ou avec
+WSL/MSYS2 sous Windows).
+
+## Synchronisation en temps réel
+
+Ce réglage détermine si les fichiers sont écrits sur le disque *au fur et à
+mesure* que l’IA les génère ou seulement à la fin de la session.
+
+- **Activée** *(par défaut)* : les fichiers apparaissent en temps réel à mesure
+  que l’IA les écrit. Vous pouvez ainsi suivre la progression et le raisonnement
+  de l’IA et déboguer les captures longues.
+- **Désactivée** : les fichiers n’apparaissent qu’à la fin. Il y a un peu moins
+  d’entrées-sorties, mais vous ne voyez pas la progression.
+
+```json
+{
+  "real_time_sync": false
+}
+```
+
+## Répertoire de sortie
+
+Par défaut, les scripts de référence sont enregistrés dans
+`~/.reverse-api/runs/scripts/{run_id}/`. La synchronisation en temps réel les
+copie aussi dans `./scripts/{descriptive_name}/`, sauf si vous utilisez
+`--json`, `--json-stream` ou `--output-dir`.
+Pour changer le répertoire racine où sont enregistrés les scripts de référence de chaque exécution, utilisez `output_dir` :
+
+```json
+{
+  "output_dir": "/path/to/projects/generated"
+}
+```
+
+Laissez la valeur `null` pour conserver le répertoire racine par défaut.
+La copie locale synchronisée reste dans `./scripts/{descriptive_name}/`,
+sous le répertoire d’où vous avez lancé la CLI.
+
+## Répertoire des données
+
+rae conserve ses paramètres, son historique, ses exécutions et sa copie des
+serveurs MCP du navigateur dans `~/.reverse-api`. Définissez `RAE_HOME` pour
+les stocker ailleurs, par exemple dans un répertoire distinct par projet ou
+dans un répertoire temporaire pour un test :
+
+```bash
+RAE_HOME=/tmp/rae-test reverse-api-engineer
+```

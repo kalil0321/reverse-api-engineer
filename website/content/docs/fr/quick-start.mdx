@@ -1,0 +1,107 @@
+---
+title: Démarrage rapide
+description: De l’installation à un client d’API opérationnel en moins de cinq minutes.
+---
+
+<Steps>
+  <Step>
+    ### Lancer la CLI
+
+    ```bash
+    reverse-api-engineer
+    ```
+
+    Vous arrivez dans une session en plein écran : la conversation en haut,
+    une barre de saisie fixe en bas. Tapez `/` pour afficher les commandes et
+    passez d’un mode à l’autre avec **`Shift+Tab`** :
+
+    - **agent** : un agent IA autonome pilote le navigateur (par défaut)
+    - **manual** : vous pilotez le navigateur pendant la capture, l’IA génère le client
+    - **engineer** : vous relancez le traitement d’une capture existante
+  </Step>
+
+  <Step>
+    ### Lancer votre première capture manuelle
+
+    <Callout type="info">
+      Le mode manuel nécessite les outils de navigation Playwright fournis
+      avec l’extension facultative `[manual]`. Exécutez
+      `uv tool install "reverse-api-engineer[manual]"` (ou ajoutez `[manual]`
+      à votre commande `pip install`), puis `playwright install chromium`.
+      Le mode agent ne nécessite aucune de ces deux installations.
+    </Callout>
+
+    Appuyez une fois sur **`Shift+Tab`** pour passer du mode agent au mode manuel,
+    puis indiquez votre objectif : ce que vous voulez obtenir du site.
+
+    ```bash
+    > fetch all apple jobs from their careers page
+    ```
+
+    La CLI ouvre une fenêtre Chromium. Naviguez, cliquez, faites défiler les
+    pages, lancez une recherche : faites tout ce qui déclenche les requêtes
+    qui vous intéressent. Fermez la fenêtre quand vous avez terminé. L’IA prend
+    le relais : elle lit le fichier HAR, repère les points d’accès de l’API et
+    génère un client typé dans le langage de sortie configuré (Python par défaut).
+
+    <Demo
+      src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
+      alt="Capture et génération en mode manuel"
+      caption="Mode manuel : vous naviguez, l’IA écrit le client."
+    />
+  </Step>
+
+  <Step>
+    ### Consulter les fichiers générés
+
+    Avec le langage de sortie par défaut (Python), les scripts générés sont
+    enregistrés à deux endroits :
+
+    <Files>
+      <Folder name="~/.reverse-api/runs/scripts/{run_id}" defaultOpen>
+        <File name="api_client.py" />
+        <File name="example_usage.py" />
+        <File name="README.md" />
+      </Folder>
+      <Folder name="./scripts/apple_jobs_api" defaultOpen>
+        <File name="api_client.py" />
+        <File name="example_usage.py" />
+        <File name="README.md" />
+      </Folder>
+    </Files>
+
+    Le premier est l’emplacement de référence (permanent, indexé par `run_id`).
+    Le second contient une copie locale au nom lisible, déposée juste à côté
+    de votre projet.
+  </Step>
+
+  <Step>
+    ### Exécuter le client généré
+
+    Avec les paramètres de sortie par défaut, le script généré est en Python
+    standard. Exécutez-le comme n’importe quel autre script :
+
+    ```bash
+    python scripts/apple_jobs_api/example_usage.py
+    ```
+
+    Ou par programme, via le lanceur de la CLI :
+
+    ```bash
+    reverse-api-engineer run <run_id> --file api_client.py \
+      --json --auto-install
+    ```
+
+    Le lanceur de la CLI exécute aussi les clients JavaScript, TypeScript, Go,
+    Java, C#, PHP, Ruby et C à l’aide des chaînes d’outils installées pour ces
+    langages. Voir [Langage de sortie et synchronisation](/docs/configuration/output).
+  </Step>
+</Steps>
+
+## Étapes suivantes
+
+<Cards>
+  <Card title="Les modes en détail" href="/docs/modes/manual" description="Quand utiliser agent, manual ou engineer." />
+  <Card title="Configurer votre modèle" href="/docs/configuration/models" description="Choisissez le modèle à utiliser avec votre SDK." />
+  <Card title="Utilisation dans un script" href="/docs/cli/scripted-usage" description="Pilotez la CLI depuis un autre agent avec la sortie --json." />
+</Cards>

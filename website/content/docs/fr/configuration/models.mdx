@@ -1,0 +1,125 @@
+---
+title: Choix du modèle
+description: Choisissez un modèle pour Claude, OpenCode, Codex, Copilot ou Cursor.
+---
+
+## Modèles Claude
+
+| Modèle | Quand le choisir ? |
+|---------------|--------------------------------------------------------------------------|
+| **Sonnet 5.6** | Modèle par défaut. Bon équilibre entre coût et qualité. |
+| **Sonnet 5.5** | Version précédente de Sonnet, au même prix. |
+| **Opus 5.6** | Pour les API complexes (nombreux points d’accès, authentification imbriquée, réponses polymorphes). |
+| **Opus 5.5** | Version précédente d’Opus, au même prix. |
+| **Opus 4.6** | Version plus ancienne d’Opus, pour comparer les résultats ou si une exécution l’exige. |
+| **Haiku 5.5** | Le moins cher et le plus rapide. Convient aux points d’accès simples et aux tests rapides et répétés. |
+
+Sonnet 4.6 et Haiku 4.5 ne figurent plus dans les menus de sélection, mais
+`--model` et `config.json` les acceptent toujours.
+
+## Changer de modèle
+
+Dans la session, tapez `/model`.
+
+Vous pouvez aussi passer un modèle directement à une commande :
+
+```bash
+reverse-api-engineer agent --prompt "capture the jobs api" --model claude-opus-5-6
+```
+
+Ou modifiez directement `~/.reverse-api/config.json` :
+
+```json
+{
+  "claude_code_model": "claude-opus-5-5"
+}
+```
+
+## Effort de raisonnement
+
+Les modèles Claude acceptent un niveau d’effort de `low` à `max`. Il détermine
+à quel point l’agent réfléchit avant d’agir. Un effort plus élevé prend plus de
+temps et coûte plus cher, mais facilite les captures difficiles. Réglez-le
+avec `/effort` ou `Ctrl+E` dans la session, avec `claude_effort` dans la
+configuration ou, pour une seule commande, avec `--effort high` sur `agent`,
+`engineer` et `batch`. Si vous ne précisez rien, chaque modèle conserve son
+niveau par défaut : `medium` pour Sonnet 5.6, Opus 5.6, Opus 5.5 et Haiku 5.5,
+`high` pour les autres. Haiku 4.5 ne permet pas de régler l’effort.
+
+## Référence du fichier de configuration
+
+Voici la configuration par défaut dans son intégralité :
+
+```json
+{
+  "agent_provider": "chrome-mcp",
+  "agent_browser_notes": "",
+  "agent_browser_npx_package": "agent-browser@0.45.1",
+  "claude_code_model": "claude-sonnet-5-6",
+  "claude_setting_sources": [],
+  "claude_effort": null,
+  "cursor_model": "composer-2.5",
+  "cursor_web_search": true,
+  "cursor_setting_sources": null,
+  "copilot_model": "gpt-5",
+  "codex_model": null,
+  "codex_effort": null,
+  "codex_home": null,
+  "opencode_model": "big-pickle",
+  "opencode_provider": "opencode",
+  "opencode_auto_start": true,
+  "opencode_base_url": "http://127.0.0.1:4096",
+  "opencode_npx_package": "@opencode/cli@2.6.6",
+  "ollama_auto_start": true,
+  "ollama_base_url": "http://127.0.0.1:11434",
+  "output_dir": null,
+  "output_language": "python",
+  "real_time_sync": true,
+  "sdk": "claude"
+}
+```
+
+## Avec OpenCode
+
+Si vous avez configuré le SDK OpenCode, choisissez **opencode provider / model**
+dans `/settings`. RAE récupère sur votre serveur OpenCode les fournisseurs
+connectés et les modèles actifs capables d’appeler des outils. Il signale les
+options gratuites d’OpenCode et enregistre ensemble le fournisseur et le modèle.
+Les utilisateurs avancés peuvent toujours modifier directement les clés
+`opencode_model` et `opencode_provider`. Avec le fournisseur par défaut
+`opencode`, `opencode_model` accepte aussi une référence OpenCode complète
+comme `llama-server-local/qwen3-coder`. La première partie désigne alors
+le fournisseur. Ainsi, `ollama/<model>` correspond au fournisseur `ollama`.
+
+Pour OpenRouter, transmettez `OPENROUTER_API_KEY` au serveur OpenCode (ou
+exécutez `opencode auth login`), puis définissez `opencode_provider` sur
+`openrouter` et `opencode_model` sur l’identifiant du modèle OpenRouter,
+par exemple `anthropic/claude-sonnet-5.5`.
+
+Pour Ollama, définissez `opencode_provider` sur `ollama`. Le menu `/settings`
+détecte les modèles installés et propose uniquement ceux qui annoncent la
+prise en charge des appels d’outils et de la fenêtre de contexte de 64k
+tokens requise par OpenCode. Avant chaque exécution, RAE vérifie aussi la
+taille de la fenêtre de contexte qu’Ollama utilise réellement pour le modèle.
+L’application Ollama utilise par défaut 4 096 tokens. Réglez donc Context length
+sur 64k ou plus. RAE ne télécharge pas les modèles automatiquement.
+
+## Avec Codex
+
+Codex utilise `codex_model`. La valeur par défaut, `null`, sélectionne le
+modèle Codex par défaut de votre compte. Choisissez **codex model** dans
+`/settings` pour sélectionner un modèle parmi ceux disponibles sur votre
+compte ou indiquez son identifiant dans la configuration, par exemple `"gpt-6.1-sol"`.
+
+Les niveaux d’effort varient d’un modèle Codex à l’autre. Pour voir ceux que
+propose le modèle, tapez `/effort` dans une session Codex ou choisissez
+**codex effort** dans `/settings`. Le réglage `codex_effort: null` conserve
+le niveau par défaut du modèle. Si vous changez de modèle et que le nouveau
+ne propose pas le niveau choisi, ce réglage est effacé.
+
+## Avec Copilot et Cursor
+
+Copilot utilise `copilot_model` (`gpt-5` par défaut). Cursor utilise
+`cursor_model` (`composer-2.5` par défaut), ainsi que `cursor_web_search` et
+`cursor_setting_sources` pour choisir les couches de configuration
+à charger dans Cursor.

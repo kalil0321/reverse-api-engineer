@@ -1,0 +1,137 @@
+---
+title: Configuration de l’agent
+description: Configurez l’agent IA qui pilote le navigateur en mode agent.
+---
+
+En mode agent, l’IA fonctionne en boucle. **`auto`** et **`chrome-mcp`**
+automatisent la navigation via **MCP**. **`agent-browser`** délègue la
+navigation à la **[CLI agent-browser de Vercel](https://github.com/vercel-labs/agent-browser)**.
+Reverse API Engineer cherche `agent-browser` dans le `PATH`. S’il ne le trouve
+pas, il lance **`npm install -g …`** avec la version spécifiée dans la
+configuration, affiche un avis dans la console et vérifie **`--help`**.
+Il ne se rabat sur **`npx -y …`** que si npm ne parvient pas à terminer
+l’installation.
+
+## Fournisseurs de l’agent
+
+### `chrome-mcp` (par défaut)
+
+C’est le fournisseur par défaut des nouvelles configurations. Si le fichier
+`~/.reverse-api/config.json` existe déjà, il conserve le fournisseur enregistré.
+
+Ce fournisseur pilote **votre navigateur Chrome habituel** via
+[Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp).
+Il a donc accès aux sessions, aux cookies et aux données d’authentification
+de votre profil Chrome habituel. L’agent ouvre son propre onglet et lit le
+trafic avec les outils MCP. Aucun fichier HAR n’est enregistré. La commande
+`engineer <run_id>` ne peut donc pas régénérer le client de ces exécutions.
+
+**Prérequis :**
+
+- Node.js 20.19+ (avec ou sans interface graphique)
+- Pour les exécutions avec interface graphique uniquement : ouvrez Chrome 146+ et activez la connexion automatique dans `chrome://inspect/#remote-debugging`. Acceptez la demande de connexion de Chrome au démarrage de l’exécution. Ces conditions ne s’appliquent pas si vous indiquez l’instance de Chrome avec `chrome_browser_url` (voir ci-dessous).
+
+Avant le lancement, Reverse API Engineer vérifie que le port de débogage à
+distance de Chrome est accessible. Il ne vérifie ni la version de Chrome ni
+celle de Node. La commande `agent --dry-run` désigne cette vérification par
+`chrome-mcp:auto-connect`. Si Chrome est inaccessible, Reverse API Engineer
+s’arrête et indique la marche à suivre pour le configurer. Avec `--headless`,
+Chrome DevTools MCP lance sa propre instance de Chrome sans interface
+graphique et sans vos sessions.
+
+#### Chrome sur une autre machine ou dans un conteneur
+
+La connexion automatique ne détecte que les instances de Chrome qui tournent
+sur la même machine. Si Reverse API Engineer s’exécute dans un conteneur ou
+sur un serveur, indiquez l’adresse DevTools de l’instance de Chrome dans
+`chrome_browser_url`. Cette adresse est transmise à Chrome DevTools MCP via
+`--browserUrl` et remplace la connexion automatique :
+
+```json
+{
+  "agent_provider": "chrome-mcp",
+  "chrome_browser_url": "http://172.17.0.1:9222"
+}
+```
+
+La variable `RAE_CHROME_BROWSER_URL` est prioritaire. Dans la session, vous
+pouvez définir cette adresse via `/settings` ou l’effacer avec **auto-connect**.
+Lancez cette instance de Chrome avec `--remote-debugging-port=9222` et son
+propre `--user-data-dir`. Chrome ignore le port avec son profil par défaut.
+
+- Si l’adresse ne précise pas de protocole, par exemple `127.0.0.1:9222`, la CLI utilise `http://`.
+- Si vous indiquez un nom d’hôte, par exemple `http://chrome:9222` dans un fichier compose, la CLI transmet l’adresse IP correspondante. Chrome ne répond qu’aux requêtes DevTools adressées à une IP ou à `localhost`.
+- Avant le lancement, la CLI vérifie que `<url>/json/version` renvoie une réponse de Chrome (`agent --dry-run` désigne cette vérification par `chrome-mcp:browser-url`).
+- L’option `--headless` ignore ce réglage et lance sa propre instance de Chrome.
+
+Le port DevTools n’exige aucune authentification. Toute personne qui y accède
+contrôle cette instance de Chrome et les comptes qui y sont connectés.
+Limitez son accès à un réseau privé.
+
+### `auto`
+
+Playwright MCP automatise la navigation et permet de reconstituer l’API en
+temps réel. Le SDK configuré utilise Playwright via MCP pour piloter Chromium
+et enregistre le fichier HAR au fil de la navigation. La commande
+`engineer <run_id>` peut ainsi régénérer un client plus tard à partir de ce
+fichier. Aucune configuration de Chrome n’est nécessaire. Ajoutez `--headless`
+sur une machine sans écran.
+
+Ce fournisseur fonctionne avec le SDK Claude (par défaut) ou le SDK OpenCode.
+Les SDK de Codex, Copilot et Cursor sont aussi pris en charge une fois leurs
+dépendances facultatives installées et leurs identifiants configurés.
+
+### `agent-browser`
+
+Ce fournisseur utilise **[Vercel agent-browser](https://github.com/vercel-labs/agent-browser)**
+comme CLI autonome, sans passer par un adaptateur MCP de Reverse API Engineer.
+
+Une fois la CLI disponible, Reverse API Engineer insère dans le prompt de
+l’utilisateur le préfixe de commande retenu pour le shell (**`agent-browser …`**
+ou **`npx -y <pin> …`**) et le vérifie avec **`--help`**. Les prompts guident
+le modèle dans l’utilisation de **`skills get core --full`**. Le modèle réessaie avec
+**`skills list`** et les groupes de skills correspondants si vous précisez un
+service cloud ou un environnement d’exécution dans `agent_browser_notes`.
+Avec le SDK Claude, la liste des outils autorisés est élargie pour les tâches
+qui font largement appel à Bash. Avec OpenCode, Codex, Copilot et Cursor,
+Reverse API Engineer n’enregistre pas son serveur MCP de navigation pour
+`agent-browser`. Ces SDK utilisent leurs propres outils shell.
+
+Paramètres JSON suggérés :
+
+```json
+{
+  "agent_provider": "agent-browser",
+  "agent_browser_npx_package": "agent-browser@0.45.1",
+  "agent_browser_notes": "Optional operator guidance (AgentCore endpoints, corp proxy tweaks, sandbox IDs, …)"
+}
+```
+
+Vous pouvez aussi régler ces paramètres avec **`RAE_AGENT_BROWSER_PACKAGE`**
+ou **`RAE_AGENT_BROWSER_NOTES`**.
+
+Sur une nouvelle machine, vous devez aussi installer les composants de Chromium
+comme l’indique la documentation d’origine (`agent-browser install`, avec
+`--with-deps` sur les machines virtuelles Linux minimales).
+
+## Changer de fournisseur
+
+Dans la CLI :
+
+```text
+/settings then "agent provider"
+```
+
+Ou modifiez `~/.reverse-api/config.json` :
+
+```json
+{
+  "agent_provider": "auto"
+}
+```
+
+## Modèle de raisonnement
+
+L’agent utilise pour son raisonnement le modèle configuré pour votre SDK.
+Pour changer de modèle sans changer de SDK, voir
+[Choix du modèle](/docs/configuration/models).

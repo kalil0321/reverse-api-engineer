@@ -1,0 +1,28 @@
+---
+title: 编程 agent
+description: 让 Claude Code、Codex、Cursor、OpenCode 等 agent 通过技能调用 CLI。
+---
+
+Reverse API Engineer 提供了一项 [agent 技能](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer)，指导编程 agent 如何调用 CLI。在项目中运行以下命令安装这项技能：
+
+```bash
+npx skills add kalil0321/reverse-api-engineer
+```
+
+然后告诉 agent 您的需求，例如“get me a typed client for the job search on this careers page”。这项技能只提供操作说明。agent 仍需运行 `reverse-api-engineer`，因此必须先安装 CLI（详见[安装](/docs/installation)）。
+
+## agent 会做什么？
+
+1. 运行 `reverse-api-engineer --version` **检查安装情况**。
+2. **复用已有的抓包记录**。如果通过 `list` 和 `show --json` 找到了已生成客户端的记录，就无需再次浏览网站。
+3. 运行 `agent --dry-run --json` **执行预检**。使用 `chrome-mcp` 时，还会检查 Chrome 能否自动连接。
+4. 运行 `agent --json-stream` **在后台抓包**，然后等待最后的 `result` 事件。
+5. 交付前实际运行客户端，**验证客户端**是否可用。
+6. **根据同一份抓包记录反复改进客户端**。如果运行时保存了 HAR，就可以调用 `engineer <run_id>`。使用 `auto`、`agent-browser` 或 manual 模式时都会保存 HAR。
+7. **交付客户端**，将客户端复制到您的项目中，并简要说明它封装了哪些接口、如何进行身份验证，还有哪些内容未经测试。
+
+## 用自己的 Chrome 还是独立浏览器？
+
+获取公开数据时，技能会加上 `--headless`，完全不会操作您日常使用的 Chrome。如果网站需要登录，agent 会通过 `chrome-mcp` 使用您的 Chrome。请先告诉 agent 可以使用您的 Chrome。保持 Chrome 打开，在 `chrome://inspect/#remote-debugging` 启用自动连接，并在运行开始时接受 Chrome 的连接请求。如果无人接受，任务会超时，无法生成客户端。
+
+这项技能所依赖的 JSON 接口约定详见[脚本调用](/docs/cli/scripted-usage)。

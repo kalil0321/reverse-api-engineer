@@ -1,0 +1,87 @@
+---
+title: agent 配置
+description: 配置在 agent 模式下操作浏览器的 AI agent。
+---
+
+在 agent 模式下，AI 会循环执行任务。**`auto`** 和 **`chrome-mcp`** 通过 **MCP** 接入浏览器自动化工具。**`agent-browser`** 则将浏览操作交给 **[Vercel agent-browser CLI](https://github.com/vercel-labs/agent-browser)**。Reverse API Engineer 会先检查 `agent-browser` 是否在 `PATH` 中。如果找不到，就运行 **`npm install -g …`** 安装配置中指定的版本，在控制台显示提示，并通过 **`--help`** 验证安装。只有 npm 无法完成安装时，才会改用 **`npx -y …`**。
+
+## 浏览器后端
+
+### `chrome-mcp`（默认）
+
+新配置默认使用此后端。如果已有 `~/.reverse-api/config.json`，则沿用其中指定的后端。
+
+通过 [Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp) 控制**您日常使用的 Chrome 浏览器**，沿用当前用户配置中的会话、cookie 和登录状态。agent 会单独打开一个标签页，通过 MCP 工具读取网络流量。由于不保存 HAR 文件，无法用 `engineer <run_id>` 根据这些运行记录重新生成客户端。
+
+**运行要求：**
+
+- Node.js 20.19+（有界面和无头模式均需要）
+- 仅限有界面模式：需要 Chrome 146+。保持 Chrome 打开，在 `chrome://inspect/#remote-debugging` 启用自动连接，并在运行开始时接受 Chrome 的连接请求。通过 `chrome_browser_url`（见下文）指定 Chrome 时，无需满足这些要求。
+
+启动前，Reverse API Engineer 会检查能否连接 Chrome 的远程调试端口，不检查 Chrome 或 Node 的版本。在 `agent --dry-run` 的输出中，这项检查名为 `chrome-mcp:auto-connect`。如果无法连接 Chrome，任务会停止并显示设置步骤。使用 `--headless` 时，Chrome DevTools MCP 会另行启动一个无头 Chrome 实例，不会沿用您的会话。
+
+#### 连接另一台机器或容器中的 Chrome
+
+自动连接只能找到本机上的 Chrome。如果 Reverse API Engineer 在容器或服务器上运行，请将 `chrome_browser_url` 设为目标 Chrome 的 DevTools 地址。这个地址会通过 `--browserUrl` 传给 Chrome DevTools MCP，取代自动连接：
+
+```json
+{
+  "agent_provider": "chrome-mcp",
+  "chrome_browser_url": "http://172.17.0.1:9222"
+}
+```
+
+环境变量 `RAE_CHROME_BROWSER_URL` 会覆盖此设置。也可以在会话中通过 `/settings` 设置地址（选择 **auto-connect** 可清除地址）。启动目标 Chrome 时，请指定 `--remote-debugging-port=9222` 和独立的 `--user-data-dir`。使用默认用户配置时，Chrome 会忽略指定的端口。
+
+- 如果地址不含协议前缀，例如 `127.0.0.1:9222`，则默认使用 `http://`。
+- 如果地址包含主机名，例如 compose 文件中的 `http://chrome:9222`，发送请求时会将主机名换成对应的 IP 地址。Chrome 只响应发往 IP 地址或 `localhost` 的 DevTools 请求。
+- 启动前会检查 `<url>/json/version` 是否返回 Chrome 的响应（在 `agent --dry-run` 的输出中，这项检查名为 `chrome-mcp:browser-url`）。
+- `--headless` 会忽略此设置，另行启动 Chrome。
+
+DevTools 端口没有身份验证机制。任何能访问该端口的人都能控制这个 Chrome 实例及其已登录的账号。请仅在私有网络中开放此端口。
+
+### `auto`
+
+Playwright MCP 支持浏览器自动化和实时 API 逆向分析。您配置的 SDK 通过 MCP 调用 Playwright 控制 Chromium，并在操作过程中记录 HAR，方便日后用 `engineer <run_id>` 重新生成客户端。无需配置 Chrome。在没有显示器的机器上运行时，请加上 `--headless`。
+
+可使用 Claude SDK（默认）或 OpenCode SDK。安装相应的可选依赖并配置凭据后，还可以使用 Codex、Copilot 和 Cursor SDK 后端。
+
+### `agent-browser`
+
+将 **[Vercel agent-browser](https://github.com/vercel-labs/agent-browser)** 作为独立的 CLI 使用，不经过 Reverse API Engineer 的 MCP 适配层。
+
+CLI 就绪后，Reverse API Engineer 会将解析出的 shell 命令前缀（**`agent-browser …`** 或 **`npx -y <pin> …`**）写入用户提示词，并通过 **`--help`** 验证。提示词会引导模型执行 **`skills get core --full`**。提示词还会引导模型用 **`skills list`** 或匹配的技能包重试，前提是操作人员通过 `agent_browser_notes` 指定了云服务或运行时后端。使用 Claude SDK 时，会放宽工具白名单以支持大量使用 Bash 的工作流。使用 OpenCode、Codex、Copilot 或 Cursor 时，Reverse API Engineer 不会为 `agent-browser` 注册浏览器 MCP 服务，而是使用各后端自带的 shell 工具。
+
+建议使用以下 JSON 配置：
+
+```json
+{
+  "agent_provider": "agent-browser",
+  "agent_browser_npx_package": "agent-browser@0.45.1",
+  "agent_browser_notes": "Optional operator guidance (AgentCore endpoints, corp proxy tweaks, sandbox IDs, …)"
+}
+```
+
+也可以通过 **`RAE_AGENT_BROWSER_PACKAGE`** 或 **`RAE_AGENT_BROWSER_NOTES`** 设置相应的参数。
+
+首次配置环境时，仍需按上游文档的说明安装 Chromium 相关组件（运行 `agent-browser install`，在精简版 Linux 虚拟机上加上 `--with-deps`）。
+
+## 切换浏览器后端
+
+在 CLI 中切换：
+
+```text
+/settings then "agent provider"
+```
+
+或编辑 `~/.reverse-api/config.json`：
+
+```json
+{
+  "agent_provider": "auto"
+}
+```
+
+## 推理模型
+
+agent 使用您在 SDK 中配置的模型进行推理。如需在不切换 SDK 的情况下更改模型，详见[选择模型](/docs/configuration/models)。

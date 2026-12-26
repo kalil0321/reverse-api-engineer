@@ -1,0 +1,40 @@
+---
+title: Agents de programmation
+description: Avec le skill, laissez Claude Code, Codex, Cursor, OpenCode et d’autres agents piloter la CLI.
+---
+
+Reverse API Engineer fournit un [skill pour les agents](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer)
+qui indique aux agents de programmation comment piloter la CLI. Installez-le
+dans votre projet :
+
+```bash
+npx skills add kalil0321/reverse-api-engineer
+```
+
+Indiquez ensuite à votre agent ce qu’il vous faut, par exemple « get me a typed client for the job search on this careers page ».
+Le skill fournit uniquement des instructions. L’agent exécute toujours
+`reverse-api-engineer`. La CLI doit donc être installée (voir
+[Installation](/docs/installation)).
+
+## Ce que fait l’agent
+
+1. **Vérifie l’installation** avec `reverse-api-engineer --version`.
+2. **Réutilise une capture précédente** si `list` et `show --json` en trouvent une avec un client. Il évite ainsi de refaire le parcours dans le navigateur.
+3. **Effectue les vérifications préalables** avec `agent --dry-run --json`. Pour `chrome-mcp`, il vérifie aussi la connexion automatique à Chrome.
+4. **Lance la capture en arrière-plan** avec `agent --json-stream`, puis attend l’événement final `result`.
+5. **Vérifie le client** en l’exécutant avant de vous le remettre.
+6. **Retravaille la même capture** avec `engineer <run_id>` si l’exécution a conservé un fichier HAR (`auto`, `agent-browser` et captures manuelles).
+7. **Vous remet le client** en le copiant dans votre projet. Il résume les appels pris en charge, le mode d’authentification et ce qu’il n’a pas testé.
+
+## Votre navigateur Chrome ou un navigateur distinct
+
+Pour les données publiques, le skill ajoute `--headless`. Votre navigateur
+Chrome habituel n’est donc jamais sollicité. Si le site exige que vous vous
+connectiez, le skill utilise `chrome-mcp` dans votre navigateur Chrome.
+Donnez-en l’autorisation à l’agent, laissez Chrome ouvert avec la connexion
+automatique activée dans `chrome://inspect/#remote-debugging` et acceptez la
+demande de connexion que Chrome affiche au démarrage de l’exécution. Si
+personne ne l’accepte, le délai d’attente expire et aucun client n’est généré.
+
+Voir [Utilisation dans un script](/docs/cli/scripted-usage) pour le format
+JSON sur lequel s’appuie le skill.

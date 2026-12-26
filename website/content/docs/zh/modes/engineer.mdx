@@ -1,0 +1,59 @@
+---
+title: engineer 模式
+description: 让 AI 根据已有的抓包记录重新生成客户端，无需再次浏览网站。
+---
+
+engineer 模式会跳过抓包步骤，让 AI 根据已有的运行记录（HAR 和元数据）重新生成客户端。这样就能尝试不同的模型、提示词或输出语言，无需重复操作浏览器。
+
+此模式需要运行时保存的 HAR。使用 `auto` 或 `agent-browser` 后端抓包，或在 manual 模式下抓包，都会保存 HAR。默认的 `chrome-mcp` 后端不保存 HAR。对这类记录执行 `engineer` 会立即退出（`error_kind: misuse`，退出码为 2），需要重新运行 `agent`。
+
+## 适用场景
+
+- 首次生成的结果有遗漏。可以试试 Opus 4.6，或调整提示词。
+- 想根据同一份抓包记录生成其他语言的客户端（如从 Python 换成 TS）。
+- 想反复改进生成的客户端，同时省去重新抓包的开销。
+
+## 运行方式
+
+交互式运行：
+
+```bash
+reverse-api-engineer
+# 按 Shift+Tab 切换到 engineer 模式
+```
+
+engineer 模式默认选用最近一条带 HAR 的运行记录。输入栏上方会显示这条记录的 ID 和提示词。输入修改要求，例如 `add pagination`，rae 就会按要求重新生成该次运行的客户端。输入 `/engineer` 可列出所有带 HAR 的运行记录，方便您改选其他记录。只输入运行 ID 则会按原要求重新生成客户端。
+
+`/history` 中显示的运行费用包含历次重新生成的费用。客户端卡片上显示的是最近一次重新生成的费用。
+
+直接运行：
+
+```bash
+reverse-api-engineer engineer <run_id>
+```
+
+从其他 agent 或 CI 封装脚本调用：
+
+```bash
+reverse-api-engineer engineer <run_id> \
+  --prompt "add pagination support" \
+  --json-stream
+```
+
+如果只需要最终结果，请使用 `--json`。两种 JSON 模式都会跳过后续提问，stdout 只输出机器可读的内容。
+
+用以下命令查找以往运行的 `run_id`：
+
+```bash
+reverse-api-engineer list
+```
+
+也可以加上 `--json`，获取便于程序解析的列表：
+
+```bash
+reverse-api-engineer list --json | jq
+```
+
+## 哪些内容会重新生成？
+
+AI 输出的所有文件都会重新生成，包括 `api_client.*`、`example_usage.*` 和 `README.md`。HAR 文件本身不会改变。engineer 模式会将文件写回原来的脚本目录。如果想并排比较不同版本，请先用版本控制工具保存原版，或复制一份输出文件。
