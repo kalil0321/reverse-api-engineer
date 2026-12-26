@@ -10,7 +10,7 @@ from typing import Any
 from .. import inputs
 from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
-from ..engines.registry import SDKS, sdk_for
+from ..engines.registry import SDKS, budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 from ..paths import _validate_path_component, get_base_output_dir
@@ -26,6 +26,7 @@ def build_dry_run_payload(
     model: str | None,
     output_dir: str | None,
     headless: bool,
+    max_cost: float | None = None,
 ) -> dict:
     """Validate config / env / deps without launching a browser.
 
@@ -80,6 +81,7 @@ def build_dry_run_payload(
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
     checks += [_sdk_check(sdk), *_settings_check(sdk, model=model, output_dir=output_dir, language=context.config_manager.get("output_language"))]
+    checks += _budget_check(sdk, max_cost)
 
     held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
     if sandbox.wanted(context.config_manager):
@@ -191,7 +193,7 @@ def build_dry_run_payload(
         first_err = next(c for c in checks if c["status"] == "error")
         final_error = f"{first_err['name']}: {first_err['message']}"
         # Misuse for prompt/url; config_invalid otherwise
-        error_kind = "misuse" if first_err["name"] in ("prompt", "url") else "config_invalid"
+        error_kind = "misuse" if first_err["name"] in ("prompt", "url", "max_cost") else "config_invalid"
         if held and first_err["name"] == "sandbox":
             error_kind = held["error_kind"]
 
@@ -318,8 +320,16 @@ def _outcome(checks: list[dict[str, str]], misuse: tuple[str, ...]) -> tuple[str
     return f"{first['name']}: {first['message']}", "misuse" if first["name"] in misuse else "config_invalid"
 
 
+def _budget_check(sdk: Any, max_cost: float | None) -> list[dict[str, str]]:
+    """Whether the SDK can hold to --max-cost; an SDK rae does not know has its own error."""
+    if max_cost is None or not isinstance(sdk, str) or sdk not in SDKS:
+        return []
+    refused = budget_refusal(sdk, max_cost)
+    return [{"name": "max_cost", "status": "error" if refused else "ok", "message": refused["error"] if refused else f"${max_cost:g}"}]
+
+
 def build_engineer_dry_run_payload(
-    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False
+    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False, max_cost: float | None = None
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
@@ -329,11 +339,12 @@ def build_engineer_dry_run_payload(
     else:
         language, checks = _client_language(run_id, output_dir, fresh), _capture_checks(run_id, output_dir)
         checks += [_sdk_check(sdk, "engineer"), *_settings_check(sdk, model=model, output_dir=output_dir, language=language)]
-    misuse: tuple[str, ...] = ("run", "har")
+    checks += _budget_check(sdk, max_cost)
+    misuse: tuple[str, ...] = ("run", "har", "max_cost")
     if language and sandbox.wanted(context.config_manager):
         held = sandbox.refusal(sdk_for(sdk).name, language=language)
         checks.append(_sandbox_check(held))
-        misuse = ("run", "har", "sandbox") if held and held["error_kind"] == "misuse" else misuse
+        misuse = (*misuse, "sandbox") if held and held["error_kind"] == "misuse" else misuse
     error, error_kind = _outcome(checks, misuse)
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
     return {

@@ -459,6 +459,20 @@ class TestAgentDryRun:
         assert payload["error_kind"] == "misuse"
         assert any(c["name"] == "url" and c["status"] == "error" for c in payload["checks"])
 
+    @pytest.mark.parametrize(("sdk", "status"), [("codex", "error"), ("claude", "ok")])
+    def test_dry_run_says_whether_the_sdk_can_hold_to_a_budget(self, tmp_path, sdk, status):
+        from reverse_api.cli.dryrun import build_dry_run_payload, build_engineer_dry_run_payload
+
+        with patch("reverse_api.runs.context.config_manager") as cm:
+            cm.get.side_effect = lambda key, default=None: {"sdk": sdk, "output_dir": str(tmp_path)}.get(key, default)
+            payloads = [
+                build_dry_run_payload(prompt="x", url=None, model=None, output_dir=None, headless=True, max_cost=0.5),
+                build_engineer_dry_run_payload(run_id=None, model=None, output_dir=None, max_cost=0.5),
+            ]
+            unlimited = build_dry_run_payload(prompt="x", url=None, model=None, output_dir=None, headless=True)
+        assert [next(c["status"] for c in payload["checks"] if c["name"] == "max_cost") for payload in payloads] == [status, status]
+        assert not any(c["name"] == "max_cost" for c in unlimited["checks"])
+
     def test_dry_run_bare_host_gets_https_scheme(self, tmp_path):
         """A bare host passes the url check, as it does on a real run."""
         from reverse_api.cli.agent import agent as agent_cmd

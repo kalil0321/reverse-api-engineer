@@ -339,6 +339,14 @@ class TestRefusedRuns:
         event = json.loads(line)
         assert event["event"] == "result" and event["error_kind"] == "config_invalid" and "in isolation yet" in event["error"]
 
+    @pytest.mark.parametrize("command", ["run", "check"])
+    def test_a_client_is_not_run_whatever_the_command(self, monkeypatch, command):
+        monkeypatch.setenv("RAE_ISOLATED", "1")
+        result = invoke(cli.main, command, "jobs", "--json")
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["error_kind"] == "config_invalid" and "in isolation yet" in payload["error"]
+
     def test_in_text_the_refusal_goes_to_stderr(self, monkeypatch):
         monkeypatch.setenv("RAE_ISOLATED", "1")
         result = invoke(cli.agent, "-p", "the jobs", "--no-interactive")
