@@ -369,7 +369,6 @@ def run(
     additional_instructions: str | None = None,
     model: str | None = None,
     output_dir: str | None = None,
-    output_mode: str = "client",
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Engineers ``run_id`` under ``policy``. Returns the engineer's result, with an ``error`` and its kind when it
@@ -378,7 +377,7 @@ def run(
     Every run writes a whole new client from the capture: there is no earlier conversation to continue."""
     emit = json_event_sink or (lambda event: None)
     try:
-        result = _run(run_id, policy, har_path, prompt, additional_instructions, model or policy.model, output_dir, output_mode, emit)
+        result = _run(run_id, policy, har_path, prompt, additional_instructions, model or policy.model, output_dir, emit)
     except Refused as e:
         error, kind = str(e), e.kind
     except IsolationError as e:
@@ -402,11 +401,8 @@ def _run(
     additional: str | None,
     model: str | None,
     output_dir: str | None,
-    output_mode: str,
     emit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any]:
-    if output_mode != "client":
-        raise Refused("isolated runs write a client, not documentation", "misuse")
     har = _har(run_id, har_path, output_dir)
     if not model:
         raise Refused("set isolated_model to a model of your local Ollama, such as qwen3-coder:30b", "config_invalid")

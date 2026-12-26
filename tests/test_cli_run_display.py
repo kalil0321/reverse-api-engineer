@@ -61,9 +61,11 @@ def test_names_and_prompts_show_literally(history, tmp_path, args):
     assert shown in result.output
 
 
-@pytest.mark.parametrize(("mode", "folder", "file"), [("client", "scripts", "api_client.py"), ("docs", "docs", "openapi.json")])
-def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, mode, folder, file):
-    history.add_run("run1", "p", output_mode=mode, paths=saved_run(tmp_path / "custom", "run1", folder, file))
+# The second is how an old version saved a run that wrote a description of the API.
+@pytest.mark.parametrize(("saved", "folder", "file"), [({}, "scripts", "api_client.py"), ({"output_mode": "docs"}, "docs", "openapi.json")])
+def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, saved, folder, file):
+    history.add_run("run1", "p")
+    history.update_run("run1", **saved, paths=saved_run(tmp_path / "custom", "run1", folder, file))
     shown = json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).output)
     assert shown["files"] == [file] and shown["har_entries"] == 1
     assert shown["har_dir_exists"] and shown["messages_path_exists"] and shown["script_dir_exists"]

@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
+### Removed
+- What was left of the documentation mode, which no command had started since `@docs` went. `show` no longer gives `output_mode`; a run it saved is still listed and shown.
+
 ### Fixed
 - The agent is told to keep your name, email address, company and project out of the requests it makes and the clients it writes.
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.

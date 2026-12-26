@@ -20,9 +20,6 @@ class ExistingClient:
 
     def candidates(self) -> dict[str, Path]:
         """Return existing API client files keyed by language."""
-        if self.engineer.output_mode == "docs":
-            return {}
-
         candidates: dict[str, Path] = {}
         for language, extension in self.engineer._OUTPUT_LANGUAGE_EXTENSIONS.items():
             client_path = self.engineer.scripts_dir / f"api_client{extension}"
@@ -32,7 +29,7 @@ class ExistingClient:
 
     def recorded_path(self, existing_clients: dict[str, Path] | None = None) -> Path | None:
         """Return the last generated client path recorded in session history."""
-        if self.engineer.output_mode == "docs" or self.engineer.is_fresh:
+        if self.engineer.is_fresh:
             return None
 
         try:
@@ -60,7 +57,7 @@ class ExistingClient:
 
     def preferred(self) -> tuple[str, Path] | None:
         """Return the existing client that iterative edits should continue from."""
-        if self.engineer.output_mode == "docs" or self.engineer.is_fresh:
+        if self.engineer.is_fresh:
             return None
 
         existing_clients = self.candidates()
@@ -80,7 +77,7 @@ class ExistingClient:
 
     def output_language(self, requested_language: str) -> str:
         """Keep iterative edits in the same language as the existing client."""
-        if self.engineer.output_mode == "docs" or self.engineer.is_fresh:
+        if self.engineer.is_fresh:
             return requested_language
 
         preferred_client = self.preferred()
@@ -96,7 +93,7 @@ class ExistingClient:
 
     def guidance(self) -> str:
         """Return prompt guidance for iterative edits on an existing client."""
-        if self.engineer.output_mode == "docs" or self.engineer.is_fresh or not self.engineer.existing_client_path:
+        if self.engineer.is_fresh or not self.engineer.existing_client_path:
             return ""
 
         language_name = self.engineer._get_language_name()

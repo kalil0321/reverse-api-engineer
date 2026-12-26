@@ -27,7 +27,6 @@ keywords = [
     "codegen",
     "python",
     "typescript",
-    "openapi",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

@@ -1339,33 +1339,6 @@ def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, m
     assert (tmp_path / "scripts" / "quotes" / "api_client.py").exists()
 
 
-@pytest.mark.parametrize("sync", [False, True])
-def test_a_documentation_run_in_the_session_says_it_is_ready(session, tmp_path, monkeypatch, sync):
-
-    _st, t, _view, b = session
-    out, har = tmp_path / "out", tmp_path / "har"
-    out.mkdir()
-    har.mkdir()
-    (out / "openapi.yaml").write_text("openapi: 3.1.0\n")
-    (har / "recording.har").write_text("{}")
-    monkeypatch.chdir(tmp_path)
-    history = MagicMock()
-    history.get_run.return_value = {"prompt": "quotes", "paths": {"har_dir": str(har)}}
-    config = MagicMock()
-    config.get.side_effect = lambda key, default=None: {"real_time_sync": sync}.get(key, default)
-    printed = io.StringIO()
-    monkeypatch.setattr(context, "session_manager", history)
-    monkeypatch.setattr(context, "config_manager", config)
-    monkeypatch.setattr(engineering, "generate_folder_name", lambda prompt, **_: "quotes")
-    monkeypatch.setattr(engineering, "console", Console(file=printed))
-    monkeypatch.setattr(bridge_mod, "_bridge", b)
-    with patch("reverse_api.engines.runner.run_reverse_engineering", return_value={"script_path": str(out / "openapi.yaml"), "usage": {}}):
-        cli_runs.run_engineer("a1", output_mode="docs")
-    text = plain(t)
-    assert printed.getvalue() == "" and "openapi.yaml documentation ready" in text
-    assert ("copied to" in text) is not sync
-
-
 def test_a_long_workspace_path_wraps_under_itself(session, monkeypatch):
     from reverse_api.repl import transcript, view
 
@@ -1585,7 +1558,7 @@ class TestResume:
             "prompt": "cars",
             "mode": "manual",
             "model": None,
-            "sdk_session": {"id": "s-e", "mode": "engineer", "output_dir": "/runs", "output_mode": "docs"},
+            "sdk_session": {"id": "s-e", "mode": "engineer", "output_dir": "/runs"},
         }
         runs = {"a1": agent, "e1": engineer_run, "old": {"run_id": "old", "prompt": "x", "mode": "auto"}}
         history = MagicMock()
@@ -1602,7 +1575,7 @@ class TestResume:
             prompt="jobs", url=None, model="claude-opus-5-5", output_dir="/custom", agent_provider="chrome-mcp", headless=False, resume=agent,
             max_cost=None,
         )
-        engineer.assert_called_once_with("e1", model=None, output_dir="/runs", output_mode="docs", resume=engineer_run, max_cost=None)
+        engineer.assert_called_once_with("e1", model=None, output_dir="/runs", resume=engineer_run, max_cost=None)
 
     def test_run_totals_add_up_across_a_resume(self):
         from reverse_api.runs.records import run_totals as _run_totals
@@ -1734,8 +1707,7 @@ class TestResume:
         from reverse_api.repl.words import user_words
 
         assert user_words("x <mission>all quotes</mission> y") == "all quotes"
-        fields = dict.fromkeys(["har_path", "scripts_dir", "existing_client_guidance", "tag_mode_label", "run_id", "har_parent"], "x")
-        fields |= dict.fromkeys(["existing_label", "messages_path", "is_fresh", "existing_artifact"], "x")
+        fields = dict.fromkeys(["har_path", "scripts_dir", "existing_client_guidance", "run_id", "har_parent", "messages_path", "is_fresh"], "x")
         engineer = load("engineer/user", prompt="all quotes", additional_instructions="", **fields)
         assert user_words(engineer) == "all quotes"
         instructed = load("engineer/user", prompt="all quotes", additional_instructions="\n\nAdditional instructions:\nadd paging", **fields)

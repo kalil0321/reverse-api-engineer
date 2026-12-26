@@ -171,7 +171,7 @@ class SessionManager:
             for key, value in list(entry["paths"].items()):
                 if not isinstance(value, str):
                     del entry["paths"][key]
-        for key in ("prompt", "timestamp", "model", "mode", "sdk", "output_mode"):
+        for key in ("prompt", "timestamp", "model", "mode", "sdk"):
             if entry.get(key) is not None and not isinstance(entry[key], str):
                 del entry[key]
         if entry.get("prompt") is None:
@@ -229,7 +229,6 @@ class SessionManager:
             "model": kwargs.get("model"),
             "mode": kwargs.get("mode", "manual"),  # Track which mode was used
             "sdk": kwargs.get("sdk"),
-            "output_mode": kwargs.get("output_mode", "client"),  # Track output format (client/docs)
             "usage": kwargs.get("usage", {}),
             "paths": kwargs.get("paths", {}),
         }

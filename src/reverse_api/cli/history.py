@@ -49,14 +49,12 @@ def _get_run_details(
     run_id = run.get("run_id", "")
     if base_dir is None:
         base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
-    # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
     paths = run.get("paths")
     script_path = paths.get("script_path") if isinstance(paths, dict) else None
     if not isinstance(script_path, str):
         script_path = None
     run_base = Path(run_output_dir(run) or base_dir)
-    folder = "docs" if run.get("output_mode") == "docs" else "scripts"
-    script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
+    script_dir = _run_dir(Path(script_path).parent if script_path else run_base / "scripts" / run_id, base_dir / "scripts" / run_id)
 
     files = []
     if script_dir.exists():
@@ -205,7 +203,6 @@ def show_run(
 
     # Extra fields
     details["url"] = run.get("url")
-    details["output_mode"] = run.get("output_mode", "client")
 
     # Each SDK names its cache counts differently; the keys of show --json stay Claude's.
     usage = _normalize_usage(run.get("usage"))
@@ -265,7 +262,6 @@ def show_run(
         ("model", details["model"]),
         ("mode", details["mode"]),
         ("sdk", details["sdk"]),
-        ("output_mode", details["output_mode"]),
         ("url", details.get("url")),
         ("cost", f"${details['cost']:.2f}" if details["cost"] is not None else None),
         ("input_tokens", str(details["input_tokens"])),

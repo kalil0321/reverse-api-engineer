@@ -179,11 +179,6 @@ class TestConversation:
         prompts = "".join(ClaudeAutoEngineer._build_auto_prompts(eng) if provider else eng._build_prompts())
         assert "AskUserQuestion" not in prompts and "ask in your reply and end your turn" in prompts
 
-    async def test_docs_mode_is_not_asked_to_verify_a_client(self, tmp_path, fake_codex):
-        fake_codex([FakeTurn([turn_end()])])
-        eng = engineer(tmp_path, output_mode="docs")
-        assert "report_client_verified" not in eng._get_codegen_instructions()
-
     async def test_resuming_reopens_the_thread_and_starts_from_the_users_message(self, tmp_path, fake_codex):
         fake = fake_codex([FakeTurn([turn_end()])])
         eng = engineer(tmp_path)
