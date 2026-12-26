@@ -1,141 +1,52 @@
 ---
 title: Introduction
-description: Capturez le trafic du navigateur et obtenez un client d’API typé, prêt pour la production.
+description: Créez un client API prêt à l’emploi pour un site qui n’a pas d’API.
 ---
 
-**Reverse API Engineer** est un outil en ligne de commande qui capture le
-trafic du navigateur. Il utilise le SDK d’IA que vous avez configuré pour générer
-des clients d’API prêts pour la production en Python, JavaScript, TypeScript, Go,
-Java, C#, PHP, Ruby, C ou PowerShell. Plus besoin de décortiquer l’API à la
-main : naviguez, capturez le trafic et récupérez du code propre pour appeler l’API.
+Beaucoup de sites n’ont pas d’API publique. Leurs pages récupèrent pourtant leurs données sur un serveur, comme le fait n’importe quelle application. **rae** observe les requêtes pendant la navigation, puis écrit un programme qui les envoie directement. Dans la plupart des cas, vous pouvez ensuite vous passer du navigateur.
 
 <Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif"
-  alt="Le mode agent transforme la page des classements de Steam en client d’API"
-  caption="Mode agent : l’IA s’occupe de tout, de la navigation à l’écriture du client en passant par la capture."
+  src="/demo/steam.mp4"
+  alt="rae crée un client API à partir de la page des classements de Steam"
+  caption="Une phrase suffit pour créer un client qui récupère les 100 jeux les plus joués sur Steam."
 />
 
+## Comment ça marche
+
+<Steps>
+  <Step>
+    ### Décrivez ce que vous voulez
+
+    « Toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu. » Une phrase suffit.
+  </Step>
+  <Step>
+    ### Parcourez le site ou laissez un agent s’en charger
+
+    En [mode manuel](/docs/modes/manual), vous naviguez vous-même. En [mode agent](/docs/modes/agent), un agent s’en charge. rae suit les requêtes envoyées par les pages.
+  </Step>
+  <Step>
+    ### rae écrit le client
+
+    L’IA repère les requêtes utiles, écrit le code dans [le langage de votre choix](/docs/configuration/output) et le teste sur le site. Vous obtenez un dossier avec le client et un README.
+  </Step>
+</Steps>
+
+## Exemples d’utilisation
+
+- **Sites d’emploi** : toutes les offres d’une entreprise, avec les filtres et la pagination.
+- **Boutiques en ligne** : récupérez les produits, les prix et les stocks sous forme de données, sans passer par l’interface.
+- **Horaires** : départs, matchs, heures d’ouverture.
+- **Vos propres outils** : ce tableau de bord interne pour lequel personne n’a écrit d’API.
+
+rae tourne sur votre machine avec l’IA que vous utilisez déjà : Claude, Codex, Cursor, Copilot, OpenCode et [bien d’autres](/docs/configuration/sdks). Votre assistant de programmation peut [lui aussi utiliser rae](/docs/cli/coding-agents).
+
 <Cards>
-  <Card title="Installation" href="/docs/installation" description="Installez la CLI en moins d’une minute." />
-  <Card title="Démarrage rapide" href="/docs/quick-start" description="De l’installation à un client d’API opérationnel." />
-  <Card title="Modes d’utilisation" href="/docs/modes/manual" description="agent, manual, engineer." />
-  <Card title="Configuration" href="/docs/configuration/models" description="Modèles, fournisseurs, SDK et sortie." />
+  <Card title="Démarrage rapide" href="/docs/quick-start" description="Votre premier client, étape par étape." />
+  <Card title="Installation" href="/docs/installation" description="Une commande, puis la configuration de l’IA et du navigateur." />
+  <Card title="Plusieurs sites à la fois" href="/docs/cli/batch" description="Fournissez une liste d’adresses et obtenez une ligne de JSON par site." />
+  <Card title="Surveiller un client" href="/docs/cli/check" description="Repérez les changements sur un site." />
 </Cards>
 
-## Ce que vous pouvez en faire
-
-### Décortiquer n’importe quelle API HTTP
-
-Sites d’emploi, boutiques en ligne, tableaux de bord SaaS, réseaux sociaux,
-outils d’administration internes : dès qu’un site communique avec un serveur,
-**Reverse API Engineer** peut en reconstituer l’API. Le client généré appelle
-les mêmes points d’accès que votre navigateur. Il gère déjà l’authentification,
-la pagination et les erreurs.
-
-### Cas d’utilisation
-
-Utilisez cet outil quand vous pouvez déjà effectuer les opérations voulues dans
-le navigateur, mais que l’API n’est pas documentée ou qu’il serait trop long
-d’en reconstituer le fonctionnement à la main :
-
-- **Sites d’emploi** : capturez les appels de l’API quand vous recherchez des offres, les filtrez, changez de page ou ouvrez une fiche.
-- **Boutiques en ligne** : transformez les requêtes qui chargent les listes et les fiches produit en méthodes réutilisables du client.
-- **Tableaux de bord avec connexion** : utilisez la capture manuelle ou Chrome DevTools MCP quand vous avez besoin des cookies et des sessions en cours.
-- **Outils internes** : documentez les appels au serveur avant de remplacer une automatisation fragile de l’interface.
-- **Automatisation par un agent** : lancez des captures depuis un autre agent et traitez le résultat JSON par programme.
-
-### Piloter les captures depuis un autre agent
-
-Vos agents peuvent piloter la CLI par script. Les commandes
-`agent`, `engineer` et `run` proposent une sortie JSON et un mode non interactif.
-`agent`, `engineer` et `run` peuvent aussi transmettre la progression en NDJSON
-avec `--json-stream`.
-Les commandes `list` et `show` permettent de consulter l’historique en JSON.
-Vous pouvez facilement intégrer ces commandes à une tâche d’intégration continue (CI),
-à une boucle du [Claude Agent SDK][agent-sdk] ou à une tâche cron.
-
-[agent-sdk]: https://code.claude.com/docs/en/agent-sdk/
-
-## Les fonctionnalités en détail
-
-### Automatiser la navigation en limitant la détection
-
-Le mode manuel pilote un navigateur **Playwright** local (extension facultative
-`[manual]`). Il applique des correctifs pour éviter la détection et fait varier
-de façon aléatoire la taille de la zone d’affichage. Il enregistre chaque requête
-dans un fichier HAR avec les en-têtes, les cookies, le corps de chaque requête et de
-chaque réponse, ainsi que les temps mesurés. Le mode agent recueille les mêmes
-détails de façon autonome (voir ci-dessous). Les fournisseurs Playwright MCP et
-`agent-browser` produisent eux aussi un fichier HAR. Chrome DevTools MCP lit
-directement le trafic réseau avec ses outils MCP.
-
-### Boucle de l’agent autonome
-
-Intégrez un agent à la boucle pour qu’il navigue à votre place. Trois fournisseurs
-sont disponibles aujourd’hui :
-
-- **Chrome DevTools MCP** *(par défaut)* : pilote **votre navigateur Chrome habituel** avec vos sessions, vos cookies et vos données d’authentification. Avec une fenêtre visible, il faut Chrome 146 ou une version ultérieure et vous devez activer le débogage à distance dans `chrome://inspect/#remote-debugging`. L’option `--headless` lance une instance distincte de Chrome sans interface graphique.
-- **Playwright MCP** (`auto`) : fournit tout le nécessaire pour automatiser la navigation et enregistrer un fichier HAR. Ajoutez `--headless` en CI ou sur une machine sans écran.
-- **agent-browser** : délègue la navigation à la CLI `agent-browser` de Vercel après avoir déterminé comment la lancer dans le shell (PATH, installation globale, npm ou npx).
-
-L’agent reconstitue l’API en temps réel pendant qu’il navigue. À la fin de
-l’exécution, le client est donc déjà prêt.
-
-### Génération de code par l’IA
-
-Le modèle configuré pour votre SDK (Claude par défaut) reçoit le fichier HAR
-et un prompt système adapté à cette tâche. Vous obtenez :
-
-- Des clients typés avec une documentation conforme aux usages du langage.
-- La gestion de l’authentification par cookies, tokens Bearer et tokens CSRF.
-- Des fonctions de pagination, des types d’erreurs et des opérations que vous pouvez relancer sans risque.
-- Un fichier `example_usage.*` exécutable et un fichier `README.md` généré automatiquement.
-
-### Plusieurs SDK au choix : Claude, OpenCode, Codex, Copilot ou Cursor
-
-Utilisez **directement l’API d’Anthropic** (par défaut) ou passez par **OpenCode**
-en local. Les SDK de Codex, Copilot et Cursor sont aussi disponibles une fois
-leurs dépendances facultatives installées et leurs identifiants configurés.
-
-### CLI interactive en plein écran
-
-Les étapes, les messages et le raisonnement de l’agent s’affichent au fil de
-l’eau dans une seule conversation. La barre de saisie reste en bas de l’écran.
-Appuyez sur **`Shift+Tab`** pour passer d’un mode à l’autre. Les commandes
-précédées d’une barre oblique (`/model`, `/effort`, `/history`, `/resume`,
-`/settings`) vous donnent accès en une touche aux paramètres, aux exécutions
-passées et à leurs conversations. Voir [Commandes slash](/docs/cli/commands).
-
-### Historique des sessions et suivi des coûts
-
-Chaque exécution est enregistrée dans `~/.reverse-api/runs/`. Vous pouvez
-consulter les captures précédentes, les scripts générés et le journal complet
-des messages. Le suivi des tokens et du coût de chaque exécution tient compte
-des lectures en cache. C’est utile quand vous retravaillez plusieurs fois le
-même fichier HAR en mode engineer.
-
-### Code prêt pour la production
-
-Les scripts générés comprennent des annotations de type, une gestion structurée
-des erreurs et une documentation intégrée au code. Ils vont au-delà de la simple
-démonstration. Vous pouvez les intégrer à votre dépôt et les appeler en production.
-
-### Génération dans dix langages
-
-Dans `/settings`, choisissez entre Python, JavaScript, TypeScript, Go, Java, C#,
-PHP, Ruby, C et PowerShell. Une même capture produit du code dans différents
-langages. C’est utile pour proposer le même client d’API dans plusieurs
-environnements techniques.
-
-## Limites
-
-<Callout type="warn" title="À savoir">
-Cet outil peut exécuter sur votre machine du code généré par une IA via le SDK
-que vous avez configuré. Relisez toujours ce code avant de l’exécuter en
-production. Certains sites utilisent aussi des mécanismes avancés de détection
-des robots qui peuvent limiter la capture ou imposer une intervention manuelle.
+<Callout type="info">
+Utilisez rae uniquement sur les sites où vous avez l’autorisation de le faire. Lisez le code généré avant de l’exécuter.
 </Callout>
-
-## Licence
-
-MIT. Voir [LICENSE](https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE).

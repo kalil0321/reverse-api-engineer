@@ -74,14 +74,14 @@ For an object, rae prefers lists containing records, then picks the longest list
 
 ### What triggers a finding?
 
-rae checks fields that had values in at least half the earlier rows. Nulls, empty strings, empty lists and empty objects count as empty.
+rae checks fields that had values in at least half the baseline rows. Nulls, empty strings, empty lists and empty objects count as empty.
 
 | Code | Trigger |
 | --- | --- |
 | `no_items` | A nonempty list became empty. |
 | `fewer_items` | The list still has items, but fewer than half as many as before. |
 | `field_gone` | No values remain for the field. |
-| `field_emptier` | The share of rows with a value fell below half its earlier share. |
+| `field_emptier` | The share of rows with a value fell below half its share in the baseline. |
 | `field_changed` | A type that made up at least 90% of filled values now makes up less than half. |
 
 ### How rae matches records

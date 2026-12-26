@@ -1,128 +1,55 @@
 ---
-title: Configuration de l’agent
-description: Configurez l’agent IA qui pilote le navigateur en mode agent.
+title: Navigateurs du mode agent
+description: Choisissez un profil de navigateur et décidez si vous voulez conserver le trafic pour plus tard.
 ---
 
-En mode agent, l’IA fonctionne en boucle. **`auto`** et **`chrome-mcp`**
-automatisent la navigation via **MCP**. **`agent-browser`** délègue la
-navigation à la **[CLI agent-browser de Vercel](https://github.com/vercel-labs/agent-browser)**.
-Reverse API Engineer cherche `agent-browser` dans le `PATH`. S’il ne le trouve
-pas, il lance **`npm install -g …`** avec la version spécifiée dans la
-configuration, affiche un avis dans la console et vérifie **`--help`**.
-Il ne se rabat sur **`npx -y …`** que si npm ne parvient pas à terminer
-l’installation.
+Choisissez le navigateur selon vos besoins : utiliser votre profil Chrome ou conserver un enregistrement réutilisable. Pour voir quel navigateur rae utiliserait sur un site d’emploi, faites une simulation sans le lancer.
 
-## Fournisseurs de l’agent
-
-### `chrome-mcp` (par défaut)
-
-C’est le fournisseur par défaut des nouvelles configurations. Si le fichier
-`~/.reverse-api/config.json` existe déjà, il conserve le fournisseur enregistré.
-
-Ce fournisseur pilote **votre navigateur Chrome habituel** via
-[Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp).
-Il a donc accès aux sessions, aux cookies et aux données d’authentification
-de votre profil Chrome habituel. L’agent ouvre son propre onglet et lit le
-trafic avec les outils MCP. Aucun fichier HAR n’est enregistré. La commande
-`engineer <run_id>` ne peut donc pas régénérer le client de ces exécutions.
-
-**Prérequis :**
-
-- Node.js 20.19+ (avec ou sans interface graphique)
-- Pour les exécutions avec interface graphique uniquement : ouvrez Chrome 146+ et activez la connexion automatique dans `chrome://inspect/#remote-debugging`. Acceptez la demande de connexion de Chrome au démarrage de l’exécution. Ces conditions ne s’appliquent pas si vous indiquez l’instance de Chrome avec `chrome_browser_url` (voir ci-dessous).
-
-Avant le lancement, Reverse API Engineer vérifie que le port de débogage à
-distance de Chrome est accessible. Il ne vérifie ni la version de Chrome ni
-celle de Node. La commande `agent --dry-run` désigne cette vérification par
-`chrome-mcp:auto-connect`. Si Chrome est inaccessible, Reverse API Engineer
-s’arrête et indique la marche à suivre pour le configurer. Avec `--headless`,
-Chrome DevTools MCP lance sa propre instance de Chrome sans interface
-graphique et sans vos sessions.
-
-#### Chrome sur une autre machine ou dans un conteneur
-
-La connexion automatique ne détecte que les instances de Chrome qui tournent
-sur la même machine. Si Reverse API Engineer s’exécute dans un conteneur ou
-sur un serveur, indiquez l’adresse DevTools de l’instance de Chrome dans
-`chrome_browser_url`. Cette adresse est transmise à Chrome DevTools MCP via
-`--browserUrl` et remplace la connexion automatique :
-
-```json
-{
-  "agent_provider": "chrome-mcp",
-  "chrome_browser_url": "http://172.17.0.1:9222"
-}
+```bash
+reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "Liste les postes à pourvoir"
 ```
 
-La variable `RAE_CHROME_BROWSER_URL` est prioritaire. Dans la session, vous
-pouvez définir cette adresse via `/settings` ou l’effacer avec **auto-connect**.
-Lancez cette instance de Chrome avec `--remote-debugging-port=9222` et son
-propre `--user-data-dir`. Chrome ignore le port avec son profil par défaut.
+Cherchez `would_run.agent_provider`. Modifiez **agent provider** dans `/settings` ou définissez `agent_provider` dans [config.json](/docs/configuration/reference). Le [mode manuel](/docs/modes/manual) a son propre réglage pour le navigateur.
 
-- Si l’adresse ne précise pas de protocole, par exemple `127.0.0.1:9222`, la CLI utilise `http://`.
-- Si vous indiquez un nom d’hôte, par exemple `http://chrome:9222` dans un fichier compose, la CLI transmet l’adresse IP correspondante. Chrome ne répond qu’aux requêtes DevTools adressées à une IP ou à `localhost`.
-- Avant le lancement, la CLI vérifie que `<url>/json/version` renvoie une réponse de Chrome (`agent --dry-run` désigne cette vérification par `chrome-mcp:browser-url`).
-- L’option `--headless` ignore ce réglage et lance sa propre instance de Chrome.
+| Fournisseur | Navigateur | Trafic enregistré (HAR) |
+| --- | --- | --- |
+| `chrome-mcp` (par défaut) | Chrome DevTools via le protocole MCP (Model Context Protocol) | Non |
+| `auto` | Playwright via MCP | Oui, si l’enregistrement réussit |
+| `agent-browser` | Outil en ligne de commande de Vercel | rae demande à l’agent d’enregistrer le trafic |
 
-Le port DevTools n’exige aucune authentification. Toute personne qui y accède
-contrôle cette instance de Chrome et les comptes qui y sont connectés.
-Limitez son accès à un réseau privé.
+## Utiliser Chrome
 
-### `auto`
+Pour `chrome-mcp`, utilisez Node.js 20.19 ou une version ultérieure. Avec `--headless`, rae lance une instance distincte de Chrome avec un profil vierge. Il ignore la connexion automatique et toute adresse de navigateur configurée.
 
-Playwright MCP automatise la navigation et permet de reconstituer l’API en
-temps réel. Le SDK configuré utilise Playwright via MCP pour piloter Chromium
-et enregistre le fichier HAR au fil de la navigation. La commande
-`engineer <run_id>` peut ainsi régénérer un client plus tard à partir de ce
-fichier. Aucune configuration de Chrome n’est nécessaire. Ajoutez `--headless`
-sur une machine sans écran.
+<Callout type="warn" title="Choisissez le profil à partager">
+Quand la fenêtre est visible, l’agent a accès aux comptes connectés dans ce profil Chrome. Utilisez un profil de test. Gardez l’adresse de débogage confidentielle, car elle permet de contrôler le navigateur.
+</Callout>
 
-Ce fournisseur fonctionne avec le SDK Claude (par défaut) ou le SDK OpenCode.
-Les SDK de Codex, Copilot et Cursor sont aussi pris en charge une fois leurs
-dépendances facultatives installées et leurs identifiants configurés.
+<Tabs items={['Chrome local', 'Adresse DevTools']}>
+  <Tab value="Chrome local">
+    1. Ouvrez Chrome 146 ou une version ultérieure. Activez le débogage à distance sur `chrome://inspect/#remote-debugging` et laissez Chrome ouvert.
+    2. Faites une simulation sans `--headless`.
 
-### `agent-browser`
+    ```bash
+    reverse-api-engineer agent --dry-run -p "Liste les postes à pourvoir sur https://example.com/jobs"
+    ```
 
-Ce fournisseur utilise **[Vercel agent-browser](https://github.com/vercel-labs/agent-browser)**
-comme CLI autonome, sans passer par un adaptateur MCP de Reverse API Engineer.
+    Cherchez `chrome-mcp:auto-connect`. rae cherche le fichier qui indique le port de Chrome et teste la connexion. Quand vous lancez une tâche réelle, acceptez la demande de connexion dans Chrome.
+  </Tab>
+  <Tab value="Adresse DevTools">
+    Pour une instance dédiée de Chrome, par exemple dans un conteneur, renseignez **chrome browser url** dans `/settings` ou ajoutez son adresse DevTools à votre configuration.
 
-Une fois la CLI disponible, Reverse API Engineer insère dans le prompt de
-l’utilisateur le préfixe de commande retenu pour le shell (**`agent-browser …`**
-ou **`npx -y <pin> …`**) et le vérifie avec **`--help`**. Les prompts guident
-le modèle dans l’utilisation de **`skills get core --full`**. Le modèle réessaie avec
-**`skills list`** et les groupes de skills correspondants si vous précisez un
-service cloud ou un environnement d’exécution dans `agent_browser_notes`.
-Avec le SDK Claude, la liste des outils autorisés est élargie pour les tâches
-qui font largement appel à Bash. Avec OpenCode, Codex, Copilot et Cursor,
-Reverse API Engineer n’enregistre pas son serveur MCP de navigation pour
-`agent-browser`. Ces SDK utilisent leurs propres outils shell.
+    ```json
+    {
+      "chrome_browser_url": "http://127.0.0.1:9222"
+    }
+    ```
 
-Paramètres JSON suggérés :
+    La variable `RAE_CHROME_BROWSER_URL` est prioritaire. L’adresse s’applique aussi à `mine` en mode manuel. Pour rétablir la connexion automatique, effacez le paramètre et la variable d’environnement.
+  </Tab>
+</Tabs>
 
-```json
-{
-  "agent_provider": "agent-browser",
-  "agent_browser_npx_package": "agent-browser@0.45.1",
-  "agent_browser_notes": "Optional operator guidance (AgentCore endpoints, corp proxy tweaks, sandbox IDs, …)"
-}
-```
-
-Vous pouvez aussi régler ces paramètres avec **`RAE_AGENT_BROWSER_PACKAGE`**
-ou **`RAE_AGENT_BROWSER_NOTES`**.
-
-Sur une nouvelle machine, vous devez aussi installer les composants de Chromium
-comme l’indique la documentation d’origine (`agent-browser install`, avec
-`--with-deps` sur les machines virtuelles Linux minimales).
-
-## Changer de fournisseur
-
-Dans la CLI :
-
-```text
-/settings then "agent provider"
-```
-
-Ou modifiez `~/.reverse-api/config.json` :
+## Enregistrer le trafic avec Playwright
 
 ```json
 {
@@ -130,8 +57,46 @@ Ou modifiez `~/.reverse-api/config.json` :
 }
 ```
 
-## Modèle de raisonnement
+Choisissez `auto` pour réutiliser le trafic en [mode engineer](/docs/modes/engineer) sans configurer la connexion automatique à Chrome. Le serveur Node.js de Playwright fonctionne indépendamment des dépendances Python facultatives du mode manuel.
 
-L’agent utilise pour son raisonnement le modèle configuré pour votre SDK.
-Pour changer de modèle sans changer de SDK, voir
-[Choix du modèle](/docs/configuration/models).
+Playwright partage le profil enregistré entre les différents dossiers `RAE_HOME`, même en mode headless. Dans la sandbox ou si le profil enregistré est indisponible, rae demande un profil vierge.
+
+## Utiliser agent-browser de Vercel
+
+```json
+{
+  "agent_provider": "agent-browser"
+}
+```
+
+Ce fournisseur utilise des commandes shell sans serveur MCP pour le navigateur. Une fois la commande installée, utilisez les outils suivants pour la configurer.
+
+| Commande | Quand l’utiliser |
+| --- | --- |
+| `agent-browser install` | Télécharger le navigateur pour la première fois. |
+| `agent-browser install --with-deps` | Demander aussi les dépendances système sous Linux. |
+| `agent-browser doctor` | Diagnostiquer les problèmes de navigateur ou de permissions. |
+| `agent-browser skills list` | Voir les instructions disponibles. |
+| `agent-browser skills get core --full` | Lire les instructions de base. |
+
+rae demande à l’agent de lire les instructions de base, d’utiliser une session qui porte le nom de l’exécution et de démarrer puis d’arrêter l’enregistrement HAR. Ajoutez vos consignes avec `agent_browser_notes`. Cherchez `har_path` dans le résultat pour savoir si vous disposez d’un enregistrement.
+
+## Précisions
+
+### Outils du navigateur
+
+Pour MCP, assurez-vous que Node.js, npm et npx sont disponibles. Pour les lancements locaux, rae essaie de mettre `chrome-devtools-mcp@1.12.0` et `rae-playwright-mcp@0.0.9` en cache dans `~/.reverse-api/node`. Si une copie locale manque, rae utilise npx.
+
+### Vérifications de Chrome
+
+Le contrôle de la connexion automatique teste uniquement la connectivité. Il ne vérifie pas la version de Chrome et n’impose aucune version minimale de Node.js. Le contrôle `chrome-mcp:browser-url` interroge `/json/version` et cherche `webSocketDebuggerUrl`.
+
+Si vous omettez le protocole, rae utilise HTTP. Pour les adresses HTTP autres que localhost, rae tente de résoudre les noms d’hôte en IPv4. En HTTPS, il conserve les noms d’hôte.
+
+### Comment rae trouve agent-browser
+
+1. Lors d’une exécution réelle, rae teste la commande trouvée dans le `PATH` en essayant d’afficher son aide. Si la commande existe mais que ce test échoue, la préparation peut s’arrêter.
+2. Si la commande est introuvable, rae annonce une installation globale via npm avec `agent_browser_npx_package`.
+3. Si l’installation échoue ou si la commande reste introuvable dans le `PATH`, rae essaie npx.
+
+La simulation ne lance aucune installation. Si `agent-browser` se trouve dans le `PATH`, la vérification du navigateur considère Node.js et npx comme facultatifs. Votre SDK peut tout de même en avoir besoin.

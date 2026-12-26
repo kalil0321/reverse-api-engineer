@@ -1,69 +1,131 @@
 ---
-title: 输出语言与同步
-description: 选择生成客户端所用的语言，控制文件是否实时同步。
+title: 输出与存储
+description: 查找 client、选择编程语言，或额外生成 CLI 或 MCP 服务器。
 ---
 
-## 输出语言
-
-可以用以下九种语言生成 API 客户端：
-
-- **python** *（默认）*
-- **javascript**
-- **typescript**
-- **go**
-- **java**
-- **csharp**（C#）
-- **php**
-- **ruby**
-- **c**
-
-在 CLI 中切换：
-
-```text
-/settings then "output language"
-```
-
-或在 `~/.reverse-api/config.json` 中设置：
-
-```json
-{
-  "output_language": "typescript"
-}
-```
-
-生成的示例（`example_usage.*`）和 README 也会随所选语言调整。
-
-运行生成的客户端需要相应语言的工具链。CLI 使用 Node.js 运行 JavaScript，使用 `npx tsx` 运行 TypeScript，其他语言则按需使用 Go、Maven、.NET、PHP 或 Ruby。运行生成的 C 代码需要编译器和 libcurl 头文件（适用于 macOS、Linux 或 Windows 上的 WSL、MSYS2）。
-
-## 实时同步
-
-此设置决定文件写入磁盘的时机：是*边生成边写入*，还是等 AI 会话结束后再统一写入。
-
-- **启用** *（默认）*：文件一写入就能看到，方便跟踪进度、观察 AI 的思考过程，以及调试耗时较长的抓包任务。
-- **禁用**：会话结束时才写入文件。I/O 操作会略有减少，但无法看到进度。
-
-```json
-{
-  "real_time_sync": false
-}
-```
-
-## 输出目录
-
-默认情况下，脚本的主目录是 `~/.reverse-api/runs/scripts/{run_id}/`。实时同步还会在 `./scripts/{descriptive_name}/` 中保存一份副本，除非运行时指定了 `--json`、`--json-stream` 或 `--output-dir`。使用 `output_dir` 可更改脚本的根目录：
-
-```json
-{
-  "output_dir": "/path/to/projects/generated"
-}
-```
-
-保留 `null` 即可使用默认根目录。本地副本仍会同步到 CLI 启动目录下的 `./scripts/{descriptive_name}/`。
-
-## 数据目录
-
-rae 将设置、历史记录、运行数据和浏览器 MCP 服务器的副本保存在 `~/.reverse-api` 中。设置 `RAE_HOME` 可更改存储位置，例如为每个项目指定独立目录，或为测试指定临时目录：
+用 `show` 就能找到最近一次运行生成的 client，即使你是在另一个项目里启动的任务。
 
 ```bash
-RAE_HOME=/tmp/rae-test reverse-api-engineer
+reverse-api-engineer show --json
 ```
+
+打开 `script_dir`，查看 `files` 里的实际文件名。rae 会让 agent 编写 client 和带示例的 README。某些语言和模型还会生成单独的示例程序。
+
+## 选择语言
+
+在 `/settings` 里选择 **output language**，或在 [config.json](/docs/configuration/reference) 里设置 `output_language`。要给已有的 client 换一种语言，可以用 [engineer 模式重新生成](/docs/modes/engineer)。
+
+使用 [run](/docs/cli/scripted-usage) 之前，先安装相应语言的工具。
+
+| 设置 | client 文件 | 运行方式 |
+| --- | --- | --- |
+| `python`（默认） | `api_client.py` | 使用装有 `requests` 的共享 Python 环境。 |
+| `javascript` | `api_client.js` | 用 Node.js 运行。 |
+| `typescript` | `api_client.ts` | 用 `npx tsx` 运行。 |
+| `go` | `api_client.go` | 对该文件执行 `go run`。 |
+| `java` | `api_client.java` | Maven 编译并运行 `pom.xml` 定义的项目。参数固定在项目里。 |
+| `csharp` | `api_client.cs` | 对 `ApiClient.csproj` 执行 `dotnet run`。 |
+| `php` | `api_client.php` | 使用 PHP 解释器。 |
+| `ruby` | `api_client.rb` | 使用 Ruby 解释器。 |
+| `c` | `api_client.c` | `cc` 会链接 libcurl，如果有 `cJSON.c` 也会一并编译。请使用带有 libcurl 头文件的 POSIX 工具链，比如在 Linux、macOS 或 WSL 上编译。 |
+| `powershell` | `api_client.psm1` | PowerShell 7 或更高版本（`pwsh`）执行与模块同目录的 `Example.ps1`。 |
+
+使用 PowerShell 时，请选择 `api_client.psm1`。运行器要求文件名完全一致，而且要有配套的 `Example.ps1`。要传入自己的值，可以修改示例，或导入模块后直接调用其中的函数。
+
+Java 和 PowerShell 都不接受运行器传入的额外参数。
+
+## 额外生成 CLI 或 MCP 服务器
+
+使用 Python、JavaScript 或 TypeScript 时，在 `/settings` 里选择 **also write a cli** 或 **also write an mcp server**。如果两者都要，把下面的设置加入配置文件。
+
+```json
+{
+  "output_language": "python",
+  "generate_cli": true,
+  "generate_mcp": true
+}
+```
+
+请启动新任务。恢复的对话会沿用原来的指令。rae 会要求模型在这两个附加程序里都导入 client，并使用 client 本地的 `.env`。
+
+<Tabs items={['CLI', 'MCP 服务器']}>
+  <Tab value="CLI">
+    查找 `cli.py`、`cli.js` 或 `cli.ts`。把示例里的运行 ID 换成你自己的，再把 `--help` 放在 `--` 后面，传给生成的程序。
+
+    ```bash
+    reverse-api-engineer run abc123def456 --file cli.py -- --help
+    ```
+
+    rae 会要求每个操作对应一个子命令，提供帮助信息和 JSON 输出，并把错误写到标准错误。它会让 agent 测试帮助功能，如果有只读操作，也会测试一个。
+  </Tab>
+  <Tab value="MCP 服务器">
+    查找 `mcp_server.py`、`mcp_server.js` 或 `mcp_server.ts`。生成的 README 应该包含注册说明，以及解释器和服务器的绝对路径。
+
+    rae 会要求使用官方的 Model Context Protocol SDK，通过标准输入和标准输出通信，每个操作对应一个工具。它会让 agent 测试初始化、列出工具，并在有只读工具时试着调用一次。
+
+    注册前，确认默认情况下不会提供能修改数据的工具。prompt 要求显式开启写入，例如设置 `ACME_MCP_ALLOW_WRITES=1`，前缀换成 client 自己的前缀。这条规则只能由生成的服务器执行。
+  </Tab>
+</Tabs>
+
+## 选择文件保存位置
+
+数据目录默认为 `~/.reverse-api`。设置 `RAE_HOME` 可以更改数据目录的位置，设置和历史记录也会随之改用新目录。单独配置的输出目录保持不变。
+
+| 任务 | 写入位置 |
+| --- | --- |
+| agent 录制、手动录制和批量运行 | 如果设置了 `output_dir`，就用该目录，否则用数据目录下的 `runs/`。 |
+| 直接执行 `engineer` 命令 | 即使设置了 `output_dir`，也会使用默认的 `runs/` 目录。要换目录，请传入 `--output-dir`。rae 仍然可以从历史记录里读取原始 HAR。 |
+| 带 `-o` 或 `--output-dir` 的命令 | 优先使用你传入的目录。相对路径以启动 rae 时所在的目录为起点。 |
+
+### 数据目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `config.json`、`history.json` | 设置，以及运行记录、prompt、用量、路径和可用会话 ID 的索引。 |
+| `chrome/`、`node/` | 手动模式的 Chrome 用户配置和由 rae 管理的 Node 包。 |
+| `codex/`、`antigravity_sessions/` | 使用 Codex 或 Antigravity SDK 时，分别存放 Codex 专用主目录和 Antigravity SDK 会话。 |
+| `agy-browser-servers/`、`sandbox/<run_id>/` | 临时 agy 服务器记录和 OpenCode sandbox 使用的文件。 |
+| `runs/` | 默认输出根目录。 |
+
+### 输出根目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `har/<run_id>/recording.har` | 原始录制文件（如有）。手动模式还会写入 `metadata.json`。 |
+| `scripts/<run_id>/` | 生成的 client 和相关文件。[隔离模式生成的 client](/docs/configuration/isolated-runs) 放在其中的 `isolated/` 子目录里。 |
+| `docs/<run_id>/openapi.json` | 历史记录中 `output_mode` 为 `docs` 时预期生成的文件。CLI 没有提供请求这种格式的选项。 |
+| `messages/<run_id>.jsonl` | 记录下来的会话消息和工具调用情况。 |
+| `checks/<run_id>/` | [比较基准](/docs/cli/check)。 |
+| `batch/` | [批量运行结果和日志](/docs/cli/batch)。 |
+| `.venv/` | 运行器在当前配置的根目录下共用的 Python 环境。 |
+| `tmp-<run_id>-<suffix>/` | 临时工作文件和报告。运行结束时，rae 会尝试删除这些文件。 |
+
+## 查找项目里的副本
+
+开启 `real_time_sync` 后，普通交互式任务还可能在你启动 rae 的目录下写入 `./scripts/<name>/`。如果名称已被占用，rae 会加上后缀。使用 Claude 且没设预算时，rae 可以让 Claude 给文件夹取名。
+
+| 情况 | 结果 |
+| --- | --- |
+| 给 `agent` 或 `engineer` 加上 `--json`、`--json-stream` 或显式指定 `--output-dir` | rae 会跳过项目副本。如果只在设置里保存了 `output_dir`，仍然可以生成副本。 |
+| 关闭同步 | 主文件保留在原处。普通的 engineer 任务（包括手动录制后的生成任务）仍可能在完成时复制文件。agent 录制会跳过最后的复制步骤。 |
+| 中断运行 | 可能留下不完整的副本。 |
+
+<Callout type="warn" title="分享运行结果前">
+项目副本可能包含 `.env`。录制文件、消息、批量运行结果和日志也可能包含输入内容或凭据。清除敏感数据之前，请勿公开这两处的文件。
+</Callout>
+
+## 删除某次运行的文件
+
+```bash
+reverse-api-engineer show abc123def456 --json
+```
+
+1. 停止正在进行的任务，查出准确的运行 ID。通过 `har_dir`、`script_dir` 和 `messages_path` 找到文件。先备份你想保留的内容。
+2. 在文件管理器中，删除 `har/`、`scripts/`、`checks/` 和 `docs/` 下属于这次运行的文件夹（如有）。再单独删除对应的 `messages/<run_id>.jsonl`。
+3. 另外删除不需要的项目副本和批量运行日志。保留共用的浏览器用户配置和运行环境。
+
+删除 client 后，历史记录和浏览器用户配置仍会保留。临时任务可以用单独的 `RAE_HOME`，并记下保存在该目录之外的输出文件。
+
+## 更多细节
+
+运行器会先根据记录的文件路径，在文件所在目录查找。如果目录不存在，就使用配置的脚本目录。它只搜索顶层文件，跳过 `__init__.py` 和 C 的辅助文件。

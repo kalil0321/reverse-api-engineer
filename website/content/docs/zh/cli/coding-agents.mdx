@@ -1,28 +1,47 @@
 ---
-title: 编程 agent
-description: 让 Claude Code、Codex、Cursor、OpenCode 等 agent 通过技能调用 CLI。
+title: 编程助手
+description: 让你的编程助手查找已保存的 client，或用 rae 生成一个。
 ---
 
-Reverse API Engineer 提供了一项 [agent 技能](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer)，指导编程 agent 如何调用 CLI。在项目中运行以下命令安装这项技能：
+如果想让 Claude Code、Codex、Cursor、OpenCode 或其他兼容的助手在你的项目里使用 rae，请安装[项目提供的 skill](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer)。
 
 ```bash
 npx skills add kalil0321/reverse-api-engineer
 ```
 
-然后告诉 agent 您的需求，例如“get me a typed client for the job search on this careers page”。这项技能只提供操作说明。agent 仍需运行 `reverse-api-engineer`，因此必须先安装 CLI（详见[安装](/docs/installation)）。
+这个 skill 会告诉助手该怎么操作。你还需要[安装 CLI](/docs/installation)，并确保助手能访问你的 [SDK](/docs/configuration/sdks)。
 
-## agent 会做什么？
+## 让助手找一个 client
 
-1. 运行 `reverse-api-engineer --version` **检查安装情况**。
-2. **复用已有的抓包记录**。如果通过 `list` 和 `show --json` 找到了已生成客户端的记录，就无需再次浏览网站。
-3. 运行 `agent --dry-run --json` **执行预检**。使用 `chrome-mcp` 时，还会检查 Chrome 能否自动连接。
-4. 运行 `agent --json-stream` **在后台抓包**，然后等待最后的 `result` 事件。
-5. 交付前实际运行客户端，**验证客户端**是否可用。
-6. **根据同一份抓包记录反复改进客户端**。如果运行时保存了 HAR，就可以调用 `engineer <run_id>`。使用 `auto`、`agent-browser` 或 manual 模式时都会保存 HAR。
-7. **交付客户端**，将客户端复制到您的项目中，并简要说明它封装了哪些接口、如何进行身份验证，还有哪些内容未经测试。
+```text
+找找有没有为 https://example.com/jobs 保存过的 client。
+我需要每个职位的名称、工作地点和申请链接。
+如果需要重新录制，先让我看看 dry run 的结果。
+运行代码或安装依赖前先问我。
+```
 
-## 用自己的 Chrome 还是独立浏览器？
+## 跟进处理过程
 
-获取公开数据时，技能会加上 `--headless`，完全不会操作您日常使用的 Chrome。如果网站需要登录，agent 会通过 `chrome-mcp` 使用您的 Chrome。请先告诉 agent 可以使用您的 Chrome。保持 Chrome 打开，在 `chrome://inspect/#remote-debugging` 启用自动连接，并在运行开始时接受 Chrome 的连接请求。如果无人接受，任务会超时，无法生成客户端。
+<Steps>
+  <Step>
+    ### 查找已有的 client
 
-这项技能所依赖的 JSON 接口约定详见[脚本调用](/docs/cli/scripted-usage)。
+    skill 会引导助手检查已安装的版本并搜索历史记录。如果已有的 client 基本符合需求，而且那次运行保存了 HAR 文件，就能用 [engineer 模式](/docs/modes/engineer)修改它。
+  </Step>
+  <Step>
+    ### 规划一次新的录制
+
+    如果需要重新录制，skill 会引导助手先做 dry run，再以流式输出方式录制，最后验证结果。对于公开的测试页面，skill 建议使用 headless 浏览器。
+
+    你的助手和 rae 里的 agent 可能有不同的权限。把 Chrome 的访问权限交给 agent 之前，先和助手一起选好[浏览器和用户配置](/docs/configuration/agent)。
+  </Step>
+  <Step>
+    ### 确认哪些操作成功了
+
+    让助手列出运行 ID、client 路径、测试过的操作和遗漏之处。看完这份摘要，再决定把哪些内容复制到你的项目里。
+  </Step>
+</Steps>
+
+## 封装 rae 时
+
+等到收到[最终结果](/docs/cli/scripted-usage)，再阅读[报告](/docs/cli/report)，确认 client 文件确实存在。文件总数也包含辅助文件。

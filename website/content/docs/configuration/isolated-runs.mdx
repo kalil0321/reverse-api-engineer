@@ -49,7 +49,7 @@ The plan checks for a HAR, valid policy settings, a local address and an accepta
     reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --json
     ```
 
-    Each run starts from the recording. `--model` overrides `isolated_model` and [`--fresh`](/docs/modes/engineer) follows the usual prompt replacement rule.
+    Each run starts from the recording. `--model` overrides `isolated_model` and [`--fresh`](/docs/modes/engineer) replaces the original request with your new prompt instead of adding to it.
   </Step>
 </Steps>
 

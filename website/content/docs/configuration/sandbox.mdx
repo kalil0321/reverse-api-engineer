@@ -18,7 +18,7 @@ Find `sandbox` in `checks`. The dry run checks compatibility and prerequisites. 
 | --- | --- |
 | SDK | `claude` or `opencode` |
 | System | macOS, or Linux with `bubblewrap` (`bwrap`) and `socat`. OpenCode on Linux also needs `ripgrep` (`rg`). On Windows, use WSL with the Linux tools. |
-| Agent browser | `auto` or headless `chrome-mcp`. rae refuses visible `chrome-mcp` and `agent-browser`. |
+| Agent browser | `auto` or headless `chrome-mcp`. rae refuses `agent-browser`, and `chrome-mcp` with a visible window. |
 | Client language | `python`, `javascript`, `php`, `ruby` or `c`. For JavaScript, choose Node.js with environment proxy support. |
 
 When you edit a client, its existing language matters. If the folder has several client languages, the dry run uses your configured language and [engineering](/docs/modes/engineer) may select another.

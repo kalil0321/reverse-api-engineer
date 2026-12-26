@@ -1,1 +1,12 @@
-{ "title": "Configuration" }
+{
+  "title": "Configuration",
+  "pages": [
+    "agent",
+    "sdks",
+    "models",
+    "output",
+    "sandbox",
+    "isolated-runs",
+    "reference"
+  ]
+}

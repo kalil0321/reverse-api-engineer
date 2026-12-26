@@ -1,90 +1,87 @@
 ---
-title: 快速开始
-description: 从全新安装到运行第一个 API 客户端，全程不到五分钟。
+title: 快速上手
+description: 从打开终端到运行你的第一个 client。
 ---
+
+你需要先[安装 rae](/docs/installation)，准备好 Google Chrome 和一个 AI 账号。rae 默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
 
 <Steps>
   <Step>
-    ### 启动 CLI
+    ### 打开 rae
 
     ```bash
     reverse-api-engineer
     ```
 
-    启动后会进入全屏会话。上方是对话，底部是固定的输入栏。输入 `/` 查看命令，按 **`Shift+Tab`** 循环切换模式：
-
-    - **agent**：AI agent 自主操作浏览器（默认）
-    - **manual**：您操作浏览器抓包，AI 生成代码
-    - **engineer**：重新处理已有的抓包记录
+    上面是对话，下面是输入栏。输入 `/` 查看命令。
   </Step>
-
   <Step>
-    ### 首次手动抓包
+    ### 说说你的需求
 
-    <Callout type="info">
-      manual 模式需要安装可选依赖 `[manual]` 中的 Playwright 浏览器工具。先运行 `uv tool install "reverse-api-engineer[manual]"`（或将 `[manual]` 加到 `pip install` 命令的包名后），再运行 `playwright install chromium`。agent 模式无需这两步。
-    </Callout>
+    按一次 `Shift+Tab`，从 agent 切换到 **manual** 模式，由你自己浏览网站。然后输入你的需求：
 
-    按一次 **`Shift+Tab`** 从 agent 模式切换到 manual 模式，然后输入任务目标，说明您想从网站获取什么。
-
-    ```bash
-    > fetch all apple jobs from their careers page
+    ```text
+    列出所有在招职位，包括职位名称、团队和工作地点
     ```
 
-    CLI 会打开一个 Chromium 窗口。浏览网页、点击、滚动或搜索，触发您关心的请求。完成后关闭窗口。接下来，AI 会读取 HAR 文件，识别网站提供的 API，并用您配置的输出语言（默认为 Python）生成带类型标注的客户端。
+    首次使用时，rae 会问你用哪个浏览器。选择 `rae`，就会打开一个独立的 Chrome，登录状态也会单独保存。
+  </Step>
+  <Step>
+    ### 像平时一样浏览
+
+    Chrome 打开后，页面会问你想访问哪个网站。
 
     <Demo
-      src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
-      alt="manual 模式下的抓包和客户端生成过程"
-      caption="manual 模式：您浏览网页，AI 编写客户端。"
+      src="/docs-media/start-page.png"
+      alt="起始页询问你想为哪个网站生成 API"
+      caption="rae 在 Chrome 中打开的页面。"
     />
+
+    输入网址，然后像平时一样搜索、翻到下一页、查看某个职位的详情。rae 会记录每一步背后的请求。
+
+    完成后关掉窗口。
   </Step>
-
   <Step>
-    ### 查看输出
+    ### 拿到 client
 
-    使用默认的 Python 输出时，生成的脚本会保存在两个位置：
+    rae 会读取录制内容，编写并测试 client。回复末尾会给出 client 所在的文件夹。以默认的 Python 为例，目录结构如下：
 
     <Files>
-      <Folder name="~/.reverse-api/runs/scripts/{run_id}" defaultOpen>
+      <Folder name="scripts/open_jobs" defaultOpen>
         <File name="api_client.py" />
-        <File name="example_usage.py" />
-        <File name="README.md" />
-      </Folder>
-      <Folder name="./scripts/apple_jobs_api" defaultOpen>
-        <File name="api_client.py" />
-        <File name="example_usage.py" />
         <File name="README.md" />
       </Folder>
     </Files>
 
-    第一个是脚本的主目录，脚本按 `run_id` 建立索引并永久保存。第二个目录就在项目旁边，保存一份名称更直观的本地副本。
+    还缺什么？在当前对话里接着说就行，比如“加上薪资”或“只要巴黎的职位”。
   </Step>
-
   <Step>
-    ### 运行生成的客户端
+    ### 运行 client
 
-    默认生成的是普通 Python 脚本，按平常的方式运行即可：
-
-    ```bash
-    python scripts/apple_jobs_api/example_usage.py
-    ```
-
-    也可以在程序中调用 CLI 来运行脚本：
+    用 `/history` 查看每次运行的 ID。有了 ID，你就能在任意目录下运行 client：
 
     ```bash
-    reverse-api-engineer run <run_id> --file api_client.py \
-      --json --auto-install
+    reverse-api-engineer run abc123def456
     ```
 
-    CLI 还可以通过已安装的相应工具链运行 JavaScript、TypeScript、Go、Java、C#、PHP、Ruby 和 C 客户端。详见[输出语言与同步](/docs/configuration/output)。
+    代码归你，想导入、提交或修改都可以。
   </Step>
 </Steps>
+
+## 让 agent 代你浏览
+
+在 **agent** 模式下，rae 会帮你浏览网站。如果不需要浏览器窗口，装好 Node.js 就能用：
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "All the open jobs, with title, team and location"
+```
 
 ## 下一步
 
 <Cards>
-  <Card title="深入了解各模式" href="/docs/modes/manual" description="何时使用 agent、manual 或 engineer 模式。" />
-  <Card title="配置模型" href="/docs/configuration/models" description="为所用的 SDK 选择模型。" />
-  <Card title="脚本调用" href="/docs/cli/scripted-usage" description="从其他 agent 调用 CLI，用 --json 获取输出。" />
+  <Card title="agent 模式" href="/docs/modes/agent" description="用一句话说清需求，拿到想要的结果。" />
+  <Card title="手动模式" href="/docs/modes/manual" description="适合需要登录或按特定步骤操作的网站。" />
+  <Card title="选择 AI" href="/docs/configuration/sdks" description="Claude、Codex、Cursor、OpenCode 等。" />
+  <Card title="在脚本中使用" href="/docs/cli/scripted-usage" description="用 JSON 输入和输出。" />
 </Cards>

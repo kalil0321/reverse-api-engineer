@@ -1,96 +1,52 @@
 ---
 title: 简介
-description: 抓取浏览器网络流量，生成带类型标注、可用于生产环境的 API 客户端。
+description: 为没有 API 的网站生成能直接运行的 API client。
 ---
 
-**Reverse API Engineer** 是一款 CLI 工具。它会抓取浏览器网络流量，再通过您配置的 AI SDK 生成可用于生产环境的 API 客户端。支持 Python、JavaScript、TypeScript、Go、Java、C#、PHP、Ruby、C 和 PowerShell。只需浏览网页并抓包，就能得到简洁的 API 代码，无需手动逆向分析。
+很多网站没有公开 API，但和其他应用一样，网页上的数据也来自服务器。浏览网站时，**rae** 会观察这些请求，然后写出能直接发起这些请求的程序。之后通常就用不上浏览器了。
 
 <Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif"
-  alt="agent 模式根据 Steam 排行榜页面生成 API 客户端"
-  caption="agent 模式：AI 全程自动浏览网页、抓包并编写客户端。"
+  src="/demo/steam.mp4"
+  alt="rae 为 Steam 排行榜页面生成 API client"
+  caption="只需一句话，生成的 client 就能列出 Steam 上玩家最多的 100 款游戏。"
 />
 
+## 工作原理
+
+<Steps>
+  <Step>
+    ### 说说你想要什么
+
+    “列出所有在招职位，包括职位名称、团队和工作地点。”一句话就够了。
+  </Step>
+  <Step>
+    ### 浏览网站
+
+    你可以在[手动模式](/docs/modes/manual)下自己浏览，也可以在 [agent 模式](/docs/modes/agent)下让 agent 代劳。rae 会跟踪网页发出的请求。
+  </Step>
+  <Step>
+    ### rae 编写 client
+
+    AI 会找出关键请求，用[你选的语言](/docs/configuration/output)编写代码，再到网站上实际测试。你会得到一个文件夹，里面有 client 和 README。
+  </Step>
+</Steps>
+
+## 大家用它做什么
+
+- **招聘网站**：获取一家公司的所有在招职位，支持筛选和翻页。
+- **网店**：直接获取商品、价格和库存数据，不用一页页查看。
+- **时间表**：查询发车时间、赛程和营业时间。
+- **自用工具**：给没人写过 API 的内部看板配个 client。
+
+rae 在你的电脑上运行，可以用你现有的 AI，比如 Claude、Codex、Cursor、Copilot、OpenCode [和其他 AI](/docs/configuration/sdks)。你的编程助手[也能用 rae](/docs/cli/coding-agents)。
+
 <Cards>
-  <Card title="安装" href="/docs/installation" description="不到一分钟即可启动 CLI。" />
-  <Card title="快速开始" href="/docs/quick-start" description="从安装到运行第一个 API 客户端。" />
-  <Card title="使用模式" href="/docs/modes/manual" description="agent、manual、engineer。" />
-  <Card title="配置" href="/docs/configuration/models" description="模型、提供方、SDK 和输出。" />
+  <Card title="快速上手" href="/docs/quick-start" description="一步步生成你的第一个 client。" />
+  <Card title="安装" href="/docs/installation" description="一条命令安装 rae，再配置 AI 和浏览器。" />
+  <Card title="批量处理网站" href="/docs/cli/batch" description="输入一组网址，每个网站输出一行 JSON。" />
+  <Card title="检查 client 是否还能用" href="/docs/cli/check" description="及时发现网站的变化。" />
 </Cards>
 
-## 主要用途
-
-### 逆向分析任何基于 HTTP 的 API
-
-无论是招聘网站、电商平台、SaaS 控制台、社交平台，还是内部管理工具，只要网站与后端通信，**Reverse API Engineer** 就能帮您理清后端接口。生成的客户端封装了浏览器调用的接口，内置身份验证、分页和错误处理逻辑。
-
-### 适用场景
-
-如果某项操作可以在浏览器中完成，但相关 API 缺少文档，或手动梳理接口太费时，就适合使用这款工具：
-
-- **招聘网站**：抓取搜索、筛选、分页和详情接口的请求。
-- **电商网站**：将列表和商品请求封装成可复用的客户端方法。
-- **需要登录的控制台**：如果需要用到 cookie 和现有会话，可手动抓包或使用 Chrome DevTools MCP。
-- **内部工具**：在替换容易出错的 UI 自动化流程之前，先记录后端调用。
-- **agent 工作流**：从其他 agent 发起抓包，并在程序中处理 JSON 结果。
-
-### 从其他 agent 发起抓包
-
-CLI 提供了适用于 agent 工作流的脚本命令。`agent`、`engineer` 和 `run` 支持 JSON 输出和非交互式执行。调用 `agent`、`engineer` 和 `run` 时，还可以加上 `--json-stream`，以 NDJSON 格式实时输出进度。`list` 和 `show` 支持以 JSON 格式查看历史记录。这些命令很容易集成到 CI 任务、[Claude Agent SDK][agent-sdk] 循环或 cron 定时任务中。
-
-[agent-sdk]: https://code.claude.com/docs/en/agent-sdk/
-
-## 功能详解
-
-### 支持反检测的浏览器自动化
-
-manual 模式使用本地 **Playwright** 浏览器（需安装可选依赖 `[manual]`），应用反检测补丁，并随机调整视口大小。每个请求都会记录到 HAR 文件中，包括请求头和响应头、cookie、请求体、响应体和耗时。agent 模式会自动抓取同样的信息（见下文）。其中，Playwright MCP 和 `agent-browser` 也会生成 HAR 文件，Chrome DevTools MCP 则直接通过 MCP 工具读取网络流量。
-
-### agent 的自主运行循环
-
-接入 agent 后，它会代您浏览网站。目前内置了三种浏览器后端：
-
-- **Chrome DevTools MCP** *（默认）*：直接控制**您日常使用的 Chrome**，沿用已有的会话、cookie 和登录状态。有界面模式需要 Chrome 146+，并且要在 `chrome://inspect/#remote-debugging` 启用远程调试。使用 `--headless` 会另行启动一个无头 Chrome 实例。
-- **Playwright MCP**（`auto`）：提供独立的浏览器自动化环境，并记录 HAR。在 CI 或没有显示器的机器上运行时，加上 `--headless`。
-- **agent-browser**：根据 PATH、全局安装情况、npm 和 npx 确定 shell 调用方式后，将浏览操作交给 Vercel 的 `agent-browser` CLI。
-
-agent 会在浏览网页的同时对 API 进行实时逆向分析。运行结束时，客户端就已生成。
-
-### AI 代码生成
-
-HAR 文件会和经过调优的系统提示词一起发送给您在 SDK 中配置的模型（默认为 Claude）。生成的内容包括：
-
-- 带类型标注的客户端，附有符合所用语言惯例的文档。
-- 身份验证逻辑，支持 cookie、Bearer token 和 CSRF token。
-- 分页辅助函数、错误类型和可安全重试的操作。
-- 可直接运行的 `example_usage.*` 和自动生成的 `README.md`。
-
-### 多种 SDK：Claude、OpenCode、Codex、Copilot 或 Cursor
-
-默认**直接调用 Anthropic API**，也可以通过本地运行的 **OpenCode** 转发请求。安装相应的可选依赖并配置凭据后，还可以使用 Codex、Copilot 和 Cursor SDK 后端。
-
-### 全屏交互式 CLI
-
-agent 的操作步骤、消息和推理过程会实时显示在同一段对话中，输入栏始终固定在底部。按 **`Shift+Tab`** 循环切换模式。通过斜杠命令（`/model`、`/effort`、`/history`、`/resume`、`/settings`）可以快速打开设置、查看历史运行记录及相应的对话。详见[斜杠命令](/docs/cli/commands)。
-
-### 会话历史与费用跟踪
-
-每次运行的记录都保存在 `~/.reverse-api/runs/` 中。您可以查看以往的抓包记录、生成的脚本和完整的消息日志。工具会按次统计 token 用量和费用，统计时会考虑缓存命中情况。在 engineer 模式下反复用同一份 HAR 调整客户端时，这些统计尤其有用。
-
-### 可用于生产环境的代码
-
-生成的脚本包含类型标注、结构化错误处理和内联文档。它们不只是演示片段，可以直接提交到代码库，供生产环境调用。
-
-### 支持十种输出语言
-
-在 `/settings` 中可以选择 Python、JavaScript、TypeScript、Go、Java、C#、PHP、Ruby、C 或 PowerShell 作为输出语言。只需抓包一次，就能生成不同语言的代码，方便在多种技术栈中使用同一个 API 客户端。
-
-## 局限性
-
-<Callout type="warn" title="注意">
-本工具可以通过您配置的 SDK 在本地运行 AI 生成的代码。务必先审查代码，再在生产环境中运行。部分网站还采用了高级的机器人检测技术，可能会限制抓包，或要求人工操作。
+<Callout type="info">
+请确认网站允许你以这种方式使用 rae。运行生成的代码前，先读一遍。
 </Callout>
-
-## 许可证
-
-MIT。详见 [LICENSE](https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE)。

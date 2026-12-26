@@ -1,100 +1,57 @@
 ---
 title: agent 模式
-description: AI 自主操作浏览器，全程自动浏览网页、抓包并编写客户端。
+description: 说出你的需求，agent 会浏览网站并编写 client。
 ---
 
-在 agent 模式下，AI 负责操作浏览器。用自己的话描述目标即可。Playwright MCP 和 Chrome DevTools MCP 等后端通过 MCP 执行浏览器操作。使用 **`agent-browser`** 时，Reverse API Engineer 会先确定如何调用可执行文件，依次尝试 PATH 中的 **`agent-browser`**、**`npm install -g <pin>`** 和 **`npx -y`**。确定要写入提示词的技能工作流后，就会通过 shell 直接调用上游 CLI。
+在 agent 模式下，你只需写一句话。agent 会打开网站，找出网页背后的请求，编写并测试 client。
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "All the open jobs, with title, team and location"
+```
+
+直接运行 `reverse-api-engineer` 时，默认也会进入这个模式。
 
 <Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif"
-  alt="agent 模式根据 Steam 排行榜页面生成 API 客户端"
-  caption="agent 模式：自动完成从抓包到生成代码的整个流程。"
+  src="/demo/espn.mp4"
+  alt="agent 正在为 ESPN 比分板编写 client"
+  caption="一句话就能查到昨晚的 NBA 比分。"
 />
 
-## 适用场景
+## 怎么说清需求
 
-- 希望全程自动执行，无需手动浏览网站。
-- 网站的操作流程稳定、可预测，例如公开招聘网站、文档网站和营销 API。
-- 需要通过其他 agent、cron 定时任务或 CI 脚本发起抓包。
+| 说清楚 | 示例 |
+| --- | --- |
+| 要哪些数据，逐个列出字段 | “职位名称、团队、工作地点和链接” |
+| 要多少数据 | “所有页面”或“前 20 条” |
+| 需要哪些选项 | “支持按国家筛选” |
+| 从哪里开始，用 `-u` 指定 | `-u https://example.com/jobs` |
 
-## 交互式运行
+如果不用 `-u`，就在需求里写明网站。
 
-```bash
-reverse-api-engineer
-# 会话启动时默认为 agent 模式
-> all open jobs on jobs.ashbyhq.com/openai
-```
+## 选择浏览器
 
-也可以通过子命令启动。在终端中执行 `agent` 会打开同样的会话并立即开始运行，后续输入的提示词也会沿用这次指定的选项。
+agent 默认使用你自己的 Chrome，也能用你已登录的账号。你需要先在 Chrome 里[做个简单设置](/docs/configuration/agent)。加上 `--headless` 就能免去这一步，直接启动一个独立的 Chrome，使用全新的用户配置，不显示窗口。
 
-```bash
-reverse-api-engineer agent --prompt "all open jobs on jobs.ashbyhq.com/openai" --headless
-```
+默认使用的浏览器不保留录制文件。如果你想[以后修改 client](/docs/modes/engineer) 时不用重新浏览，在 `/settings` 里把 **agent provider** 设为 `auto`。
 
-agent 的操作步骤、消息和推理过程会实时显示在对话中。任务完成后可以继续提问。您也可以在输入栏中回答 agent 的问题，或按 `Esc` 中止运行。对于保存了 SDK 会话的运行记录，可以用 `/resume` 从上次中断的地方继续。
+## 继续对话
 
-## 非交互式运行
+agent 工作时，按 `Esc` 可以让它停下来。完成后，你可以接着说“也加上薪资”或“漏了第二页”。rae 会在同一段对话里继续处理。输入 `/new` 可以从头开始。
 
-加上 `--json`、`--json-stream` 或 `--no-interactive` 后，`agent` 不会打开交互式会话，直接打印结果后退出，适合脚本和其他 agent 调用。
+## 运行前先检查
 
-```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --json | jq
-```
-
-使用 `--json` 时，命令会向 stdout 输出一份 JSON 文档（输出结构和退出码详见[脚本调用](/docs/cli/scripted-usage)）。
-
-如果上层 agent 需要在浏览和生成代码的过程中接收 NDJSON 格式的进度事件，请使用 `--json-stream`：
+`--dry-run` 会告诉你还缺什么，不会打开浏览器或调用模型：
 
 ```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --json-stream
+reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
 ```
 
-要在封装脚本或 CI 中执行检查而不启动浏览器，请使用：
-
-```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --dry-run
-```
-
-`--dry-run` 会自动启用 JSON 输出，检查提示词、URL、SDK 配置和浏览器工具，并确认输出目录是否可写。
-
-## 浏览器后端
-
-在 `/settings` 中选择“agent provider”，然后选择后端。
-
-<Tabs items={['chrome-mcp（默认）', 'auto', 'agent-browser']}>
-  <Tab value="chrome-mcp（默认）">
-    通过 [Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp) 控制**您日常使用的 Chrome**，沿用已有的会话、cookie 和登录状态。新配置默认使用此后端。由于不保存 HAR 文件，无法用 `engineer <run_id>` 根据这些运行记录重新生成客户端。使用 `--headless` 会另行启动一个无头 Chrome 实例，不会沿用您的会话。
-
-    **运行要求：**
-    - Node.js 20.19+（有界面和无头模式均需要）
-    - 仅限有界面模式：需要 Chrome 146+。保持 Chrome 打开，在 `chrome://inspect/#remote-debugging` 启用自动连接，并在运行开始时接受 Chrome 的连接请求。
-    - 也可以通过 `chrome_browser_url` 连接另一台机器或容器中的 Chrome（详见 [agent 配置](/docs/configuration/agent)）。
-
-    如果无法连接 Chrome，任务会在启动前停止，显示设置步骤和 `error_kind: config_invalid`。`agent --dry-run` 也会报告这项检查的结果。
-  </Tab>
-  <Tab value="auto">
-    通过您配置的 SDK 和 **Playwright MCP** 自动操作浏览器，在同一流程中实时逆向分析 API 并记录 HAR。无需配置 Chrome。在没有显示器的机器上运行时，请使用 `--headless`。
-  </Tab>
-  <Tab value="agent-browser">
-    **`agent-browser`** 是独立的 [Vercel CLI](https://github.com/vercel-labs/agent-browser)。Reverse API Engineer 在用 **`npm install -g`** 安装指定版本时会显示提示，并通过 **`--help`** 验证安装。每次运行都优先使用 PATH 中的包装脚本，只有 npm 安装失败时才改用 **`npx`**。它还会在提示词中加入 **`skills get core --full`**、**`network har …`** 和 `@eN` 快照，涉及云服务时还会加入 **`skills list` / `skills get`**（见 **`agent_browser_notes`**）。通过 **`agent_browser_npx_package`** / **`RAE_AGENT_BROWSER_PACKAGE`** 指定版本。使用 Claude SDK 时，优先通过 Bash 执行 shell 命令。
-  </Tab>
-</Tabs>
-
-## 推理模型
-
-agent 使用您在 SDK 中配置的模型进行推理。如需更改，详见[选择模型](/docs/configuration/models)。
-
-<Callout type="info" title="提示词编写技巧">
-- **目标要具体。** *“Capture the search endpoint”* 比 *“scrape the site”* 更明确。
-- **提供 `--url`。** 让 agent 少跳转一次，减少偏离目标的可能。
-- 从其他 agent 调用时，**使用 `--json`**。stdout 只输出一份 JSON 文档，日志写入 stderr，退出码保持稳定。
+<Callout type="info" title="agent 有哪些权限">
+agent 会在你的电脑上运行命令来测试代码。`--sandbox` 可以[限制它的访问范围](/docs/configuration/sandbox)，只允许访问本次运行的目录和公网网站。
 </Callout>
+
+<Cards>
+  <Card title="设置预算" href="/docs/configuration/models" description="选择模型、推理强度和单次运行的费用上限。" />
+  <Card title="批量处理网站" href="/docs/cli/batch" description="对列表里的所有网站提出同一个需求。" />
+</Cards>

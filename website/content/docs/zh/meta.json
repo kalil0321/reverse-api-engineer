@@ -1,1 +1,14 @@
-{ "title": "文档", "labels": { "Usage": "使用", "Reference": "参考" } }
+{
+  "title": "文档",
+  "pages": [
+    "index",
+    "installation",
+    "quick-start",
+    "---使用指南---",
+    "modes",
+    "cli",
+    "---参考---",
+    "configuration",
+    "troubleshooting"
+  ]
+}

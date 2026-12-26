@@ -1,79 +1,45 @@
 ---
 title: Mode engineer
-description: Relancez la génération par l’IA à partir d’une capture existante sans refaire le parcours dans le navigateur.
+description: Modifiez ou réécrivez un client sans avoir à parcourir de nouveau le site.
 ---
 
-Le mode engineer saute l’étape de capture. Il reprend les données d’une
-exécution précédente (fichier HAR et métadonnées) et relance la génération
-par l’IA. Vous pouvez ainsi essayer un autre modèle, un autre prompt ou un
-autre langage de sortie sans refaire le parcours dans le navigateur.
-
-Ce mode nécessite le fichier HAR de l’exécution. Il fonctionne donc avec les
-fournisseurs `auto` et `agent-browser` et avec les captures manuelles. Le
-fournisseur par défaut, `chrome-mcp`, n’enregistre aucun fichier HAR. Dans ce
-cas, `engineer` s’arrête immédiatement (`error_kind: misuse`, code de sortie 2).
-Relancez alors `agent`.
-
-## Quand l’utiliser ?
-
-- Il manque quelque chose dans le premier résultat. Essayez Opus 4.6 ou ajustez le prompt.
-- Vous voulez exporter la même capture dans un autre langage (de Python à TS).
-- Vous voulez retravailler le client généré sans avoir à payer une nouvelle capture du site.
-
-## Comment le lancer ?
-
-En mode interactif :
+Le mode engineer part d’un enregistrement existant. Utilisez-le pour ajouter une fonctionnalité à un client ou obtenir le même client dans un autre langage.
 
 ```bash
-reverse-api-engineer
-# passez en mode engineer avec Shift+Tab
+reverse-api-engineer engineer abc123def456 -p "Ajoute un filtre par pays"
 ```
 
-Le mode engineer utilise la dernière exécution qui dispose d’un fichier HAR.
-La ligne au-dessus de la barre de saisie indique son identifiant et son prompt.
-Saisissez les changements souhaités, par exemple `add pagination`. L’outil rae
-régénère le client de cette exécution en tenant compte de votre demande. Pour choisir une
-autre exécution, tapez `/engineer`. La commande liste celles qui disposent
-d’un fichier HAR. Si vous tapez uniquement l’identifiant d’une exécution, rae
-régénère le client avec les paramètres d’origine.
+Utilisez `/history` ou `reverse-api-engineer list` pour retrouver l’identifiant de chaque exécution.
 
-Le coût de l’exécution affiché dans `/history` inclut toutes les régénérations.
-La fiche du client indique le coût de la dernière.
+## Dans la session
 
-En ligne de commande :
+Appuyez sur `Shift+Tab` jusqu’à ce que la barre affiche **engineer**, puis décrivez la modification souhaitée. rae utilise votre dernier enregistrement. Pour en choisir un autre, tapez `/engineer`.
 
-```bash
-reverse-api-engineer engineer <run_id>
-```
+## Modifier le client ou repartir de zéro
 
-Depuis un autre agent ou un script d’intégration continue :
+| Votre objectif | Marche à suivre |
+| --- | --- |
+| Modifier le client | `engineer <id> -p "modification souhaitée"` |
+| Refaire un essai à partir du même enregistrement | `engineer <id> --fresh` |
+| Changer de langage | Modifiez **output language** dans `/settings`, puis lancez `engineer <id> --fresh` |
+| Enregistrer le résultat ailleurs | Ajoutez `--output-dir <folder>` |
 
-```bash
-reverse-api-engineer engineer <run_id> \
-  --prompt "add pagination support" \
-  --json-stream
-```
+Une modification conserve le langage et les fichiers du client. L’option `--fresh` génère un nouveau client dans le même dossier. Pour comparer les deux versions, copiez d’abord l’ancienne.
 
-Utilisez `--json` si seul le résultat final vous intéresse. Les deux modes JSON
-désactivent les questions de suivi et réservent stdout aux données lisibles
-par programme.
+## Quelles exécutions disposent d’un enregistrement ?
 
-Pour retrouver le `run_id` d’une exécution précédente :
+| Exécution | Enregistrement |
+| --- | --- |
+| Mode manuel | Oui |
+| Mode agent avec `auto` | Oui |
+| Mode agent avec `agent-browser` | Si l’agent en a créé un |
+| Mode agent avec `chrome-mcp`, le choix par défaut | Non |
 
-```bash
-reverse-api-engineer list
-```
+En l’absence d’enregistrement, reprenez la conversation correspondante avec `/resume` dans la [session](/docs/cli/commands).
 
-Ou ajoutez `--json` pour obtenir une liste exploitable par programme :
+## Précisions
 
-```bash
-reverse-api-engineer list --json | jq
-```
-
-## Fichiers régénérés
-
-L’IA régénère tous les fichiers qu’elle a produits : `api_client.*`,
-`example_usage.*` et `README.md`. Le fichier HAR reste intact. Le mode engineer
-réécrit les scripts dans le répertoire de l’exécution d’origine. Pour comparer les
-versions côte à côte, utilisez un système de gestion de versions ou faites
-d’abord une copie des fichiers générés.
+- L’option `--dry-run` vérifie si vous pouvez reprendre cette exécution. Cette vérification ne fait appel à aucun modèle.
+- Si l’enregistrement ne figure pas dans l’historique de rae, placez-le dans `<folder>/har/<id>/recording.har` et passez l’option `--output-dir <folder>`.
+- Le coût de chaque modification s’ajoute au total dans l’historique de l’exécution.
+- Pour travailler sur un enregistrement avec un modèle local uniquement, consultez la page sur les [exécutions isolées](/docs/configuration/isolated-runs).

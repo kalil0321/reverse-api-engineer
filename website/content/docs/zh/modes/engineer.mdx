@@ -1,59 +1,45 @@
 ---
 title: engineer 模式
-description: 让 AI 根据已有的抓包记录重新生成客户端，无需再次浏览网站。
+description: 不用重新浏览网站，就能修改或重写 client。
 ---
 
-engineer 模式会跳过抓包步骤，让 AI 根据已有的运行记录（HAR 和元数据）重新生成客户端。这样就能尝试不同的模型、提示词或输出语言，无需重复操作浏览器。
-
-此模式需要运行时保存的 HAR。使用 `auto` 或 `agent-browser` 后端抓包，或在 manual 模式下抓包，都会保存 HAR。默认的 `chrome-mcp` 后端不保存 HAR。对这类记录执行 `engineer` 会立即退出（`error_kind: misuse`，退出码为 2），需要重新运行 `agent`。
-
-## 适用场景
-
-- 首次生成的结果有遗漏。可以试试 Opus 4.6，或调整提示词。
-- 想根据同一份抓包记录生成其他语言的客户端（如从 Python 换成 TS）。
-- 想反复改进生成的客户端，同时省去重新抓包的开销。
-
-## 运行方式
-
-交互式运行：
+engineer 模式从已有的录制文件开始。你可以给 client 加功能，也可以用另一种语言生成相同的 client。
 
 ```bash
-reverse-api-engineer
-# 按 Shift+Tab 切换到 engineer 模式
+reverse-api-engineer engineer abc123def456 -p "Add a filter by country"
 ```
 
-engineer 模式默认选用最近一条带 HAR 的运行记录。输入栏上方会显示这条记录的 ID 和提示词。输入修改要求，例如 `add pagination`，rae 就会按要求重新生成该次运行的客户端。输入 `/engineer` 可列出所有带 HAR 的运行记录，方便您改选其他记录。只输入运行 ID 则会按原要求重新生成客户端。
+用 `/history` 或 `reverse-api-engineer list` 查看每次运行的 ID。
 
-`/history` 中显示的运行费用包含历次重新生成的费用。客户端卡片上显示的是最近一次重新生成的费用。
+## 在会话中使用
 
-直接运行：
+按 `Shift+Tab`，直到输入栏显示 **engineer**，然后输入你想改的内容。rae 默认使用最近一次录制的内容。用 `/engineer` 可以另选一次录制。
 
-```bash
-reverse-api-engineer engineer <run_id>
-```
+## 修改还是重写
 
-从其他 agent 或 CI 封装脚本调用：
+| 你的需求 | 操作 |
+| --- | --- |
+| 修改 client | `engineer <id> -p "what to change"` |
+| 用同一份录制文件再试一次 | `engineer <id> --fresh` |
+| 换一种语言 | 在 `/settings` 里修改 **output language**，然后运行 `engineer <id> --fresh` |
+| 把结果放到别处 | 加上 `--output-dir <folder>` |
 
-```bash
-reverse-api-engineer engineer <run_id> \
-  --prompt "add pagination support" \
-  --json-stream
-```
+修改时会沿用 client 原来的语言和文件。`--fresh` 会在同一个文件夹里写入新的 client，如果想对比，记得先复制一份旧的。
 
-如果只需要最终结果，请使用 `--json`。两种 JSON 模式都会跳过后续提问，stdout 只输出机器可读的内容。
+## 哪些运行会保留录制文件
 
-用以下命令查找以往运行的 `run_id`：
+| 运行方式 | 是否保留录制文件 |
+| --- | --- |
+| 手动模式 | 是 |
+| 使用 `auto` 的 agent 模式 | 是 |
+| 使用 `agent-browser` 的 agent 模式 | 取决于 agent 是否录制 |
+| 使用默认选项 `chrome-mcp` 的 agent 模式 | 否 |
 
-```bash
-reverse-api-engineer list
-```
+如果没有录制文件，可以在[会话](/docs/cli/commands)里用 `/resume` 继续之前的对话。
 
-也可以加上 `--json`，获取便于程序解析的列表：
+## 更多细节
 
-```bash
-reverse-api-engineer list --json | jq
-```
-
-## 哪些内容会重新生成？
-
-AI 输出的所有文件都会重新生成，包括 `api_client.*`、`example_usage.*` 和 `README.md`。HAR 文件本身不会改变。engineer 模式会将文件写回原来的脚本目录。如果想并排比较不同版本，请先用版本控制工具保存原版，或复制一份输出文件。
+- `--dry-run` 会检查能否基于这次运行继续工作，不会调用模型。
+- 如果 rae 的历史记录里没有这次录制，把文件放到 `<folder>/har/<id>/recording.har`，再传入 `--output-dir <folder>`。
+- 每次修改的费用都会累加到这次运行的历史记录里。
+- 如果只想用本地模型处理录制文件，详见[隔离运行](/docs/configuration/isolated-runs)。

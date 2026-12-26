@@ -25,7 +25,7 @@ Save the [JSON result](/docs/cli/scripted-usage) if you need the report later. F
 | Inside `report.items` | What to look for |
 | --- | --- |
 | `count`, `repeated` | How many items the client returned and how many repeats the agent reported. |
-| `limited`, `listed` | If the test deliberately opened only part of the list, `limited` is true. `listed` can give the wider count from the listing pages. |
+| `limited`, `listed` | If the test deliberately opened only part of the list, `limited` is true. `listed` is then the number of different items found by going through all the pages of the list. |
 | `lists.found`, `lists.read` | Did the client read every list it found? |
 | `site_total`, `total_source` | The site's total and where the agent found it. |
 | `check` | A separate check with a `method`, `source` and `count`. |
@@ -56,7 +56,7 @@ Each warning has a `code` and a `message`. An empty array alone doesn't establis
 | `completeness_unverified` | The evidence does not establish that the list is complete. |
 | `sample_missing` | The agent reported items without examples. |
 | `wrong_values` | A field has values flagged as incorrect. |
-| `mostly_empty_fields` | A counted field is filled in fewer than half the returned items. |
+| `mostly_empty_fields` | A field the agent counted is filled in fewer than half the returned items. |
 
 To track changes over time, use [check](/docs/cli/check). It compares the client's actual output across runs.
 

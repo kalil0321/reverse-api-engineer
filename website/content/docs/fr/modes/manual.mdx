@@ -1,83 +1,64 @@
 ---
 title: Mode manuel
-description: Vous pilotez le navigateur, l’IA écrit le client.
+description: Parcourez vous-même le site. rae écrit le client à partir de ce qu’il observe.
 ---
 
-En mode manuel, toutes les étapes s’enchaînent et vous gardez la main sur la navigation.
-
-<Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
-  alt="Démonstration du mode manuel"
-  caption="Pilotez vous-même le navigateur et récupérez le client une fois la navigation terminée."
-/>
-
-<Callout type="info" title="Extension Playwright requise">
-Le mode manuel pilote un navigateur Playwright local fourni avec l’extension
-facultative `[manual]`. Le mode agent n’en a pas besoin. Il suffit de l’installer
-une fois :
-
-```bash
-uv tool install "reverse-api-engineer[manual]"   # ou : pip install "reverse-api-engineer[manual]"
-playwright install chromium
-```
-</Callout>
-
-## Fonctionnement
+En mode manuel, vous montrez à rae ce que vous voulez en le faisant vous-même. Choisissez ce mode si le site vous demande de vous connecter ou si vous savez exactement où cliquer.
 
 <Steps>
   <Step>
-    Lancez la session interactive :
-    ```bash
-    reverse-api-engineer
-    ```
+    ### Décrivez ce que vous voulez
 
-    À l’invite du mode agent (par défaut), appuyez une fois sur
-    **`Shift+Tab`** pour passer en mode manuel. Ce mode est réservé à la
-    session interactive, car vous devez piloter vous-même le navigateur dans
-    une fenêtre visible.
+    Lancez `reverse-api-engineer`, appuyez une fois sur `Shift+Tab` pour passer en mode **manual**, puis saisissez votre demande.
   </Step>
   <Step>
-    Décrivez la tâche, par exemple *« Fetch Apple job listings »*.
+    ### Choisissez le site
+
+    Le navigateur s’ouvre sur une page qui reprend votre demande et vous invite à choisir un site. Saisissez une adresse ou des mots-clés. Vous pouvez aussi utiliser la barre d’adresse.
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="La page où vous choisissez le site pour lequel créer une API"
+      caption="La page que rae ouvre dans Chrome."
+    />
   </Step>
   <Step>
-    Si vous le souhaitez, indiquez une URL de départ.
+    ### Montrez le parcours une fois
+
+    Effectuez chaque action que le client devra savoir faire : lancez une recherche, passez à la page suivante, ouvrez une fiche. Attendez que les résultats s’affichent avant de continuer.
   </Step>
   <Step>
-    Parcourez le site : cliquez, lancez des recherches, faites défiler le contenu et passez d’une page à l’autre.
-  </Step>
-  <Step>
-    Fermez le navigateur quand vous avez terminé. Si vous appuyez sur `Esc`
-    dans la session, vous interrompez l’exécution. La capture effectuée jusque-là
-    est conservée. Vous pourrez la traiter plus tard en mode engineer depuis `/history`.
-  </Step>
-  <Step>
-    L’IA lit le fichier HAR et génère automatiquement le client d’API.
+    ### Fermez la fenêtre
+
+    rae écrit alors le client. Si vous voulez seulement conserver l’enregistrement, appuyez plutôt sur `Esc` dans le terminal. Vous pourrez générer le client plus tard depuis `/history`.
   </Step>
 </Steps>
 
-## Quand l’utiliser ?
+## Quel navigateur choisir ?
 
-- Vous connaissez exactement le parcours à capturer et préférez éviter que l’agent improvise.
-- Le site exige une connexion, une authentification multifacteur (MFA) ou une intervention humaine.
-- Vous voulez capturer uniquement un sous-ensemble *précis* des requêtes.
+rae vous pose la question la première fois. Vous pouvez ensuite changer de navigateur dans `/settings`, sous **manual mode browser**.
 
-## Emplacements des fichiers générés
+| Choix | Ce qui s’ouvre | Quand le choisir |
+| --- | --- | --- |
+| `rae` | Le Chrome installé sur votre machine, avec un profil dédié qui conserve vos sessions. | Dans la plupart des cas. |
+| `mine` | Une nouvelle fenêtre du Chrome que vous utilisez déjà. Il faut [régler quelques paramètres](/docs/configuration/agent). | Si vous y êtes déjà connecté. |
 
-```text
-~/.reverse-api/runs/scripts/{run_id}/   # stockage permanent
-./scripts/{descriptive_name}/           # copie locale au nom lisible
-```
+Avec `mine`, rae enregistre la nouvelle fenêtre et les pop-ups qu’elle ouvre. Les autres fenêtres ne sont pas enregistrées.
 
-## Ce que voit l’IA
+## Améliorer le client
 
-Tout ce qu’a vu le navigateur : le fichier HAR complet avec les en-têtes,
-les cookies et les corps des requêtes et des réponses. Les en-têtes
-d’authentification sensibles (cookies, tokens Bearer) restent sur votre
-machine. Ils ne sont envoyés qu’au modèle que vous avez configuré pour
-générer le client.
+- **Montrez la deuxième page.** Une seule page ne suffit pas pour comprendre comment le site demande la suivante.
+- **Utilisez les filtres dont vous avez besoin.** Le client sait faire ce que vous lui montrez.
+- **Allez à l’essentiel.** Un enregistrement court se lit plus vite et coûte moins cher.
 
-<Callout type="info" title="Conseils">
-- **Testez les cas limites.** Utilisez la pagination et les filtres, provoquez des erreurs. Le client généré reproduit les opérations que vous avez effectuées.
-- **Limitez la navigation au nécessaire.** Les requêtes parasites (mesure d’audience, suivi marketing) n’empêchent pas la génération, mais une capture ciblée donne un client plus précis.
-- **Relancez la génération en mode engineer** si le premier résultat ne vous convient pas. Inutile de refaire la capture.
+<Callout type="warn" title="L’enregistrement contient vos données de session">
+L’IA lit l’enregistrement de tout ce que le site a échangé avec votre navigateur, y compris les cookies et les mots de passe saisis. Sur un site sensible, utilisez un compte de test. Pour que l’IA n’ait aucun accès aux valeurs, consultez la page sur les [exécutions isolées](/docs/configuration/isolated-runs).
 </Callout>
+
+## Précisions
+
+- Les enregistrements se trouvent dans `~/.reverse-api/runs/har/<run_id>/recording.har`. Consultez la page [Sortie et stockage](/docs/configuration/output).
+- Avec le profil `rae`, tous les onglets et pop-ups du navigateur dédié sont enregistrés. Si une autre capture utilise déjà le profil, la nouvelle capture utilise un profil vierge.
+- Avec `mine`, acceptez la demande de connexion de Chrome dans les 90 secondes. Si vous déplacez un onglet vers une autre fenêtre, rae cesse de l’enregistrer.
+- Sans Chrome, rae peut utiliser [le Chromium fourni par Playwright](/docs/installation).
+- Le mode manuel demande votre intervention. Il est donc réservé aux sessions interactives.

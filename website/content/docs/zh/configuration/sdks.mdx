@@ -1,134 +1,184 @@
 ---
-title: 选择 SDK
-description: 选择用于生成代码的 SDK 后端。
+title: 配置 SDK
+description: 让 rae 连接你的模型服务、账号或本地工具。
 ---
 
-Reverse API Engineer 可以通过 Claude、OpenCode、Codex、Copilot 或 Cursor 生成代码。
+要换个服务来编写 client，选择对应的 SDK 即可。先启动会话，打开 `/settings`。
 
-## Claude（默认）
+```bash
+reverse-api-engineer
+```
 
-使用您的 Anthropic API 密钥直接调用 Anthropic 的 Claude API。推荐大多数用户使用。
+选择 **sdk**，然后选择[模型](/docs/configuration/models)。如果要把选择保存到 [config.json](/docs/configuration/reference)，请使用下表中的小写名称。
+
+| SDK | 准备工作 |
+| --- | --- |
+| `claude`（默认） | 登录 Claude Code 或设置 `ANTHROPIC_API_KEY` |
+| `codex` | 安装 Codex 可选依赖并登录 Codex |
+| `copilot` | 安装 Copilot 可选依赖并登录 GitHub Copilot CLI |
+| `cursor` | 设置 `CURSOR_API_KEY`，安装 Node.js 22.13 或更高版本和 npm |
+| `opencode` | 准备一台本地或远程 OpenCode 服务器，可搭配 Ollama |
+| `hermes` | 安装 Hermes Agent 并准备一份已保存的录制文件 |
+| `agy` | 登录 Antigravity CLI |
+| `antigravity` | 安装 Antigravity 可选依赖并设置 `GEMINI_API_KEY` |
+
+<Callout type="warn" title="agent 能执行哪些操作">
+普通模式下，agent 可以自行批准工具调用、安装依赖和执行生成的代码，无需事先询问你。要限制命令，请用 [sandbox](/docs/configuration/sandbox)。要用本地模型且不使用工具，请用[隔离模式下的 engineer](/docs/configuration/isolated-runs)。
+</Callout>
+
+## Claude
+
+登录 Claude Code，或设置 `ANTHROPIC_API_KEY`。dry run 只检查密钥是否存在，所以即使已登录，你也可能看到警告。
+
+如果你依赖 `~/.claude/settings.json` 里的 `apiKeyHelper` 或服务商设置，请在 sandbox 外加载用户级配置。
 
 ```json
 {
   "sdk": "claude",
-  "claude_code_model": "claude-sonnet-5-6",
-  "claude_setting_sources": []
+  "claude_setting_sources": ["user"]
 }
 ```
 
-Claude 会话不会加载您的 Claude Code 设置文件、`CLAUDE.md`、钩子、插件、权限规则或 MCP 服务器，以免个人配置影响 agent 的行为。组织管理的策略仍然生效，Claude Code 也仍会读取自身的状态信息，例如 `~/.claude.json` 和自动记忆。如果您的身份验证依赖 `~/.claude/settings.json`（通过 `apiKeyHelper`，或 `env` 下的 Bedrock、Vertex 或代理变量），请在 `claude_setting_sources` 中指定要加载的设置层级，例如 `["user"]` 或 `["user", "project", "local"]`。列出的每一层都会完整加载，包括其中的钩子、插件、权限规则和 MCP 服务器。
+每一层配置都会完整加载。你还可以选择 `project` 和 `local`。如果不加载任何配置层，rae 会为当前会话启用自动压缩对话的功能，不会修改你的文件。
+
+选择配置层后，rae 就不再覆盖这项设置。相关环境变量见[压缩设置](/docs/configuration/reference)。
+
+## Codex
+
+用 [uv 或 pip](/docs/installation) 安装 `"reverse-api-engineer[codex]"`。可选依赖里包含运行时。通过 Codex 应用登录，或运行 `codex login`。
+
+默认情况下，rae 会把独立的历史记录和配置保存在 `~/.reverse-api/codex`。如果 Codex 主目录里有 `auth.json`，rae 会创建指向它的链接。rae 还会禁用应用连接，排除 skill 指令。dry run 会检查安装包并查找登录文件，但不会验证会话是否有效。
+
+如果你使用系统密钥环，或 Windows 无法创建符号链接，请把 `codex_home` 指向你实际使用的 Codex 目录。
+
+```json
+{
+  "sdk": "codex",
+  "codex_home": "~/.codex"
+}
+```
+
+这样会加载该目录下的配置、服务器、钩子和指令。rae 运行 Codex 时会关闭它通常使用的审批提示和 sandbox。
+
+## GitHub Copilot
+
+安装 `"reverse-api-engineer[copilot]"`，配置 GitHub Copilot CLI 并登录。dry run 会查找 `GITHUB_COPILOT_TOKEN`。使用订阅时，Copilot 上报的预估费用为零。
+
+## Cursor
+
+设置 `CURSOR_API_KEY`，安装 Node.js 22.13 或更高版本和 npm。桥接程序会按需把 SDK 依赖安装到 Python 包里的 `bridges/cursor/node_modules`。
+
+| 设置 | Cursor 加载的配置层 |
+| --- | --- |
+| `cursor_web_search: true` | 项目、用户、插件和团队 |
+| `cursor_web_search: false` | 项目和用户 |
+| `cursor_setting_sources` 非空 | 使用你列出的配置层，覆盖 `cursor_web_search` |
+
+选择这些配置层并不能保证某个搜索工具一定可用。
 
 ## OpenCode
 
-使用本地运行的 [OpenCode SDK](https://opencode.ai)。如果您想通过自己的模型网关转发请求、运行开放权重模型，或使用 Anthropic 以外的提供方，可以选择此后端。
+rae 会先查找 OpenCode 服务器。请选择运行方式。
 
-```json
-{
-  "sdk": "opencode",
-  "opencode_auto_start": true,
-  "opencode_base_url": "http://127.0.0.1:4096",
-  "opencode_model": "big-pickle",
-  "opencode_npx_package": "@opencode/cli@2.6.6",
-  "opencode_provider": "opencode"
-}
-```
+<Tabs items={['在本地启动', '使用现有服务器']}>
+  <Tab value="在本地启动">
+    选择 `opencode`，安装 Node.js 20 或更高版本。rae 会在需要时通过 npx 启动服务器，默认使用 `@opencode/cli@2.6.6`。无需全局安装。
 
-RAE 需要 OpenCode 2，已在 2.6.6 版上通过测试。如果已有 OpenCode 服务器在监听 `opencode_base_url`，RAE 会复用该服务器。否则，RAE 会使用指定版本 `@opencode/cli@2.6.6`。它会通过 `npx` 下载并启动该版本，单独设置密码，并在退出时停止该子进程。无需全局安装 OpenCode。自动配置需要 Node.js 20+。首次运行时会下载 OpenCode 的 npm 包，后续运行会使用 npm 缓存。新配置默认使用免费模型 `opencode/big-pickle`。
+    由 rae 管理的服务器使用独立的密码，正常退出时会停止。
+  </Tab>
+  <Tab value="使用现有服务器">
+    关闭自动启动，填入你的服务器地址。
 
-如果自行管理服务器，请将 `opencode_auto_start` 设为 `false`。环境变量 `OPENCODE_BASE_URL`、`RAE_OPENCODE_PACKAGE` 和 `RAE_OPENCODE_AUTO_START` 会覆盖对应设置。提供方凭据和模型标识仍由 OpenCode 管理。OpenCode 2 始终要求使用用户名 `opencode` 和密码登录。如果自行启动服务器，请在运行 RAE 的环境中设置 `OPENCODE_PASSWORD`。可以使用 `opencode serve` 输出的密码，也可以在启动服务器时将 `OPENCODE_PASSWORD` 设为自选密码。详见 [OpenCode 提供方](https://opencode.ai/docs/providers/)和 [models.dev](https://models.dev)。
+    ```json
+    {
+      "sdk": "opencode",
+      "opencode_base_url": "https://opencode.example.com",
+      "opencode_auto_start": false
+    }
+    ```
 
-### 在另一台机器上运行 OpenCode
+    把 `OPENCODE_PASSWORD` 设为服务器密码。用户名是 `opencode`。除了服务器本身的身份验证，你还需要在服务器上单独配置服务商的访问权限。
 
-RAE 可以调用远程 OpenCode 服务器。在目标机器上运行 `OPENCODE_PASSWORD=<a password> opencode serve --hostname 0.0.0.0 --port 4096` 启动服务器，然后在 RAE 中指定服务器地址并关闭自动启动：
+    使用远程服务器时，agent 的文件、shell 和浏览器工具都会在远程机器上运行。请选择你信得过的服务商，因为它能接触到你的数据，并确保两台机器都能通过相同路径访问录制目录和输出目录。
+  </Tab>
+</Tabs>
 
-```json
-{
-  "sdk": "opencode",
-  "opencode_base_url": "https://opencode.example.com",
-  "opencode_auto_start": false
-}
-```
-
-在运行 RAE 的环境中设置相同的 `OPENCODE_PASSWORD`。agent 的文件操作和 shell 命令都在 OpenCode 服务器上执行，不在 RAE 本机执行。agent 会按 RAE 提供的路径读取抓包记录并写入客户端。因此，两台机器必须能通过同一路径访问 RAE 的输出目录。您可以使用共享挂载，也可以直接在 OpenCode 服务器上运行 RAE。在 agent 模式下，浏览器也会在 OpenCode 服务器上打开。
-
-创建会话之前，RAE 会根据 OpenCode 已连接的提供方列表，检查配置中的提供方和模型是否匹配。如果组合无效，RAE 会立即报错，列出可用的替代组合和当前可用且支持工具调用的免费模型。RAE 会拒绝连接 OpenCode 1 服务器，并提示如何处理。您可以停止该服务器，让 RAE 自行启动一个，也可以用 `npm i -g @opencode/cli` 升级。如果 OpenCode 2 的版本低于测试版本，或主版本号高于 2，RAE 会发出警告并继续使用。遇到服务器缺少的路由时，RAE 会一并报告版本差异。
+dry run 中关于 `OPENCODE_API_KEY` 的警告与服务器密码无关。rae 拒绝使用 OpenCode 1。对于较早发布的 2.x 版本、后续的大版本和未知版本，rae 会发出警告。
 
 ### 通过 OpenCode 使用 Ollama
 
-在 `/settings` 中将 OpenCode 提供方设为 `ollama`。RAE 会连接配置的 Ollama 守护进程（默认地址为 `http://127.0.0.1:11434`），列出已安装且声明支持工具调用和至少 64k 上下文的模型。选定模型后，`opencode_provider` 和 `opencode_model` 会一起更新。
+如果在本地运行 OpenCode，请自行安装 Ollama 并下载模型。
+
+```bash
+ollama pull qwen3-coder:30b
+```
+
+在服务商菜单中选择 `ollama`，或直接指定已安装的模型。
 
 ```json
 {
   "sdk": "opencode",
   "opencode_provider": "ollama",
-  "opencode_model": "qwen3.5",
-  "ollama_auto_start": true,
-  "ollama_base_url": "http://127.0.0.1:11434"
+  "opencode_model": "qwen3-coder:30b"
 }
 ```
 
-RAE 会复用正在运行的 Ollama 守护进程。如果守护进程尚未运行且已安装 CLI，RAE 会启动 `ollama serve`。OpenCode 2 能自动发现默认地址上的 Ollama 模型。如果 Ollama 使用其他地址，或 RAE 启动的 Ollama 使用了较短的上下文，RAE 会将提供方配置以内联方式传给它启动的 OpenCode 服务器，不会覆盖 `opencode.json`。如果您自行运行 OpenCode，服务器必须已经列出所选的 Ollama 模型。否则，RAE 会提示如何处理。
+菜单只显示已安装、支持工具调用且上下文长度至少为 65,536 个 token 的模型。如果能查到运行时实际分配的上下文长度，rae 也会检查。长度不够时，请在 Ollama 里调高。
 
-模型可能会占用数 GB 甚至更多空间，因此需要手动下载。请先运行 `ollama pull <model>`，然后再选择模型。可用 `RAE_OLLAMA_BASE_URL` 指定守护进程地址，取代自动查找，也可用 `RAE_OLLAMA_AUTO_START=0` 禁用自动启动。有关 Ollama 对上下文窗口大小的建议，详见其 [OpenCode 集成文档](https://docs.ollama.com/integrations/opencode)。
+| 配置方式 | 工作原理 |
+| --- | --- |
+| 由 rae 管理的本地服务器 | 启用自动启动后，rae 可以在本地 HTTP 地址上启动已安装的 `ollama serve`。它会把检查过的地址和模型设置作为内联配置传给 OpenCode。 |
+| 自行管理的服务器 | 你的服务器必须已经提供所选模型。 |
+| 远程 OpenCode | 服务器使用自己的模型目录和 Ollama 服务。rae 无法检查该服务的实际上下文长度。 |
 
-## Copilot
+通过 OpenCode 使用 Ollama 时，agent 仍然可以使用工具并访问原始数据。
 
-安装 Copilot 可选依赖并配置 token 后，即可使用 GitHub Copilot SDK。
+## Hermes
 
-```json
-{
-  "sdk": "copilot",
-  "copilot_model": "gpt-5"
-}
-```
+选择 `hermes` 可以[用已保存的录制文件生成或修改 client](/docs/modes/engineer)。Hermes 无法控制 agent 浏览器，所以请手动录制，或使用其他 SDK 搭配能保存 HAR 的浏览器。
 
-## Cursor
+请安装 [Hermes Agent](https://hermes-agent.nousresearch.com/docs) v2026.9.21 或更高版本，以支持流式 JSON。配置出错时，错误消息会提供官方 [shell 安装脚本](https://hermes-agent.nousresearch.com/install.sh)和 [Windows PowerShell 安装脚本](https://hermes-agent.nousresearch.com/install.ps1)的链接。如果可执行文件不在 `PATH` 中，请设置 `RAE_HERMES_BIN`。
 
-通过桥接层使用 Cursor SDK。Cursor 还可以加载更多层级的设置，让 WebFetch、WebSearch 和已配置的工具与桌面端保持一致。
+Hermes 使用自己的登录状态、模型、服务商和对话轮数上限。后面三项可以在 [config.json](/docs/configuration/reference) 里覆盖。rae 会让 Hermes 忽略工作区规则，根据上报的 token 数估算费用，未知价格按零计算。
 
-```json
-{
-  "sdk": "cursor",
-  "cursor_model": "composer-2.5",
-  "cursor_web_search": true,
-  "cursor_setting_sources": null
-}
-```
+## Antigravity CLI
 
-## Codex
-
-使用您的 Codex 登录凭据调用 [OpenAI Codex SDK](https://github.com/openai/codex/tree/main/sdk/python)。请安装可选依赖，其中自带 Codex 运行时（约 170 MB）：
+安装 Google 的 CLI，选择 `agy`。用下面的命令登录并列出模型。
 
 ```bash
-uv tool install "reverse-api-engineer[codex]"
-# 或者
-pip install "reverse-api-engineer[codex]"
+agy login
+agy models
 ```
 
-```json
-{
-  "sdk": "codex",
-  "codex_model": null,
-  "codex_effort": null,
-  "codex_home": null
-}
-```
+这个后端使用你的账号套餐，上报的预估费用为零，并且会自动批准工具调用。
 
-通过 `codex login` 或 Codex 应用登录一次即可。RAE 在独立的主目录 `~/.reverse-api/codex` 中运行 Codex。该目录下的 `auth.json` 链接到您原有的 Codex 主目录（`~/.codex` 或 `$CODEX_HOME`）中的同名文件，两者共用登录状态。RAE 不会加载您原有的 Codex 配置文件 `config.toml`、MCP 服务器、钩子、技能和 `AGENTS.md`，也不会加载您的 ChatGPT 账号已连接的应用（如 Gmail 或 Drive）。这样，个人配置就不会影响 agent 的行为，RAE 的运行记录也不会出现在您的 Codex 历史记录中。共享登录状态适用于 Codex 默认的文件凭据存储方式。如果 Codex 将登录凭据保存在系统密钥环中（`cli_auth_credentials_store`），请将 `codex_home` 设为您原有的 Codex 主目录。
+## Antigravity SDK
 
-- `codex_model`：设为 `null` 时，使用 Codex 为您的账号指定的默认模型。`/settings` 中的 **codex model** 会列出您的账号可用的模型。
-- `codex_effort`：设为 `null` 时，使用模型默认的推理强度。在会话中输入 `/effort` 可查看模型支持的档位。
-- `codex_home`：指定要直接使用的 Codex 主目录，例如 `"~/.codex"`。该目录中的配置、模型提供方、MCP 服务器、钩子和 `AGENTS.md` 都会加载。在 Windows 上，RAE 需要有创建符号链接的权限（开发人员模式）才能共享登录状态。如果没有此权限，请将 `codex_home` 设为您原有的 Codex 主目录。
+要用 Gemini API，请安装 `"reverse-api-engineer[antigravity]"`，设置 `GEMINI_API_KEY` 并选择 `antigravity`。为 agent 和 engineer 任务设置 `antigravity_model`，也可以设置 `antigravity_thinking_level`。
 
-与 RAE 的其他后端一样，agent 运行时不使用 Codex 的沙箱，也不会弹出审批提示，因此可以安装依赖、运行生成的客户端和启动 `agent-browser`。`agent --dry-run` 会检查是否已安装 SDK 以及是否已登录。
+缺少密钥时，dry run 会发出警告。`agy` 的登录状态属于另一个独立的 CLI 后端。
 
-## 切换 SDK
+## 更多细节
 
-在 CLI 中切换：
+### rae 会等多久
 
-```text
-/settings then "sdk"
-```
+| SDK | 何时视为无响应 |
+| --- | --- |
+| Copilot | 连续 `copilot_silence_limit` 秒没有事件。 |
+| OpenCode | 一轮对话中连续 `opencode_silence_limit` 秒没有活动。 |
+| Hermes | 连续 900 秒没有输出新行，就结束这一轮。 |
+| agy | 连续 900 秒没有进展。重复出现完全相同的事件不算进展。 |
 
-或直接编辑 `~/.reverse-api/config.json`。
+Copilot 和 OpenCode 都会考虑等待你回答所花的时间。只要会话还有活动，运行时间就可以超过无响应时限。两者的时限都以秒计，必须是大于零的有限数值。
+
+[环境变量](/docs/configuration/reference)优先于已保存的时限。如果两者都无效，rae 会等待 600 秒。
+
+### Claude 设置
+
+默认情况下，rae 要求不加载任何 Claude Code 配置层，并且只使用自己提供的 MCP 服务器。因此，个人钩子、插件、权限规则和项目指令都不会随这些配置加载。Claude Code 仍有自己的状态文件，比如 `~/.claude.json`，托管策略也可能生效。
+
+### 临时 agy 浏览器服务器
+
+通过 MCP 运行 agent 时，rae 会临时把 `rae-browser-<run-id>-<random-suffix>` 加到 agy 的配置中。其他 agy 会话也能看到这项配置。`agent-browser` 则使用 shell。
+
+结束后，rae 会尝试删除该配置项和 `~/.gemini/antigravity-cli/mcp` 下缓存的工具列表。之后再用 agy 运行 agent 时，会检查有没有 rae 记下但未清理的配置项。

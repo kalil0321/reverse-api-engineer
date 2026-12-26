@@ -1,107 +1,87 @@
 ---
 title: Démarrage rapide
-description: De l’installation à un client d’API opérationnel en moins de cinq minutes.
+description: Ouvrez un terminal et créez votre premier client prêt à l’emploi.
 ---
+
+Vous devez avoir [installé rae](/docs/installation) et Google Chrome, et disposer d’un compte auprès d’un service d’IA. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
 
 <Steps>
   <Step>
-    ### Lancer la CLI
+    ### Lancez rae
 
     ```bash
     reverse-api-engineer
     ```
 
-    Vous arrivez dans une session en plein écran : la conversation en haut,
-    une barre de saisie fixe en bas. Tapez `/` pour afficher les commandes et
-    passez d’un mode à l’autre avec **`Shift+Tab`** :
-
-    - **agent** : un agent IA autonome pilote le navigateur (par défaut)
-    - **manual** : vous pilotez le navigateur pendant la capture, l’IA génère le client
-    - **engineer** : vous relancez le traitement d’une capture existante
+    La conversation s’affiche en haut et la barre de saisie en bas. Tapez `/` pour voir les commandes.
   </Step>
-
   <Step>
-    ### Lancer votre première capture manuelle
+    ### Formulez votre demande
 
-    <Callout type="info">
-      Le mode manuel nécessite les outils de navigation Playwright fournis
-      avec l’extension facultative `[manual]`. Exécutez
-      `uv tool install "reverse-api-engineer[manual]"` (ou ajoutez `[manual]`
-      à votre commande `pip install`), puis `playwright install chromium`.
-      Le mode agent ne nécessite aucune de ces deux installations.
-    </Callout>
+    Appuyez une fois sur `Shift+Tab` pour passer du mode agent au mode **manual**. Vous naviguez alors vous-même. Saisissez votre demande :
 
-    Appuyez une fois sur **`Shift+Tab`** pour passer du mode agent au mode manuel,
-    puis indiquez votre objectif : ce que vous voulez obtenir du site.
-
-    ```bash
-    > fetch all apple jobs from their careers page
+    ```text
+    toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu
     ```
 
-    La CLI ouvre une fenêtre Chromium. Naviguez, cliquez, faites défiler les
-    pages, lancez une recherche : faites tout ce qui déclenche les requêtes
-    qui vous intéressent. Fermez la fenêtre quand vous avez terminé. L’IA prend
-    le relais : elle lit le fichier HAR, repère les points d’accès de l’API et
-    génère un client typé dans le langage de sortie configuré (Python par défaut).
+    La première fois, rae vous demande quel navigateur utiliser. Choisissez `rae` pour ouvrir une instance distincte de Chrome qui conserve ses propres sessions.
+  </Step>
+  <Step>
+    ### Naviguez comme d’habitude
+
+    Chrome s’ouvre sur une page qui vous demande quel site visiter.
 
     <Demo
-      src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
-      alt="Capture et génération en mode manuel"
-      caption="Mode manuel : vous naviguez, l’IA écrit le client."
+      src="/docs-media/start-page.png"
+      alt="La page où vous choisissez le site pour lequel créer une API"
+      caption="La page que rae ouvre dans Chrome."
     />
+
+    Saisissez l’adresse du site, puis faites comme d’habitude : lancez une recherche, passez à la page suivante, consultez une offre. rae enregistre les requêtes envoyées à chaque étape.
+
+    Fermez la fenêtre quand vous avez terminé.
   </Step>
-
   <Step>
-    ### Consulter les fichiers générés
+    ### Récupérez votre client
 
-    Avec le langage de sortie par défaut (Python), les scripts générés sont
-    enregistrés à deux endroits :
+    rae lit l’enregistrement, écrit le client et le teste. Le chemin du dossier figure à la fin de la réponse. Avec Python, le langage par défaut, voici ce que vous obtenez :
 
     <Files>
-      <Folder name="~/.reverse-api/runs/scripts/{run_id}" defaultOpen>
+      <Folder name="scripts/open_jobs" defaultOpen>
         <File name="api_client.py" />
-        <File name="example_usage.py" />
-        <File name="README.md" />
-      </Folder>
-      <Folder name="./scripts/apple_jobs_api" defaultOpen>
-        <File name="api_client.py" />
-        <File name="example_usage.py" />
         <File name="README.md" />
       </Folder>
     </Files>
 
-    Le premier est l’emplacement de référence (permanent, indexé par `run_id`).
-    Le second contient une copie locale au nom lisible, déposée juste à côté
-    de votre projet.
+    Il manque quelque chose ? Dites-le dans la même conversation : « ajoute le salaire », « uniquement les offres à Paris ».
   </Step>
-
   <Step>
-    ### Exécuter le client généré
+    ### Exécutez le client
 
-    Avec les paramètres de sortie par défaut, le script généré est en Python
-    standard. Exécutez-le comme n’importe quel autre script :
-
-    ```bash
-    python scripts/apple_jobs_api/example_usage.py
-    ```
-
-    Ou par programme, via le lanceur de la CLI :
+    La commande `/history` donne l’identifiant de chaque exécution. Utilisez cet identifiant depuis n’importe quel dossier :
 
     ```bash
-    reverse-api-engineer run <run_id> --file api_client.py \
-      --json --auto-install
+    reverse-api-engineer run abc123def456
     ```
 
-    Le lanceur de la CLI exécute aussi les clients JavaScript, TypeScript, Go,
-    Java, C#, PHP, Ruby et C à l’aide des chaînes d’outils installées pour ces
-    langages. Voir [Langage de sortie et synchronisation](/docs/configuration/output).
+    Le code vous appartient : importez-le, ajoutez-le à votre dépôt, modifiez-le.
   </Step>
 </Steps>
 
-## Étapes suivantes
+## Laisser un agent naviguer à votre place
+
+En mode **agent**, rae navigue pour vous. Pour l’utiliser sans fenêtre, il suffit d’installer Node.js :
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "Toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu"
+```
+
+## Pour aller plus loin
 
 <Cards>
-  <Card title="Les modes en détail" href="/docs/modes/manual" description="Quand utiliser agent, manual ou engineer." />
-  <Card title="Configurer votre modèle" href="/docs/configuration/models" description="Choisissez le modèle à utiliser avec votre SDK." />
-  <Card title="Utilisation dans un script" href="/docs/cli/scripted-usage" description="Pilotez la CLI depuis un autre agent avec la sortie --json." />
+  <Card title="Mode agent" href="/docs/modes/agent" description="Obtenez un bon résultat en une phrase." />
+  <Card title="Mode manuel" href="/docs/modes/manual" description="Pour les sites qui demandent une connexion ou un parcours précis." />
+  <Card title="Choisir votre IA" href="/docs/configuration/sdks" description="Claude, Codex, Cursor, OpenCode et bien d’autres." />
+  <Card title="Utiliser rae dans vos scripts" href="/docs/cli/scripted-usage" description="Du JSON en entrée et en sortie." />
 </Cards>

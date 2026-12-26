@@ -1,72 +1,64 @@
 ---
-title: manual 模式
-description: 您操作浏览器，AI 编写客户端。
+title: 手动模式
+description: 你自己浏览网站，rae 根据观察到的请求编写 client。
 ---
 
-在 manual 模式下，您亲自操作浏览器，工具会执行完整的抓包和代码生成流程。
-
-<Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
-  alt="manual 模式演示"
-  caption="您亲自操作浏览器，完成后即可获得客户端。"
-/>
-
-<Callout type="info" title="需要安装浏览器依赖">
-manual 模式使用本地 Playwright 浏览器，需要安装可选依赖 `[manual]`（agent 模式不需要）。只需安装一次：
-
-```bash
-uv tool install "reverse-api-engineer[manual]"   # 或运行：pip install "reverse-api-engineer[manual]"
-playwright install chromium
-```
-</Callout>
-
-## 操作步骤
+在手动模式下，你亲自操作一遍，让 rae 知道你想做什么。如果网站需要登录，或者你很清楚要点哪里，就选这个模式。
 
 <Steps>
   <Step>
-    启动交互式会话：
-    ```bash
-    reverse-api-engineer
-    ```
+    ### 说说你想要什么
 
-    在默认的 agent 模式下，按一次 **`Shift+Tab`** 切换到 manual 模式。此模式需要您亲自在浏览器窗口中操作，因此只能在交互式会话中使用。
+    启动 `reverse-api-engineer`，按一次 `Shift+Tab` 切换到 **manual**，然后输入你的需求。
   </Step>
   <Step>
-    输入任务描述（例如 *“Fetch Apple job listings”*）。
+    ### 选择网站
+
+    浏览器会打开一个页面，显示你刚才输入的需求，问你要去哪个网站。输入网址或搜索关键词即可，也可以直接用地址栏。
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="起始页询问你想为哪个网站生成 API"
+      caption="rae 在 Chrome 中打开的页面。"
+    />
   </Step>
   <Step>
-    可以指定起始 URL。
+    ### 手动操作一遍
+
+    把 client 需要支持的操作都做一遍，比如搜索、翻到下一页、打开某个条目的详情页。每一步都等结果加载完再继续。
   </Step>
   <Step>
-    浏览网站并执行点击、搜索、滚动、翻页等操作。
-  </Step>
-  <Step>
-    完成后关闭浏览器。如果在会话中按 `Esc`，则会中止运行。已抓取的数据会保留下来，稍后可从 `/history` 进入 engineer 模式处理。
-  </Step>
-  <Step>
-    AI 会读取 HAR 文件，自动生成 API 客户端。
+    ### 关闭窗口
+
+    关掉窗口后，rae 就会编写 client。如果只想保留录制内容，暂时不写代码，就在终端按 `Esc`。以后可以通过 `/history` 用这段录制生成 client。
   </Step>
 </Steps>
 
-## 适用场景
+## 选哪个浏览器
 
-- 您清楚要抓取哪个操作流程中的请求，不希望 agent 自行发挥。
-- 网站要求登录、多因素身份验证（MFA）或只能由人工完成的操作。
-- 您只想抓取*特定*请求，无需抓取全部请求。
+首次使用时，rae 会问你用哪个浏览器。之后可以在 `/settings` 的 **manual mode browser** 里修改。
 
-## 输出位置
+| 选项 | 打开的浏览器 | 适用场景 |
+| --- | --- | --- |
+| `rae` | 你安装的 Chrome，使用独立的用户配置。它会记住你在这里登录的账号。 | 大多数情况。 |
+| `mine` | 你正在使用的 Chrome 的新窗口。需要先[做个简单设置](/docs/configuration/agent)。 | 你已经在这个浏览器里登录了。 |
 
-```text
-~/.reverse-api/runs/scripts/{run_id}/   # 永久存储
-./scripts/{descriptive_name}/           # 名称更直观的本地副本
-```
+选择 `mine` 时，rae 会录制新窗口和从中打开的弹窗。其他窗口不受影响。
 
-## AI 能看到哪些内容？
+## 怎样让 client 更好用
 
-AI 能看到浏览器获取的全部内容，也就是完整的 HAR 文件，包括请求头和响应头、cookie、请求体和响应体。敏感的身份验证请求头（如 cookie 和 Bearer token）保存在本机，仅会发送给您为生成客户端而指定的模型。
+- **翻到第二页。** 只看一页，rae 无法判断网站怎么请求下一页。
+- **用一遍需要的筛选条件。** 你演示过的操作，client 才知道怎么做。
+- **只做相关操作。** 录制内容越短，读取越快，费用也越低。
 
-<Callout type="info" title="提示">
-- **覆盖边界情况。** 试着翻页、应用筛选条件或触发错误。您执行过哪些操作，生成的客户端就会包含相应的逻辑。
-- **避免无关操作。** 额外的流量（如统计上报和营销跟踪请求）不会导致生成失败，但抓包范围越精准，生成的客户端就越精简。
-- 如果首次生成的结果不符合预期，可**用 engineer 模式重新生成**，无需重新抓包。
+<Callout type="warn" title="录制文件包含你的会话信息">
+录制文件包含网站和浏览器之间传输的全部内容，包括 Cookie 和你输入的密码，AI 也会读取这些内容。访问重要网站时，请使用测试账号。如果希望 AI 完全看不到具体的值，详见[隔离运行](/docs/configuration/isolated-runs)。
 </Callout>
+
+## 更多细节
+
+- 录制文件保存在 `~/.reverse-api/runs/har/<run_id>/recording.har`。详见[输出与存储](/docs/configuration/output)。
+- 选择 `rae` 时，浏览器里的所有标签页和弹窗都会被录制。如果另一个录制任务正在使用这份用户配置，新任务会用一份空白配置。
+- 选择 `mine` 时，请在 90 秒内接受 Chrome 的连接请求。把标签页移到其他窗口后，rae 就不会再录制它。
+- 没有 Chrome 时，rae 可以使用 [Playwright 的 Chromium](/docs/installation)。
+- 手动模式需要你参与，所以只能在交互式会话中使用。

@@ -1,1 +1,11 @@
-{ "title": "CLI 参考" }
+{
+  "title": "CLI 参考",
+  "pages": [
+    "commands",
+    "scripted-usage",
+    "report",
+    "batch",
+    "check",
+    "coding-agents"
+  ]
+}

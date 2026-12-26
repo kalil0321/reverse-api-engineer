@@ -1,1 +1,8 @@
-{ "title": "使用模式" }
+{
+  "title": "使用模式",
+  "pages": [
+    "agent",
+    "manual",
+    "engineer"
+  ]
+}
