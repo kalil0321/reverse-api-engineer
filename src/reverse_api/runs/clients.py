@@ -112,7 +112,7 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
         base_dir = get_base_output_dir(output_dir)
         scripts_dir = base_dir / "scripts" / run_id
 
-    if not scripts_dir.exists():
+    if not scripts_dir.is_dir():
         return []
 
     # Support files, never the client. Folder names are not filtered: a parent may well be called target or bin.

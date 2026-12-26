@@ -54,7 +54,8 @@ def _get_run_details(
     if not isinstance(script_path, str):
         script_path = None
     run_base = Path(run_output_dir(run) or base_dir)
-    script_dir = _run_dir(Path(script_path).parent if script_path else run_base / "scripts" / run_id, base_dir / "scripts" / run_id)
+    folder = "docs" if run.get("output_mode") == "docs" else "scripts"  # an old version's runs that described an API
+    script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
     if script_dir.exists():

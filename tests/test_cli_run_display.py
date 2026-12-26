@@ -71,6 +71,22 @@ def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, saved, folder
     assert shown["har_dir_exists"] and shown["messages_path_exists"] and shown["script_dir_exists"]
 
 
+@pytest.mark.parametrize("paths", [{}, {"script_path": "/moved/docs/run1/openapi.json"}], ids=["no path", "moved"])
+def test_the_files_of_an_old_run_that_described_an_api_are_found(history, tmp_path, paths):
+    saved_run(tmp_path / "default", "run1", "docs", "openapi.json")
+    history.add_run("run1", "p")
+    history.update_run("run1", output_mode="docs", paths=paths)
+    assert json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).output)["files"] == ["openapi.json"]
+
+
+def test_a_run_whose_folder_became_a_file_has_nothing_to_run(history, tmp_path):
+    (tmp_path / "default/scripts").mkdir(parents=True)
+    (tmp_path / "default/scripts/run1").write_text("the user's own")
+    history.add_run("run1", "p")
+    result = CliRunner().invoke(cli.main, ["run", "run1", "--ls"])
+    assert isinstance(result.exception, SystemExit) and "run1" in result.output
+
+
 PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, "No such file or directory", "pip")]
 
 
