@@ -1,6 +1,7 @@
 """The credentials of a page, a request or a recording never reach the model, and the rest does."""
 
 import base64
+import contextlib
 import json
 import secrets
 
@@ -170,7 +171,10 @@ def test_the_clients_env_file_gets_the_values(vault, tmp_path):
     filler.start()
     env.write_text(f"ACME_SESSION={vault.hide(secret, 'sid')}\nACME_LANG=en\n")
     deadline = time.monotonic() + 5
-    while secret not in env.read_text() and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        with contextlib.suppress(PermissionError):  # Windows refuses a file that is being replaced
+            if secret in env.read_text():
+                break
         time.sleep(0.05)
     assert env.read_text() == f"ACME_SESSION={secret}\nACME_LANG=en\n"
     env.write_text(f"ACME_SESSION={vault.hide(secret, 'sid')}\n")
