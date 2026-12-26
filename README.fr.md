@@ -2,14 +2,14 @@
 
 <p align="center"><a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.md">English</a> · Français · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">中文</a></p>
 
-<p align="center">Dites ce que vous voulez récupérer sur un site sans API. Parcourez-le vous-même ou laissez un agent s’en charger.<br>rae lit les requêtes derrière les pages, écrit un client dans votre langage et vérifie qu’il marche.</p>
+<p align="center">Dites ce que vous voulez d’un site sans API. Parcourez-le, ou laissez un agent le faire.<br>rae lit les requêtes derrière les pages, écrit un client dans votre langage et vérifie qu’il marche.</p>
 
 ```bash
 uv tool install reverse-api-engineer
 reverse-api-engineer
 ```
 
-<p align="center">rae tourne sur votre machine, avec l’IA que vous utilisez déjà : Claude Code, Codex, Cursor, OpenCode, Copilot et d’autres.</p>
+<p align="center">Sur votre machine, avec votre IA : Claude Code, Codex, Cursor, OpenCode, Copilot et d’autres.</p>
 
 <p align="center"><b><a href="https://reverseapi.dev/docs/fr/quick-start/">Démarrage rapide</a></b> · <a href="https://reverseapi.dev/docs/fr/">Documentation</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">Journal des modifications</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">Contribuer</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">Licence MIT</a></p>
 
