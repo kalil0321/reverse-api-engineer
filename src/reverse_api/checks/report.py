@@ -24,8 +24,18 @@ _PAGER_RE = re.compile(
     r"|\b(?:next|load more|show more|see more|view more|weiter|nächste|mehr (?:laden|anzeigen)|suivante?|voir plus|charger plus"
     r"|siguiente|ver más|cargar más|successiv[ao]|avanti|carica altr[io]|próxim[ao]|volgende)\b"
 )
+# Han text does not separate words with spaces. A negated control is not evidence of another page.
+# Match it together with its label, then check every match in case a separate positive control follows.
+_CJK_PAGER_RE = re.compile(
+    r"(?P<negated>没有|沒有|[无無]|不存在)?\s*(?:下一[页頁]|加[载載]更多|[载載]入更多|查看更多|[检檢][视視]更多|[显顯]示更多)"
+)
 # "Page 1 of 2", "1–10 of 90", "1 to 10 of 90": how far the page goes, and how far the list does.
 _REACH_RE = re.compile(r"(?i)(?:\b(?:page|seite|página|pagina)|\d\s*(?:[-–—]|to|bis|à|a|al|tot))\s*(\d+)\s*(?:/|of|von|de|sur|di|van)\s*(\d+)")
+# Chinese page and item totals: "第 1 页 / 共 2 页", "顯示 1–10 筆，共 90 筆".
+_CJK_REACH_RE = re.compile(
+    r"(?:第|\d\s*[-–—至到])\s*(\d+)\s*[页頁条條筆项項个個]\s*[/／,，、]?\s*"
+    r"(?:[总總]?共|[总總]计|總計)\s*(\d+)\s*[页頁条條筆项項个個]"
+)
 PAGED = ("page", "offset", "cursor")
 ROBOTS_STATUSES = ("read", "none", "unreadable")
 _MAX_REPORT_BYTES = 256 * 1024
@@ -197,7 +207,11 @@ def _matches_total(count: int, repeated: int, total: int, page_size: int | None)
 
 
 def _shows_more(text: str) -> bool:
-    return bool(_PAGER_RE.search(text)) or any(int(end) < int(last) for end, last in _REACH_RE.findall(text))
+    return (
+        bool(_PAGER_RE.search(text))
+        or any(not match.group("negated") for match in _CJK_PAGER_RE.finditer(text))
+        or any(int(end) < int(last) for pattern in (_REACH_RE, _CJK_REACH_RE) for end, last in pattern.findall(text))
+    )
 
 
 def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
