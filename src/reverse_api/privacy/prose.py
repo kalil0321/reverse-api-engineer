@@ -31,7 +31,7 @@ _LINKED_RE = re.compile(rf"(?i):|{_IS}")
 
 # Up to the quote or the dashes that end it, or to where the text was cut.
 _PRIVATE_KEY_RE = re.compile(r"""-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?P<body>.{16,16384}?)(?=-----|["'`<]|\Z)""", re.S)
-_KEY_LINE_RE = re.compile(r"(?:(?<![\w+/=\\])|\\{1,7}[nr])(?P<value>[A-Za-z0-9+/](?:[A-Za-z0-9+]|\\{0,7}/){5,}={0,2})(?![\w+/=:,-])")
+_KEY_LINE_RE = re.compile(r"(?:(?<![\w+/=\\])|\\{1,7}[nr])(?P<value>(?:[A-Za-z0-9+]|\\{0,7}/){6,}={0,2})(?![\w+/=:,-])")
 _ESCAPED_SLASH_RE = re.compile(r"\\+/")
 _IN_ADDRESS_RE = re.compile(
     r"""(?<=[A-Za-z0-9]):(?:\\{0,7}/){2}(?P<user>[^\s/@:"'<>\\]{0,256}):(?P<value>[^\s/@"'<>\\]{1,256})@(?=[\w\[])"""
@@ -45,8 +45,8 @@ def _put(match: re.Match[str], value: str) -> str:
 
 def _private_key(match: re.Match[str], hide: Hide) -> str:
     """Line by line: each keeps its place, however the text writes the end of a line."""
-    lines = list(_KEY_LINE_RE.finditer(match["body"]))
-    if not any(is_generated(line["value"].lstrip("/")) for line in lines):
+    lines = [_ESCAPED_SLASH_RE.sub("/", line["value"]) for line in _KEY_LINE_RE.finditer(match["body"])]
+    if not any(is_generated(line.lstrip("/")) for line in lines):
         return match[0]
     body = _KEY_LINE_RE.sub(lambda m: _put(m, hide(_ESCAPED_SLASH_RE.sub("/", m["value"]), "private_key")), match["body"])
     return match[0][: match.start("body") - match.start()] + body
