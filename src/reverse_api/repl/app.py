@@ -328,12 +328,13 @@ class Session:
         if st.picker is not None and st.picker.question:
             st.picker = None
         st.question = None
-        if isinstance(result, dict) and result.get("error") and not result.get("error_reported"):
+        # What a run /new left has said of its error was not shown.
+        if isinstance(result, dict) and result.get("error") and (st.leaving or not result.get("error_reported")):
             if result["error"] in ("interrupted", "Agent analysis cancelled."):
                 if not (self.continuing and self.after_run):  # left for another one while it opened
                     self.view.interrupted(kept=result.get("kept", True))
             elif not self.bridge.failed:
-                self.view.error(str(result["error"]))
+                self.report(str(result["error"]))
         with self.bridge.turn:
             self.bridge.task = None
             while not self.bridge.follow_ups.empty():
@@ -463,9 +464,9 @@ class Session:
             self.after_run = None
             if self.st.running:
                 self.bridge.cancel()
-            if self.st.waiting:
+            if self.st.run_open:
                 self.bridge.stopping = True
-                self.bridge.follow_ups.put(None)
+                self.bridge.follow_ups.put(None)  # also when it is not said to wait: a message may never have reached it
 
     def quit(self) -> None:
         self.end_worker()
