@@ -27,7 +27,7 @@ description: 为没有 API 的网站生成能直接运行的 API client。
   <Step>
     ### rae 编写 client
 
-    AI 会找出关键请求，用[你选的语言](/docs/configuration/output)编写代码，再到网站上实际测试。你会得到一个文件夹，里面有 client 和 README。
+    agent 会找出关键请求，用[你选的语言](/docs/configuration/output)编写代码，再到网站上实际测试。你会得到一个文件夹，里面有 client 和 README。
   </Step>
 </Steps>
 
@@ -38,11 +38,11 @@ description: 为没有 API 的网站生成能直接运行的 API client。
 - **时间表**：查询发车时间、赛程和营业时间。
 - **自用工具**：给没人写过 API 的内部看板配个 client。
 
-rae 在你的电脑上运行，可以用你现有的 AI，比如 Claude、Codex、Cursor、Copilot、OpenCode [和其他 AI](/docs/configuration/sdks)。你的编程助手[也能用 rae](/docs/cli/coding-agents)。
+rae 在你的电脑上运行，用的是你平时就在用的 agent，比如 Claude、Codex、Cursor、Copilot、OpenCode [和其他 agent](/docs/configuration/sdks)。它们[也能自己调用 rae](/docs/cli/coding-agents)。
 
 <Cards>
   <Card title="快速上手" href="/docs/quick-start" description="一步步生成你的第一个 client。" />
-  <Card title="安装" href="/docs/installation" description="一条命令安装 rae，再配置 AI 和浏览器。" />
+  <Card title="安装" href="/docs/installation" description="一条命令安装 rae，再配置 agent 和浏览器。" />
   <Card title="批量处理网站" href="/docs/cli/batch" description="输入一组网址，每个网站输出一行 JSON。" />
   <Card title="检查 client 是否还能用" href="/docs/cli/check" description="及时发现网站的变化。" />
 </Cards>

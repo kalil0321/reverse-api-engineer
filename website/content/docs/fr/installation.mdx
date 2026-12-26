@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Installez rae en une commande, puis configurez votre IA et votre navigateur.
+description: Installez rae en une commande, puis configurez votre agent et votre navigateur.
 ---
 
 rae nécessite Python 3.11 ou une version ultérieure.
@@ -24,20 +24,20 @@ Lancez ensuite rae :
 reverse-api-engineer
 ```
 
-## Connecter votre IA
+## Connecter votre agent
 
 rae utilise votre compte existant. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
 
-Pour changer d’IA, faites votre choix dans `/settings`. Certaines IA nécessitent un paquet supplémentaire :
+Pour changer d’agent, faites votre choix dans `/settings`. Certains agents nécessitent un paquet supplémentaire :
 
-| IA | Installation |
+| Agent | Installation |
 | --- | --- |
 | Claude, OpenCode, Cursor, agy, Hermes | Aucun paquet Python supplémentaire |
 | Codex | `uv tool install "reverse-api-engineer[codex]"` |
 | Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
 | Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
 
-La page [Choisir votre IA](/docs/configuration/sdks) explique comment vous connecter à chaque service.
+La page [Choisir votre agent](/docs/configuration/sdks) explique comment vous connecter à chaque service.
 
 ## Préparer votre navigateur
 

@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: One command for rae, then your AI and your browser.
+description: One command for rae, then your agent and your browser.
 ---
 
 rae needs Python 3.11 or later.
@@ -24,20 +24,20 @@ Then start it:
 reverse-api-engineer
 ```
 
-## Connect your AI
+## Connect your agent
 
-rae uses the AI account you already have. Claude is the default: it takes your Claude Code sign-in, or an `ANTHROPIC_API_KEY`.
+rae uses the account you already have. Claude is the default: it takes your Claude Code sign-in, or an `ANTHROPIC_API_KEY`.
 
 To use another one, pick it in `/settings`. Some need an extra package:
 
-| AI | Install |
+| Agent | Install |
 | --- | --- |
 | Claude, OpenCode, Cursor, agy, Hermes | Nothing more in Python |
 | Codex | `uv tool install "reverse-api-engineer[codex]"` |
 | Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
 | Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
 
-[Choose your AI](/docs/configuration/sdks) says how to sign in to each.
+[Choose your agent](/docs/configuration/sdks) says how to sign in to each.
 
 ## Prepare your browser
 

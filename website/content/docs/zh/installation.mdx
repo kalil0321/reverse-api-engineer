@@ -1,6 +1,6 @@
 ---
 title: 安装
-description: 一条命令安装 rae，再配置 AI 和浏览器。
+description: 一条命令安装 rae，再配置 agent 和浏览器。
 ---
 
 rae 需要 Python 3.11 或更高版本。
@@ -24,20 +24,20 @@ rae 需要 Python 3.11 或更高版本。
 reverse-api-engineer
 ```
 
-## 连接你的 AI
+## 连接你的 agent
 
-rae 可以直接用你现有的 AI 账号。默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
+rae 可以直接用你现有的账号。默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
 
-要换用其他 AI，在 `/settings` 里选择即可。有些 AI 需要额外安装依赖包：
+要换用其他 agent，在 `/settings` 里选择即可。有些 agent 需要额外安装依赖包：
 
-| AI | 安装方式 |
+| agent | 安装方式 |
 | --- | --- |
 | Claude、OpenCode、Cursor、agy、Hermes | 无需额外安装 Python 包 |
 | Codex | `uv tool install "reverse-api-engineer[codex]"` |
 | Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
 | Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
 
-各个 AI 的登录方式见[选择 AI](/docs/configuration/sdks)。
+各个 agent 的登录方式见[选择 agent](/docs/configuration/sdks)。
 
 ## 准备浏览器
 
