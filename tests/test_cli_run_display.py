@@ -136,18 +136,12 @@ async def test_options_that_read_alike_can_both_be_picked(tmp_path):
         assert await eng._ask_user_questions([{"question": "auth?", "multiSelect": True, "options": ALIKE}]) == {"auth?": "A - B, A"}
 
 
-def test_list_limit_zero_reports_no_matching_runs(history, tmp_path):
+@pytest.mark.parametrize("limit", ["0", "-1", "two", "1.5"])
+def test_list_asks_for_a_positive_number_in_plain_words(history, tmp_path, limit):
     history.add_run("run1", "p", timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
-    result = CliRunner().invoke(cli.main, ["list", "--limit", "0"])
-    assert result.exit_code == 0, result.output
-    assert "No matching runs found." in result.output
-
-
-def test_list_rejects_a_negative_limit(history, tmp_path):
-    history.add_run("run1", "p", timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
-    result = CliRunner().invoke(cli.main, ["list", "--limit", "-1"])
+    result = CliRunner().invoke(cli.main, ["list", "--limit", limit])
     assert result.exit_code == 2
-    assert "Invalid value" in result.output
+    assert "please enter a positive number" in result.output
     assert "run1" not in result.output
 
 

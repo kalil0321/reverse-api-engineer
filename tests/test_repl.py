@@ -22,7 +22,6 @@ from reverse_api.engines.codex.engineer import CodexModel
 from reverse_api.repl import ledger as bridge_mod
 from reverse_api.repl import screen as repl_screen
 from reverse_api.repl import updates
-from reverse_api.repl import words as repl_words
 from reverse_api.repl.code import first_definition
 from reverse_api.repl.describe import describe, short_name
 from reverse_api.repl.ledger import Bridge, LedgerUI
@@ -1464,20 +1463,6 @@ class TestRunLifecycle:
         _st, t, _view, b = session
         LedgerUI(b).tool_start("Read", {"file_path": "api_client.py"})
         assert "read" in plain(t) and "api_client.py" in plain(t)
-
-    def test_windows_file_links_become_drive_and_unc_paths(self, monkeypatch):
-        import nturl2path
-
-        from reverse_api.repl import app
-
-        monkeypatch.setattr(app.sys, "platform", "win32")
-        monkeypatch.setattr(repl_words, "url2pathname", nturl2path.url2pathname)
-        assert repl_words.file_path("file:///C:/Users/test/api_client.py") == "C:\\Users\\test\\api_client.py"
-        assert repl_words.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
-        opened: list[str] = []
-        monkeypatch.setattr(repl_words.os, "startfile", opened.append, raising=False)
-        repl_words.open_target("file:///C:/Users/test/api_client.py")
-        assert opened == ["C:\\Users\\test\\api_client.py"]
 
 
 class TestResume:

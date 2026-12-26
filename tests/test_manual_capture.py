@@ -130,6 +130,13 @@ class Capture:
         return await asyncio.wait_for(self.done, 5)
 
 
+async def test_the_first_page_is_opened_once_its_tab_is_ready(tmp_path):
+    capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2})).start()
+    await capture.ends()
+    sent = [method for method, _, session in chrome.calls if session == "s-ours"]
+    assert sent.index("Network.enable") < sent.index("Runtime.evaluate") < sent.index("Page.navigate")
+
+
 async def test_only_the_recorded_window_is_attached_to(tmp_path):
     capture = await Capture(tmp_path, chrome := FakeChrome({"ours": 2, "tab": 2, "private": 1, "popup": 3, "from-private": 4})).start()
     await capture.opens(("tab", None), ("private", None), ("popup", "ours"), ("from-private", "private"))
@@ -553,25 +560,35 @@ def test_recorder_save_rejects_symlink_without_modifying_target(tmp_path):
     assert target.read_text(encoding="utf-8") == "keep"
 
 
-async def test_devtools_open_uses_bounded_ws_message_size(monkeypatch):
-    from reverse_api.browser import devtools
+async def test_a_very_large_message_does_not_end_the_capture():
+    from aiohttp import web
 
-    seen = {}
+    from reverse_api.browser.devtools import DevTools
 
-    class FakeSession:
-        async def ws_connect(self, url, max_msg_size):
-            seen["url"] = url
-            seen["max_msg_size"] = max_msg_size
-            raise devtools.aiohttp.ClientError("stop")
+    async def chrome(request):
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        await socket.send_json({"method": "large", "params": {"data": "a" * (5 << 20)}})  # above the usual limit of 4 MiB
+        await socket.send_json({"method": "after"})
+        await socket.receive()
+        return socket
 
-        async def close(self):
-            pass
+    app, seen, last = web.Application(), [], asyncio.Event()
+    app.router.add_get("/", chrome)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0).start()
 
-    monkeypatch.setattr(devtools.aiohttp, "ClientSession", FakeSession)
-    client = devtools.DevTools("ws://127.0.0.1:9222/devtools/browser/test", lambda *_: None)
-    with pytest.raises(devtools.DevToolsError):
-        await client.open(timeout=1.0)
-    await client.close()
+    def event(method, params, session):
+        seen.append(method)
+        if method == "after":
+            last.set()
 
-    assert seen["max_msg_size"] == devtools.MAX_WS_MESSAGE_SIZE
-    assert seen["max_msg_size"] > 0
+    client = DevTools(f"ws://127.0.0.1:{runner.addresses[0][1]}/", event)
+    try:
+        await client.open(timeout=5.0)
+        await asyncio.wait_for(last.wait(), 10)
+        assert (seen, client.failure) == (["large", "after"], None)
+    finally:
+        await client.close()
+        await runner.cleanup()

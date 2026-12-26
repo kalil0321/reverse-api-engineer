@@ -30,6 +30,7 @@ from ..runs import capture, context, engineering, records
 from . import settings
 from .ledger import Bridge, activate
 from .menus import ALIASES, COMMANDS, EFFORT_NOTES, MODES, PICKER_COMMANDS, Menus
+from .opening import open_target
 from .past import PastRuns
 from .preferences import Preferences
 from .screen import KEYS, Screen
@@ -41,7 +42,7 @@ from .transcript import (
     TranscriptWriter,
 )
 from .view import LedgerView
-from .words import host_in, open_target
+from .words import host_in
 
 
 class Session:
@@ -57,7 +58,7 @@ class Session:
             effort=context.config_manager.get("claude_effort"),
             codex_effort=context.config_manager.get("codex_effort"),
         )
-        self.transcript = Transcript(on_link=open_target)
+        self.transcript = Transcript(on_link=self.open)
         self.view = LedgerView(self.st, self.transcript)
         self.buf = Buffer(multiline=False, history=InMemoryHistory())
         self.bridge = Bridge(self.view, self.invalidate, self.ask_user)
@@ -83,6 +84,10 @@ class Session:
     def invalidate(self) -> None:
         if self.app is not None:
             self.app.invalidate()
+
+    def open(self, target: str) -> None:
+        """A clicked link, or /open: read at each click, so a changed setting counts at once."""
+        open_target(target, context.config_manager.get("editor"))
 
     def _captured(self, raw: Raw) -> None:
         self.view.out(raw)
@@ -175,7 +180,7 @@ class Session:
             self.show_output()
         elif cmd == "/open":
             if st.last_client:
-                open_target(str(st.last_client))
+                self.open(str(st.last_client))
             else:
                 view.notice("no client yet")
         elif cmd == "/clear":
