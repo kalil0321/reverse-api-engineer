@@ -96,8 +96,7 @@ def run_engineer(
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session;
     ``local_copy`` also leaves the client under ./scripts."""
     policy = isolation.require("engineer")
-    if not resume:  # a session goes on where it was
-        output_dir = output_dir_for(run_id, output_dir)
+    output_dir = output_dir if resume else output_dir_for(run_id, output_dir)  # a session goes on where it was
     if policy.enabled:
         from ..isolation.engineer import run as run_isolated
 

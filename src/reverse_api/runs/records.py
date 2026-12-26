@@ -31,7 +31,8 @@ def output_dir_for(run_id: str, given: str | None) -> str | None:
     folder = Path(recorded).parent if isinstance(recorded, str) and recorded else None
     if folder and folder.is_dir() and (folder.parent.name, folder.name) == ("scripts", run_id):
         return str(folder.parent.parent)
-    return context.config_manager.get("output_dir")
+    saved: str | None = context.config_manager.get("output_dir")
+    return saved
 
 
 def resumable(run: dict[str, Any] | None) -> bool:
