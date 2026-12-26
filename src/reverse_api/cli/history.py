@@ -59,7 +59,7 @@ def _get_run_details(
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
-    if script_dir.exists():
+    if script_dir.is_dir():
         files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
 
     local_path = None
@@ -227,7 +227,7 @@ def show_run(
     details["har_dir_exists"] = har_dir.exists()
     details["messages_path"] = str(messages_path)
     details["messages_path_exists"] = messages_path.exists()
-    details["script_dir_exists"] = script_dir.exists()
+    details["script_dir_exists"] = script_dir.is_dir()
 
     # HAR entry count
     har_entries = None
