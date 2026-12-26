@@ -229,6 +229,30 @@ def test_credentials_in_an_example_request_are_masked(tmp_path, shape):
     assert report["endpoints"][0]["url"].endswith("lang=en&token=***") and "me" in report["endpoints"][0]["body"]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{{"user": "me", "token": {{"value": "{0}"}}}}',
+        '{{"user": "me", "credentials": ["{0}"]}}',
+        '{{"user": "me", "redirect": "https://x.example/cb?a=1", "password": "{0}"}}',
+    ],
+)
+def test_nested_credentials_in_an_example_request_are_masked(tmp_path, body):
+    secret = fake_secret()
+    call = {"method": "POST", "url": "https://x.example/login", "body": body.format(secret), "purpose": "sign in"}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call]})
+    assert report and warnings == [] and secret not in json.dumps(report)
+    assert "me" in report["endpoints"][0]["body"]
+
+
+def test_a_credential_in_a_url_fragment_is_masked_not_dropped(tmp_path):
+    secret = fake_secret()
+    call = {"method": "GET", "url": f"https://x.example/cb#state=x&access_token={secret}", "body": "", "purpose": "callback"}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call]})
+    assert report and warnings == [] and secret not in json.dumps(report)
+    assert report["endpoints"][0]["url"].endswith("#state=x&access_token=***")
+
+
 def test_an_env_value_is_masked_even_where_the_text_is_cut(tmp_path):
     secret = fake_secret("s3ss")
     (tmp_path / ".env").write_text(f"SESSION_TOKEN={secret}\n")

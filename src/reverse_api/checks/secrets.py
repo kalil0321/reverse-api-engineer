@@ -456,25 +456,35 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
 
 def _fields_masked(text: str) -> str:
     """A request's body or address with the value of each field named like a credential replaced."""
-    address, mark, query = text.partition("?") if "://" in text.partition("?")[0] else ("", "", text)
+    # A JSON body quoting a URL is still JSON, not an address.
+    is_url = "://" in text.partition("?")[0] and text.lstrip()[:1] not in ("{", "[")
+    # A URL's fragment can hold credentials too (OAuth implicit flow): mask its pairs like the query's.
+    text, hashmark, fragment = text.partition("#") if is_url else (text, "", "")
+    address, mark, query = text.partition("?") if is_url else ("", "", text)
+
+    def pairs_masked(pairs_text: str) -> str:
+        pairs = [part.partition("=") for part in pairs_text.split("&")]
+        return "&".join(
+            f"{name}{eq}***" if eq and reads_as_credential(name) and value else f"{name}{eq}{value}" for name, eq, value in pairs
+        )
+
+    tail = hashmark + pairs_masked(fragment) if hashmark else ""
     try:
         data = json.loads(query)
     except ValueError:
-        pairs = [part.partition("=") for part in query.split("&")]
-        return address + mark + "&".join(
-            f"{name}{eq}***" if eq and reads_as_credential(name) and value else f"{name}{eq}{value}" for name, eq, value in pairs
-        )
+        return address + mark + pairs_masked(query) + tail
 
     def masked(value: Any) -> Any:
         if isinstance(value, dict):
             return {
-                key: "***" if isinstance(item, (str, int)) and item and reads_as_credential(str(key)) else masked(item)
+                # Whatever a credential field holds is the credential, nested or not.
+                key: "***" if item and reads_as_credential(str(key)) else masked(item)
                 for key, item in value.items()
             }
         return [masked(item) for item in value] if isinstance(value, list) else value
 
     hidden = masked(data)
-    return address + mark + json.dumps(hidden, ensure_ascii=False) if hidden != data else text
+    return address + mark + (json.dumps(hidden, ensure_ascii=False) if hidden != data else query) + tail
 
 
 def without_secrets(value: Any, scripts_dir: Path) -> Any:
