@@ -457,12 +457,15 @@ class Session:
         worker = self.worker
         if worker is None:
             return
+        moment = min(timeout, 0.5)
+        with contextlib.suppress(KeyboardInterrupt):  # pressed again before the user is told what it would lose
+            worker.join(moment)
+        if not worker.is_alive():
+            return
         with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
-            worker.join(0.5)
-            if worker.is_alive():
-                with contextlib.suppress(OSError, UnicodeError):  # a closed terminal does not cut the run short
-                    print(" saving the run… ctrl+c leaves now and can lose it", file=self.real_err, flush=True)
-                worker.join(timeout)
+            with contextlib.suppress(OSError, UnicodeError):  # a closed terminal does not cut the run short
+                print(" saving the run… ctrl+c leaves now and can lose it", file=self.real_err, flush=True)
+            worker.join(timeout - moment)
 
     def end_worker(self) -> None:
         """Asks the open run to end, whatever it is doing. Asked again, it leaves the run's cleanup alone."""

@@ -127,6 +127,7 @@ async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = 
             folder_name = reading.result()
         finally:
             reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)  # over before the client closes
 
     # Clean up the name to be filesystem-safe
     name = re.sub(r"[^a-z0-9_]", "_", folder_name)

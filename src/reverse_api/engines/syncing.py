@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..runs.naming import FOLDER_NAME_WAIT, _slugify, generate_folder_name, safe_folder_name
-from ..runs.sync import FileSyncWatcher, get_available_directory
+from ..runs.sync import FileSyncWatcher, get_available_directory, has_files
 
 if TYPE_CHECKING:
     from .base import BaseEngineer
@@ -23,6 +23,7 @@ class ClientSync:
         self._lock = threading.Lock()
         self._closed = False
         self.stopped = False  # the run was stopped: a name for its folder is no longer waited for
+        self._unopened: str | None = None  # the folder of a run stopped before it wrote anything
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
@@ -48,8 +49,11 @@ class ClientSync:
         def name_then_open() -> None:
             try:
                 name = self.folder_name()
-                if self.is_closed() or self.was_stopped() and not any(self.engineer.scripts_dir.glob("*")):
-                    return  # a run stopped before it wrote anything leaves no empty folder
+                if self.is_closed():
+                    return
+                if self.was_stopped() and not has_files(self.engineer.scripts_dir):
+                    self._unopened = name  # opened at the end, if the run still writes something
+                    return
                 watcher, local_dir = self.open_watcher(name)
                 with self._lock:
                     closed = self._closed
@@ -69,7 +73,9 @@ class ClientSync:
         from ..repl.ledger import active
 
         session = active()
-        return self.stopped or session is not None and session.stopping
+        if session is not None and session.stopping:
+            self.stopped = True  # for good: the session can be gone before the run is
+        return self.stopped
 
     def is_closed(self) -> bool:
         with self._lock:
@@ -111,6 +117,11 @@ class ClientSync:
         if self._naming is not None:
             self._naming.join(timeout=FOLDER_NAME_WAIT + 15)
             self._naming = None
+        if self._unopened and has_files(self.engineer.scripts_dir):
+            try:
+                self.watcher, self.engineer.local_scripts_dir = self.open_watcher(self._unopened)
+            except Exception as e:
+                self.failed(e)
         with self._lock:
             self._closed = True  # a folder that opens later stops at once
             watcher, self.watcher = self.watcher, None

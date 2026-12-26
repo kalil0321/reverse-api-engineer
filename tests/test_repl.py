@@ -2858,6 +2858,20 @@ class TestReviewedSession:
         except KeyboardInterrupt:
             pytest.fail("the ctrl+c escaped, so the transcript would not print")
 
+    def test_a_hurried_second_ctrl_c_loses_nothing_before_the_user_is_told(self, app_session, monkeypatch):
+        session, _history = app_session
+        told, waited = MagicMock(), []
+
+        def join(timeout):
+            waited.append((timeout, told.write.called))
+            if len(waited) == 1:
+                raise KeyboardInterrupt
+
+        session.worker = MagicMock(is_alive=MagicMock(return_value=True), join=join)
+        monkeypatch.setattr(session, "real_err", told)
+        session.wait_for_run(timeout=5)
+        assert waited == [(0.5, False), (4.5, True)]
+
     def test_quitting_waits_for_the_run_to_wrap_up(self, app_session):
         session, _history = app_session
         session.worker = threading.Thread(target=lambda: __import__("time").sleep(0.3))

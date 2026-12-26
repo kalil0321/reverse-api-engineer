@@ -69,8 +69,9 @@ async def test_the_engine_interrupts_its_run(tmp_path, monkeypatch):
     eng = engineer(tmp_path)
     monkeypatch.setattr("reverse_api.engines.claude.engineer.ClaudeSDKClient", lambda options: client)
     task = asyncio.create_task(eng.analyze_and_generate())
-    while "asked" not in client.calls:
-        await asyncio.sleep(0.01)
+    async with asyncio.timeout(5):
+        while "asked" not in client.calls:
+            await asyncio.sleep(0.01)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, 5)

@@ -840,13 +840,15 @@ class TestSyncFolderNaming:
 
     @pytest.mark.parametrize("stop", [KeyboardInterrupt, asyncio.CancelledError])
     def test_a_stopped_run_says_so_to_the_one_that_names_its_folder(self, tmp_path, monkeypatch, stop):
+        import threading
         import time
 
         from reverse_api.engines.runner import _run
 
-        gave_up = []
+        gave_up, asked = [], threading.Event()
 
         def slow_name(prompt, wanted, **kwargs):
+            asked.set()
             deadline = time.monotonic() + 5
             while wanted() and time.monotonic() < deadline:
                 time.sleep(0.01)
@@ -854,6 +856,7 @@ class TestSyncFolderNaming:
             return "jobs_api"
 
         async def stopped():
+            assert asked.wait(5)
             raise stop
 
         eng = self._engineer(tmp_path, monkeypatch)
@@ -862,6 +865,24 @@ class TestSyncFolderNaming:
         _run(eng, [])
         assert gave_up == [True]
         assert not (tmp_path / "scripts").exists(), "nothing was written, so nothing is copied"
+
+    @pytest.mark.parametrize(("written", "copied"), [("api_client.py", True), ("draft.tmp", False)])
+    def test_a_stopped_run_is_copied_when_it_still_wrote_something(self, tmp_path, monkeypatch, written, copied):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        eng.sync.start()
+        eng.sync._naming.join(5)
+        assert not (tmp_path / "scripts").exists()
+        (eng.scripts_dir / written).write_text("print('jobs')\n")
+        eng.sync.stop()
+        assert bool(list(tmp_path.glob("scripts/*/api_client.py"))) == copied and (tmp_path / "scripts").exists() == copied
+
+    def test_a_run_stopped_in_a_session_stays_stopped_once_the_session_is_gone(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", MagicMock(stopping=True))
+        assert eng.sync.was_stopped()
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", None)
+        assert eng.sync.was_stopped()
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
         import threading
