@@ -24,11 +24,15 @@ REPORT: dict[str, Any] = {
     "outcome": "ok",
     "reason": None,
     "blocked_by": None,
+    "to_unblock": None,
     "platform": {"vendor": "rexx systems", "tenant": "lups", "url": "https://lups.example.com"},
     "auth": "none",
     "access": {"needs": "http", "note": None},
     "pagination": {"type": "offset", "param": "offset", "page_size": 6},
-    "items": {"count": 71, "repeated": None, "limited": False, "site_total": 71, "total_source": "the heading", "complete": True, "check": None},
+    "items": {
+        "count": 71, "repeated": None, "limited": False, "listed": None, "lists": None,
+        "site_total": 71, "total_source": "the heading", "complete": True, "check": None,
+    },
     "item": {"id_field": "id", "url_template": "https://jobs.example.com/{id}"},
     "detail": {"source": "page", "request": "GET https://jobs.example.com/12"},
     "fields": {"title": {"filled": 71, "wrong": 0, "note": None}, "town": {"filled": 70, "wrong": 0, "note": "one job names none"}},
@@ -205,7 +209,8 @@ def test_a_report_of_the_wrong_shapes_keeps_its_keys(tmp_path):
     report, _ = read(tmp_path, {"endpoints": [1, {"url": 5}], "items": [], "fields": {"a": 1}, "sample": {}, "notes": [3], "pagination": "none",
                                 "outcome": "great", "access": {"needs": 1}, "other_sources": [5], "robots": []})
     assert report == {
-        "outcome": None, "reason": None, "blocked_by": None, "endpoints": [], "platform": None, "auth": None, "access": None, "pagination": None,
+        "outcome": None, "reason": None, "blocked_by": None, "to_unblock": None, "endpoints": [],
+        "platform": None, "auth": None, "access": None, "pagination": None,
         "items": None, "item": None, "detail": None,
         "fields": {}, "sample": [], "other_sources": [], "robots": None, "notes": [],
     }  # fmt: skip
@@ -528,6 +533,40 @@ def test_a_second_source_settles_many_repeats(tmp_path):
     assert report and report["items"]["complete"] is True
 
 
+@pytest.mark.parametrize(
+    ("items", "complete", "codes"),
+    [
+        ({"limited": True, "listed": 694}, True, []),
+        ({"limited": True, "listed": 400}, None, ["incomplete_items"]),
+        ({"limited": True}, None, []),
+        ({"limited": False, "listed": 694}, None, ["incomplete_items"]),  # a full run that returned 5
+        ({"limited": True, "listed": 3}, None, []),  # shorter than the part that was opened
+        ({"limited": True, "listed": 694, "site_total": None}, None, ["completeness_unverified"]),
+        ({"limited": True, "listed": 694, "lists": {"found": 8, "read": 1}}, None, ["incomplete_items"]),
+        ({"limited": True, "listed": 694, "lists": {"found": 2, "read": 3}}, None, ["completeness_unverified"]),
+    ],
+)
+def test_a_list_read_to_its_end_is_complete_without_opening_every_item(tmp_path, items, complete, codes):
+    counts = {"count": 5, "site_total": 694, "total_source": "the API's total field", "complete": True, **items}
+    report, warnings = read(tmp_path, {**REPORT, "fields": {}, "items": counts})
+    assert report and report["items"]["complete"] is complete
+    assert warnings == codes
+
+
+@pytest.mark.parametrize(
+    ("said", "kept"),
+    [
+        ({"found": 8, "read": 7}, {"found": 8, "read": 7}),
+        ({"found": 8, "read": 0}, {"found": 8, "read": 0}),
+        ({"found": 2, "read": 3}, None),
+        ("7 of 8", None),
+    ],
+)
+def test_the_share_of_the_sites_lists_is_kept_when_it_makes_sense(tmp_path, said, kept):
+    report, _ = read(tmp_path, {**REPORT, "items": {**REPORT["items"], "lists": said}})
+    assert report and report["items"]["lists"] == kept
+
+
 def test_a_session_quoted_to_explain_a_refusal_is_masked(tmp_path):
     session = fake_secret() + fake_secret()
     reason = f"403 even with Cookie: sessionid={session}; lang=de"
@@ -538,8 +577,25 @@ def test_a_session_quoted_to_explain_a_refusal_is_masked(tmp_path):
 
 @pytest.mark.parametrize(
     ("outcome", "said", "kept"),
-    [("blocked", "challenge", "challenge"), ("blocked", "a wall", "other"), ("blocked", None, "other"), ("ok", "timeout", None)],
+    [
+        ("blocked", "challenge", "challenge"),
+        ("blocked", "site_down", "site_down"),
+        ("blocked", "a wall", "other"),
+        ("blocked", None, "other"),
+        ("ok", "timeout", None),
+    ],
 )
 def test_what_kept_the_run_out_is_one_of_a_few_words(tmp_path, outcome, said, kept):
     report, _ = read(tmp_path, {**REPORT, "outcome": outcome, "blocked_by": said})
     assert report and report["blocked_by"] == kept
+    assert bool(report["to_unblock"]) is (kept in ("challenge", "site_down"))
+
+
+@pytest.mark.parametrize("blocked_by", ["refused", "challenge", "login"])
+def test_a_run_in_the_users_own_chrome_is_not_told_to_try_it(tmp_path, blocked_by):
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({**REPORT, "outcome": "blocked", "blocked_by": blocked_by}), encoding="utf-8")
+    elsewhere, own = (read_report(path, tmp_path, own_chrome=o)[0] for o in (False, True))
+    assert elsewhere and "chrome-mcp" in elsewhere["to_unblock"]
+    assert own and own["to_unblock"] and "chrome-mcp" not in own["to_unblock"]
+

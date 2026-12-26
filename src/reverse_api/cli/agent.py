@@ -41,7 +41,7 @@ JSON output schema (--json):
     "har_path": "/abs/path/recording.har" | null,
     "script_path": "/abs/path/api_client.py" | null,
     "report": { "outcome": ..., "endpoints": [...], "platform": {"vendor", "tenant", "url"}, "access": {"needs", "note"},
-                "pagination": {...}, "items": {"count", "repeated", "limited", "site_total", "total_source", "complete", "check"},
+                "pagination": {...}, "items": {"count", "repeated", "limited", "listed", "lists", "site_total", "total_source", "complete", "check"},
                 "fields": {...}, "sample": [...], ... } | null,
     "browser": { "status": "ok" | "failed" | "unused", "calls": ..., "error": ... } | null,
     "warnings": [ { "code": "browser_failed" | "html_in_values" | "incomplete_items" | ..., "message": "..." } ],

@@ -81,7 +81,7 @@ Output: NDJSON on stdout, in the order runs finish, progress on stderr.
   {"event": "result", "index": 0, "input": {...}, "outcome": "ok", "reason": null, ...the fields of `agent --json`...,
    "cost_usd": 0.2, "duration_s": 48.2, "model": "...", "rae_version": "...", "output_dir": "...", "log_path": "..."}
   {"event": "summary", "total": 3, "ok": 2, "failed": 1, "not_run": 0, "skipped": 0, "outcomes": {"ok": 2, "error": 1}, ...}
-  outcome: ok | partial | unverified | empty | not_found | blocked | budget | error
+  outcome: ok | partial | unverified | empty | not_found | blocked | unreachable | budget | error
 
 \b
 Exit codes:
@@ -218,6 +218,55 @@ def show_run(run_id: str | None, as_json: bool) -> None:
     from . import history
 
     history.show_run(run_id, as_json)
+
+
+@main.command(
+    "check",
+    epilog="""\b
+Examples:
+  reverse-api-engineer check abc123def456
+  reverse-api-engineer check jobs -- --limit 50
+  reverse-api-engineer check jobs --json | jq .new_items
+
+\b
+Status:
+  ok           the client answers as it did
+  changed      items or fields are missing, or hold something else
+  blocked      the site refused the client
+  unreachable  the site did not answer or is down
+  failed       the client stopped for another reason
+
+\b
+Exit codes:
+  0  ok
+  1  any other status
+  2  misuse (no such run, or a client that prints no JSON)
+""",
+)
+@click.argument("identifier")
+@click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
+@click.option("--file", "-f", "file_name", default=None, help="Script filename to check (e.g. api_client.py).")
+@click.option("--accept", is_flag=True, help="Take this answer as the good one from now on.")
+@click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
+def check_script(identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, as_json: bool) -> None:
+    """Run a generated client again and say whether its site has changed.
+
+    The first check keeps what the answer looks like; the next ones compare with the last good one.
+    """
+    from ..isolation import policy as isolation
+    from ..output.payload import _build_run_payload
+
+    set_process_title()
+    refuse_isolated(
+        "check",
+        isolation_policy(False) or isolation.Policy(False),
+        as_json=as_json,
+        json_stream=False,
+        build=lambda e: _build_run_payload(identifier="", error=e, error_kind="config_invalid"),
+    )
+    from . import check as check_command
+
+    check_command.check(identifier, script_args, file_name, accept, as_json)
 
 
 @main.command(

@@ -18,15 +18,17 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import batch, main
-from reverse_api.cli.batch import Budget, Job, Options, outcome_of, read_jobs
+from reverse_api.cli.batch import Budget, Job, Options, finished_jobs, outcome_of, read_jobs, succeeded
 from reverse_api.runs import context
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
 CHILD = """
-import json, os, sys, time
+import json, os, sys, time, uuid
+from pathlib import Path
 url = next(a[6:] for a in sys.argv if a.startswith("--url="))
 cost = next((float(a[11:]) for a in sys.argv if a.startswith("--max-cost=")), None)
-log = open(os.environ["CHILD_LOG"], "a")
+logs = Path(os.environ["CHILD_LOGS"])
+log = open(logs / f"{uuid.uuid4()}.log", "w")
 def note(what):
     log.write(json.dumps([what, url, cost, time.time(), os.getpid()]) + "\\n"); log.flush()
 note("start")
@@ -38,7 +40,7 @@ try:
         sys.exit(3)
     time.sleep(60 if "slow" in url else 0.4)
     until = time.time() + 20
-    while "together" in url and open(os.environ["CHILD_LOG"]).read().count('"start"') < 2 and time.time() < until:
+    while "together" in url and len(list(logs.iterdir())) < 2 and time.time() < until:
         time.sleep(0.05)
     answer("error", "nope") if "fail" in url else answer("ok")
 except KeyboardInterrupt:
@@ -52,10 +54,13 @@ note("end")
 def child(tmp_path, monkeypatch):
     script = tmp_path / "child.py"
     script.write_text(CHILD)
-    monkeypatch.setenv("CHILD_LOG", str(tmp_path / "child.log"))
+    # One file for each run: on Windows, two processes adding to the same file can write over each other's lines.
+    logs = tmp_path / "child-logs"
+    logs.mkdir()
+    monkeypatch.setenv("CHILD_LOGS", str(logs))
     real = batch._command
     monkeypatch.setattr(batch, "_command", lambda *a: [sys.executable, str(script), *real(*a)[4:]])
-    return lambda: [json.loads(line) for line in (tmp_path / "child.log").read_text().splitlines()]
+    return lambda: sorted((json.loads(line) for log in logs.iterdir() for line in log.read_text().splitlines()), key=lambda e: e[3])
 
 
 def run(tmp_path: Path, text: str, *args: str) -> tuple[int, list[dict[str, Any]], str]:
@@ -212,7 +217,7 @@ def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, 
     (tmp_path / "sites.txt").write_text("https://slow1.example\nhttps://slow2.example\nhttps://later.example\n")
     proc = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     deadline = time.time() + 30
-    while time.time() < deadline and not ((tmp_path / "child.log").exists() and len(child()) == 2):
+    while time.time() < deadline and not len(child()) == 2:
         time.sleep(0.05)
     time.sleep(0.2)
     proc.send_signal(sig)
@@ -245,14 +250,32 @@ def test_a_resumed_batch_runs_only_what_did_not_succeed(tmp_path, child):
         ({"status": "ok", "report": {"outcome": "blocked", "reason": "captcha"}}, "blocked"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "incomplete_items", "message": "40 of 71"}]}, "partial"),
         ({"status": "error", "error": "no client", "report": {"outcome": "blocked", "reason": "403 for all"}}, "blocked"),
+        ({"status": "error", "error": "no client", "report": {"outcome": "blocked", "blocked_by": "timeout"}}, "unreachable"),
+        ({"status": "ok", "report": {"outcome": "blocked", "blocked_by": "site_down"}}, "unreachable"),
+        ({"status": "ok", "report": {"outcome": "blocked", "blocked_by": "challenge"}}, "blocked"),
         ({"status": "error", "error": "no client", "report": {"outcome": "ok"}}, "error"),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "completeness_unverified", "message": "6"}]}, "unverified"),
         ({"status": "ok", "report": None, "warnings": [{"code": "browser_failed", "message": "x"}]}, "partial"),
+        ({"status": "ok", "report": {"outcome": "partial"}, "warnings": [{"code": "no_items", "message": "none"}]}, "empty"),
+        (
+            {"status": "ok", "report": {"outcome": "ok", "items": {"complete": True}}, "warnings": [{"code": "browser_failed", "message": "x"}]},
+            "ok",
+        ),
         ({"status": "ok", "report": {"outcome": "ok"}, "warnings": [{"code": "html_in_values", "message": "x"}]}, "ok"),
     ],
 )
 def test_the_outcome_is_the_agents_unless_the_numbers_disagree(payload, outcome):
     assert outcome_of(payload)[0] == outcome
+
+
+@pytest.mark.parametrize(
+    ("outcome", "counts"),
+    [("ok", 1), ("partial", 1), ("unverified", 1), ("blocked", 0), ("unreachable", 0), ("not_found", 0), ("empty", 0)],
+)
+def test_a_client_that_brought_nothing_is_no_success(outcome, counts):
+    row = {"event": "result", "status": "ok", "outcome": outcome, "url": "https://a.example", "prompt": "p", "input": {}}
+    assert succeeded(row) is bool(counts)
+    assert sum(finished_jobs(json.dumps(row)).values()) == counts
 
 
 def test_a_site_listed_twice_is_skipped_as_often_as_it_succeeded(tmp_path, child):

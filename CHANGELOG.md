@@ -8,19 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`check` command**: runs a generated client again and says whether its site has changed since the last good check (missing items or fields, values of another kind), refuses the client or does not answer, with the new items. `--json` for scripts, `--accept` when the site is right.
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
 - **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
-- **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` SDK on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
 - **Manual mode in your own Chrome**: the first capture asks whether to open a separate Chrome or a new window of yours, already signed in, of which only that window is recorded. `manual_browser` in `/settings` changes it.
 - **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` and `opencode` SDKs on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
 - **Claude Sonnet 5.6** (`claude-sonnet-5-6`), now the default Claude model in place of Sonnet 4.6. A model saved in your config stays the one used.
 - `--model` takes any Claude model id, not only the ones it lists.
 - **Claude Opus 5.6** (`claude-opus-5-6`) in the model pickers, with its price and its default effort, `medium`.
 - **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, a list nothing shows to be complete, wrong or mostly empty fields). A list counts as complete only when the site's total, the page after the last one or a second source shows it.
-- `report.blocked_by` says what kept a run out: `dns`, `timeout`, `refused`, `challenge`, `login` or `other`.
+- `report.blocked_by` says what kept a run out: `dns`, `timeout`, `refused`, `challenge`, `login`, `site_down` or `other`, and `report.to_unblock` what could get through, knowing whether your own Chrome was already tried.
 - The agent checks the values its client returns, not only that it runs: one thing per field, no HTML, and for a list the empty and repeated values and the count against the site's total.
 - A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
+- `batch` calls a site `unreachable` when it did not answer or is down, apart from `blocked`: the same run can work later.
+- A long list is shown to be complete from its pages alone (`report.items.listed`), without opening every item.
 
 ### Changed
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
@@ -28,10 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
 ### Fixed
+- The agent is told to keep your name, email address, company and project out of the requests it makes and the clients it writes.
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
-- When a site refuses plain requests, the agent tries a client that imitates a browser, then the browser, before it reports the site as blocked. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
+- The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
 - The agent is told to stop only the programs it started, by their id, never by name.
-- Python clients list their packages in a `requirements.txt`, which `run` installs.
+- Python clients list their packages in a `requirements.txt`, with the versions they were tested with, which `run` installs.
+- The agent waits for its client's last run to end before it reports, or says that it checked only a part.
+- `batch` no longer calls a complete list `partial` because the browser did not open.
+- Before it leaves a field empty, the agent reads every key of a raw item for the value.
+- The agent looks for a list per country or language before it calls a list complete, and its client checks that an answer is about the item it asked for.
 - A run that ends without a client gives the agent's reason in `error`.
 - Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
 - With Claude, a browser that does not start is reported as failed instead of unused, and has 90 seconds to start (`MCP_TIMEOUT` changes it).

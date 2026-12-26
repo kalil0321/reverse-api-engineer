@@ -514,6 +514,14 @@ class TestBaseEngineerHelpers:
             eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
             assert REPORT_CLIENT_VERIFIED_INSTRUCTION not in eng._get_codegen_instructions(), language
 
+    def test_every_client_prints_json_that_check_can_compare(self, tmp_path):
+        for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
+            eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
+            instructions = eng._get_codegen_instructions()
+            assert "prints its result on stdout as JSON and nothing else" in instructions, language
+            assert f"run the way `{eng.running.command()}` runs it" in instructions, language
+        assert "stdout as JSON" not in self._make_engineer(tmp_path, output_mode="docs")._get_codegen_instructions()
+
     @pytest.mark.parametrize("language", ["java", "csharp", "php", "ruby", "c"])
     def test_run_command_preserves_posix_shell_quoting(self, tmp_path, monkeypatch, language):
         """Token round-trips alone cannot detect unsafe double-quoted substitutions."""
