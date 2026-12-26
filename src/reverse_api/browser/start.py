@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from ..repl.words import host_in
@@ -33,8 +34,7 @@ def start_page(prompt: str, refused: str | None = None) -> str:
 
 
 def _site(prompt: str) -> str:
-    """The site a prompt names, without the rest of its address: that can hold a token."""
-    host = host_in(prompt)
-    if "." in host and f"http://{host}" not in prompt:
-        return host
-    return next((f"{scheme}{host}" for scheme in ("https://", "http://") if f"{scheme}{host}" in prompt), host) if host else ""
+    """The site a prompt names, without the rest of its address, which can hold a token. As it was written: the host
+    of an http:// address or of an intranet would open elsewhere without its scheme."""
+    given = re.search(r"(?i)(https?://)(?:[^\s/?#@]*@)?([^\s/?#]+)", prompt)
+    return given[1] + given[2].rstrip(".,;:!)\"'") if given else host_in(prompt)

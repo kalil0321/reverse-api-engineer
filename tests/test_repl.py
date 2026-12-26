@@ -1415,6 +1415,7 @@ def from_the_run(fn, *args, **kwargs):
     worker = threading.Thread(target=fn, args=args, kwargs=kwargs)
     worker.start()
     worker.join(5)
+    assert not worker.is_alive()
 
 
 class TestRunLifecycle:
@@ -1507,13 +1508,79 @@ class TestRunLifecycle:
     def test_a_message_goes_back_to_the_bar_when_its_session_does_not_open(self, app_session):
         session, _history = app_session
         session.loop = Loop()
-        session.st.running, session.st.reopening = True, True
+        session.st.running, session.st.reopening, session.continuing = True, True, True
         session.submit("add pagination")
         with patch.object(session, "start") as start:
             session.finish({"error": "not signed in"})
         start.assert_not_called()
         assert session.buf.text == "add pagination" and not session.st.run_open
         assert "back in the bar" in plain(session.transcript)
+
+    def test_what_is_queued_for_a_past_session_that_fails_later_starts_no_run(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.running, session.st.reopening, session.continuing = True, True, True
+        for text in ("first", "second", "third"):
+            session.submit(text)
+        assert asyncio.run(session.bridge.follow_up()) == "first"
+        with patch.object(session, "start") as start:
+            session.finish({"error": "no such thread"})
+        start.assert_not_called()
+        assert "↑ brings back: second · third" in plain(session.transcript) and session.buf.text == ""
+
+    def test_a_prompt_typed_after_esc_is_a_run_of_its_own(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.running, session.st.reopening, session.continuing = True, True, True
+        session.stop()
+        assert "opening the conversation" not in "".join(text for _, text in session.view.bar.status())
+        session.submit("the next capture")
+        with patch.object(session, "start") as start:
+            session.finish({"error": "interrupted"})
+        start.assert_called_once_with("the next capture")
+
+    def test_a_message_stays_with_the_session_it_was_written_for(self, app_session):
+        session, history = app_session
+        session.loop = Loop()
+        history.get_run.side_effect = lambda run_id: {"run_id": run_id, "prompt": "jobs", "sdk_session": {"id": "s", "mode": "agent"}}
+        session.st.waiting = True
+        reopened: list[str] = []
+        with patch.object(session.past, "reopen", side_effect=lambda run_id, _run: reopened.append(run_id)):
+            session.run_command("/resume b2")
+            session.submit("for b2")
+            session.run_command("/history")
+            assert session.after_run is not None and session.st.queue == ["for b2"], "a list does not take its place"
+            session.run_command("/resume c3")
+            assert session.st.queue == [] and session.buf.text == "for b2"
+            session.finish({})
+        assert reopened == ["c3"]
+
+    def test_a_lost_capture_is_told_even_after_new(self, app_session):
+        session, _history = app_session
+        later: list = []
+        session.loop = type("Later", (), {"call_soon_threadsafe": lambda self, fn: later.append(fn)})()
+        going = threading.Event()
+
+        def capture():
+            going.wait(5)
+            raise OSError("no space left")
+
+        session.st.running = True
+        session.work(capture)
+        session.bridge.stopping = True
+        session.run_command("/new")
+        going.set()
+        session.worker.join(5)
+        for shown in later:
+            shown()
+        assert "the run you left: no space left" in plain(session.transcript)
+
+    def test_new_forgets_the_model_of_the_run_it_leaves_at_once(self, app_session):
+        session, _history = app_session
+        session.st.waiting, session.st.run_model = True, "claude-opus-5-6"
+        session.run_command("/new")
+        session.bridge.ui().usage({"estimated_cost_usd": 3.0})
+        assert session.st.run_model is None and session.st.cost == 0
 
     def test_messages_reach_the_agent_in_the_order_they_were_typed(self, app_session):
         session, _history = app_session
@@ -1525,7 +1592,9 @@ class TestRunLifecycle:
 
         run = threading.Thread(target=lambda: asyncio.run(engine()))
         run.start()
+        end = time.monotonic() + 5
         while not st.waiting:
+            assert time.monotonic() < end
             time.sleep(0.01)
         for text in ("first", "second", "third"):
             session.submit(text)
@@ -2163,6 +2232,7 @@ class TestEntry:
 
     def test_an_update_shows_as_a_notice(self, app_session):
         session, _history = app_session
+        session.loop = Loop()
         threads = []
         with patch("reverse_api.repl.app.threading.Thread", side_effect=lambda target, **_: threads.append(target) or MagicMock()):
             session.start_first()
@@ -2479,8 +2549,13 @@ class TestReviewedSession:
         session.loop = Loop()
         session.st.running, session.st.queue = True, ["queued first"]
         with patch.object(session, "start") as start:
-            session.finish(None)
+            with patch.object(session, "call_soon") as later:
+                session.finish(None)
+                session.submit("typed meanwhile")
+            start.assert_not_called()
+            later.call_args.args[0]()
         start.assert_called_once_with("queued first")
+        assert session.st.queue == ["typed meanwhile"]
 
     def test_several_answers_are_sent_together(self, app_session):
         session, _history = app_session

@@ -66,6 +66,8 @@ class Session:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.real_out, self.real_err = sys.stdout, sys.stderr
         self.after_run: Callable[[], None] | None = None  # what starts once the open run has wrapped up
+        self.continuing = False  # the open conversation is a past one
+        self.undelivered = False  # that conversation failed: what is queued was for it, and is no run of its own
         self.first: tuple[str, Callable[[], Any]] | None = None  # a run a subcommand handed over
         # Per mode, how a subcommand's options (--headless, --output-dir...) start each prompt: runner(prompt, model),
         # and in engineer mode runner(prompt, model, target run).
@@ -250,6 +252,7 @@ class Session:
         if echo:
             self.view.user(prompt)
         # Manual capture first waits for the user to browse; the engine takes over the verb when it starts.
+        self.continuing = False
         st.started, st.running, st.verb, st.kind = time.time(), True, "recording" if mode == "manual" else "starting", "other"
         self.work(run)
 
@@ -266,7 +269,7 @@ class Session:
 
                 message = check_for_updates()
                 if message:
-                    self.view.notice(message)
+                    self.call_soon(lambda: self.view.notice(message))
                     self.invalidate()
 
             threading.Thread(target=check, name="rae-update-check", daemon=True).start()
@@ -274,6 +277,8 @@ class Session:
     def work(self, fn: Callable[[], Any]) -> None:
         """Run an engine in a worker thread; its UI calls stream into the conversation through the bridge."""
         self.bridge.failed = self.bridge.stopping = self.bridge.stopped_early = False
+        while not self.bridge.follow_ups.empty():
+            self.bridge.follow_ups.get_nowait()
 
         def target() -> None:
             result: Any = None
@@ -282,12 +287,19 @@ class Session:
             except (asyncio.CancelledError, KeyboardInterrupt):
                 result = {"error": "interrupted"}
             except BaseException as exc:  # noqa: BLE001  # the engine thread must never take the app down
-                self.view.error(str(exc) or type(exc).__name__)
+                self.report(str(exc) or type(exc).__name__)
             finally:
                 self.finish(result)
 
         self.worker = threading.Thread(target=target, name="rae-run", daemon=True)
         self.worker.start()
+
+    def report(self, error: str) -> None:
+        """An error that ended a run. It is shown even when /new left that run: a capture may be lost."""
+        if self.st.leaving:
+            self.call_soon(lambda: self.view.error(f"the run you left: {error}"))
+        else:
+            self.view.error(error)
 
     def end_run(self) -> None:
         """End a run that waits for a message. It stays busy until its worker has wrapped up,
@@ -315,6 +327,8 @@ class Session:
             while not self.bridge.follow_ups.empty():
                 self.bridge.follow_ups.get_nowait()
             st.waiting = False
+            failed = not isinstance(result, dict) or bool(result.get("error"))
+            self.undelivered = self.continuing and failed and not self.bridge.stopping
             if self.after_run is None and not st.queue:
                 self.settle()
             else:
@@ -330,25 +344,35 @@ class Session:
         st.run_model = st.run_sdk = st.run_effort = None
         if st.leaving:
             self.forget_run()
+        self.continuing = False
         st.running = st.reopening = st.leaving = self.bridge.stopping = self.bridge.stopped_early = False
 
     def start_next(self) -> None:
         """What was asked for while a run wrapped up: a /resume, which takes the queued prompts as its messages, or a prompt."""
         st = self.st
-        unopened = st.reopening
         after, self.after_run = self.after_run, None
         self.settle()
-        if unopened and st.queue:
-            # They were written for the session that did not open, so they are no run of their own.
-            self.buf.text = " ".join([*st.queue, self.buf.text]).strip()
-            self.buf.cursor_position = len(self.buf.text)
-            st.queue.clear()
-            self.view.notice("the session did not open · your message is back in the bar")
+        if self.undelivered:
+            self.give_back("the session could not go on")
         if after is not None:
             after()
         if not st.running and st.queue:
             self.start(st.queue.pop(0))
         self.invalidate()
+
+    def give_back(self, why: str) -> None:
+        """The queued messages go back to the user: they were written for another conversation than the next one."""
+        st = self.st
+        with self.bridge.turn:
+            messages, st.queue = st.queue, []
+        if not messages:
+            return
+        if self.buf.text or len(messages) > 1:
+            self.view.notice(f"{why} · not sent, ↑ brings back: {' · '.join(messages)}")
+        else:
+            self.buf.text = messages[0]
+            self.buf.cursor_position = len(self.buf.text)
+            self.view.notice(f"{why} · your message is back in the bar")
 
     def stop(self) -> None:
         st = self.st
@@ -364,6 +388,7 @@ class Session:
             if st.running:
                 st.queue.clear()
                 stopped = self.bridge.cancel()
+                st.reopening = st.reopening and not stopped
         if waiting:
             self.end_run()
         elif not stopped:
@@ -398,11 +423,12 @@ class Session:
         self.view.flush_live()
         self.transcript.clear()
         self.screen.selection = None
-        st.scroll, st.folded = 0, False
+        st.scroll = 0
         self.forget_run()
 
     def forget_run(self) -> None:
         st = self.st
+        st.folded, st.run_model, st.run_sdk, st.run_effort = False, None, None, None
         st.cost, st.tokens, st.step, self.bridge.cost_base = 0.0, 0, 0, 0.0
         st.last_client, st.client_name, st.host, st.run_id = None, "", "", None
 
@@ -431,12 +457,13 @@ class Session:
                 worker.join(timeout)
 
     def quit(self) -> None:
-        self.st.queue.clear()  # nothing new starts on the way out
-        self.after_run = None
-        if self.st.running:
-            self.bridge.cancel()
-        if self.st.waiting:
-            self.bridge.follow_ups.put(None)
+        with self.bridge.turn:
+            self.st.queue.clear()  # nothing new starts on the way out
+            self.after_run = None
+            if self.st.running:
+                self.bridge.cancel()
+            if self.st.waiting:
+                self.bridge.follow_ups.put(None)
         if self.app is not None:
             self.app.exit()
 
@@ -461,7 +488,6 @@ class Session:
             await self.app.run_async(pre_run=self.start_first)
         finally:
             sys.stdout, sys.stderr = self.real_out, self.real_err
-            activate(None)
 
     def print_transcript(self) -> None:
         """Leave the session in the terminal's history, like a normal command's output."""

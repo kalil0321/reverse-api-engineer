@@ -87,6 +87,15 @@ class Bridge:
             return True
         return False
 
+    def stops_with(self, stop: Callable[[], None]) -> bool:
+        """What esc does until this is cleared, for a stretch that is not an engine's task. False when the run is
+        already stopped: the stretch is not to begin."""
+        with self.turn:
+            if self.stopping:
+                return False
+            self.on_stop = stop
+            return True
+
     def reset_plan(self) -> None:
         self.plan: dict[str, dict[str, Any]] = {}  # the agent's tasks by id, in the order it made them
         # TaskCreate and TaskUpdate calls waiting for their result: (call id, tool, the new task's key or the task as it was)
@@ -401,6 +410,8 @@ class LedgerUI:
 
     def success(self, script_path: str, local_path: str | None = None) -> None:
         _ = local_path
+        if self.st.leaving:
+            return
         path = Path(script_path)
         if path.exists():
             self.st.last_client = path  # /open works for any client, verified or not
@@ -410,6 +421,8 @@ class LedgerUI:
 
     def usage(self, usage: dict[str, Any]) -> None:
         st = self.st
+        if st.leaving:
+            return
         st.tokens = usage_tokens(usage)
         cost = usage.get("estimated_cost_usd")
         if isinstance(cost, (int, float)):

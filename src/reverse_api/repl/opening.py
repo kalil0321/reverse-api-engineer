@@ -24,6 +24,8 @@ EDITORS = {
 # Files the system shows. It would run some others: a .js or a .ps1 on Windows, a .command on macOS.
 _SHOWN = {".md", ".txt", ".json", ".jsonl", ".csv", ".log", ".toml", ".yaml", ".yml", ".html", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".svg"}
 _SOURCES = {".py", ".js", ".mjs", ".ts", ".go", ".java", ".cs", ".php", ".rb", ".c", ".h"}
+# Folders macOS opens as a program or a package.
+_BUNDLES = {f".{kind}" for kind in "app action appex bundle framework kext mpkg pkg plugin prefpane saver scptd workflow xpc".split()}
 _FULL_PATH_RE = re.compile(r"~[/\\]|/(?![/\\])|[A-Za-z]:[/\\]")
 
 
@@ -31,7 +33,7 @@ def file_path(target: str) -> str:
     """A file:// link as a local path: url2pathname turns /C:/x into C:\\x on Windows, and a host makes a UNC path."""
     parsed = urlparse(target)
     path = url2pathname(parsed.path)
-    if parsed.netloc and parsed.netloc != "localhost":
+    if parsed.netloc and parsed.netloc.lower() != "localhost":
         sep = "\\" if sys.platform == "win32" else "/"
         path = f"{sep}{sep}{parsed.netloc}{path}"
     return path
@@ -80,14 +82,22 @@ def on_another_machine(path: str) -> bool:
 
 def _show(path: Path) -> None:
     mac, windows, kind = sys.platform == "darwin", sys.platform == "win32", path.suffix.lower()
-    if path.is_dir() and not (mac and kind):  # on macOS a folder such as X.app is a program
-        _system(f"{path}\\" if windows else str(path))  # without the backslash, Windows can run an X.exe beside a folder X
-    elif path.is_file() and (kind in _SHOWN or (kind in _SOURCES and not mac and not windows)):
+    if path.is_dir():
+        if mac and (kind in _BUNDLES or (path / "Contents").is_dir()):
+            _start(["open", "-R", str(path)])
+        else:
+            _folder(path)
+    elif kind in _SHOWN or (kind in _SOURCES and not mac and not windows and not os.access(path, os.X_OK)):
         _system(str(path))
     elif mac:
-        _start(["open", "-t" if path.is_file() and kind in _SOURCES else "-R", str(path)])  # as text, or shown in the Finder
+        _start(["open", "-t" if kind in _SOURCES else "-R", str(path)])  # as text, or shown in the Finder
     else:
-        _system(str(path.parent))
+        _folder(path.parent)
+
+
+def _folder(path: Path) -> None:
+    # Without its last backslash, Windows can run an X.exe beside a folder X.
+    _system(str(path).rstrip("\\") + "\\" if sys.platform == "win32" else str(path))
 
 
 def _in_editor(path: Path, editor: str) -> None:

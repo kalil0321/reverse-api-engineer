@@ -50,7 +50,8 @@ def _manual_browser(session: Any) -> str:
     question = "which browser should manual mode record? /settings changes it later"
     session.view.question(question)
     asked = session.ask_user({"question": question, "options": list(MANUAL_BROWSERS)})
-    session.on_stop = asked.cancel
+    if not session.stops_with(asked.cancel):
+        asked.cancel()
     try:
         answer = asked.result()
     finally:
@@ -112,8 +113,8 @@ def run_manual_capture(
     timestamp = get_timestamp()
     sdk = context.config_manager.get("sdk", "claude")
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
-    if session is not None:
-        session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
+    if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
+        return {"error": "interrupted"}
     started = False
     try:
         har_path = browser.start(start_url=url)

@@ -39,7 +39,8 @@ class WindowRecording:
         self._pages: dict[str, str] = {}
         self._tasks: set[asyncio.Task[bool]] = set()
         self._following: dict[str, asyncio.Task[bool]] = {}
-        """For each tab of rae's own Chrome, whether its recording could start."""
+        self._recording: set[str] = set()
+        """The sessions whose traffic Chrome reports."""
 
     async def record(self, start_url: str | None, har: Path, stop: threading.Event, *, accept_within: float = 15.0) -> bool:
         """Until the window is closed, or ``stop`` is set, which it tells by its result. Writes the HAR either way,
@@ -117,10 +118,14 @@ class WindowRecording:
                 if any(self.tabs.values()):
                     break
                 await asyncio.sleep(0.1)
-            target = next((tab for tab, session in self.tabs.items() if session), "")
-            if not target:
+            tabs = [tab for tab, session in self.tabs.items() if session]
+            if not tabs:
                 raise DevToolsError("Chrome opened no tab")
-            if not await self._following[target] and target not in self._gone:
+            target = next((tab for tab in tabs if self._pages.get(tab) == "about:blank"), tabs[0])
+            session = self.tabs[target]
+            if following := self._following.get(target):
+                await following
+            if session not in self._recording and target not in self._gone:
                 raise DevToolsError("Chrome did not let rae record its tab")
             await self._ready(self.tabs.get(target))
         if session := self.tabs.get(target):  # else the user closed it already, and maybe went on in another
@@ -149,6 +154,8 @@ class WindowRecording:
 
     async def _ready(self, session: str | None) -> None:
         """Waits for a new, empty tab to be idle: sent to a page before that, Chrome can leave out its first requests."""
+        if session is None:
+            return  # the tab is gone
         idle = "new Promise(done => requestIdleCallback(() => done(), {timeout: 1000}))"
         try:
             await self.chrome.call("Runtime.evaluate", {"expression": idle, "awaitPromise": True}, session, timeout=3.0)
@@ -188,6 +195,7 @@ class WindowRecording:
             self.chrome.call("Target.setAutoAttach", related, session),
             self.chrome.call("Runtime.runIfWaitingForDebugger", {}, session),
         )
+        self._recording.add(session)
         if late and (missed := await self.recorder.add_loaded_document(session)):
             # Not reloaded here: that could break a sign-in under way in it.
             print(f"a tab loaded before rae could follow it, reload it to record all of it: {urlsplit(missed).hostname}")
@@ -314,4 +322,5 @@ class WindowRecording:
                 self.recorder.page_at(info["targetId"], info["url"])
         elif method == "Target.targetDestroyed":
             self._gone.add(given["targetId"])
+            self._following.pop(given["targetId"], None)
             self.tabs.pop(given["targetId"], None)

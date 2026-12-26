@@ -9,6 +9,7 @@ from typing import Any
 
 from ..runs import context
 from .app import Session
+from .ledger import activate
 
 
 def run_session(
@@ -50,6 +51,7 @@ def run_session(
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), exit_on_signal)
     session.wait_for_run()
+    activate(None)  # not before: a run stopped while it started has yet to learn it from the session
     session.print_transcript()
 
 

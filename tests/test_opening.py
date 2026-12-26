@@ -69,6 +69,24 @@ def test_what_the_system_would_run_is_only_shown(monkeypatch, started, client):
     assert started[-1] == ["open", "-t", str(client / "api_client.py")], "as text: some Macs run a .py"
 
 
+def test_on_macos_a_dotted_folder_opens_unless_it_is_a_package(monkeypatch, started, client):
+    on(monkeypatch, "darwin")
+    (client / "jobs.example.com").mkdir()
+    (client / "Odd.thing" / "Contents").mkdir(parents=True)
+    opening.open_target(str(client / "jobs.example.com"))
+    opening.open_target(str(client / "Odd.thing"))
+    assert started == [["open", str(client / "jobs.example.com")], ["open", "-R", str(client / "Odd.thing")]]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="its files have no such mark")
+def test_on_linux_a_script_marked_as_a_program_is_only_shown(monkeypatch, started, client):
+    on(monkeypatch, "linux")
+    opening.open_target(str(client / "api_client.py"))
+    (client / "api_client.py").chmod(0o755)
+    opening.open_target(str(client / "api_client.py"))
+    assert started == [["xdg-open", str(client / "api_client.py")], ["xdg-open", str(client)]]
+
+
 def test_on_linux_a_file_it_would_run_shows_its_folder_and_a_dotted_folder_opens(monkeypatch, started, client):
     on(monkeypatch, "linux")
     (client / "jobs.example.com").mkdir()
@@ -121,7 +139,7 @@ def test_windows_opens_folders_and_documents_and_only_shows_programs(monkeypatch
     monkeypatch.setattr(opening, "installed_editors", lambda: ["cursor"])
     for name in ("", "README.md", "api_client.py", "run.command"):
         assert opening.open_target(str(client / name))
-    assert started == [f"{client}\\", str(client / "README.md"), str(client), str(client)]
+    assert started == [f"{client}\\", str(client / "README.md"), f"{client}\\", f"{client}\\"]
     assert opening.open_target((client / "api_client.py").as_uri(), "cursor")
     assert started[-1] == (client / "api_client.py").as_uri().replace("file:///", "cursor://file/")
 
