@@ -368,6 +368,7 @@ class BaseEngineer(ABC):
             client_filename=self._get_client_filename(),
             run_command=self.running.command(),
         )
+        instructions += load("partials/_result", run_command=self.running.command())
         extension = Path(self._get_client_filename()).suffix
         for extra in self.extras:
             instructions += load(f"partials/_extra_{extra}", scripts_dir=str(self.scripts_dir), extension=extension)

@@ -23,10 +23,12 @@ from reverse_api.runs import context
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
 CHILD = """
-import json, os, sys, time
+import json, os, sys, time, uuid
+from pathlib import Path
 url = next(a[6:] for a in sys.argv if a.startswith("--url="))
 cost = next((float(a[11:]) for a in sys.argv if a.startswith("--max-cost=")), None)
-log = open(os.environ["CHILD_LOG"], "a")
+logs = Path(os.environ["CHILD_LOGS"])
+log = open(logs / f"{uuid.uuid4()}.log", "w")
 def note(what):
     log.write(json.dumps([what, url, cost, time.time(), os.getpid()]) + "\\n"); log.flush()
 note("start")
@@ -38,7 +40,7 @@ try:
         sys.exit(3)
     time.sleep(60 if "slow" in url else 0.4)
     until = time.time() + 20
-    while "together" in url and open(os.environ["CHILD_LOG"]).read().count('"start"') < 2 and time.time() < until:
+    while "together" in url and len(list(logs.iterdir())) < 2 and time.time() < until:
         time.sleep(0.05)
     answer("error", "nope") if "fail" in url else answer("ok")
 except KeyboardInterrupt:
@@ -52,10 +54,13 @@ note("end")
 def child(tmp_path, monkeypatch):
     script = tmp_path / "child.py"
     script.write_text(CHILD)
-    monkeypatch.setenv("CHILD_LOG", str(tmp_path / "child.log"))
+    # One file for each run: on Windows, two processes adding to the same file can write over each other's lines.
+    logs = tmp_path / "child-logs"
+    logs.mkdir()
+    monkeypatch.setenv("CHILD_LOGS", str(logs))
     real = batch._command
     monkeypatch.setattr(batch, "_command", lambda *a: [sys.executable, str(script), *real(*a)[4:]])
-    return lambda: [json.loads(line) for line in (tmp_path / "child.log").read_text().splitlines()]
+    return lambda: sorted((json.loads(line) for log in logs.iterdir() for line in log.read_text().splitlines()), key=lambda e: e[3])
 
 
 def run(tmp_path: Path, text: str, *args: str) -> tuple[int, list[dict[str, Any]], str]:
@@ -212,7 +217,7 @@ def test_a_stopped_batch_leaves_no_run_and_keeps_their_results(tmp_path, child, 
     (tmp_path / "sites.txt").write_text("https://slow1.example\nhttps://slow2.example\nhttps://later.example\n")
     proc = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     deadline = time.time() + 30
-    while time.time() < deadline and not ((tmp_path / "child.log").exists() and len(child()) == 2):
+    while time.time() < deadline and not len(child()) == 2:
         time.sleep(0.05)
     time.sleep(0.2)
     proc.send_signal(sig)

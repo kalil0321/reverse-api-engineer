@@ -9,6 +9,7 @@ from click.testing import CliRunner
 
 from reverse_api.checks.health import broken_since, items_of, news_since, shape_of, why_it_failed
 from reverse_api.cli import main
+from reverse_api.runs import context
 from reverse_api.runs.session import SessionManager
 from tests.fake_secrets import fake_secret
 
@@ -204,3 +205,12 @@ def test_a_damaged_past_is_no_past(client, tmp_path, kept):
 def test_a_run_that_does_not_exist_is_misuse(client):
     result = CliRunner().invoke(main, ["check", "nosuchrun", "--json"])
     assert result.exit_code == 2 and json.loads(result.stdout)["error_kind"] == "misuse"
+
+
+def test_a_client_that_prints_text_is_told_how_to_print_json(client, tmp_path):
+    code, result = client("Found 10 jobs")
+    assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")
+    assert "did not print JSON" in result["error"] and "a new `agent` run" in result["error"]
+    context.session_manager.update_run(RUN, paths={"har_dir": str(tmp_path)})
+    (tmp_path / "recording.har").write_text("{}")
+    assert f'engineer {RUN} -p "print the result as JSON' in client("Found 10 jobs")[1]["error"]

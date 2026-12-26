@@ -19,6 +19,7 @@ from ..checks.secrets import text_holds_secret, without_secrets
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _quiet_consoles_for_json, _write_json_stdout
 from ..paths import get_base_output_dir
 from ..runs import context
+from ..runs.engineering import has_capture
 from .run import _run_script_machine_payload
 
 console = Console()
@@ -30,6 +31,10 @@ _SAID = {
     "unreachable": "[red]unreachable[/red]",
     "failed": "[red]failed[/red]",
 }
+
+_NO_JSON = "the client ran to its end but did not print JSON, so there is nothing to compare."
+_ASK_FOR_JSON = ' To change that: reverse-api-engineer engineer {run_id} -p "print the result as JSON on stdout, and nothing else"'
+_ASK_AGAIN = " This run kept no recording to rewrite the client from: a new `agent` run writes one that prints JSON."
 
 
 class Memory:
@@ -96,7 +101,9 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
         if found and isinstance(found[0], dict):
             items, listed_in = found, key
     if items is None:
-        return {**result, "error": "the client printed no JSON, so there is nothing to compare", "error_kind": "misuse"}
+        run = context.session_manager.get_run(ran["run_id"])
+        way_out = _ASK_FOR_JSON.format(run_id=ran["run_id"]) if run and has_capture(run) else _ASK_AGAIN
+        return {**result, "error": _NO_JSON + way_out, "error_kind": "misuse"}
     shape = shape_of(items, listed_in)
     result["count"] = shape["count"]
     if last is None:
