@@ -11,6 +11,7 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import FrameType
+from urllib.parse import urlsplit
 
 from rich.console import Console
 from rich.markup import escape
@@ -95,7 +96,9 @@ class ManualBrowser:
         """Whether the browsing ended by stop()."""
         if self.own_chrome:
             print("Chrome may ask to allow remote debugging: click Allow. Only the new window is recorded")
-            recording = WindowRecording(user_chrome_socket(), own_chrome=True, prompt=self.prompt)
+            socket = user_chrome_socket()
+            here = urlsplit(socket).hostname in ("127.0.0.1", "localhost", "::1")  # else the prompt stays on this machine
+            recording = WindowRecording(socket, own_chrome=True, prompt=self.prompt if here else "")
             return asyncio.run(recording.record(start_url, self.har_path, self._stop, accept_within=ACCEPT_WITHIN))
         if program := chrome_program():
             with OwnChrome(program, stop=self._stop) as address:

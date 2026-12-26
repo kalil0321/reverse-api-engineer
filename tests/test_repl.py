@@ -57,7 +57,8 @@ def app_session(monkeypatch):
     monkeypatch.setattr(context, "config_manager", config)
     monkeypatch.setattr(context, "session_manager", history)
     monkeypatch.setattr(model_choices, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
-    return Session(), history
+    yield Session(), history
+    bridge_mod.activate(None)
 
 
 def pick(st: SessionState, value: str | None) -> None:
@@ -1412,10 +1413,16 @@ async def open_past(session):
 
 def from_the_run(fn, *args, **kwargs):
     """Calls it as a run does, from a thread that is not the app's."""
-    worker = threading.Thread(target=fn, args=args, kwargs=kwargs)
-    worker.start()
-    worker.join(5)
-    assert not worker.is_alive()
+    done: Future = Future()
+
+    def call():
+        try:
+            done.set_result(fn(*args, **kwargs))
+        except BaseException as exc:  # noqa: BLE001
+            done.set_exception(exc)
+
+    threading.Thread(target=call, daemon=True).start()
+    return done.result(5)
 
 
 class TestRunLifecycle:
@@ -1476,7 +1483,8 @@ class TestRunLifecycle:
         assert not st.busy and "/ commands" in "".join(text for _, text in session.view.bar.status())
         session.submit("the next capture")
         assert st.busy, "the next prompt waits for the session to close"
-        from_the_run(lambda: asyncio.run(announce(session, "a1")))
+        with pytest.raises(asyncio.CancelledError):  # its engine is stopped, whatever it was waiting for
+            from_the_run(lambda: asyncio.run(announce(session, "a1")))
         assert session.bridge.stopping, "a session that starts late does not take back that it was left"
         assert asyncio.run(session.bridge.follow_up()) is None, "the closing session does not take the next run's prompt"
         with patch.object(session, "start") as start:
@@ -1498,7 +1506,8 @@ class TestRunLifecycle:
         with patch.object(session, "work") as work:
             session.run_command("/resume b2")
             work.assert_not_called()
-            from_the_run(lambda: asyncio.run(announce(session, "a1")))
+            with pytest.raises(asyncio.CancelledError):
+                from_the_run(lambda: asyncio.run(announce(session, "a1")))
             session.submit("add pagination")
             assert asyncio.run(session.bridge.follow_up()) is None
             session.finish({})
@@ -1554,6 +1563,63 @@ class TestRunLifecycle:
             assert session.st.queue == [] and session.buf.text == "for b2"
             session.finish({})
         assert reopened == ["c3"]
+
+    def test_a_prompt_typed_after_a_failure_is_not_taken_for_an_undelivered_message(self, app_session):
+        session, _history = app_session
+        later: list = []
+        session.loop = type("Later", (), {"call_soon_threadsafe": lambda self, fn: later.append(fn)})()
+        for leave in (session.stop, lambda: session.run_command("/new")):
+            session.st.running, session.continuing, session.st.queue = True, True, ["for the past one"]
+            from_the_run(session.finish, {"error": "no such thread"})
+            leave()
+            session.submit("a new one")
+            with patch.object(session, "start") as start:
+                while later:
+                    later.pop(0)()
+            start.assert_called_once_with("a new one")
+            assert session.buf.text == ""
+
+    def test_leaving_a_session_that_opens_stops_its_engine(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        bound = threading.Event()
+
+        async def engine():
+            session.bridge.bind_task()
+            bound.set()
+            await asyncio.sleep(30)
+
+        session.st.running, session.st.reopening = True, True
+        session.work(lambda: asyncio.run(engine()))
+        assert bound.wait(5)
+        session.run_command("/new")
+        session.worker.join(5)
+        assert not session.worker.is_alive() and not session.st.run_open
+
+    def test_an_error_after_the_app_closed_is_still_printed(self, app_session, capsys):
+        session, _history = app_session
+        session.st.running = session.st.leaving = True
+        from_the_run(session.bridge.ui().sync_error, "disk full")
+        from_the_run(session.report, "no space left")
+        assert session.transcript.items == []
+        session.print_transcript()
+        printed = capsys.readouterr().out
+        assert "the run you left: sync error: disk full" in printed and "the run you left: no space left" in printed
+
+    def test_the_session_is_over_however_it_ends(self, app_session, monkeypatch):
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+
+        async def broken():
+            bridge_mod.activate(session.bridge)
+            raise RuntimeError("the terminal went away")
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", broken)
+        with pytest.raises(RuntimeError):
+            entry.run_session()
+        assert bridge_mod.active() is None
 
     def test_a_lost_capture_is_told_even_after_new(self, app_session):
         session, _history = app_session
@@ -2745,6 +2811,8 @@ class TestPortedScreens:
         stopped: list[bool] = []
         session.bridge.on_stop = lambda: stopped.append(True)
         assert session.bridge.cancel() and stopped == [True] and session.bridge.on_stop is None
+        session.bridge.stopping = False
+        started = []
 
         class Browser:
             def __init__(self, **kwargs):
@@ -2755,6 +2823,7 @@ class TestPortedScreens:
 
             def start(self, start_url=None):
                 # The user presses esc while browsing.
+                started.append(True)
                 assert bridge_mod._bridge.on_stop is not None
                 bridge_mod._bridge.cancel()
                 return tmp_path / "recording.har"
@@ -2765,7 +2834,44 @@ class TestPortedScreens:
         with patch("reverse_api.browser.manual.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
             result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
         engineer.assert_not_called()
-        assert result["error"] == "interrupted" and session.bridge.on_stop is None
+        assert started and result["error"] == "interrupted" and session.bridge.on_stop is None
+
+    def test_esc_while_a_finished_capture_is_saved_starts_no_engineering(self, app_session, tmp_path, monkeypatch):
+        session, _history = app_session
+        har = tmp_path / "recording.har"
+
+        class Browser:
+            stopped, har_path = False, har
+
+            def __init__(self, **_kwargs):
+                pass
+
+            def stop(self):
+                pass
+
+            def start(self, start_url=None):
+                session.bridge.cancel()  # the window is closed already: the browsing did not end by this
+                return har
+
+        monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
+        monkeypatch.setattr(capture, "_manual_browser", lambda _session: "rae")
+        monkeypatch.setattr(capture, "_require_browser", lambda _own_chrome: None)
+        with patch("reverse_api.browser.manual.ManualBrowser", Browser), patch.object(capture, "run_engineer") as engineer:
+            result = capture.run_manual_capture(prompt="jobs", output_dir=str(tmp_path))
+        engineer.assert_not_called()
+        assert result["error"] == "interrupted" and result["run_id"]
+
+    def test_a_stop_asked_before_an_engine_starts_stops_it(self, app_session):
+        session, _history = app_session
+
+        async def engine():
+            session.bridge.bind_task()
+            await asyncio.sleep(5)
+
+        session.bridge.on_stop = lambda: None
+        assert session.bridge.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine())
 
     def test_the_manual_browser_sets_no_signal_handler_in_the_session(self, tmp_path, monkeypatch):
         from reverse_api.browser import manual as browser

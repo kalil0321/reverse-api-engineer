@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -151,3 +152,12 @@ def test_list_json_honours_limit(history, tmp_path):
     result = CliRunner().invoke(cli.main, ["list", "--json", "--limit", "1"])
     assert result.exit_code == 0, result.output
     assert len(json.loads(result.output)) == 1
+
+
+@pytest.mark.parametrize("given", ["0", "17", "1.5", "abc"])
+def test_a_number_of_parallel_runs_is_between_1_and_16(given):
+    from reverse_api.cli.options import Count
+
+    assert Count(16).convert("16", None, None) == 16
+    with pytest.raises(click.BadParameter, match="from 1 to 16"):
+        Count(16).convert(given, None, None)

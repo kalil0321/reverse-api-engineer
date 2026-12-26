@@ -49,9 +49,9 @@ class Bridge:
         self.verified = False  # the agent called report_client_verified in this run
         self.workspace: tuple[Path, Path | None] | None = None  # the run's folder and its synced copy
         self.stopping = False  # the run is already on its way out: stopped once, or ended while it waited
-        self.stopped_early = False  # stopped before its engine's task was there to cancel
         self.turn = threading.RLock()  # whose turn it is, the user's or the agent's: the app and the run both change it
         self.failed = False  # the engine already said why the run failed
+        self.report: Callable[[str], None] = view.error  # an error to show even once /new left the run
         self.on_stop: Callable[[], None] | None = None  # how esc stops a stretch that has no asyncio task
         self.reset_plan()
 
@@ -65,8 +65,7 @@ class Bridge:
                 self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
             except RuntimeError:
                 self.loop, self.task = None, None
-            if self.stopped_early and self.task is not None:
-                self.stopped_early = False
+            if self.stopping and self.task is not None:
                 self.task.cancel()
 
     def cancel(self) -> bool:
@@ -77,7 +76,7 @@ class Bridge:
             stop()
             return True
         if self.task is None:
-            self.stopping = self.stopped_early = True
+            self.stopping = True  # bind_task does the rest
             return True
         if self.loop and self.task and not self.task.done():
             # Cancelling again would cut the SDK's cleanup short and leave its CLI process behind.
@@ -443,6 +442,8 @@ class LedgerUI:
         _ = message
 
     def sync_error(self, message: str) -> None:
+        if self.st.leaving:
+            self.b.report(f"sync error: {message}")
         self.view.notice(f"sync error: {message}")
         self._changed()
 

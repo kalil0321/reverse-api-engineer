@@ -76,7 +76,6 @@ class PastRuns:
 
     def resume(self, run_id: str) -> None:
         """Reopen a past run's SDK session; the next message in the bar continues its conversation."""
-        st = self.session.st
         run = context.session_manager.get_run(run_id)
         self.session.view.command("/resume", run_id)
         if run is None:
@@ -92,26 +91,27 @@ class PastRuns:
                 self.session.view.notice(f"run {run_id} saved no session, so it cannot continue · /history re-engineers it")
                 self.session.invalidate()
 
-            if st.waiting:
-                show()  # the open conversation goes on under it
-            else:
-                self.switch(show)
+            self.switch(show, keep_open=True)
         self.session.invalidate()
 
-    def switch(self, then: Callable[[], None]) -> None:
-        """Leaves the open conversation for another, once it has closed: their last and first lines would interleave."""
+    def switch(self, then: Callable[[], None], keep_open: bool = False) -> None:
+        """Leaves the open conversation for another, once it has closed: their last and first lines would interleave.
+        ``keep_open`` lets one that waits for a message go on instead."""
         session, st = self.session, self.session.st
         with session.bridge.turn:
             at_work = st.busy and not session.bridge.stopping
-            if st.waiting or st.opening:
+            if (st.waiting and not keep_open) or st.opening:
                 session.end_run()
+            messages: list[str] = []
+            if not at_work:
+                messages, st.queue = st.queue, []
             closing = st.running and not at_work
             if closing:
                 session.after_run = then
         if at_work:
             session.view.notice("a run is in progress · esc stops it")
             return
-        session.give_back("written before you picked this run")
+        session.give_back(messages, "written before you picked this run")
         if not closing:
             then()
 

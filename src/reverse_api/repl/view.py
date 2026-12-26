@@ -116,6 +116,10 @@ class LedgerView:
         """Whether this comes from the run /new left, still closing on its own threads: the page is the user's now."""
         return self.st.leaving and threading.get_ident() != self._app_thread
 
+    def fold(self, more: bool = True) -> None:
+        if more and not self._left():
+            self.st.folded = True
+
     def out(self, inline: RenderableType | Raw, full: RenderableType | Raw | None = None) -> None:
         with self._lock:
             if self._left():
@@ -154,7 +158,7 @@ class LedgerView:
         grid.add_column(max_width=min(92, width() - 8))
         body = Text("\n".join(shown), style=f"italic {DIM}")
         if len(shown) < len(lines) and not live:
-            self.st.folded = True
+            self.fold()
             body.append(f"\n+{len(lines) - len(shown)} lines · ctrl+o full output", style=DIM)
         grid.add_row(Text("┊", style=HAIRLINE), body)
         return grid
@@ -317,7 +321,7 @@ class LedgerView:
         # Browser tools answer in markdown; their heading marks are noise in a receipt.
         lines = [re.sub(r"^#+\s+", "", line.rstrip()) for line in lines if line.strip()] or ["done"]
         more = max(0, len(lines) - OUTPUT_PREVIEW)
-        self.st.folded = self.st.folded or more > 0
+        self.fold(more > 0)
         # The full copy is only styled if ctrl+o asks for it: tool output can run to thousands of lines.
         self.out(block(lines[:OUTPUT_PREVIEW], more, cut=True), Deferred(lambda: block(lines, 0, cut=False)))
 
@@ -340,7 +344,7 @@ class LedgerView:
         """Written code, previewed from its first definition; ctrl+o shows all of it."""
         total = source.count("\n") + 1
         first = first_definition(source)
-        self.st.folded = self.st.folded or total > CODE_PREVIEW
+        self.fold(total > CODE_PREVIEW)
         preview = Syntax(
             source, language, theme=CODE_THEME, line_numbers=True, line_range=(first, first + CODE_PREVIEW - 1), background_color="default"
         )
@@ -363,7 +367,7 @@ class LedgerView:
         for row in shown:
             row.no_wrap, row.overflow = True, "ellipsis"  # a wrapped line would start again at the left edge; ctrl+o keeps it whole
         if len(rows) > len(shown):
-            self.st.folded = True
+            self.fold()
             shown.append(Text.assemble(" " * (INDENT + 2), (f"+{len(rows) - len(shown)} lines · ctrl+o full output", DIM)))
         self.out(Group(*shown), Group(*rows))
 
@@ -417,7 +421,7 @@ class LedgerView:
         self.gap()
         self.out("\n".join(lines))
         self.out("")
-        st.last_client = path
+        st.last_client = st.last_client if self._left() else path
 
     def run_details(self, run: dict[str, Any]) -> None:
         """A past run picked in /history: when and how it ran, what it cost, where its client is."""

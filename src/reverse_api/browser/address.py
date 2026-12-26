@@ -20,8 +20,10 @@ def normalize_url(url: str) -> str:
 def typed_address(text: str) -> str:
     """What the address bar would open for these words: the address they give, else a search on Google.
     Anything shaped like an address is opened, never searched: it can be private."""
-    text = text.strip()
-    if has_scheme(text) or re.match(r"[^\s/?#]+[/?#]\S", text):
+    text = text.strip().lstrip("/")
+    first_word = text.split(None, 1)[0] if text else ""
+    # Words that hold a query are not searched either: it can be a token.
+    if has_scheme(text) or re.search(r"[/=]|[?#]\S|:\S*@", first_word) or re.search(r"[?&]\S+=", text):
         text = re.sub(r"\s", "%20", text)
     if has_scheme(text):
         return text

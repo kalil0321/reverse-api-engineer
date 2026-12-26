@@ -108,6 +108,8 @@ def run_manual_capture(
     except CancelledError:
         return {"error": "interrupted"}
     _require_browser(own_chrome)  # before a run is recorded, so none is left behind
+    if session is not None and session.stopping:
+        return {"error": "interrupted"}
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
@@ -135,8 +137,8 @@ def run_manual_capture(
                 paths={"har_dir": str(get_har_dir(run_id, output_dir))},
             )
 
-    if browser.stopped:
-        # Stopped rather than finished: the capture is saved, and /history can engineer it later.
+    if browser.stopped or (session is not None and session.stopping):
+        # Stopped rather than finished, or stopped while it was being saved: the capture is saved, and /history can engineer it later.
         return {"run_id": run_id, "error": "interrupted"}
 
     if reverse_engineer:
