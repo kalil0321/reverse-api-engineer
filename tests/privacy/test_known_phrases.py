@@ -205,6 +205,8 @@ WRITTEN_DURING_A_RUN = [
     ("PASSWORD_ADMIN", "44773218", "44773218"),
     *((name, ROUND, ROUND) for name in ("SITE_PASSWORD", "SITE_PASSWORD_2", "PASSWORD_ADMIN", "PASSWORD_ACCOUNT", "PASSWORD_DAVID")),
     *((name, SHOUTED, SHOUTED) for name in ("SITE_PASS_2", "SITE_PASS2", "SITE_PWD_2", "SITE_PWD2", "sitePass", "sitePass2")),
+    *((name, SHOUTED, SHOUTED) for name in ("PassWord", "sitePassWord", "sitePassWord2", "userPassPhrase")),
+    ("userPassCode", "834921", "834921"),
     ("SITE_PASS_2", '"Blue Sky"', "Blue Sky"),
     *(("PASSWORD_ENCRYPTION_KEY", f'"{value}"', value) for value in [f"k7Q#{word()}#{word()}"]),
     ("PASSWORD_RESET_API_KEY", "k7Qdecadefacade", "k7Qdecadefacade"),
