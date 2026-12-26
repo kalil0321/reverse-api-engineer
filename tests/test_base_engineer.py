@@ -1,5 +1,6 @@
 """Tests for engines/base.py - BaseEngineer abstract class."""
 
+import asyncio
 import os
 import shlex
 import sys
@@ -773,6 +774,78 @@ class TestSyncFolderNaming:
         assert not asked[0].pop("wanted")(), "the run is over"
         assert eng.sync.watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
+
+    @pytest.mark.parametrize("stop", [KeyboardInterrupt, asyncio.CancelledError])
+    def test_a_stopped_run_says_so_to_the_one_that_names_its_folder(self, tmp_path, monkeypatch, stop):
+        import threading
+        import time
+
+        from reverse_api.engines.runner import _run
+
+        gave_up, asked = [], threading.Event()
+
+        def slow_name(prompt, wanted, **kwargs):
+            asked.set()
+            deadline = time.monotonic() + 5
+            while wanted() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            gave_up.append(not wanted())
+            return "jobs_api"
+
+        async def stopped():
+            assert asked.wait(5)
+            raise stop
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", slow_name)
+        monkeypatch.setattr(eng, "analyze_and_generate", stopped)
+        _run(eng, [])
+        assert gave_up == [True]
+        assert not (tmp_path / "scripts").exists(), "nothing was written, so nothing is copied"
+
+    @pytest.mark.parametrize(("written", "copied"), [("api_client.py", True), ("draft.tmp", False)])
+    def test_a_stopped_run_is_copied_when_it_still_wrote_something(self, tmp_path, monkeypatch, written, copied):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        eng.sync.start()
+        eng.sync._naming.join(5)
+        assert not (tmp_path / "scripts").exists()
+        (eng.scripts_dir / written).write_text("print('jobs')\n")
+        eng.sync.stop()
+        assert bool(list(tmp_path.glob("scripts/*/api_client.py"))) == copied and (tmp_path / "scripts").exists() == copied
+
+    @pytest.mark.parametrize("broken", ["has_files", "get_available_directory", "Path"], ids=["unreadable", "no room", "folder gone"])
+    def test_a_stopped_run_that_cannot_be_copied_keeps_its_result(self, tmp_path, monkeypatch, broken):
+        from reverse_api.engines.runner import _run
+
+        async def stopped():
+            eng.sync._naming.join(5)
+            (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
+            error = asyncio.CancelledError()
+            error.partial_result = {"script_path": "api_client.py"}
+            raise error
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        failing = MagicMock(side_effect=PermissionError("no"))
+        if broken == "Path":
+            failing = MagicMock(cwd=failing)
+        real = {"has_files": [False, PermissionError("no")]}.get(broken)
+        monkeypatch.setattr(f"reverse_api.engines.syncing.{broken}", MagicMock(side_effect=real) if real else failing)
+        monkeypatch.setattr(eng, "analyze_and_generate", stopped)
+        assert _run(eng, []).result == {"script_path": "api_client.py"}
+        eng.ui.sync_error.assert_called_once()
+
+    def test_a_run_stopped_in_a_session_stays_stopped_once_the_session_is_gone(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        session = MagicMock(stopping=False)
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", session)
+        monkeypatch.setattr(eng.sync, "folder_name", lambda: "jobs_api")
+        eng.sync.start()
+        session.stopping = True
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", None)
+        assert eng.sync.was_stopped()
+        eng.sync.stop()
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
         import threading

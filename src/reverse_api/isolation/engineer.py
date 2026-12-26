@@ -194,13 +194,24 @@ def _entries(path: Path) -> list[Any]:
     return entries if isinstance(entries, list) else []
 
 
-def _messages(goal: str, additional: str | None, observed: dict[str, Any], language: str) -> list[dict[str, str]]:
+_RECEIPT_LINE = (
+    '- `README.md` ends with a section "Permission and limits": the requests that write something on the site, or "it only reads"; '
+    "the delay and the number of requests a run is held to in your code, or that it has none; what the code does on a 401, a 403 and a 429; "
+    "the User-Agent it sends, or only that it names a person or a company; the kinds of data about people it returns, or that the "
+    "traffic you were given shows none; no name, address or other value of a person or a company; and, "
+    "for the user to do before running it: confirm they have the right to, and read the site's terms and robots.txt, which you have not seen."
+)
+
+
+def _messages(goal: str, additional: str | None, observed: dict[str, Any], language: str, receipt: bool = False) -> list[dict[str, str]]:
     dependency = _DEPENDENCY_FILES.get(language)
     system = prompts.load(
         "isolated/system",
         language=_LANGUAGE_NAMES.get(language, "Python"),
         client_filename=_client_filename(language),
-        dependency_file_line=f"- `{dependency}`: the libraries the client needs." if dependency else "",
+        dependency_file_line="\n".join(
+            line for line in (f"- `{dependency}`: the libraries the client needs." if dependency else "", _RECEIPT_LINE if receipt else "") if line
+        ),
     )
     user = prompts.load(
         "isolated/user",
@@ -414,6 +425,7 @@ def _run(
     run_data = context.session_manager.get_run(run_id) or {}
     goal = prompt or str(run_data.get("prompt") or "Reverse engineer the captured API")
     language = str(context.config_manager.get("output_language", "python") or "python")
+    receipt = context.config_manager.get("generate_receipt") is True
     try:
         observed = traffic.observe(_entries(har), origins=policy.allowed_origins or None)
     except (UnicodeError, ValueError, RecursionError) as e:
@@ -433,7 +445,7 @@ def _run(
     emit({"event": "progress", "message": "analysis_started"})
     with _client(endpoint) as client:
         context_length = _check_model(client, model)
-        answer, usage = _ask(client, model, _messages(goal, additional, observed, language), context_length)
+        answer, usage = _ask(client, model, _messages(goal, additional, observed, language, receipt), context_length)
     files = _files(answer, language)
     client_path = _write(files, destination)
     console.print(f" [green]wrote[/green] {escape(str(client_path))}")

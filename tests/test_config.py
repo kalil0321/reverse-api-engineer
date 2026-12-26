@@ -215,6 +215,7 @@ class TestDefaultConfig:
             "real_time_sync",
             "generate_cli",
             "generate_mcp",
+            "generate_receipt",
             "manual_browser",
             "editor",
             "sdk",

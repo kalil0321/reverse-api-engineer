@@ -77,6 +77,7 @@ async def _generate_folder_name_in_time(prompt: str, wanted: Callable[[], bool])
 
 async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = lambda: True) -> str:
     """Async helper to generate folder name using Claude Agent SDK."""
+    import asyncio
     import logging
 
     from claude_agent_sdk import (
@@ -99,21 +100,34 @@ async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = 
         **build_sdk_settings(),
     )
 
-    folder_name = ""
-
+    from ..engines.claude.stopping import interrupt
     from ..prompts import FOLDER_NAME_PROMPT
 
-    async with ClaudeSDKClient(options=options) as client:
-        if not wanted():  # stopped while the SDK started: nothing is asked, nor paid for
-            return _slugify(prompt)
-        await client.query(FOLDER_NAME_PROMPT.format(prompt=prompt))
-
+    async def answer(client: ClaudeSDKClient) -> str:
+        folder_name = ""
         async for message in client.receive_response():
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):
                         folder_name = block.text.strip().lower()
                         break
+        return folder_name
+
+    async with ClaudeSDKClient(options=options) as client:
+        if not wanted():  # stopped while the SDK started: nothing is asked, nor paid for
+            return _slugify(prompt)
+        await client.query(FOLDER_NAME_PROMPT.format(prompt=prompt))
+        reading = asyncio.ensure_future(answer(client))
+        try:
+            while not reading.done():
+                await asyncio.wait({reading}, timeout=0.1)
+                if not (reading.done() or wanted()):  # stopped since: the client still closes its own way
+                    await interrupt(client)
+                    return _slugify(prompt)
+            folder_name = reading.result()
+        finally:
+            reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)  # over before the client closes
 
     # Clean up the name to be filesystem-safe
     name = re.sub(r"[^a-z0-9_]", "_", folder_name)

@@ -80,6 +80,7 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "output_dir": (str, type(None)),
     "generate_cli": (bool,),
     "generate_mcp": (bool,),
+    "generate_receipt": (bool,),
 }
 
 _TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", float: "a decimal", list: "a list", type(None): "null"}
@@ -173,6 +174,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "real_time_sync": True,  # Enable real-time file sync during engineering
     "generate_cli": False,  # also write a CLI over the client
     "generate_mcp": False,  # also write an MCP server over the client
+    "generate_receipt": True,  # end the client's README with a section on permission and limits
     "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
 }
 

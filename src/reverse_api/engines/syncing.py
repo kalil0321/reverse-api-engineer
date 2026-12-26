@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..runs.naming import FOLDER_NAME_WAIT, _slugify, generate_folder_name, safe_folder_name
-from ..runs.sync import FileSyncWatcher, get_available_directory
+from ..runs.sync import FileSyncWatcher, get_available_directory, has_files
 
 if TYPE_CHECKING:
+    from ..repl.ledger import Bridge
     from .base import BaseEngineer
 
 
@@ -22,18 +23,18 @@ class ClientSync:
         self._naming: threading.Thread | None = None
         self._lock = threading.Lock()
         self._closed = False
+        self.stopped = False  # the run was stopped: a name for its folder is no longer waited for
+        self._session: Bridge | None = None
+        self._unopened: str | None = None  # the folder of a run stopped before it wrote anything
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts."""
-        from ..repl.ledger import active
-
-        session = active()
         # A model is asked, outside any budget. Not for a session only opened, which is to cost nothing until it is
         # written to, nor for a run already stopped.
         paid = self.engineer.max_cost is None and not self.engineer.resume_session
 
         def wanted() -> bool:
-            return not (self.is_closed() or (session and session.stopping))
+            return not (self.is_closed() or self.was_stopped())
 
         if self.engineer.names_folder_with_claude and paid and wanted():
             name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False, wanted=wanted)
@@ -46,11 +47,15 @@ class ClientSync:
         writes first is copied once the folder opens. A copy that cannot be made is reported; the run goes on."""
         if not self.engineer.enable_sync:
             return
+        self.was_stopped()  # the session is still there
 
         def name_then_open() -> None:
             try:
                 name = self.folder_name()
                 if self.is_closed():
+                    return
+                if self.was_stopped() and not has_files(self.engineer.scripts_dir):
+                    self._unopened = name  # opened at the end, if the run still writes something
                     return
                 watcher, local_dir = self.open_watcher(name)
                 with self._lock:
@@ -67,6 +72,14 @@ class ClientSync:
         self._naming = threading.Thread(target=name_then_open, daemon=True)
         self._naming.start()
 
+    def was_stopped(self) -> bool:
+        from ..repl.ledger import active
+
+        self._session = self._session or active()  # kept: it can be gone before the run is
+        if self._session is not None and self._session.stopping:
+            self.stopped = True
+        return self.stopped
+
     def is_closed(self) -> bool:
         with self._lock:
             return self._closed
@@ -75,7 +88,7 @@ class ClientSync:
         return Path.cwd() / "scripts"
 
     def failed(self, error: Exception) -> None:
-        self.engineer.ui.sync_error(f"The run could not be copied to ./{self.local_root().name}: {error}")
+        self.engineer.ui.sync_error(f"The run could not be copied to ./scripts: {error}")
 
     def open_watcher(self, base_name: str) -> tuple[FileSyncWatcher, Path]:
         """A started watcher on a folder of the run's own, with what the agent already wrote copied into it."""
@@ -107,6 +120,12 @@ class ClientSync:
         if self._naming is not None:
             self._naming.join(timeout=FOLDER_NAME_WAIT + 15)
             self._naming = None
+        name, self._unopened = self._unopened, None
+        try:
+            if name and has_files(self.engineer.scripts_dir):
+                self.watcher, self.engineer.local_scripts_dir = self.open_watcher(name)
+        except Exception as e:
+            self.failed(e)
         with self._lock:
             self._closed = True  # a folder that opens later stops at once
             watcher, self.watcher = self.watcher, None

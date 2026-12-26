@@ -43,20 +43,30 @@ def run_session(
     if run is not None:
         session.st.engineer_target, session.st.engineer_chosen = (str(target), str(run.get("prompt") or "")), True
     session.menus.find_target()
+    left = False  # by the user: a session that breaks shows its error instead of the conversation
     try:
         try:
             with contextlib.suppress(KeyboardInterrupt):
                 asyncio.run(session.run())
+            left = True
         finally:
-            # The loop's handlers went with it; another kill while the run wraps up still exits normally, so atexit runs.
-            for name in ("SIGTERM", "SIGHUP"):
-                if hasattr(signal, name):
-                    signal.signal(getattr(signal, name), exit_on_signal)
+            # The loop's handlers went with it. The run is saved all the same when the terminal closes, and on a kill;
+            # one more kill exits normally, so atexit runs.
+            signal.signal(signal.SIGTERM, lambda *_: signal.signal(signal.SIGTERM, exit_on_signal))
+            if hasattr(signal, "SIGHUP"):
+                signal.signal(signal.SIGHUP, lambda *_: None)
             session.end_worker()  # done already, unless the app itself failed
-            session.wait_for_run()
+            try:
+                # At once: the run can take a moment to close. The terminal can be gone, or the user press ctrl+c again.
+                with contextlib.suppress(OSError, KeyboardInterrupt):
+                    if left:
+                        session.print_transcript(over=False)
+            finally:
+                session.wait_for_run()
     finally:
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session
-    session.print_transcript()
+    with contextlib.suppress(OSError):
+        session.print_transcript()
 
 
 def exit_on_signal(signum: int, _frame: Any) -> None:
