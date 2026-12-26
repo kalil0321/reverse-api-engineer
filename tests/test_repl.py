@@ -2862,7 +2862,8 @@ class TestReviewedSession:
             pytest.fail("the ctrl+c escaped, so the transcript would not print")
 
     @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no SIGHUP")
-    def test_closing_the_terminal_while_the_run_is_saved_loses_nothing(self, app_session, monkeypatch):
+    @pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
+    def test_a_closed_terminal_or_a_kill_while_the_run_is_saved_loses_nothing(self, app_session, monkeypatch, name):
         import os
 
         from reverse_api.repl import entry
@@ -2876,7 +2877,7 @@ class TestReviewedSession:
 
         monkeypatch.setattr(entry, "Session", lambda: session)
         monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "print_transcript", lambda over=True: over or os.kill(os.getpid(), signal.SIGHUP))
+        monkeypatch.setattr(session, "print_transcript", lambda over=True: over or os.kill(os.getpid(), getattr(signal, name)))
         before = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
         try:
             entry.run_session()

@@ -877,11 +877,26 @@ class TestSyncFolderNaming:
         eng.sync.stop()
         assert bool(list(tmp_path.glob("scripts/*/api_client.py"))) == copied and (tmp_path / "scripts").exists() == copied
 
-    def test_a_stopped_run_that_cannot_be_copied_keeps_its_result(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("broken", ["has_files", "get_available_directory", "Path"], ids=["unreadable", "no room", "folder gone"])
+    def test_a_stopped_run_that_cannot_be_copied_keeps_its_result(self, tmp_path, monkeypatch, broken):
+        from reverse_api.engines.runner import _run
+
+        async def stopped():
+            eng.sync._naming.join(5)
+            (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
+            error = asyncio.CancelledError()
+            error.partial_result = {"script_path": "api_client.py"}
+            raise error
+
         eng = self._engineer(tmp_path, monkeypatch)
-        eng.sync._unopened = "jobs_api"
-        monkeypatch.setattr("reverse_api.engines.syncing.has_files", MagicMock(side_effect=PermissionError("no")))
-        eng.sync.stop()
+        eng.sync.stopped = True
+        failing = MagicMock(side_effect=PermissionError("no"))
+        if broken == "Path":
+            failing = MagicMock(cwd=failing)
+        real = {"has_files": [False, PermissionError("no")]}.get(broken)
+        monkeypatch.setattr(f"reverse_api.engines.syncing.{broken}", MagicMock(side_effect=real) if real else failing)
+        monkeypatch.setattr(eng, "analyze_and_generate", stopped)
+        assert _run(eng, []).result == {"script_path": "api_client.py"}
         eng.ui.sync_error.assert_called_once()
 
     def test_a_run_stopped_in_a_session_stays_stopped_once_the_session_is_gone(self, tmp_path, monkeypatch):

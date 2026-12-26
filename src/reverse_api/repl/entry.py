@@ -50,10 +50,11 @@ def run_session(
                 asyncio.run(session.run())
             left = True
         finally:
-            # The loop's handlers went with it; another kill while the run wraps up still exits normally, so atexit runs.
-            signal.signal(signal.SIGTERM, exit_on_signal)
+            # The loop's handlers went with it. The run is saved all the same when the terminal closes, and on a kill;
+            # one more kill exits normally, so atexit runs.
+            signal.signal(signal.SIGTERM, lambda *_: signal.signal(signal.SIGTERM, exit_on_signal))
             if hasattr(signal, "SIGHUP"):
-                signal.signal(signal.SIGHUP, lambda *_: None)  # the terminal closes: the run is saved all the same
+                signal.signal(signal.SIGHUP, lambda *_: None)
             session.end_worker()  # done already, unless the app itself failed
             try:
                 # At once: the run can take a moment to close. The terminal can be gone, or the user press ctrl+c again.

@@ -88,7 +88,7 @@ class ClientSync:
         return Path.cwd() / ("docs" if self.engineer.output_mode == "docs" else "scripts")
 
     def failed(self, error: Exception) -> None:
-        self.engineer.ui.sync_error(f"The run could not be copied to ./{self.local_root().name}: {error}")
+        self.engineer.ui.sync_error(f"The run could not be copied to ./scripts: {error}")
 
     def open_watcher(self, base_name: str) -> tuple[FileSyncWatcher, Path]:
         """A started watcher on a folder of the run's own, with what the agent already wrote copied into it."""
