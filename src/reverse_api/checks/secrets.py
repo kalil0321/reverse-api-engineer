@@ -43,6 +43,7 @@ _DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"')
 _SINGLE_QUOTED_RE = re.compile(r"'([^']{0,65536})'")
 _INLINE_COMMENT_RE = re.compile(r"\s#")
 _COOKIE_PAIR_RE = re.compile(r"\s{0,16}[A-Za-z0-9_.-]{1,128}=(?!=)")
+_WORD_SPLIT_RE = re.compile(r"[\s,]+")
 _URL_RE = re.compile(r"\bhttps?://[^\s\"'`<>]{1,4096}", re.IGNORECASE)
 _BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]{0,4096}$")
 _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]{1,128}$")
@@ -211,6 +212,21 @@ def _mixes_letters_and_digits(value: str) -> bool:
     return any(c.isdigit() for c in value) and any(c.isalpha() for c in value)
 
 
+def _strip_quotes(value: str) -> str:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def _unquote_word(word: str) -> str:
+    """Strip one pair of matching quotes around a token, or around the value in a ``name="value"`` parameter."""
+    if (m := _COOKIE_PAIR_RE.match(word)) and len(word) - m.end() >= 2:
+        rhs = word[m.end() :]
+        if rhs[0] == rhs[-1] and rhs[0] in ("'", '"'):
+            return rhs[1:-1]
+    return _strip_quotes(word)
+
+
 def _literal_secret(value: str, min_len: int, *, cookie: bool, mixed: bool = False) -> str | None:
     """Judged part by part, so a hardcoded part is found beside an interpolated one: a cookie's values, a header's words.
 
@@ -218,9 +234,9 @@ def _literal_secret(value: str, min_len: int, *, cookie: bool, mixed: bool = Fal
     if cookie:
         # A cookie's values are short; Base64 padding elsewhere is no cookie pair.
         pairs = [(m.end() if (m := _COOKIE_PAIR_RE.match(part)) else 0, part) for part in value.split(";")]
-        words, min_len = [part[start:].strip() for start, part in pairs], _MIN_ENV_VALUE_LEN
+        words, min_len = [_strip_quotes(part[start:].strip()) for start, part in pairs], _MIN_ENV_VALUE_LEN
     else:
-        words = value.split()
+        words = [_unquote_word(part) for part in _WORD_SPLIT_RE.split(value) if part]
     for word in words:
         if mixed and not _mixes_letters_and_digits(word):
             continue
@@ -229,15 +245,42 @@ def _literal_secret(value: str, min_len: int, *, cookie: bool, mixed: bool = Fal
     return None
 
 
+def _preceding_slashes(line: str, pos: int, floor: int = 0) -> int:
+    slashes = 0
+    i = pos - 1
+    while i >= floor and line[i] == "\\":
+        slashes += 1
+        i -= 1
+    return slashes
+
+
+def _closing_quote(line: str, start: int, quote: str, *, escaped: bool) -> tuple[int, int]:
+    """Return ``(value_end, next_pos)`` for a string opened by ``quote`` at ``start - 1``."""
+    if escaped:
+        end = line.find(quote, start)
+        if end < 0:
+            return len(line), len(line)
+        value_end = end - 1 if _preceding_slashes(line, end, start) % 2 == 1 else end
+        return value_end, end + 1
+    pos = start
+    while (end := line.find(quote, pos)) >= 0:
+        if _preceding_slashes(line, end, start) % 2 == 0:
+            return end, end + 1
+        pos = end + 1
+    return len(line), len(line)
+
+
 def _named_strings(pattern: re.Pattern[str], line: str) -> Iterator[tuple[str, str]]:
     """Each name ``pattern`` finds on the line with the quoted string it is given, whole however long, in linear time."""
     pos = 0
     while match := pattern.search(line, pos):
-        end = line.find(match["quote"], match.end())
-        end = len(line) if end < 0 else end
+        quote = match["quote"]
+        escaped = _preceding_slashes(line, match.start("quote")) % 2 == 1
+        end, next_pos = _closing_quote(line, match.end(), quote, escaped=escaped)
         groups = match.groupdict()
-        yield groups["name"] or groups["option"], line[match.end() : end]
-        pos = end + 1
+        raw = line[match.end() : end]
+        yield groups["name"] or groups["option"], raw if escaped else raw.replace(f"\\{quote}", quote)
+        pos = next_pos
 
 
 def _parse_dotenv_line(line: str) -> tuple[str, str] | None:

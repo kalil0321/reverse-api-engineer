@@ -103,6 +103,8 @@ def list_runs(
         runs = [r for r in runs if model.lower() in _text(r.get("model")).lower()]
     if search:
         runs = [r for r in runs if search.lower() in _text(r.get("prompt")).lower()]
+    if limit is not None:
+        runs = runs[:limit]
 
     if not runs:
         if as_json:
@@ -112,9 +114,6 @@ def list_runs(
         else:
             console.print("No matching runs found.")
         return
-
-    if limit is not None:
-        runs = runs[:limit]
 
     base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
     # Only --json shows local_path.
