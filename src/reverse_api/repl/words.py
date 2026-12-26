@@ -7,10 +7,12 @@ import re
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import PureWindowsPath
 from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from ..runs.clients import SCRIPT_EXTENSIONS
 from .describe import first_line
 
 URL_IN_PROMPT = re.compile(r"https?://([^/\s]+)|\b((?:[\w-]+\.)+(?:com|io|co|ch|de|fr|uk|org|net|dev|ai|app|so|sh|eu|jobs))\b")
@@ -30,6 +32,9 @@ def open_target(target: str) -> None:
     """Open a clicked link: files with the system's default app, URLs in the browser."""
     path = file_path(target) if target.startswith("file://") else target
     if sys.platform == "win32":
+        # Windows runs a program it is asked to open: its folder is opened instead.
+        if "://" not in path and PureWindowsPath(path).suffix.lower() in SCRIPT_EXTENSIONS:
+            path = str(PureWindowsPath(path).parent)
         os.startfile(path)  # type: ignore[attr-defined]  # noqa: S606
         return
     opener = "open" if sys.platform == "darwin" else "xdg-open"

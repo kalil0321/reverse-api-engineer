@@ -108,7 +108,7 @@ def _classify_error(error: str | BaseException | None, *, default: str = "unknow
     else:
         msg = error
     low = msg.lower()
-    if "permission denied" in low or "errno 13" in low:
+    if "permission denied" in low or "errno 13" in low or "[winerror 5]" in low:
         return "permission_denied"
     if "interrupted" in low:
         return "interrupted"

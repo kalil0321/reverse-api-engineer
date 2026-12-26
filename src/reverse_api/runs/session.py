@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..system.files import move_over
+
 EARLIER_SESSIONS = "earlier_sessions"
 """The field of a run with the sessions its last one took the place of: their id, SDK and folder. Older lines have none."""
 
@@ -239,10 +241,10 @@ class SessionManager:
             if (not parses or lossy) and self.history_path.exists():
                 # Kept so that its runs can still be recovered by hand.
                 backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
-                self.history_path.replace(backup)
+                move_over(self.history_path, backup)
                 why = "unreadable history" if not parses else "history, part of which cannot be saved back,"
                 print(f"warning: kept the {why} as {backup}", file=sys.stderr)
-            temp_path.replace(self.history_path)
+            move_over(temp_path, self.history_path)
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)

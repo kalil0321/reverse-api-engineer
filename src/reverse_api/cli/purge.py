@@ -15,6 +15,7 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
+from ..inputs import folder_problem
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 from ..paths import get_app_dir
 from ..runs import context
@@ -202,6 +203,8 @@ def purge(
         _misuse("--json asks nothing: add --yes to remove, or --dry-run to look", as_json)
     if output_dir is not None and not output_dir.strip():
         _misuse("--output-dir is empty: name the folder, or leave the option out for every folder rae knows", as_json)
+    if output_dir is not None and (problem := folder_problem(output_dir)):
+        _misuse(f"--output-dir cannot be used: {problem}", as_json)
     history, only = context.session_manager, output_dir is not None
     output_dir = output_dir or context.config_manager.get("output_dir")
     found, runs = traces(history, output_dir, only=only), {run["run_id"]: run for run in history.history}

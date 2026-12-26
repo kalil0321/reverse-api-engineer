@@ -1,6 +1,7 @@
 """Shared test fixtures."""
 
 import atexit
+import functools
 import json
 import os
 import shutil
@@ -44,6 +45,12 @@ def app_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setattr("reverse_api.runs.scripts._find_uv", lambda: None)
     # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", _NoClaude)
+    # Nor through the processes a batch starts, which hold none of these patches.
+    from reverse_api.cli import batch
+
+    real, no_agent = batch._command, "raise SystemExit('tests start no agent')"
+    command = functools.wraps(real)(lambda *given: [sys.executable, "-c", no_agent, "", *real(*given)[4:]])
+    monkeypatch.setattr(batch, "_command", command)
     # What an earlier test found on the PATH stays out of this one.
     monkeypatch.setattr("reverse_api.browser.agentbrowser._SHELL_INVOKER", None)
     # Each test starts unisolated, whatever the shell running them says; a policy turned on stays in its test.

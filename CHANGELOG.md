@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
+- A run refuses a setting it cannot use, a start address no browser can open, and an output folder that cannot be made, before a browser or a model starts, and says what it expects. An `sdk` rae does not know no longer runs on Claude, nor an `agent_provider` on another browser, an option is never taken for the value of the one before it (`--url --dry-run`), and `Python` is read as `python`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
 ### Fixed
@@ -38,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
 - The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
 - The agent is told to stop only the programs it started, by their id, never by name.
+- On Windows: a client kept in OneDrive is no longer taken for a link; the command that runs a client keeps its path in Git Bash; `show` can be piped; clicking a client opens its folder instead of running it; Ctrl-C no longer stops the OpenCode or Ollama server rae started; settings and history are saved while another rae reads them.
+- A settings file written by PowerShell in UTF-16 is read, and a Windows path with single backslashes in it gets an error that says how to write it.
 - Python clients list their packages in a `requirements.txt`, with the versions they were tested with, which `run` installs.
 - The agent waits for its client's last run to end before it reports, or says that it checked only a part.
 - `batch` no longer calls a complete list `partial` because the browser did not open.

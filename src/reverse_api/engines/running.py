@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,10 +20,12 @@ class RunCommand:
 
     @staticmethod
     def quoted(path: str | Path) -> str:
-        """The path quoted for the platform's shell. On Windows, one with a space gets double quotes:
-        a path holding `$` or a backtick is not supported there, since PowerShell expands them."""
+        """The path quoted for the platform's shell. On Windows it reads the same in cmd, PowerShell and Git Bash, which
+        drops backslashes; a path holding `$` or a backtick is not supported there, since the last two expand them.
+        One that needs no quotes gets none: PowerShell prints a program named in quotes instead of running it."""
         if sys.platform == "win32":
-            return subprocess.list2cmdline([str(path)])
+            plain = str(path).replace("\\", "/")
+            return plain if re.fullmatch(r"[\w:/.\-]+", plain) else f'"{plain}"'
         return shlex.quote(str(path))
 
     def command(self) -> str:

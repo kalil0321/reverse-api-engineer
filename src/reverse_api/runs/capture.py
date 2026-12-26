@@ -17,6 +17,7 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
+from .. import inputs
 from ..browser.address import normalize_url
 from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
@@ -26,6 +27,7 @@ from ..output.payload import _missing_client_error
 from ..paths import get_har_dir
 from ..ui.terminal import ERROR_CTA
 from . import context
+from .clients import client_languages
 from .engineering import run_engineer
 from .naming import generate_run_id, get_timestamp
 from .records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
@@ -83,6 +85,21 @@ def _require_browser(own_chrome: bool) -> None:
             ) from exc
 
 
+def _refused_inputs(
+    sdk: str | None, url: str | None, output_dir: str | None, *, writes: bool = True, resume: dict[str, Any] | None = None, **options: Any
+) -> dict[str, Any] | None:
+    config = context.config_manager
+    if resume:  # a client that is there keeps its own language
+        writes = not client_languages(str(resume.get("run_id")), output_dir)
+    refused = inputs.refusal(
+        config, sdk, url=normalize_url(url) if url and not resume else None, output_dir=output_dir,
+        language=config.get("output_language") if writes else None, resume=resume, **options,
+    )  # fmt: skip
+    if refused:
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+    return refused
+
+
 def run_manual_capture(
     prompt: str | None = None,
     url: str | None = None,
@@ -101,6 +118,9 @@ def run_manual_capture(
     from ..browser.manual import ManualBrowser
     from ..repl.ledger import active
 
+    sdk = context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(sdk if reverse_engineer else None, url, output_dir, writes=reverse_engineer, model=model):
+        return refused
     session = active()
     try:
         own_chrome = _manual_browser(session) == "mine"
@@ -110,7 +130,6 @@ def run_manual_capture(
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
-    sdk = context.config_manager.get("sdk", "claude")
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
     if session is not None:
         session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
@@ -263,6 +282,8 @@ def run_auto_capture(
 
     # Read once: /settings may change the SDK while the browser is being prepared.
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(sdk, url, output_dir, browser=agent_provider, model=model, resume=resume):
+        return refused
     spec = sdk_for(sdk)
     if spec.agent is None:
         # Say it before any browser setup: this backend never drives one. A resumed run keeps

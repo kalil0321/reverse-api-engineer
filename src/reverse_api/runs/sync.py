@@ -15,6 +15,8 @@ from typing import TypedDict
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from ..system.files import names_another
+
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
     """A new folder under ``base_path``, created here so no two runs ever share one: ``base_name``, or that name with
@@ -368,17 +370,12 @@ def _should_skip_path(relative_path: Path) -> bool:
     return False
 
 
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-
-
 def _is_real_dir(path: Path) -> bool:
     try:
         st = path.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
+    return stat.S_ISDIR(st.st_mode) and not names_another(st)
 
 
 def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
@@ -419,7 +416,7 @@ def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
                 continue
             dest = final_dest_dir / relative
             if (
-                _is_link(st)
+                names_another(st)
                 or not stat.S_ISREG(st.st_mode)
                 or not _resolves_within(item.parent, source_dir)
                 or not _resolves_within(dest.parent, final_dest_dir)

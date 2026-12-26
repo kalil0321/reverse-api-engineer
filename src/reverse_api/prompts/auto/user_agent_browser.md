@@ -75,7 +75,7 @@ Before reverse engineering MUST flush HAR to the canonical file **exact path** b
 
 ```bash
 export AGENT_BROWSER_SESSION="{agent_browser_session}"
-{agent_browser_shell} network har stop {har_path}
+{agent_browser_shell} network har stop "{har_path}"
 {agent_browser_shell} close
 ```
 

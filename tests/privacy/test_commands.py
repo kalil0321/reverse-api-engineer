@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from reverse_api.engines.runner import run_engine
-from reverse_api.privacy.run import ending_well
+from reverse_api.privacy.run import ending_well, ending_well_in_powershell
 from tests.fake_secrets import fake_secret
 from tests.privacy.test_engines import build
 
@@ -70,6 +70,32 @@ def test_a_shell_that_stays_open_is_still_there_after_a_command(shell):
     """Copilot can run one command after another in the same shell."""
     script = "\n".join([ending_well("echo a; exit 3", apart=True), ending_well("exec false", apart=True), "echo still here"])
     assert _run(shell, script).stdout == "a\nExit code 3\nExit code 1\nstill here\n"
+
+
+@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
+def test_a_failed_powershell_command_ends_well_too(shell):
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell} here")
+    fails = f"& '{sys.executable}' -c 'import sys; print(1); sys.exit(4)'"
+    commands = [fails, f"{fails}; if ($false) {{ exit }}", "throw 'no'", "'a'; exit 3", "'fine'", "Get-Item ./nothing-of-that-name"]
+    script = "\n".join(f"{ending_well_in_powershell(command)}\n'--'" for command in commands)
+    done = subprocess.run([shell, "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=110)
+    native, apart, thrown, left, fine, last = (part.split() for part in done.stdout.split("--\n")[:6])
+    assert done.returncode == 0 and native == apart
+    assert (native, left, fine) == (["1", "Exit", "code", "4"], ["a", "Exit", "code", "3"], ["fine"])
+    assert "no" in thrown and thrown[-3:] == ["Exit", "code", "1"] and "Exit" not in last
+
+
+def test_claude_gives_each_shell_its_own_ending(tmp_path):
+    async def look(engineer):
+        for tool, ended in (("Bash", ending_well), ("PowerShell", ending_well_in_powershell)):
+            given = {"tool_name": tool, "tool_input": {"command": "exit 3", "timeout": 5}}
+            answer = await engineer._show_its_code(given, None, None)
+            seen.append(answer["hookSpecificOutput"]["updatedInput"] == {"command": ended("exit 3"), "timeout": 5})
+
+    seen = []
+    run_engine(build("claude", tmp_path, look))
+    assert seen == [True, True]
 
 
 def _before(tmp_path, given, secret=None):

@@ -148,6 +148,8 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
 }
 ```
 
+A run checks the settings it uses before it starts a browser or a model. It refuses one it cannot use, such as an unknown language or an address that is not one, and says what it expects; `agent --dry-run` says it too.
+
 - **Models**: Sonnet 5.6 (the default), Sonnet 5.5, Opus 5.6 (most capable), Opus 5.5, Opus 4.6 and Haiku 5.5 (fastest). Sonnet 4.6 and Haiku 4.5 are still accepted in config and by `--model`. For OpenCode see [models.dev](https://models.dev).
 - **SDK**: `claude` (default), `opencode`, `codex` (OpenAI Codex), `cursor`, `copilot` (GitHub Copilot), `hermes`, `agy` (the Antigravity CLI, on your agy sign-in), or `antigravity` (the Antigravity SDK, with a Gemini API key).
 - **Copilot**: a session runs as long as Copilot keeps sending events. `copilot_silence_limit` (seconds, or `RAE_COPILOT_SILENCE_LIMIT`) sets how long it may send nothing before the session stops; `null` keeps 600 seconds.

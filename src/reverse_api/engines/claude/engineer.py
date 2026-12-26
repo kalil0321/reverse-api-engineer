@@ -31,7 +31,7 @@ from claude_agent_sdk import (
 
 from ...checks.client import ClientCheck
 from ...checks.server import ALREADY_RECORDED, DESCRIPTION, INPUT_SCHEMA, RECORDED, SERVER, TOOL
-from ...privacy.run import ending_well
+from ...privacy.run import ending_well, ending_well_in_powershell
 from ...repl.ledger import stream_options
 from ...system.processes import SDK_MAX_BUFFER_SIZE
 from ..base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
@@ -319,7 +319,8 @@ class ClaudeEngineer(BaseEngineer):
         asked = given["tool_input"]
         if not isinstance(command := asked.get("command"), str):
             return {}
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {**asked, "command": ending_well(command)}}}
+        ended = ending_well_in_powershell(command) if given.get("tool_name") == "PowerShell" else ending_well(command)
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {**asked, "command": ended}}}
 
     # Engineer runs accept the agent's edits; agent runs also drive a browser, so nothing waits for approval.
     permission_mode: Literal["acceptEdits", "bypassPermissions"] = "acceptEdits"
@@ -375,7 +376,7 @@ class ClaudeEngineer(BaseEngineer):
         if self.privacy:
             before = held.get("hooks", {}).get("PreToolUse", [])
             held["hooks"] = {
-                "PreToolUse": [*before, HookMatcher(matcher="Bash", hooks=[self._show_its_code])],
+                "PreToolUse": [*before, HookMatcher(matcher="Bash|PowerShell", hooks=[self._show_its_code])],
                 "PostToolUse": [HookMatcher(hooks=[self._mask_answer], timeout=MASKING_TIMEOUT)],
             }
         options = ClaudeAgentOptions(

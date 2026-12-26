@@ -22,6 +22,7 @@ from typing import Any
 
 from .. import __version__
 from ..browser.address import normalize_url
+from ..inputs import address_problem
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
 from ..system.processes import NEW_PROCESS_GROUP, descendants, still_running, stop_process_tree
 
@@ -68,6 +69,8 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
         if not goal:
             raise ValueError(f"line {number} has no prompt: give one with --prompt, or in the line")
         address = normalize_url(url.strip())
+        if problem := address_problem(address):
+            raise ValueError(f"line {number} has no usable url: {problem}")
         jobs.append(Job(address, goal.replace("{url}", address), item))
     if not jobs:
         raise ValueError("the file lists no site")
@@ -348,7 +351,7 @@ class Batch:
                     stdout=stdout,
                     stderr=stderr,
                     env=env,
-                    **NEW_PROCESS_GROUP,  # type: ignore[arg-type]
+                    **NEW_PROCESS_GROUP,
                 )
                 self._running.add(proc)
                 try:

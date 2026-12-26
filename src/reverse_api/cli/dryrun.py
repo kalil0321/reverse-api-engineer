@@ -7,14 +7,15 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .. import inputs
 from ..engines import sandbox
-from ..engines.base import BaseEngineer
 from ..engines.models import default_model_for_configured_sdk
 from ..engines.registry import SDKS, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
-from ..paths import _validate_path_component, get_base_output_dir, get_scripts_dir
+from ..paths import _validate_path_component, get_base_output_dir
 from ..runs import context
+from ..runs.clients import client_languages
 
 
 def build_dry_run_payload(
@@ -42,7 +43,7 @@ def build_dry_run_payload(
 
     checks: list[dict] = []
     saved_provider = context.config_manager.get("agent_provider", "chrome-mcp")
-    agent_provider = saved_provider if saved_provider in PROVIDERS else "auto"  # as AgentMode takes it
+    agent_provider = saved_provider if saved_provider in PROVIDERS else "auto"  # so that the other checks have one
     global_agent_browser = shutil.which("agent-browser")
 
     # 1. Prompt
@@ -53,13 +54,14 @@ def build_dry_run_payload(
 
     # 2. URL (optional, but if given it must look reasonable)
     if url:
-        if url.startswith("http://") or url.startswith("https://"):
+        problem = inputs.address_problem(url)
+        if problem is None:
             checks.append({"name": "url", "status": "ok", "message": url})
         else:
             checks.append({
                 "name": "url",
                 "status": "error",
-                "message": f"url must start with http:// or https://, got {url!r}",
+                "message": f"{url!r} cannot be opened: {problem}",
             })
     else:
         checks.append({"name": "url", "status": "ok", "message": "(none — agent will pick a start)"})
@@ -70,13 +72,13 @@ def build_dry_run_payload(
     else:
         checks.append({
             "name": "agent_provider",
-            "status": "warn",
-            "message": f"unknown agent_provider {saved_provider!r}, so a run uses 'auto'; the others are 'chrome-mcp' and 'agent-browser'",
+            "status": "error",
+            "message": f"{saved_provider!r} {inputs.setting_problem('agent_provider', saved_provider)}",
         })
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
-    checks.append(_sdk_check(sdk))
+    checks += [_sdk_check(sdk), *_settings_check(sdk, model=model, output_dir=output_dir, language=context.config_manager.get("output_language"))]
 
     held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
     if sandbox.wanted(context.config_manager):
@@ -226,9 +228,14 @@ def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) ->
     setting = str(context.config_manager.get("output_language", "python"))
     if fresh or not run_id or not _is_run_id(run_id):
         return setting
-    folder = get_scripts_dir(run_id, output_dir)
-    written = [name for name, extension in BaseEngineer._OUTPUT_LANGUAGE_EXTENSIONS.items() if (folder / f"api_client{extension}").exists()]
-    return written[0] if len(written) == 1 else setting
+    written = client_languages(run_id, output_dir)
+    return written[0] if written else setting
+
+
+def _settings_check(sdk: Any, **options: Any) -> list[dict[str, str]]:
+    """The first setting a run on this SDK could not start with."""
+    refused = inputs.refusal(context.config_manager, sdk, **options) if sdk in SDKS else None
+    return [{"name": "settings", "status": "error", "message": refused["error"]}] if refused else []
 
 
 def _sandbox_check(refused: dict[str, Any] | None) -> dict[str, str]:
@@ -315,10 +322,14 @@ def build_engineer_dry_run_payload(
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
-    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
+    if output_dir and (problem := inputs.setting_problem("output_dir", output_dir)):
+        language, checks = None, [{"name": "output_dir", "status": "error", "message": problem}]
+    else:
+        language, checks = _client_language(run_id, output_dir, fresh), _capture_checks(run_id, output_dir)
+        checks += [_sdk_check(sdk, "engineer"), *_settings_check(sdk, model=model, output_dir=output_dir, language=language)]
     misuse: tuple[str, ...] = ("run", "har")
-    if sandbox.wanted(context.config_manager):
-        held = sandbox.refusal(sdk_for(sdk).name, language=_client_language(run_id, output_dir, fresh))
+    if language and sandbox.wanted(context.config_manager):
+        held = sandbox.refusal(sdk_for(sdk).name, language=language)
         checks.append(_sandbox_check(held))
         misuse = ("run", "har", "sandbox") if held and held["error_kind"] == "misuse" else misuse
     error, error_kind = _outcome(checks, misuse)

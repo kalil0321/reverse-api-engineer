@@ -56,7 +56,7 @@ def _texts(result: Any) -> list[str]:
 def _names(said: str, path: Path) -> bool:
     """Whether an answer gives a file as written: by its whole path, or in Playwright's link to it."""
     text = said.lower().replace("\\", "/")
-    return any(whole.lower().replace("\\", "/") in text for whole in (str(path), os.path.realpath(path))) or f"/{path.name})" in said
+    return any(whole.lower().replace("\\", "/") in text for whole in (str(path), os.path.realpath(path))) or f"/{path.name.lower()})" in text
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,8 @@ class Outputs:
         for root in roots:
             address = urlsplit(root["uri"]) if isinstance(root, dict) and isinstance(root.get("uri"), str) else None
             if address and address.scheme == "file":
-                self._workspace = Path(url2pathname(address.path))
+                share = f"//{address.netloc}" if address.netloc not in ("", "localhost") else ""
+                self._workspace = Path(share + url2pathname(address.path))
                 return
 
     def before(self, call: dict[str, Any]) -> list[Output]:

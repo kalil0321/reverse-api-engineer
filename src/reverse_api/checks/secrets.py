@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..privacy.env_lines import readable, statements, unescaped
+from ..system.files import names_another
 from .vocabulary import (
     BINARY_EXTENSIONS,
     CAPTURED_COOKIE_NAMES,
@@ -170,24 +171,19 @@ class _Unscannable(Exception):
     """A file the scan does not read. The message says why and never holds the file's content."""
 
 
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-
-
 def _is_real_dir(path: str) -> bool:
     try:
         st = os.lstat(path)
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
+    return stat.S_ISDIR(st.st_mode) and not names_another(st)
 
 
 def _read_bounded(path: str) -> bytes:
     """Up to one byte past the size limit of a regular file, never through a link: a FIFO or a device is not opened."""
     try:
         st = os.lstat(path)
-        if _is_link(st) or not stat.S_ISREG(st.st_mode):
+        if names_another(st) or not stat.S_ISREG(st.st_mode):
             raise _Unscannable("not a regular file")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         with os.fdopen(os.open(path, flags), "rb") as f:

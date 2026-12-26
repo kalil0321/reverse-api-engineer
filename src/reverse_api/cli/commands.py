@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import sys
 from typing import Any
@@ -10,7 +11,7 @@ from .. import __version__
 from . import start
 from .agent import agent
 from .engineer import engineer
-from .options import LazyModelChoice, Usd
+from .options import Amount, Command, Folder, LazyModelChoice, Usd
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -38,6 +39,10 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
     schema can call `reverse-api-engineer
     --json-schema-version`.
     """
+    # A Windows pipe or an old console has a code page of 256 characters: what it lacks is shown as "?".
+    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors == "strict":
+        sys.stdout.reconfigure(errors="replace")
+
     if show_schema_version:
         from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 
@@ -59,6 +64,7 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
         start.open_session()
 
 
+main.command_class = Command
 main.add_command(agent)
 
 
@@ -105,7 +111,7 @@ Exit codes:
     help="Results of an earlier batch of this file and prompt: the sites it succeeded on are skipped.",
 )
 @click.option("--model", "-m", type=LazyModelChoice(), default=None)
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option("--headless/--headed", default=True, show_default=True, help="Headed runs with chrome-mcp all drive your own Chrome.")
 def batch(
     file: Any,
@@ -122,6 +128,7 @@ def batch(
     headless: bool,
 ) -> None:
     """Run the agent on a list of sites, several at a time."""
+    from .. import inputs
     from ..engines.models import default_model_for_configured_sdk
     from ..engines.registry import budget_refusal
     from ..engines.sandbox import agent_refusal
@@ -149,7 +156,11 @@ def batch(
         click.echo(f"error: {refused}", err=True)
         sys.exit(2)
     choose_sandbox(sandbox, isolated=False)
-    if refusal := agent_refusal(context.config_manager, headless=headless):
+    config = context.config_manager
+    if refusal := inputs.refusal(
+        config, config.get("sdk", "claude"), output_dir=output_dir, language=config.get("output_language"), browser=config.get("agent_provider"),
+        model=model,
+    ) or agent_refusal(config, headless=headless):  # fmt: skip
         click.echo(f"error: {refusal['error']}", err=True)
         sys.exit(2)
 
@@ -240,7 +251,7 @@ Exit codes:
 )
 @click.argument("run_ids", nargs=-1, metavar="[RUN_ID]...")
 @click.option("--all", "every", is_flag=True, help="Every run, with the logs of batches and what killed runs left.")
-@click.option("--older-than", "days", type=click.FloatRange(min=0), default=None, metavar="DAYS", help="Runs that have not changed for this long.")
+@click.option("--older-than", "days", type=Amount(min=0, max=36_500), default=None, metavar="DAYS", help="Runs that have not changed for this long.")
 @click.option("--clients", is_flag=True, help=(
     "Remove the whole folders of the clients too, with their .env and all you put in them, and the runs' lines in the history. "
     "Copies synced into your projects stay."
@@ -248,7 +259,7 @@ Exit codes:
 @click.option("--sign-ins", is_flag=True, help=(
     "Remove the whole saved profile of rae's own Chrome: sign-ins, browsing history, bookmarks and settings."
 ))
-@click.option("--output-dir", "-o", default=None, help="Only the runs of this folder; without it, those of every folder rae knows.")
+@click.option("--output-dir", "-o", type=str, default=None, help="Only the runs of this folder; without it, those of every folder rae knows.")
 @click.option("--yes", "-y", is_flag=True, help="Do not ask.")
 @click.option("--dry-run", is_flag=True, help="Say what would go, and remove nothing.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
@@ -293,7 +304,7 @@ Exit codes:
 @click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
 @click.option("--file", "-f", "file_name", default=None, help="Script filename to check (e.g. api_client.py).")
 @click.option("--accept", is_flag=True, help="Take this answer as the good one from now on, unless it is an error or a refusal.")
-@click.option("--timeout", "seconds", type=click.FloatRange(min=1), default=600, show_default=True, help="Seconds before the client is stopped.")
+@click.option("--timeout", "seconds", type=Amount(min=1, max=86_400), default=600, show_default=True, help="Seconds before the client is stopped.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
 def check_script(
     identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, seconds: float, as_json: bool,

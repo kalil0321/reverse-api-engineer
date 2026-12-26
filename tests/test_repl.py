@@ -1507,8 +1507,8 @@ class TestRunLifecycle:
         assert repl_words.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
         opened: list[str] = []
         monkeypatch.setattr(repl_words.os, "startfile", opened.append, raising=False)
-        repl_words.open_target("file:///C:/Users/test/api_client.py")
-        assert opened == ["C:\\Users\\test\\api_client.py"]
+        repl_words.open_target("file:///C:/Users/test/README.md")
+        assert opened == ["C:\\Users\\test\\README.md"]
 
 
 class TestResume:
