@@ -32,6 +32,7 @@ from ..checks.secrets import text_holds_secret, without_secrets
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _quiet_consoles_for_json, _write_json_stdout
 from ..paths import get_base_output_dir
 from ..runs import context
+from ..runs.engineering import has_capture
 from .run import _run_script_machine_payload
 
 console = Console()
@@ -43,6 +44,10 @@ _SAID = {
     "unreachable": "[red]unreachable[/red]",
     "failed": "[red]failed[/red]",
 }
+
+_NO_JSON = "the client ran to its end but did not print JSON, so there is nothing to compare."
+_ASK_FOR_JSON = ' To change that: reverse-api-engineer engineer {run_id} -p "print the result as JSON on stdout, and nothing else"'
+_ASK_AGAIN = " This run kept no recording to rewrite the client from: a new `agent` run writes one that prints JSON."
 
 
 class Memory:
@@ -114,6 +119,14 @@ def _takes_json(script: Path) -> bool:
         return False
 
 
+def _no_json(ran: dict[str, Any], args: tuple[str, ...]) -> str:
+    """Says that the client printed no JSON, and what would make it."""
+    if "--json" not in args and _takes_json(Path(ran["script_path"])):
+        return f"{_NO_JSON} It has a --json option: reverse-api-engineer check {ran['run_id']} -- --json"
+    run = context.session_manager.get_run(ran["run_id"])
+    return _NO_JSON + (_ASK_FOR_JSON.format(run_id=ran["run_id"]) if run and has_capture(run) else _ASK_AGAIN)
+
+
 def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str, Any]:
     at = datetime.now(UTC).isoformat(timespec="seconds")
     result: dict[str, Any] = {
@@ -151,10 +164,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
             items, listed_in = found, key
     if items is None:
         result["error_kind"] = "misuse" if last is None else "engine_failure"
-        why = "the client printed no JSON, so there is nothing to compare"
-        if "--json" not in args and _takes_json(Path(ran["script_path"])):
-            why += f". It has a --json option: reverse-api-engineer check {ran['run_id']} -- --json"
-        return _nothing_came(result, ran, last, why) or result
+        return _nothing_came(result, ran, last, _no_json(ran, args)) or result
     shape = shape_of(items, listed_in, fields_around(printed) if listed_in else ())
     result["count"] = shape["count"]
     troubled, refused = tells_an_error(noted), why_it_failed(noted) != "failed"
