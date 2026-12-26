@@ -89,7 +89,9 @@ class PastRuns:
                 self.session.view.notice(f"run {run_id} saved no session, so it cannot continue · /history re-engineers it")
                 self.session.invalidate()
 
-            if st.busy:
+            if st.opening:
+                self.session.end_run()
+            if st.running:
                 self.session.after_run = show  # a run still closing: its last lines and the replayed ones would interleave
             else:
                 show()

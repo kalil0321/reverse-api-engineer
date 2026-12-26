@@ -57,7 +57,7 @@ class SessionState:
     running: bool = False  # the agent is working
     waiting: bool = False  # a run is open and waits for a follow-up
     reopening: bool = False  # running, but only to open a past session: nothing is asked of the model yet
-    leaving: bool = False  # running, but only to close the conversation /new left
+    leaving: bool = False  # running, but only to close the conversation /new left; it writes nothing any more
     verb: str = "thinking"
     kind: str = "other"
     started: float = 0.0

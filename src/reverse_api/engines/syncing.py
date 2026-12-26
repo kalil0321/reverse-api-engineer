@@ -25,7 +25,9 @@ class ClientSync:
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
-        if self.engineer.names_folder_with_claude and self.engineer.max_cost is None:  # the naming would be paid outside the budget
+        # Not asked of a model outside a budget, nor for a session only opened: that is to cost nothing until it is written to.
+        asks = self.engineer.names_folder_with_claude and self.engineer.max_cost is None and not self.engineer.resume_session
+        if asks:
             name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False)
         else:
             name = _slugify(self.engineer.prompt)

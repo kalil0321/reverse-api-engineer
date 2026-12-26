@@ -10,6 +10,7 @@ import asyncio
 import json
 import queue
 import re
+import threading
 from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
@@ -48,6 +49,8 @@ class Bridge:
         self.verified = False  # the agent called report_client_verified in this run
         self.workspace: tuple[Path, Path | None] | None = None  # the run's folder and its synced copy
         self.stopping = False  # the run is already on its way out: stopped once, or ended while it waited
+        self.stopped_early = False  # stopped before its engine's task was there to cancel
+        self.turn = threading.RLock()  # whose turn it is, the user's or the agent's: the app and the run both change it
         self.failed = False  # the engine already said why the run failed
         self.on_stop: Callable[[], None] | None = None  # how esc stops a stretch that has no asyncio task
         self.reset_plan()
@@ -56,18 +59,25 @@ class Bridge:
         return LedgerUI(self)
 
     def bind_task(self) -> None:
-        """Remember the engine's task so esc can cancel it from the app's thread."""
-        self.stopping = False
-        try:
-            self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
-        except RuntimeError:
-            self.loop, self.task = None, None
+        """Remember the engine's task so esc can cancel it from the app's thread. A stop asked for earlier still holds."""
+        with self.turn:
+            try:
+                self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+            except RuntimeError:
+                self.loop, self.task = None, None
+            if self.stopped_early and self.task is not None:
+                self.stopped_early = False
+                self.task.cancel()
 
     def cancel(self) -> bool:
         if self.on_stop is not None:
             # A stretch that is not an engine's task, such as manual capture's browser, stops its own way.
             stop, self.on_stop = self.on_stop, None
+            self.stopping = True
             stop()
+            return True
+        if self.task is None:
+            self.stopping = self.stopped_early = True
             return True
         if self.loop and self.task and not self.task.done():
             # Cancelling again would cut the SDK's cleanup short and leave its CLI process behind.
@@ -182,15 +192,17 @@ class Bridge:
     async def follow_up(self) -> str | None:
         """The next message for this run: a queued one, or whatever the user types; None ends the run."""
         st = self.st
-        st.reopening = False
         self.flush_card()
-        if self.stopping:
-            return None  # ended while its session was opening: what is queued since is for the next run
-        if st.queue:
-            text: str | None = st.queue.pop(0)
-            self.view.user(text or "")
+        with self.turn:
+            st.reopening = False
+            if self.stopping:
+                return None  # ended while its session was opening: what is queued since is for the next run
+            text = st.queue.pop(0) if st.queue else None
+            if text is None:
+                st.running, st.waiting = False, True
+        if text is not None:
+            self.view.user(text)
         else:
-            st.running, st.waiting = False, True
             self.invalidate()
             text = await asyncio.get_running_loop().run_in_executor(None, self.follow_ups.get)
             st.waiting = False
@@ -251,6 +263,8 @@ class LedgerUI:
     def header(self, run_id: str, prompt: str, model: str | None = None, sdk: str | None = None, mode: str | None = None) -> None:
         self.b.bind_task()
         st = self.st
+        if st.leaving:
+            return  # /new came while the session opened: the page is no longer this run's
         st.run_id, st.step, st.tokens, st.run_cost = run_id, 0, 0, 0.0
         st.running, st.waiting, st.verb, st.kind = True, False, "starting", "other"
         self.b.cost_base = st.cost

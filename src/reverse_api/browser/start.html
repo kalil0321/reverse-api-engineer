@@ -21,6 +21,7 @@
   input::placeholder { color: var(--soft); }
   button { font: inherit; font-weight: 600; font-size: 14px; color: var(--paper); background: var(--ink); border: 0; border-radius: 8px;
     padding: 0 18px; cursor: pointer; }
+  .refused { margin: 8px 0 0; color: var(--pink); }
   .after { margin: 20px 0 0; }
   footer { padding: 22px 2px 0; font-size: 12px; color: var(--soft); }
 </style>
@@ -34,9 +35,10 @@
     <p id="asked" hidden>You asked for: <em></em></p>
     <label for="where">Which site do you want to turn into an API?</label>
     <div class="row">
-      <input id="where" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com, or words to search for">
+      <input id="where" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com, or words to search on Google">
       <button>Go</button>
     </div>
+    <p id="refused" class="refused" hidden>Chrome cannot open this address.</p>
     <p class="after">Then use it as you normally would: search, open a page, scroll the list you are after.
       rae records this window. Close it when you are done.</p>
   </form>

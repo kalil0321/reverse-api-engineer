@@ -16,11 +16,13 @@ def normalize_url(url: str) -> str:
 
 
 def typed_address(text: str) -> str:
-    """What the address bar would open for these words: the site they name, else a search."""
+    """What the address bar would open for these words: the address they give, else a search on Google.
+    Anything shaped like an address is opened, never searched: it can be private."""
     text = text.strip()
-    host = re.split(r"[/?#:]", text)[0]
-    if "://" in text:
-        return text
-    if re.search(r"\s", text) or not ("." in host.strip(".") or host == "localhost"):
+    if re.match(r"(?i)[a-z][a-z0-9+.-]*://", text):
+        return text.replace(" ", "%20")
+    if re.search(r"\s", text) or not re.search(r"[.:/?#=@\[]", text) and text.lower() != "localhost":
         return f"https://www.google.com/search?q={quote_plus(text)}"
-    return f"http://{text}" if host == "localhost" or re.fullmatch(r"[\d.]+", host) else normalize_url(text)
+    host = re.split(r"[/?#]", text)[0].rsplit("@", 1)[-1]
+    local = host.startswith("[") or "." not in host or re.fullmatch(r"[\d.]+(?::\d+)?", host)
+    return f"http://{text}" if local else normalize_url(text)

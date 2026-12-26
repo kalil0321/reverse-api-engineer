@@ -87,7 +87,9 @@ class Session:
 
     def open(self, target: str) -> None:
         """A clicked link, or /open: read at each click, so a changed setting counts at once."""
-        open_target(target, context.config_manager.get("editor"))
+        if not open_target(target, context.config_manager.get("editor")):
+            self.view.notice(f"this link cannot be opened from here · {target}")
+            self.invalidate()
 
     def _captured(self, raw: Raw) -> None:
         self.view.out(raw)
@@ -135,22 +137,12 @@ class Session:
         cmd, arg = cmd.lower(), arg.strip()
         cmd = ALIASES.get(cmd, cmd)
         st, view = self.st, self.view
-        at_work = st.busy and not self.bridge.stopping
-        if cmd not in PICKER_COMMANDS | {"/exit"} and (cmd != "/new" or at_work):
+        if cmd not in PICKER_COMMANDS | {"/exit", "/new"}:
             view.command(cmd, arg)
         if cmd == "/exit":
             self.quit()
         elif cmd == "/new":
-            self.after_run = None  # a /resume asked for while a run wrapped up no longer applies
-            if at_work:
-                view.notice("a run is in progress · esc stops it")
-            else:
-                if st.waiting or st.opening:
-                    self.end_run()
-                if st.running:
-                    st.leaving = True
-                    self.after_run = self.clean_page  # again, for what the run says as it closes
-                self.clean_page()
+            self.new_page()
         elif cmd == "/help":
             view.help(MODES, COMMANDS, KEYS)
         elif cmd == "/model":
@@ -220,12 +212,16 @@ class Session:
             self.run_command(text)
             return
         st.scroll = 0
-        if st.running:
-            st.queue.append(text)
-        elif st.waiting:
+        with self.bridge.turn:
+            running, waiting = st.running, st.waiting
+            if running:
+                st.queue.append(text)
+            elif waiting:  # the next message queues behind this one
+                st.running, st.waiting = True, False
+        if waiting:
             self.view.user(text)
             self.bridge.follow_ups.put(text)
-        else:
+        elif not running:
             self.start(text)
         self.invalidate()
 
@@ -277,7 +273,7 @@ class Session:
 
     def work(self, fn: Callable[[], Any]) -> None:
         """Run an engine in a worker thread; its UI calls stream into the conversation through the bridge."""
-        self.bridge.failed = False
+        self.bridge.failed = self.bridge.stopping = self.bridge.stopped_early = False
 
         def target() -> None:
             result: Any = None
@@ -314,37 +310,44 @@ class Session:
                 self.view.interrupted()
             elif not self.bridge.failed:
                 self.view.error(str(result["error"]))
-        self.bridge.task, self.bridge.stopping = None, False
-        while not self.bridge.follow_ups.empty():
-            self.bridge.follow_ups.get_nowait()
+        with self.bridge.turn:
+            self.bridge.task = None
+            while not self.bridge.follow_ups.empty():
+                self.bridge.follow_ups.get_nowait()
+            st.waiting = False
+            if self.after_run is None and not st.queue:
+                self.settle()
+            else:
+                # What comes next starts on the app's thread. Until then the session is busy: a prompt is queued,
+                # and esc still drops all of it.
+                self.bridge.stopping = True
+                self.call_soon(self.start_next)
+        self.invalidate()
+
+    def settle(self) -> None:
+        """No run is open any more."""
+        st = self.st
         st.run_model = st.run_sdk = st.run_effort = None
-        st.waiting = st.reopening = st.leaving = False
+        if st.leaving:
+            self.forget_run()
+        st.running = st.reopening = st.leaving = self.bridge.stopping = self.bridge.stopped_early = False
+
+    def start_next(self) -> None:
+        """What was asked for while a run wrapped up: a /resume, which takes the queued prompts as its messages, or a prompt."""
+        st = self.st
+        unopened = st.reopening
         after, self.after_run = self.after_run, None
+        self.settle()
+        if unopened and st.queue:
+            # They were written for the session that did not open, so they are no run of their own.
+            self.buf.text = " ".join([*st.queue, self.buf.text]).strip()
+            self.buf.cursor_position = len(self.buf.text)
+            st.queue.clear()
+            self.view.notice("the session did not open · your message is back in the bar")
         if after is not None:
-            # A run asked for while this one wrapped up, such as /resume; it takes the queued prompts as its messages.
-
-            def start_after() -> None:
-                st.running = False  # on the app's thread, like start_next below
-                after()
-                if not st.running and st.queue:
-                    # It started no run, such as a replay of a run without a session: queued prompts go on as usual.
-                    self.start(st.queue.pop(0))
-
-            self.call_soon(start_after)
-            self.invalidate()
-            return
-        # Take the queued prompt before going idle: a prompt typed in between would otherwise start
-        # its own run alongside it.
-        nxt = st.queue.pop(0) if st.queue else None
-        if nxt is None:
-            st.running = False
-        else:
-
-            def start_next() -> None:
-                st.running = False  # on the app's thread, so nothing can slip in before the queued prompt
-                self.start(nxt)
-
-            self.call_soon(start_next)
+            after()
+        if not st.running and st.queue:
+            self.start(st.queue.pop(0))
         self.invalidate()
 
     def stop(self) -> None:
@@ -355,12 +358,16 @@ class Session:
             self.after_run = None
             self.view.notice("still wrapping up · it ends as soon as its cleanup does")
             return
-        if st.running:
-            st.queue.clear()
-            if not self.bridge.cancel():
-                self.view.notice("this run cannot be stopped from here")
-        elif st.waiting:
+        stopped = True
+        with self.bridge.turn:
+            waiting = st.waiting
+            if st.running:
+                st.queue.clear()
+                stopped = self.bridge.cancel()
+        if waiting:
             self.end_run()
+        elif not stopped:
+            self.view.notice("this run cannot be stopped from here")
 
     def interrupt(self) -> None:
         """ctrl+c: stop the run, then leave; with no run, clear the bar, then leave."""
@@ -374,14 +381,30 @@ class Session:
         else:
             self.quit()
 
-    def clean_page(self) -> None:
+    def new_page(self) -> None:
+        """/new: a clean page at once. The conversation it leaves closes behind it, and writes nothing on the page."""
         st = self.st
+        with self.bridge.turn:
+            at_work = st.busy and not self.bridge.stopping
+            if not at_work:
+                if st.waiting or st.opening:
+                    self.end_run()
+                self.after_run, st.leaving = None, st.running
+                st.queue.clear()
+        if at_work:
+            self.view.command("/new")
+            self.view.notice("a run is in progress · esc stops it")
+            return
         self.view.flush_live()
         self.transcript.clear()
         self.screen.selection = None
-        st.scroll, st.folded, st.cost, st.tokens, st.step = 0, False, 0.0, 0, 0
+        st.scroll, st.folded = 0, False
+        self.forget_run()
+
+    def forget_run(self) -> None:
+        st = self.st
+        st.cost, st.tokens, st.step, self.bridge.cost_base = 0.0, 0, 0, 0.0
         st.last_client, st.client_name, st.host, st.run_id = None, "", "", None
-        self.bridge.cost_base = 0.0
 
     def show_output(self) -> None:
         items = list(self.transcript.full)
@@ -449,50 +472,3 @@ class Session:
         for item in self.transcript.items:
             renderable: RenderableType = Text.from_ansi(item.text) if isinstance(item, Raw) else item
             console.print(renderable)
-
-
-def run_session(
-    mode: str = "agent",
-    model: str | None = None,
-    first: tuple[str, Callable[[], Any]] | None = None,
-    runner: Callable[..., Any] | None = None,
-    target: str | None = None,
-    max_cost: float | None = None,
-) -> None:
-    """Entry point for the interactive CLI: the full-screen session.
-
-    A subcommand hands over its options: ``first`` is its prompt and run, with every option bound, and
-    ``runner(prompt, model)`` starts the prompts typed later in ``mode`` with the options that still apply.
-    ``target`` is the run engineer mode works on.
-    """
-    from ..isolation import policy as isolation
-
-    isolation.require("session")
-    session = Session()
-    session.st.mode = mode
-    if model:
-        session.st.model = model
-    session.first = first
-    if max_cost is not None:
-        session.limits["max_cost"] = max_cost
-    if runner is not None:
-        session.runners[mode] = runner
-    run = context.session_manager.get_run(target) if target else None
-    if run is not None:
-        session.st.engineer_target, session.st.engineer_chosen = (str(target), str(run.get("prompt") or "")), True
-    session.menus.find_target()
-    try:
-        asyncio.run(session.run())
-    except KeyboardInterrupt:
-        pass
-    # The loop's handlers went with it; another kill while the run wraps up still exits normally, so atexit runs.
-    for name in ("SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):
-            signal.signal(getattr(signal, name), exit_on_signal)
-    session.wait_for_run()
-    session.print_transcript()
-
-
-def exit_on_signal(signum: int, _frame: Any) -> None:
-    raise SystemExit(128 + signum)
-

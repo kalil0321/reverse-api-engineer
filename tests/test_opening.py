@@ -1,6 +1,7 @@
 """What a click in the session opens, and which paths of the agent's words can be clicked."""
 
 import nturl2path
+import sys
 from pathlib import Path
 
 import pytest
@@ -53,14 +54,76 @@ def test_without_an_editor_the_system_opens_the_folder_or_the_file(monkeypatch, 
     assert started == [[opener, str(client)], [opener, str(client / "README.md")], [opener, "https://example.com/a"]]
 
 
-def test_a_file_the_system_would_run_shows_its_folder(monkeypatch, started, client):
+def test_what_the_system_would_run_is_only_shown(monkeypatch, started, client):
     on(monkeypatch, "darwin")
-    opening.open_target((client / "run.command").as_uri())
-    assert started == [["open", str(client)]]
     app = client / "Some.app"
     app.mkdir()
-    opening.open_target(str(app))
-    assert started[1:] == [["open", str(client)]]
+    (app / "data.bin").write_text("x")
+    (client / "notes.txt").symlink_to(client / "run.command")
+    (client / "folder").symlink_to(app)
+    for name in ("run.command", "Some.app", "Some.app/data.bin", "notes.txt", "folder"):
+        assert opening.open_target(str(client / name))
+    shown = ["run.command", "Some.app", "Some.app/data.bin", "run.command", "Some.app"]
+    assert started == [["open", "-R", str(client / name)] for name in shown], "a link counts for what it leads to"
+    opening.open_target(str(client / "api_client.py"))
+    assert started[-1] == ["open", "-t", str(client / "api_client.py")], "as text: some Macs run a .py"
+
+
+def test_on_linux_a_file_it_would_run_shows_its_folder_and_a_dotted_folder_opens(monkeypatch, started, client):
+    on(monkeypatch, "linux")
+    (client / "jobs.example.com").mkdir()
+    opening.open_target(str(client / "run.command"))
+    opening.open_target(str(client / "jobs.example.com"))
+    assert started == [["xdg-open", str(client)], ["xdg-open", str(client / "jobs.example.com")]]
+
+
+@pytest.mark.parametrize("editor", [None, "vscode"])
+@pytest.mark.parametrize(
+    "target",
+    ["smb://host/share/x", "ms-msdt:/id x.txt", "javascript:x.html", "vscode://file/x", "--gpu-launcher=x", "-e.txt", "api_client.py"]
+    + ["FILE:///nowhere/x.command", "file://host/share/x.exe", "/nowhere/x.md"],
+)
+def test_a_link_to_anything_but_a_page_or_a_file_here_is_left_alone(monkeypatch, started, target, editor):
+    on(monkeypatch, "linux", "vscode")
+    assert not opening.open_target(target, editor) and started == []
+
+
+def test_the_scheme_of_a_link_counts_in_any_case(monkeypatch, started, client):
+    on(monkeypatch, "darwin")
+    opening.open_target((client / "run.command").as_uri().replace("file:", "FILE:"))
+    opening.open_target("HTTPS://example.com/")
+    assert started == [["open", "-R", str(client / "run.command")], ["open", "HTTPS://example.com/"]]
+
+
+def test_a_system_without_an_opener_ends_nothing(monkeypatch, client):
+    on(monkeypatch, "linux")
+    monkeypatch.setattr(opening.subprocess, "Popen", lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError("xdg-open")))
+    assert not opening.open_target(str(client))
+
+
+@pytest.mark.parametrize("path", ["//host/share/x", "/\\host/share/x", "\\\\host\\share\\x", "\\/host/share/x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x"])
+def test_a_windows_network_path_is_not_looked_at(monkeypatch, path):
+    monkeypatch.setattr(opening.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "exists", lambda _self: pytest.fail("looking at it signs in to that machine"))
+    assert opening.on_another_machine(path)
+    assert opening._existing(path) is None and not opening.open_target(path)
+
+
+def test_a_windows_path_of_this_machine_is_its_own(monkeypatch):
+    monkeypatch.setattr(opening.sys, "platform", "win32")
+    assert not any(opening.on_another_machine(path) for path in ("C:\\Users\\me", "c:/x", "\\x"))
+    monkeypatch.setattr(Path, "home", lambda: "\\\\corp\\homes\\me")
+    assert not opening.on_another_machine("\\\\corp\\homes\\me\\client") and opening.on_another_machine("\\\\corp\\other\\x")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
+def test_windows_opens_folders_and_documents_and_only_shows_programs(monkeypatch, started, client):
+    monkeypatch.setattr(opening, "installed_editors", lambda: ["cursor"])
+    for name in ("", "README.md", "api_client.py", "run.command"):
+        assert opening.open_target(str(client / name))
+    assert started == [f"{client}\\", str(client / "README.md"), str(client), str(client)]
+    assert opening.open_target((client / "api_client.py").as_uri(), "cursor")
+    assert started[-1] == (client / "api_client.py").as_uri().replace("file:///", "cursor://file/")
 
 
 def test_the_chosen_editor_opens_folders_and_files_but_not_pages(monkeypatch, started, client):
@@ -120,7 +183,7 @@ def test_a_path_from_the_home_folder_can_be_clicked(monkeypatch, client):
     assert clickable("see `~/README.md`") == [("~/README.md", (client / "README.md").as_uri())]
 
 
-@pytest.mark.parametrize("words", ["`/api/v2/jobs`", "`/`", "`//host/share`", "`api_client.py`", "`/x\0y`", "GET /tmp"])
+@pytest.mark.parametrize("words", ["`/api/v2/jobs`", "`/`", "`//host/share`", "`/\\host/share`", "`api_client.py`", "`/x\0y`", "GET /tmp"])
 def test_what_is_no_file_here_is_no_link(words):
     assert clickable(words) == []
 

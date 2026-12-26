@@ -9,10 +9,13 @@ from ..repl.words import host_in
 
 # Written into the empty tab, so that no request, script or binding of rae's reaches a site. The browser opens
 # what was typed, not this page: a site then sees a visit that comes from nowhere, as with the address bar.
-_SHOW = """(({html, asked, site}) => {
+# Nor is it written into a site the user went to meanwhile: it holds what they asked for.
+_SHOW = """(({html, asked, site, refused}) => {
+  if (location.href !== "about:blank") return null;
   document.open(); document.write(html); document.close();
   const form = document.querySelector("form"), where = document.getElementById("where"), said = document.getElementById("asked");
   if (asked) { said.querySelector("em").textContent = asked; said.hidden = false; }
+  document.getElementById("refused").hidden = !refused;
   where.value = site; where.focus(); where.select();
   return new Promise(done => form.addEventListener("submit", event => {
     event.preventDefault();
@@ -21,7 +24,17 @@ _SHOW = """(({html, asked, site}) => {
 })(%s)"""
 
 
-def start_page(prompt: str) -> str:
-    """The script that shows the page in an empty tab. Its promise gives what the user typed."""
+def start_page(prompt: str, refused: str | None = None) -> str:
+    """The script that shows the page in an empty tab. Its promise gives what the user typed, nothing in any other tab.
+    ``refused`` is an address typed there that Chrome does not open."""
     html = Path(__file__).with_name("start.html").read_text(encoding="utf-8")
-    return _SHOW % json.dumps({"html": html, "asked": " ".join(prompt.split())[:300], "site": host_in(prompt)})
+    asked = " ".join(prompt.split())[:300]
+    return _SHOW % json.dumps({"html": html, "asked": asked, "site": refused or _site(prompt), "refused": bool(refused)})
+
+
+def _site(prompt: str) -> str:
+    """The site a prompt names, without the rest of its address: that can hold a token."""
+    host = host_in(prompt)
+    if "." in host and f"http://{host}" not in prompt:
+        return host
+    return next((f"{scheme}{host}" for scheme in ("https://", "http://") if f"{scheme}{host}" in prompt), host) if host else ""

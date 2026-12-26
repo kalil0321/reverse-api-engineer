@@ -105,14 +105,21 @@ class LedgerView:
         # A message being revealed, and what arrived after it: engines write from their thread,
         # the app reveals on its frames, so both go through this lock.
         self._lock = threading.RLock()
+        self._app_thread = threading.get_ident()
         self._live: dict[str, Any] | None = None
         self._pending: list[tuple[RenderableType | Raw, RenderableType | Raw | None]] = []
         self.bar = InputBar(self)
 
     # writing to the transcript
 
+    def _left(self) -> bool:
+        """Whether this comes from the run /new left, still closing on its own threads: the page is the user's now."""
+        return self.st.leaving and threading.get_ident() != self._app_thread
+
     def out(self, inline: RenderableType | Raw, full: RenderableType | Raw | None = None) -> None:
         with self._lock:
+            if self._left():
+                return
             if self._live is not None:
                 self._pending.append((inline, full))  # shown once the message above has finished
                 return
@@ -155,6 +162,8 @@ class LedgerView:
     def stream(self, delta: str, kind: str = "message") -> None:
         """A piece of the agent's text, or of its reasoning (kind "note"), as it is generated."""
         with self._lock:
+            if self._left():
+                return
             if self._live is not None and (self._live["closing"] or self._live["kind"] != kind):
                 self._finalize()
             if self._live is None:
@@ -165,6 +174,8 @@ class LedgerView:
     def stream_done(self, final: str | None = None, kind: str = "message") -> None:
         """The text is complete; ``final`` replaces what streamed, or starts a reveal when nothing did."""
         with self._lock:
+            if self._left():
+                return
             # A live text that is already complete belongs to an earlier message, still being revealed.
             if self._live is not None and (self._live["kind"] != kind or self._live["closing"]):
                 self._finalize()

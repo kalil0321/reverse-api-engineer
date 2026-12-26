@@ -145,6 +145,6 @@ def open_session(
         click.echo(f"error: {e}", err=True)
         sys.exit(1)
     set_process_title()
-    from ..repl.app import run_session
+    from ..repl.entry import run_session
 
     run_session(mode=mode, model=model, first=(prompt, run) if prompt and run else None, runner=runner, target=target, max_cost=max_cost)

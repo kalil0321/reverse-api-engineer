@@ -8,12 +8,12 @@ from typing import Any
 
 from .describe import first_line
 
-URL_IN_PROMPT = re.compile(r"https?://([^/\s]+)|\b((?:[\w-]+\.)+(?:com|io|co|ch|de|fr|uk|org|net|dev|ai|app|so|sh|eu|jobs))\b")
+URL_IN_PROMPT = re.compile(r"https?://(?:[^/\s?#@]*@)?([^/\s?#]+)|\b((?:[\w-]+\.)+(?:com|io|co|ch|de|fr|uk|org|net|dev|ai|app|so|sh|eu|jobs))\b")
 
 
 def host_in(prompt: str) -> str:
     m = URL_IN_PROMPT.search(prompt)
-    return (m.group(1) or m.group(2) or "") if m else ""
+    return (m.group(1) or m.group(2) or "").rstrip(".,;:!)\"'") if m else ""
 
 
 def user_words(prompt: Any) -> str:

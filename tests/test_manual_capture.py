@@ -171,11 +171,77 @@ async def test_without_an_address_a_page_asks_for_one(tmp_path, typed, opened):
         ("localhost:3000/a", "http://localhost:3000/a"),
         ("127.0.0.1:8000", "http://127.0.0.1:8000"),
         ("openai", "https://www.google.com/search?q=openai"),
+        ("LOCALHOST", "http://LOCALHOST"),
+        ("[::1]:8000/x", "http://[::1]:8000/x"),
+        ("intranet:8080/report?ticket=example", "http://intranet:8080/report?ticket=example"),
+        ("intranet?ticket=example", "http://intranet?ticket=example"),
+        ("https://a.example/two words", "https://a.example/two%20words"),
         ("jobs at example.com & co", "https://www.google.com/search?q=jobs+at+example.com+%26+co"),
     ],
 )
 def test_what_is_typed_is_opened_as_the_address_bar_would(typed, opened):
     assert typed_address(typed) == opened
+
+
+@pytest.mark.parametrize(
+    ("prompt", "site"),
+    [
+        ("jobs of https://user:pw@shop.example?token=example", "shop.example"),
+        ("jobs of https://intranet?ticket=example", "https://intranet"),
+        ("jobs of http://shop.example/x, all of them", "http://shop.example"),
+        ("see https://shop.example.", "shop.example"),
+        ("all the jobs", ""),
+    ],
+)
+def test_the_start_page_offers_the_site_alone(prompt, site):
+    script = start_page(prompt)
+    assert json.loads(script[script.index('({"html"') + 1 : -1])["site"] == site
+
+
+async def test_an_address_chrome_refuses_is_asked_again(tmp_path):
+    class Refusing(AskingChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            answer = await super().call(method, params, session, timeout)
+            if method == "Page.navigate" and params["url"] == "http://":
+                self.typed = "shop.example"
+                raise DevToolsError("Cannot navigate to invalid URL")
+            return answer
+
+    capture = await Capture(tmp_path, chrome := Refusing("http://")).start(None)
+    await capture.ends()
+    assert [params["url"] for method, params, _ in chrome.calls if method == "Page.navigate"] == ["http://", "https://shop.example"]
+    again = [params["expression"] for method, params, _ in chrome.calls if method == "Runtime.evaluate"][-1]
+    assert '"refused": true' in again and '"site": "http://"' in again
+
+
+async def test_a_stop_before_the_first_page_leaves_no_window(tmp_path):
+    class Slow(FakeChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            if method == "Runtime.evaluate":
+                await asyncio.sleep(10)
+            return await super().call(method, params, session, timeout)
+
+    capture = await Capture(tmp_path, chrome := Slow({"ours": 2})).start()
+    await capture.ends()
+    assert chrome.named("Target.closeTarget") == {"ours"}
+
+
+async def test_a_tab_whose_recording_cannot_start_is_no_capture(tmp_path):
+    recording = WindowRecording("ws://x", own_chrome=False)
+
+    class Deaf(FakeChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            if method == "Network.enable":
+                raise DevToolsError("refused")
+            if method == "Target.setAutoAttach" and session is None:
+                info = {"targetId": "first", "type": "page", "url": "about:blank"}
+                recording._event("Target.attachedToTarget", {"targetInfo": info, "sessionId": "s1", "waitingForDebugger": True}, None)
+            return await super().call(method, params, session, timeout)
+
+    recording.chrome = recording.recorder.chrome = chrome = Deaf({"first": 1})
+    with pytest.raises(DevToolsError, match="did not let rae record"):
+        await asyncio.wait_for(recording.record("https://a.example", tmp_path / "r.har", threading.Event()), 5)
+    assert "Page.navigate" not in [method for method, _, _ in chrome.calls]
 
 
 def test_the_start_page_says_what_was_asked_and_offers_its_site():
@@ -606,6 +672,13 @@ def test_recorder_save_rejects_symlink_without_modifying_target(tmp_path):
         Recorder(MagicMock()).save(link)
 
     assert target.read_text(encoding="utf-8") == "keep"
+
+
+def test_the_messages_of_chrome_have_a_limit_no_capture_reaches():
+    from reverse_api.browser import devtools
+    from reverse_api.browser.har import _BUFFERS
+
+    assert 2 * max(_BUFFERS.values()) < devtools.MAX_MESSAGE < 1 << 31
 
 
 async def test_a_very_large_message_does_not_end_the_capture():

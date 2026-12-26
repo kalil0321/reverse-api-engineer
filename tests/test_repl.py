@@ -4,6 +4,7 @@ import asyncio
 import io
 import secrets
 import threading
+import time
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
@@ -1399,6 +1400,23 @@ class Loop:
         fn()
 
 
+async def announce(session, run_id):
+    session.bridge.ui().header(run_id, "jobs")
+
+
+async def open_past(session):
+    session.bridge.ui().header("a1", "jobs")
+    await asyncio.sleep(0)
+    return await session.bridge.follow_up()
+
+
+def from_the_run(fn, *args, **kwargs):
+    """Calls it as a run does, from a thread that is not the app's."""
+    worker = threading.Thread(target=fn, args=args, kwargs=kwargs)
+    worker.start()
+    worker.join(5)
+
+
 class TestRunLifecycle:
     def test_ending_a_waiting_run_stays_busy_until_it_wraps_up(self, app_session):
         session, _history = app_session
@@ -1423,9 +1441,17 @@ class TestRunLifecycle:
         session.view.user("all jobs on example.com")
         session.run_command(command)
         assert session.transcript.items == [], "the command itself is not on the new page"
-        session.view.notice("copied to ./scripts")
-        session.finish({"script_path": "x"})
-        assert session.transcript.items == [] and not session.st.run_open
+        ui = session.bridge.ui()
+        from_the_run(session.view.notice, "copied to ./scripts")
+        from_the_run(ui.header, "a1", "jobs")
+        from_the_run(ui.stream_text, "one last word")
+        session.run_command("/help")
+        shown = list(session.transcript.items)
+        from_the_run(session.finish, {"error": "connection lost"})
+        assert shown and session.transcript.items == shown, "what the user asked for on the new page stays, alone"
+        assert not session.st.run_open and session.st.run_id is None and session.st.cost == 0
+        from_the_run(session.view.notice, "the next run writes")
+        assert "the next run writes" in plain(session.transcript)
 
     def test_opening_a_past_session_shows_no_work_until_it_is_asked_something(self, app_session):
         session, _history = app_session
@@ -1449,6 +1475,8 @@ class TestRunLifecycle:
         assert not st.busy and "/ commands" in "".join(text for _, text in session.view.bar.status())
         session.submit("the next capture")
         assert st.busy, "the next prompt waits for the session to close"
+        from_the_run(lambda: asyncio.run(announce(session, "a1")))
+        assert session.bridge.stopping, "a session that starts late does not take back that it was left"
         assert asyncio.run(session.bridge.follow_up()) is None, "the closing session does not take the next run's prompt"
         with patch.object(session, "start") as start:
             session.finish({})
@@ -1469,9 +1497,93 @@ class TestRunLifecycle:
         with patch.object(session, "work") as work:
             session.run_command("/resume b2")
             work.assert_not_called()
+            from_the_run(lambda: asyncio.run(announce(session, "a1")))
+            session.submit("add pagination")
             assert asyncio.run(session.bridge.follow_up()) is None
             session.finish({})
         work.assert_called_once()
+        assert session.st.queue == ["add pagination"], "it goes to the session picked last"
+
+    def test_a_message_goes_back_to_the_bar_when_its_session_does_not_open(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.running, session.st.reopening = True, True
+        session.submit("add pagination")
+        with patch.object(session, "start") as start:
+            session.finish({"error": "not signed in"})
+        start.assert_not_called()
+        assert session.buf.text == "add pagination" and not session.st.run_open
+        assert "back in the bar" in plain(session.transcript)
+
+    def test_messages_reach_the_agent_in_the_order_they_were_typed(self, app_session):
+        session, _history = app_session
+        bridge, st, given = session.bridge, session.st, []
+
+        async def engine():
+            for _ in range(3):
+                given.append(await bridge.follow_up())
+
+        run = threading.Thread(target=lambda: asyncio.run(engine()))
+        run.start()
+        while not st.waiting:
+            time.sleep(0.01)
+        for text in ("first", "second", "third"):
+            session.submit(text)
+        run.join(5)
+        assert given == ["first", "second", "third"]
+
+    def test_esc_drops_what_was_about_to_start(self, app_session):
+        session, _history = app_session
+        later: list = []
+        session.loop = type("Later", (), {"call_soon_threadsafe": lambda self, fn: later.append(fn)})()
+        session.st.running, session.st.queue = True, ["next"]
+        session.finish({})
+        session.after_run = lambda: pytest.fail("esc had dropped it")
+        session.stop()
+        with patch.object(session, "start") as start:
+            later[0]()
+        start.assert_not_called()
+        assert not session.st.run_open
+
+    def test_esc_before_the_engine_starts_stops_it_as_it_does(self, app_session):
+        session, _history = app_session
+        session.st.running = True
+        session.stop()
+
+        async def engine():
+            session.bridge.ui().header("a1", "jobs")
+            await asyncio.sleep(5)
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine())
+
+    def test_quitting_while_a_past_session_opens_does_not_wait_for_a_message(self, app_session):
+        session, _history = app_session
+        session.st.running, session.st.reopening = True, True
+        session.quit()
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(open_past(session))
+
+    def test_new_drops_the_prompts_that_waited_for_a_stopped_run(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.running, session.bridge.stopping, session.st.queue = True, True, ["next"]
+        session.run_command("/new")
+        with patch.object(session, "start") as start:
+            session.finish({})
+        start.assert_not_called()
+
+    def test_a_past_run_without_a_session_waits_for_the_one_that_opens(self, app_session):
+        session, history = app_session
+        session.loop = Loop()
+        history.get_run.return_value = {"run_id": "old1", "prompt": "jobs", "timestamp": "2026-10-01T10:00:00"}
+        session.st.running, session.st.reopening = True, True
+        with patch("reverse_api.repl.past.MessageStore") as store:
+            store.return_value.load.return_value = []
+            session.run_command("/resume old1")
+            store.assert_not_called()
+            session.finish({})
+            store.assert_called_once()
 
     def test_a_past_session_that_does_not_open_leaves_nothing_behind(self, app_session):
         session, _history = app_session
@@ -2141,13 +2253,13 @@ class TestEngineerTarget:
         assert "jobs1" not in self.seam(runs)
 
     def test_the_engineer_subcommand_starts_on_its_run(self, runs, monkeypatch):
-        from reverse_api.repl import app as app_mod
+        from reverse_api.repl import entry
 
-        monkeypatch.setattr(app_mod, "Session", lambda: runs)
+        monkeypatch.setattr(entry, "Session", lambda: runs)
         monkeypatch.setattr(runs, "run", AsyncMock())
         monkeypatch.setattr(runs, "wait_for_run", lambda: None)
         monkeypatch.setattr(runs, "print_transcript", lambda: None)
-        app_mod.run_session(mode="engineer", target="nba1")
+        entry.run_session(mode="engineer", target="nba1")
         assert runs.st.engineer_target == ("nba1", "last night's NBA scores")
 
     def test_without_any_har_engineer_mode_says_how_to_get_one(self, app_session):

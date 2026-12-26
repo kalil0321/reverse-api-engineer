@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 import re
 import shutil
@@ -23,8 +24,7 @@ EDITORS = {
 # Files the system shows. It would run some others: a .js or a .ps1 on Windows, a .command on macOS.
 _SHOWN = {".md", ".txt", ".json", ".jsonl", ".csv", ".log", ".toml", ".yaml", ".yml", ".html", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".svg"}
 _SOURCES = {".py", ".js", ".mjs", ".ts", ".go", ".java", ".cs", ".php", ".rb", ".c", ".h"}
-# No //host: looking at one asks that machine.
-_FULL_PATH_RE = re.compile(r"~?/(?!/)|[A-Za-z]:[\\/]")
+_FULL_PATH_RE = re.compile(r"~[/\\]|/(?![/\\])|[A-Za-z]:[/\\]")
 
 
 def file_path(target: str) -> str:
@@ -48,18 +48,46 @@ def _installed(app: str, command: str) -> bool:
         return shutil.which(command) is not None
 
 
-def open_target(target: str, editor: str | None = None) -> None:
-    """Opens a clicked link. Without an ``editor`` that is there, the system opens a file it shows, else its folder."""
-    if "://" in target and not target.startswith("file://"):
-        _system(target)
-        return
-    path = Path(file_path(target) if target.startswith("file://") else target)
-    if editor in installed_editors():
-        _in_editor(path, editor)
-        return
-    shown = _SHOWN if sys.platform == "win32" else _SHOWN | _SOURCES
-    plain_folder = path.is_dir() and not path.suffix  # a folder such as X.app is a program
-    _system(str(path if plain_folder or path.suffix.lower() in shown else path.parent))
+def open_target(target: str, editor: str | None = None) -> bool:
+    """Opens a clicked link: a web page, or a file or folder of this machine. An answer can hold any other link,
+    which is left alone. Without an ``editor`` that is there, the system opens a file it shows, else shows where it is."""
+    try:
+        if target.lower().startswith(("http://", "https://")):
+            _system(target)
+            return True
+        path = Path(file_path(target) if target.lower().startswith("file:") else target)
+        if not path.is_absolute() or on_another_machine(str(path)) or not path.exists():
+            return False
+        real = path.resolve()  # what a link leads to is what opens
+        if editor in installed_editors() and not (sys.platform == "win32" and real.drive.startswith("\\\\")):
+            _in_editor(real, editor)
+        else:
+            _show(real)
+        return True
+    except (OSError, ValueError):  # no opener on this machine, or no app for the file
+        return False
+
+
+def on_another_machine(path: str) -> bool:
+    """A Windows network path, except on the share that holds the user's own folders. Looking at one signs in to its machine."""
+    if sys.platform == "win32":
+        drive = ntpath.splitdrive(path)[0].replace("/", "\\").lower()
+        own = {ntpath.splitdrive(str(folder))[0].lower() for folder in (Path.home(), Path.cwd())}
+        return drive.startswith("\\\\") and drive not in own
+    else:
+        return False
+
+
+def _show(path: Path) -> None:
+    mac, windows, kind = sys.platform == "darwin", sys.platform == "win32", path.suffix.lower()
+    if path.is_dir() and not (mac and kind):  # on macOS a folder such as X.app is a program
+        _system(f"{path}\\" if windows else str(path))  # without the backslash, Windows can run an X.exe beside a folder X
+    elif path.is_file() and (kind in _SHOWN or (kind in _SOURCES and not mac and not windows)):
+        _system(str(path))
+    elif mac:
+        _start(["open", "-t" if path.is_file() and kind in _SOURCES else "-R", str(path)])  # as text, or shown in the Finder
+    else:
+        _system(str(path.parent))
 
 
 def _in_editor(path: Path, editor: str) -> None:
@@ -105,6 +133,8 @@ def _existing(words: str) -> str | None:
         return None
     try:
         path = Path(words).expanduser()
+        if on_another_machine(str(path)):
+            return None
         return path.as_uri() if path.is_absolute() and path.parent != path and path.exists() else None
     except (OSError, RuntimeError, ValueError):
         return None

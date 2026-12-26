@@ -121,7 +121,7 @@ class InputBar:
             hint = [(f"fg:{AMBER}", "end ↓ back to the latest ")]
         elif st.question is not None:
             hint = [(f"fg:{AMBER}", "type your answer · esc skips ")]
-        elif st.reopening:
+        elif st.opening:
             hint = [(f"fg:{DIM}", "opening the conversation · type your next message ")]
         elif st.busy:
             hint = [(f"fg:{DIM}", "esc stops · enter queues ")]

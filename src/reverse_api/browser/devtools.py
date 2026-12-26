@@ -14,6 +14,14 @@ class DevToolsError(Exception):
     """Chrome refused a command, or the connection to it is gone."""
 
 
+class DevToolsTimeout(DevToolsError):
+    """Chrome has not answered yet: what was asked may still happen."""
+
+
+# A larger message closes the connection. Chrome keeps no answer near this size (the buffers har.py gives it).
+MAX_MESSAGE = 1 << 30
+
+
 class DevTools:
     """Sends commands and hands each event to ``on_event(method, params, session)``."""
 
@@ -32,9 +40,7 @@ class DevTools:
         """``timeout`` covers the time the user takes to accept, when Chrome asks."""
         self._http = aiohttp.ClientSession()
         try:
-            # No limit: a message above it would close the connection, and lose the rest of the capture.
-            # Chrome itself keeps no answer above the buffers har.py gives it.
-            self._socket = await asyncio.wait_for(self._http.ws_connect(self.url, max_msg_size=0), timeout)
+            self._socket = await asyncio.wait_for(self._http.ws_connect(self.url, max_msg_size=MAX_MESSAGE), timeout)
         except TimeoutError as error:
             raise DevToolsError("Chrome did not accept the connection") from error
         except aiohttp.ClientError as error:
@@ -60,7 +66,9 @@ class DevTools:
         try:
             await self._socket.send_str(json.dumps(message))
             return await asyncio.wait_for(answer, timeout)
-        except (aiohttp.ClientError, ConnectionError, TimeoutError) as error:
+        except TimeoutError as error:
+            raise DevToolsTimeout(f"{method}: no answer") from error
+        except (aiohttp.ClientError, ConnectionError) as error:
             raise DevToolsError(f"{method}: {error or 'no answer'}") from error
         finally:
             self._waiting.pop(number, None)

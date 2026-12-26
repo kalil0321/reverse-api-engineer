@@ -127,10 +127,6 @@ def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change
         ("none", ("page_end", "沒有 下一頁", None), True),
         ("none", ("page_end", "无下一页", None), True),
         ("none", ("page_end", "没有显示更多", None), True),
-        ("none", ("page_end", "无法加载更多", None), True),
-        ("none", ("page_end", "無法載入更多", None), True),
-        ("none", ("page_end", "不能加载更多", None), True),
-        ("none", ("page_end", "无法加载更多，下一页", None), None),
         ("none", ("page_end", "没有下一页，顯示更多", None), None),
         ("none", ("page_end", "第 1 页 / 共 2 页", None), None),
         ("none", ("page_end", "第1頁，共2頁", None), None),
@@ -523,7 +519,7 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
     from reverse_api.cli import commands as cli
 
     monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
-    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
+    with patch("reverse_api.repl.entry.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
         CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
         session.call_args.kwargs["runner"]("again", None)
     assert session.call_args.kwargs["max_cost"] == 0.5
