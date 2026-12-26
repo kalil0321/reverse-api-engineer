@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import quote, quote_plus
 
 from ..paths import get_app_dir
-from .env_lines import decoded, filled, is_misread, readable, statements
+from .env_lines import decoded, filled, is_misread, readings, statements
 
 STAND_IN_RE = re.compile(r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?![0-9a-f])")
 _MAX_VALUES = 20_000
@@ -373,8 +373,19 @@ _IN_BACKTICKS_RE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ 
 def saved_pairs(text: str) -> list[tuple[str, str]]:
     """The names and values of a ``.env`` that are long enough to be hidden."""
     from ..checks.secrets import _parse_dotenv_line
+    from .judging import is_saved_credential
 
-    pairs = list(filter(None, map(_parse_dotenv_line, statements(text))))
+    pairs = []
+    for line in statements(text):
+        if not (pair := _parse_dotenv_line(line)):
+            continue
+        pairs.append(pair)
+        name, value = pair
+        # Node ends a bare value at the first hash, even without a space.
+        if "#" in value and not line.partition("=")[2].lstrip().startswith(("'", '"', "`")):
+            short = value.partition("#")[0].rstrip()
+            if len(short) >= 6 and is_saved_credential(name, short):
+                pairs.append((name, short))
     pairs += _IN_BACKTICKS_RE.findall(text)
     return [(name, value) for name, value in pairs if len(value) >= 6]
 
@@ -437,13 +448,14 @@ class EnvFiller:
         while not self._done.wait(0.1):
             self.fill()
 
-    def _know_as_saved(self, text: str) -> None:
+    def _know_as_saved(self, raw: bytes) -> None:
         """Before a command can print them: the values rae has put there, and the credentials the user has."""
         from .judging import is_saved_credential
 
-        for name, value in saved_pairs(text):
-            if self.vault.knows(value) or is_saved_credential(name, value):
-                self.vault.hide(value, name, saved=True)
+        for text in readings(raw):
+            for name, value in saved_pairs(text):
+                if self.vault.knows(value) or is_saved_credential(name, value):
+                    self.vault.hide(value, name, saved=True)
 
     def fill(self) -> bool:
         """Whether the file holds its real values, or has none to get."""
@@ -454,12 +466,13 @@ class EnvFiller:
             if (stat.st_mtime_ns, stat.st_size) == self._seen or os.path.islink(self.env_file):
                 return True
             read = self.env_file.read_bytes()
-            self._know_as_saved(readable(read))
+            self._know_as_saved(read)
             text = decoded(read)
             full = filled(text, self.vault.fill)
-            self._know_as_saved(full)
             if full != text:
-                if self._ended or not _replace(self.env_file, read, full):
+                written = full.encode("utf-8")
+                self._know_as_saved(written)
+                if self._ended or not _replace(self.env_file, read, written):
                     return False  # written again meanwhile
                 stat = os.lstat(self.env_file)
             self._seen = (stat.st_mtime_ns, stat.st_size)
@@ -470,12 +483,12 @@ class EnvFiller:
             return False
 
 
-def _replace(path: Path, read: bytes, text: str) -> bool:
+def _replace(path: Path, read: bytes, written: bytes) -> bool:
     """Whether the new text took the place of what was read, which must still be there."""
     staged = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
-            f.write(text.encode("utf-8"))
+            f.write(written)
         if path.read_bytes() != read:
             return False
         os.replace(staged, path)

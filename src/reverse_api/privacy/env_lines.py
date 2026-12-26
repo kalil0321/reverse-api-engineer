@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import locale
 import re
 from collections.abc import Callable
 
@@ -21,17 +22,31 @@ _STATEMENT_RE = re.compile(
 )
 
 
-def decoded(raw: bytes) -> str:
-    """A ``.env``'s text. PowerShell 5 writes UTF-16 with ``>``, and marks its UTF-8."""
+def _encoding(raw: bytes) -> str:
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "utf-32"
     if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
-        return raw.decode("utf-16")
+        return "utf-16"
     if b"\0" in raw[:2]:
-        return raw.decode("utf-16-be" if raw[:1] == b"\0" else "utf-16-le")
-    return raw.decode("utf-8-sig")
+        return "utf-16-be" if raw[:1] == b"\0" else "utf-16-le"
+    return "utf-8-sig" if raw.startswith(codecs.BOM_UTF8) else "utf-8"
+
+
+def decoded(raw: bytes) -> str:
+    """Decode strictly before filling stand-ins and writing the file back."""
+    return raw.decode(_encoding(raw))
+
+
+def readings(raw: bytes) -> list[str]:
+    """What clients may print. An unmarked file can also be read in a Windows code page."""
+    encoding = _encoding(raw)
+    if encoding != "utf-8" or raw.isascii():
+        return [raw.decode(encoding, "replace")]
+    return list(dict.fromkeys(raw.decode(name, "replace") for name in ("utf-8", locale.getencoding(), "cp1252")))
 
 
 def readable(raw: bytes) -> str:
-    """The same, for a file to look in and not to write back: one of an old Windows editor has a code page of its own."""
+    """A single reading for the client's secret scan."""
     try:
         return decoded(raw)
     except UnicodeDecodeError:
