@@ -68,12 +68,18 @@ def _run_script_machine_payload(
     list_scripts: bool,
     auto_install: bool,
     emit_event: CliEventEmitter,
+    seconds: float | None = None,
 ) -> dict:
-    """Run or list generated scripts without prompts and with JSON-safe stdout."""
+    """Run or list generated scripts without prompts and with JSON-safe stdout. A client still running after ``seconds`` is stopped."""
     import shutil
     import subprocess
 
-    from ..system.processes import decode_process_output
+    from ..system.processes import decode_process_output, run_within
+
+    def start(cmd: list[str], folder: Path) -> subprocess.CompletedProcess[bytes]:
+        if seconds is None:
+            return subprocess.run(cmd, cwd=str(folder), capture_output=True, env=client_env())
+        return run_within(cmd, seconds, cwd=str(folder), env=client_env())
 
     run_id: str | None = None
     script: Path | None = None
@@ -156,7 +162,7 @@ def _run_script_machine_payload(
             binary_result = None
             for cmd in steps:
                 emit_event("process_started", run_id=run_id, script_path=str(script))
-                binary_result = subprocess.run(cmd, cwd=str(script.parent), capture_output=True, env=client_env())
+                binary_result = start(cmd, script.parent)
                 if binary_result.returncode != 0:
                     break
             assert binary_result is not None, "build_script_commands returned no execution steps"
@@ -186,10 +192,7 @@ def _run_script_machine_payload(
         cmd = [str(venv.python), str(script), *script_args]
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
-            captured = subprocess.run(
-                cmd, capture_output=True, cwd=str(script.parent),
-                env=client_env(),
-            )
+            captured = start(cmd, script.parent)
             return subprocess.CompletedProcess(
                 captured.args, captured.returncode,
                 decode_process_output(captured.stdout, utf8_stream=True),
@@ -249,6 +252,19 @@ def _run_script_machine_payload(
             stderr=result.stderr or "",
             scripts=scripts,
         )
+    except subprocess.TimeoutExpired as e:
+        ended = _build_run_payload(
+            identifier=identifier,
+            run_id=run_id,
+            script_path=str(script),
+            script_args=script_args,
+            returncode=124,
+            stdout=decode_process_output(e.output),
+            stderr=decode_process_output(e.stderr),
+            scripts=scripts,
+            error=f"the client was still running after {e.timeout:g} s",
+        )
+        return {**ended, "timed_out": True}
     except click.ClickException as e:
         return _build_run_payload(
             identifier=identifier,

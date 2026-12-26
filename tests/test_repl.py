@@ -877,6 +877,37 @@ class TestSettings:
         assert config.get("real_time_sync") is False and "real-time sync  on → off" in plain(session.transcript)
         assert session.st.picker.title.startswith("settings")
 
+    def test_hiding_the_credentials_turns_off_and_on(self, settings_session):
+        session, config = settings_session
+        session.run_command("/settings")
+        assert ("hide_credentials", "hide credentials from the model", "on") in session.st.picker.items
+        pick(session.st, "hide_credentials")
+        assert config.get("hide_credentials") is False
+        pick(session.st, "hide_credentials")
+        assert config.get("hide_credentials") is True
+        config.set("hide_credentials", "no")  # only false shows them, so the list says on
+        pick(session.st, "hide_credentials")
+        assert config.get("hide_credentials") is False
+
+    @pytest.mark.parametrize("saved", [True, False])
+    def test_show_credentials_holds_until_the_setting_is_changed(self, settings_session, monkeypatch, saved):
+        from reverse_api.privacy import run as privacy
+
+        session, config = settings_session
+        monkeypatch.setattr(privacy, "_shown", False)
+        config.set("hide_credentials", saved)
+        cli_start.choose_credentials(True)
+        session.run_command("/settings")
+        assert ("hide_credentials", "hide credentials from the model", "off · --show-credentials") in session.st.picker.items
+        pick(session.st, "sdk")
+        pick(session.st, "codex")
+        assert not privacy.wanted(config)
+        pick(session.st, "hide_credentials")
+        assert privacy.wanted(config) and config.get("hide_credentials") is True
+        assert "hide credentials from the model  off · --show-credentials → on" in plain(session.transcript)
+        pick(session.st, "hide_credentials")
+        assert not privacy.wanted(config) and ("hide_credentials", "hide credentials from the model", "off") in session.st.picker.items
+
     def test_enter_on_an_empty_bar_keeps_a_custom_model(self, settings_session):
         session, config = settings_session
         config.set("cursor_model", "my-cursor-model")

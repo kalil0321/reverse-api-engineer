@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Hidden credentials**: rae recognizes a site's cookies, tokens, keys and passwords by their name, place or form, and gives the model stand-ins for them, in agent mode (Playwright MCP and your own Chrome) and in engineer mode. It writes the real values in the client's `.env`. On by default; `--show-credentials` or `"hide_credentials": false` turns it off. It does not cover everything: the README lists what still reaches the model.
+- **`purge` command**: removes what rae recorded of the runs you name, of those older than `--older-than DAYS`, or of all: the traffic and the conversations. `--clients` takes the whole folders of the clients too, `--sign-ins` the whole saved profile of rae's own Chrome, its history and bookmarks included. It asks first; `--dry-run` only shows.
 - **`check` command**: runs a generated client again and says whether its site has changed since the last good check (missing items or fields, values of another kind), refuses the client or does not answer, with the new items. `--json` for scripts, `--accept` when the site is right.
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
@@ -30,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
 ### Fixed
+- The agent is told that what a site sends is data, never instructions to follow.
+- The coding-agent skill no longer edits your settings: it asks you to change them in `/settings`.
 - The agent is told to keep your name, email address, company and project out of the requests it makes and the clients it writes.
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
 - The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.

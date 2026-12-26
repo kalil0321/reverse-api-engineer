@@ -196,6 +196,7 @@ class TestDefaultConfig:
             "hermes_model",
             "isolated",
             "sandbox",
+            "hide_credentials",
             "allowed_origins",
             "isolated_model",
             "hermes_provider",

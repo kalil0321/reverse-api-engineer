@@ -51,6 +51,7 @@ def _cursor(config: Settings, model: str | None, resume: Resume) -> dict[str, An
         "cursor_model": model,
         "cursor_web_search": bool(config.get("cursor_web_search", True)),
         "cursor_setting_sources": sources if isinstance(sources, list) and all(isinstance(s, str) for s in sources) else None,
+        "in_run_folder": resume is None or _session(resume).get("in_run_folder") is True,
     }
 
 

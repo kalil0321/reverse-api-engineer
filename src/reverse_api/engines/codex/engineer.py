@@ -16,8 +16,10 @@ from typing import Any, NamedTuple
 from ... import __version__
 from ...checks import server as verification
 from ...paths import get_app_dir
+from ...privacy.shell import is_wrapped, unwrapped
 from ...ui.terminal import ClaudeUI
 from ..base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
+from . import commands
 
 INSTALL_HELP = "Codex SDK not installed. From source: uv sync --extra codex. Installed: pip install 'reverse-api-engineer[codex]'"
 SIGN_IN_HELP = (
@@ -31,6 +33,10 @@ PLAN_STATUS = {"inProgress": "in_progress"}
 USAGE_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens")
 # Codex also writes files from the shell, which the session can only show as a command.
 FILE_EDITS = "\n\nCreate and change files with apply_patch, not with shell redirection or heredocs."
+UNMASKED_HELP = (
+    "stopped: Codex ran a command without the hook that hides credentials in what it prints · its settings may forbid hooks · "
+    "--show-credentials runs without hiding them"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,21 +83,22 @@ def codex_home(configured: str | None = None) -> Path:
     return home
 
 
-def codex_config(configured_home: str | None = None) -> Any:
-    """The SDK's launch settings: the Codex home, and how rae introduces itself to Codex."""
+def codex_config(configured_home: str | None = None, vault: Path | None = None) -> Any:
+    """The SDK's launch settings: the Codex home, how rae introduces itself to Codex, and the hook that masks with ``vault``."""
     from openai_codex import CodexConfig
 
     # Only the file store writes through rae's auth.json link; a keyring store would replace it.
     # Codex finds the user's skills in ~/.agents/skills whatever its home; this keeps them out of the prompt.
     # Apps are the ChatGPT account's connectors (Gmail, Drive, a hosted browser): tools the agent must not reach for.
+    # With plugins on, Codex downloads their catalog, hundreds of megabytes, to every new home.
     overrides = (
         ()
         if configured_home
-        else ('cli_auth_credentials_store="file"', "skills.include_instructions=false", "features.apps=false")
+        else ('cli_auth_credentials_store="file"', "skills.include_instructions=false", "features.apps=false", "features.plugins=false")
     )
     return CodexConfig(
         env={"CODEX_HOME": str(codex_home(configured_home))},
-        config_overrides=overrides,
+        config_overrides=overrides + (commands.launch_overrides(vault) if vault else ()),
         client_name="reverse_api_engineer",
         client_title="Reverse API Engineer",
         client_version=__version__,
@@ -112,7 +119,7 @@ def codex_check(configured_home: str | None = None) -> dict[str, str]:
 
 
 @contextlib.asynccontextmanager
-async def open_codex(configured_home: str | None = None) -> AsyncIterator[Any]:
+async def open_codex(configured_home: str | None = None, vault: Path | None = None) -> AsyncIterator[Any]:
     """A started AsyncCodex, closed on the way out.
 
     The SDK starts the app-server in a worker thread that cancelling does not stop, and its own cleanup
@@ -120,7 +127,7 @@ async def open_codex(configured_home: str | None = None) -> AsyncIterator[Any]:
     """
     from openai_codex import AsyncCodex
 
-    codex = AsyncCodex(config=codex_config(configured_home))
+    codex = AsyncCodex(config=codex_config(configured_home, vault))
     starting = asyncio.ensure_future(codex.__aenter__())
     try:
         await asyncio.shield(starting)
@@ -173,8 +180,8 @@ def _command_text(command: str) -> str:
     with contextlib.suppress(ValueError):
         argv = shlex.split(command)
         if len(argv) == 3 and argv[1] in ("-c", "-lc"):
-            return argv[2]
-    return command
+            return unwrapped(argv[2])
+    return unwrapped(command)
 
 
 def _mcp_text(result: Any) -> str | None:
@@ -209,6 +216,7 @@ class CodexEngineer(BaseEngineer):
     """Reverse engineering with the OpenAI Codex SDK."""
 
     ui: ClaudeUI
+    masks_commands = os.name != "nt"  # the wrapper is a POSIX shell's command
     # Codex has no ask tool outside its plan mode; a question ends the turn and the answer is the next message.
     ask_user = (
         "When running interactively and you need the user to clarify requirements or choose between approaches, "
@@ -261,7 +269,7 @@ class CodexEngineer(BaseEngineer):
 
         last_result: dict[str, Any] | None = None
         try:
-            async with open_codex(self.codex_home) as codex:
+            async with open_codex(self.codex_home, self._masking_vault) as codex:
                 if (await codex.account()).account is None:
                     self._fail(SIGN_IN_HELP)
                     return None
@@ -288,6 +296,11 @@ class CodexEngineer(BaseEngineer):
             self._fail(str(exc) or type(exc).__name__)
             return None
 
+    @property
+    def _masking_vault(self) -> Path | None:
+        """The values to hide in what commands print."""
+        return self.privacy.vault.path if self.privacy and self.masks_commands else None
+
     async def _open_thread(self, codex: Any, system_prompt: str) -> Any:
         """A new thread with rae's instructions, or the run's saved thread when resuming."""
         from openai_codex import ApprovalMode, Sandbox
@@ -305,6 +318,8 @@ class CodexEngineer(BaseEngineer):
             "model": self.codex_model,
             "config": {"mcp_servers": servers},
         }
+        if self._masking_vault:
+            options["config"]["hooks"] = await commands.thread_config(codex, self._masking_vault, self.scripts_dir)
         if self.resume_session:
             thread = await codex.thread_resume(self.resume_session, **options)
         else:
@@ -322,7 +337,9 @@ class CodexEngineer(BaseEngineer):
             async with contextlib.aclosing(turn.stream()) as events:
                 async for event in events:
                     self._on_event(event.method, event.payload)
-        except asyncio.CancelledError:
+                    if self._runs_unmasked(event.method, event.payload):
+                        raise commands.CannotMask(UNMASKED_HELP)
+        except (asyncio.CancelledError, commands.CannotMask):
             # The turn's commands and browser keep running until Codex stops the turn itself.
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(turn.interrupt(), timeout=5)
@@ -334,6 +351,13 @@ class CodexEngineer(BaseEngineer):
         error = getattr(end, "error", None)
         self._fail(error.message if error is not None and error.message else f"the Codex turn ended {status}")
         return None
+
+    def _runs_unmasked(self, method: str, payload: Any) -> bool:
+        """Whether a command starts without its wrapper: Codex goes on without a hook that failed, or that its settings forbid."""
+        if method != "item/started" or self._masking_vault is None:
+            return False
+        item = _root(payload.item)
+        return item.type == "commandExecution" and not is_wrapped(item.command)
 
     def _finished(self) -> dict[str, Any]:
         """The client the turn left, and the result the CLI records."""

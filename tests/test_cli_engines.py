@@ -82,6 +82,7 @@ COMMON = {
 }
 
 # Per case (mode, sdk, how): the SDK's own options. Taken from main before the SDK registry.
+CURSOR = {"cursor_web_search": False, "cursor_setting_sources": ["project"]}
 EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('engineer', 'claude', 'configured'): {'model': 'claude-opus-5-5'},
     ('engineer', 'claude', 'chosen'): {'model': 'chosen-model'},
@@ -92,9 +93,9 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('engineer', 'copilot', 'configured'): {'copilot_model': 'gpt-6'},
     ('engineer', 'copilot', 'chosen'): {'copilot_model': 'gpt-6'},
     ('engineer', 'copilot', 'resumed'): {'copilot_model': 'resumed-model'},
-    ('engineer', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('engineer', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('engineer', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
+    ('engineer', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', **CURSOR, 'in_run_folder': True},
+    ('engineer', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', **CURSOR, 'in_run_folder': True},
+    ('engineer', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', **CURSOR, 'in_run_folder': False},
     ('engineer', 'codex', 'configured'): {'codex_model': 'gpt-6.3-astra', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('engineer', 'codex', 'chosen'): {'codex_model': 'chosen-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('engineer', 'codex', 'resumed'): {'codex_model': 'resumed-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
@@ -113,9 +114,9 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('agent', 'copilot', 'configured'): {'copilot_model': 'gpt-6'},
     ('agent', 'copilot', 'chosen'): {'copilot_model': 'chosen-model'},
     ('agent', 'copilot', 'resumed'): {'copilot_model': 'resumed-model'},
-    ('agent', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('agent', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('agent', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
+    ('agent', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', **CURSOR, 'in_run_folder': True},
+    ('agent', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', **CURSOR, 'in_run_folder': True},
+    ('agent', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', **CURSOR, 'in_run_folder': False},
     ('agent', 'codex', 'configured'): {'codex_model': 'gpt-6.3-astra', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('agent', 'codex', 'chosen'): {'codex_model': 'chosen-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('agent', 'codex', 'resumed'): {'codex_model': 'resumed-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},

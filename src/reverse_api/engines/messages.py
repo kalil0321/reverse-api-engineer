@@ -15,6 +15,7 @@ class MessageStore:
         self.run_id = run_id
         self.messages_path = get_messages_path(run_id, output_dir)
         self.on_tool_result: Callable[[str, bool, str | None], None] | None = None
+        self.redact: Callable[[str], str] | None = None
         self._folder_ready = False  # made on the first write: reading a past run's log creates nothing
 
     def _get_timestamp(self) -> str:
@@ -32,6 +33,10 @@ class MessageStore:
         if not self._folder_ready:
             self.messages_path.parent.mkdir(parents=True, exist_ok=True)
             self._folder_ready = True
+        if self.redact:
+            from ..privacy.vault import in_every_text
+
+            message = in_every_text(message, self.redact)
         with open(self.messages_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(message) + "\n")
 

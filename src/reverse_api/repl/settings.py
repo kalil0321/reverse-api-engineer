@@ -40,6 +40,7 @@ SETTINGS = (
     ("generate_mcp", "also write an mcp server", "toggle"),
     ("output_dir", "output directory", "text"),
     ("real_time_sync", "real-time sync", "toggle"),
+    ("hide_credentials", "hide credentials from the model", "toggle"),
 )
 LABELS = {key: label for key, label, _ in SETTINGS}
 KINDS = {key: kind for key, _, kind in SETTINGS}
@@ -78,6 +79,10 @@ def shown(cfg: Any, key: str) -> str:
         return value or "auto-connect"
     if key == "manual_browser":
         return value or "asks the first time"
+    if key == "hide_credentials":
+        from ..privacy import run as privacy
+
+        return "off · --show-credentials" if privacy.shown_by_flag() else "on" if privacy.wanted(cfg) else "off"
     if isinstance(value, bool):
         return "on" if value else "off"
     return "default" if value is None else str(value)

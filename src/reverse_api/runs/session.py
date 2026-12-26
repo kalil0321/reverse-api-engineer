@@ -4,9 +4,23 @@ import contextlib
 import json
 import sys
 import tempfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+EARLIER_SESSIONS = "earlier_sessions"
+"""The field of a run with the sessions its last one took the place of: their id, SDK and folder. Older lines have none."""
+
+
+def with_session(run: dict[str, Any], session: dict[str, Any]) -> dict[str, Any]:
+    """What to change on a run that has a new session with an engine, so that the one it had can still be found."""
+    last, earlier = run.get("sdk_session"), run.get(EARLIER_SESSIONS)
+    kept = [one for one in earlier if isinstance(one, dict)] if isinstance(earlier, list) else []
+    if isinstance(last, dict) and last.get("id"):
+        kept.append({"id": last["id"], "sdk": last.get("sdk") or run_sdk(run) or "claude", "output_dir": last.get("output_dir")})
+    kept = [one for one in kept if (one.get("id"), one.get("sdk")) != (session["id"], session.get("sdk"))]
+    return {"sdk_session": session, **({EARLIER_SESSIONS: kept} if kept or EARLIER_SESSIONS in run else {})}
 
 
 def run_sdk(run: dict[str, Any]) -> str | None:
@@ -39,6 +53,8 @@ class SessionManager:
         # Runs this process added, and runs it updated, since its last save.
         self._added: set[str] = set()
         self._changed: set[str] = set()
+        self._removed: set[str] = set()
+        self._held: bool | None = None  # within one_save: whether a save was asked for
         # What the next save writes: the file's own entries, as it has them, with this process's runs in.
         self._to_write: list[Any] = []
         self.load()
@@ -107,7 +123,7 @@ class SessionManager:
         rest, placed = [], set()
         for entry in saved:
             run_id = self._entry_id(entry)
-            if run_id in self._added:
+            if run_id in self._added or run_id in self._removed:
                 continue
             if run_id in ours:
                 if run_id not in placed:  # later copies of a run this process saved are dropped: the CLI reads the first
@@ -177,8 +193,22 @@ class SessionManager:
         if entry.get("prompt") is None:
             entry.pop("prompt", None)
 
+    @contextlib.contextmanager
+    def one_save(self) -> Iterator[None]:
+        """Changes many runs with a single write of the file, at the end or when stopped."""
+        self._held = False
+        try:
+            yield
+        finally:
+            asked, self._held = self._held, None
+            if asked:
+                self.save()
+
     def save(self) -> None:
         """Save history to disk, with what other rae processes saved since this one read it."""
+        if self._held is not None:
+            self._held = True
+            return
         from ..system.processes import held_lock  # loads asyncio, which commands that only read do without
 
         with contextlib.suppress(OSError):
@@ -241,8 +271,9 @@ class SessionManager:
 
     def update_run(self, run_id: str, **kwargs: Any) -> None:
         """Update an existing run with more data (e.g., usage after engineer)."""
-        with contextlib.suppress(OSError):  # save() reports it
-            self._merge_saved()  # the update goes on the run as last saved
+        if not self._held:  # within one_save, the first change reads the file for all
+            with contextlib.suppress(OSError):  # save() reports it
+                self._merge_saved()  # the update goes on the run as last saved
         self._changed.add(run_id)
         for run in self.history:
             if run["run_id"] == run_id:
@@ -255,6 +286,14 @@ class SessionManager:
                     if key not in ("usage", "paths"):
                         run[key] = value
                 break
+        self.save()
+
+    def remove_run(self, run_id: str) -> None:
+        """Takes a run out of the history, every copy of it in the file included."""
+        self.history = [run for run in self.history if run["run_id"] != run_id]
+        self._added.discard(run_id)
+        self._changed.discard(run_id)
+        self._removed.add(run_id)
         self.save()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:

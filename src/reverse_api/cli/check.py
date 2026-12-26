@@ -13,7 +13,20 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
-from ..checks.health import broken_since, is_shape, items_of, news_since, shape_of, why_it_failed
+from ..checks.failures import last_words, tells_an_error, wants_arguments, what_it_met, why_it_failed
+from ..checks.health import (
+    SHAPE_VERSION,
+    broken_since,
+    failure_in,
+    fields_around,
+    holds_no_answer,
+    is_shape,
+    items_of,
+    news_since,
+    says_nothing,
+    shape_of,
+    version_of,
+)
 from ..checks.report import names_a_secret_header
 from ..checks.secrets import text_holds_secret, without_secrets
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _quiet_consoles_for_json, _write_json_stdout
@@ -42,7 +55,7 @@ class Memory:
     def last(self) -> dict[str, Any] | None:
         try:
             entry = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return entry if isinstance(entry, dict) and isinstance(entry.get("at"), str) and is_shape(entry.get("shape")) else None
 
@@ -53,16 +66,52 @@ class Memory:
         os.replace(staged, self.path)
 
 
-def _last_line(text: str, script: str) -> str:
+def _said(text: str, script: str) -> str:
     """Why the client stopped, in its own words, without the credentials they may hold."""
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
+    words = last_words(text)
+    if not words:
         return ""
     folder = Path(script).parent
-    said = re.sub(r"(https?://[^\s?'\"]+)\?[^\s'\"]+", r"\1?...", without_secrets(lines[-1], folder))
+    said = re.sub(r"(https?://[^\s?'\"]+)\?[^\s'\"]+", r"\1?...", without_secrets(words, folder))
+    said = re.sub(r"(?i)(\w*(?:cookie|token|session|password|passwd|secret|api_?key|auth)\w*=)[^\s&;,'\"]+", r"\1...", said)
     if names_a_secret_header(said) or text_holds_secret(said, folder):
         return "the client's last words hold a credential, so they are not shown"
     return said[:300]
+
+
+def _stopped(result: dict[str, Any], ran: dict[str, Any], last: dict[str, Any] | None) -> dict[str, Any]:
+    """The result for a client that ended with an error."""
+    text = f"{ran['stdout'] or ''}\n{ran['stderr'] or ''}"
+    if ran.get("timed_out"):
+        said, status = _said(text, ran["script_path"]), why_it_failed(text)
+        why = f"{ran['error']}; --timeout gives it longer" + (f". It said: {said}" if said else "")
+        return {**result, "error": why, "error_kind": "network" if status == "unreachable" else "engine_failure", "status": status}
+    result = {**result, "error": _said(text, ran["script_path"]) or ran["error"], "error_kind": ran["error_kind"], "status": why_it_failed(text)}
+    if result["status"] != "failed":
+        return result
+    if last is None and wants_arguments(text):
+        return {**result, "error": f"{result['error']} (the client's own arguments go after --)", "error_kind": "misuse"}
+    if met := what_it_met(text):
+        result["findings"] = [met]
+    return result
+
+
+def _nothing_came(result: dict[str, Any], ran: dict[str, Any], last: dict[str, Any] | None, why: str) -> dict[str, Any] | None:
+    """The result when the client ended well without an item, and told on the side that the site gave it none."""
+    failure = failure_in(ran["stdout"] or "")
+    told = [*([failure.words] if failure else []), ran["stderr"] or ""]
+    noted = next((words for words in told if why_it_failed(words) != "failed"), told[0])
+    status, said = why_it_failed(noted), _said(noted, ran["script_path"])
+    if status == "failed" and last is not None and result["count"] is not None:
+        return None  # compared as any answer
+    return {**result, "status": status, "error": f"{why}; it said: {said}" if said else why}
+
+
+def _takes_json(script: Path) -> bool:
+    try:
+        return re.search(r"""["']--json["']""", script.read_text(encoding="utf-8", errors="replace")) is not None
+    except OSError:
+        return False
 
 
 def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str, Any]:
@@ -84,45 +133,69 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
     }
     if ran["returncode"] is None:  # the client was never started
         return {**result, "error": ran["error"], "error_kind": ran["error_kind"]}
-    if ran["returncode"] != 0:
-        said = f"{ran['stdout'] or ''}\n{ran['stderr'] or ''}"
-        error = _last_line(said, ran["script_path"]) or ran["error"]
-        return {**result, "status": why_it_failed(said), "error": error, "error_kind": ran["error_kind"]}
     memory = Memory(ran["run_id"], ran["script_path"], args)
     last = memory.last()
-    items, listed_in = items_of(ran["stdout"] or "", last["shape"] if last else None)
+    if last is not None:
+        result["compared_with"] = last["at"]
+    if ran["returncode"] != 0:
+        return _stopped(result, ran, last)
+    printed = ran["stdout"] or ""
+    failure, noted = failure_in(printed), ran["stderr"] or ""
+    if failure and (failure.explicit or not (accept or last)):
+        why = "the client answered with an error" if failure.explicit else "this reads like an error: if it is the answer, add --accept"
+        return _nothing_came(result, ran, last, why) or result
+    items, listed_in = items_of(printed, last["shape"] if last else None)
     if accept and not items:  # the list may have moved to another key
-        found, key = items_of(ran["stdout"] or "")
+        found, key = items_of(printed)
         if found and isinstance(found[0], dict):
             items, listed_in = found, key
     if items is None:
-        return {**result, "error": "the client printed no JSON, so there is nothing to compare", "error_kind": "misuse"}
-    shape = shape_of(items, listed_in)
+        result["error_kind"] = "misuse" if last is None else "engine_failure"
+        why = "the client printed no JSON, so there is nothing to compare"
+        if "--json" not in args and _takes_json(Path(ran["script_path"])):
+            why += f". It has a --json option: reverse-api-engineer check {ran['run_id']} -- --json"
+        return _nothing_came(result, ran, last, why) or result
+    shape = shape_of(items, listed_in, fields_around(printed) if listed_in else ())
     result["count"] = shape["count"]
-    if last is None:
-        if not items:
-            return {**result, "error": "the client returned no items, and there is no earlier check to compare with"}
-        memory.keep(shape, at)
-        return {**result, "status": "ok"}
-    findings = broken_since(last["shape"], shape)
+    troubled, refused = tells_an_error(noted), why_it_failed(noted) != "failed"
+    nothing_in_it = not items or says_nothing(shape) or (refused and (failure is not None or holds_no_answer(printed)))
+    if nothing_in_it and (troubled or not accept):  # only a real empty answer can be accepted
+        why = "every field of every item is empty" if items and says_nothing(shape) else "the client returned no items"
+        if accept:
+            why += " after an error, which --accept does not take"
+        elif not last and not items:
+            why += ", and no earlier check says it ever did: if the site has none, add --accept"
+        if nothing := _nothing_came(result, ran, None if accept else last, why):
+            return nothing
+    now = shape
+    if last and (version := version_of(last["shape"])) < SHAPE_VERSION:  # compared as it was kept, then kept as answers are now
+        now = shape_of(items, listed_in, fields_around(printed) if listed_in else (), version=version)
+        found, key = items_of(printed)
+        if listed_in is None and found:
+            shape = shape_of(found, key, fields_around(printed) if key else ())
+    findings = broken_since(last["shape"], now) if last else []
+    if failure and findings and not accept and (nothing := _nothing_came(result, ran, last, "the client answered with an error")):
+        return nothing
+    if last:
+        result |= news_since(last["shape"], now, items)
     if accept or not findings:
-        memory.keep(shape, at)
-    return {
-        **result,
-        **news_since(last["shape"], shape, items),
-        "status": "changed" if findings and not accept else "ok",
-        "compared_with": last["at"],
-        "findings": findings,
-    }
+        try:
+            memory.keep(shape, at)
+        except OSError as error:
+            why = f"this answer could not be kept for the next check: {error.strerror or error} ({memory.path})"
+            result |= {"error": why, "error_kind": "permission_denied"}
+            if accept:  # what was asked for was not done
+                return {**result, "findings": findings}
+    return {**result, "status": "changed" if findings and not accept else "ok", "findings": findings}
 
 
 def _show(result: dict[str, Any]) -> None:
     line = f"{_SAID[result['status']]}  {escape(result['run_id'] or '')}"
     if result["count"] is not None:
-        line += f"  {result['count']} items"
+        line += f"  {result['count']} item{'' if result['count'] == 1 else 's'}"
     if result["added"] is not None:
         line += f", {result['added']} new, {result['removed']} gone since {result['compared_with']}"
-    elif result["status"] == "ok" and result["compared_with"] is None:
+    elif result["status"] == "ok" and result["compared_with"] is None and not result["error"]:
         line += ", kept as the answer to compare the next check with"
     console.print(line, highlight=False)
     for finding in result["findings"]:
@@ -131,9 +204,11 @@ def _show(result: dict[str, Any]) -> None:
         console.print(f"  {escape(result['error'])}", highlight=False)
     if result["status"] == "changed":
         console.print("  [dim]If the site is right, run the same command with --accept.[/dim]")
+    elif result["compared_with"] and result["status"] != "ok":
+        console.print(f"  [dim]It last answered well on {escape(result['compared_with'])}[/dim]", highlight=False)
 
 
-def check(identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, as_json: bool) -> None:
+def check(identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, as_json: bool, seconds: float) -> None:
     with _quiet_consoles_for_json() as real_stdout:
         ran = _run_script_machine_payload(
             identifier=identifier,
@@ -142,6 +217,7 @@ def check(identifier: str, script_args: tuple[str, ...], file_name: str | None, 
             list_scripts=False,
             auto_install=False,
             emit_event=lambda event, **fields: None,
+            seconds=seconds,
         )
         result = _judge(ran, script_args, accept)
         if as_json:

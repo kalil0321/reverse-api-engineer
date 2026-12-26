@@ -15,6 +15,7 @@ from reverse_api.engines.opencode import client as http_client
 from reverse_api.engines.opencode import managed, redact, urls
 from reverse_api.engines.opencode import server as opencode_server
 from reverse_api.engines.opencode import settings as opencode_settings
+from tests.clock import clock
 from tests.fake_secrets import fake_secret
 
 SECRET, OTHER, MINE, PRINTED = fake_secret(), fake_secret(), fake_secret("m"), fake_secret("p")
@@ -720,12 +721,11 @@ def test_a_server_address_with_a_space_in_its_password_is_shown_without_it():
 
 
 def test_redacting_a_very_long_url_takes_linear_time():
-    import time
 
     path = "a1" * 32_000
-    started = time.perf_counter()
+    started = clock()
     shown = redact.redact_urls(f"see https://u:{SECRET}@host.example/{path}?token={SECRET} and {'a.' * 32_000}")
-    assert time.perf_counter() - started < 0.05
+    assert clock() - started < 0.05
     assert SECRET not in shown
 
 

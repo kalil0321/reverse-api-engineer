@@ -119,7 +119,7 @@ def fake_codex(monkeypatch: pytest.MonkeyPatch) -> Any:
     def install(turns: list[FakeTurn], **kwargs: Any) -> FakeCodex:
         fake = FakeCodex(turns, **kwargs)
         monkeypatch.setattr(openai_codex, "AsyncCodex", lambda config: fake)
-        monkeypatch.setattr(codex_engineer, "codex_config", lambda home: None)
+        monkeypatch.setattr(codex_engineer, "codex_config", lambda *_given: None)
         return fake
 
     return install
@@ -219,7 +219,7 @@ class TestConversation:
             raise FileNotFoundError("Codex binary not found")
 
         monkeypatch.setattr(openai_codex, "AsyncCodex", broken)
-        monkeypatch.setattr(codex_engineer, "codex_config", lambda home: None)
+        monkeypatch.setattr(codex_engineer, "codex_config", lambda *_given: None)
         eng = engineer(tmp_path)
         assert await eng.analyze_and_generate() is None
         eng.ui.error.assert_called_once_with("Codex binary not found")
@@ -583,7 +583,12 @@ class TestCodexHome:
         home, _user = homes
         own = codex_config()
         assert own.env == {"CODEX_HOME": str(home)}
-        assert own.config_overrides == ('cli_auth_credentials_store="file"', "skills.include_instructions=false", "features.apps=false")
+        assert own.config_overrides == (
+            'cli_auth_credentials_store="file"',
+            "skills.include_instructions=false",
+            "features.apps=false",
+            "features.plugins=false",
+        )
         assert own.client_name == "reverse_api_engineer"
         mine = codex_config(str(tmp_path / "mine"))
         assert mine.env == {"CODEX_HOME": str(tmp_path / "mine")} and mine.config_overrides == ()

@@ -412,6 +412,17 @@ class TestAgentDryRun:
         assert "node" in check_names
         assert "output_dir" in check_names
 
+    def test_an_unknown_provider_is_checked_as_the_one_a_run_takes(self, tmp_path):
+        from reverse_api.cli.dryrun import build_dry_run_payload
+
+        saved = {"agent_provider": "old-one", "sdk": "claude", "output_dir": str(tmp_path)}
+        with patch("reverse_api.runs.context.config_manager") as cm:
+            cm.get.side_effect = saved.get
+            payload = build_dry_run_payload(prompt="fetch jobs", url=None, model=None, output_dir=None, headless=False)
+        check = next(c for c in payload["checks"] if c["name"] == "agent_provider")
+        assert payload["would_run"]["agent_provider"] == "auto"
+        assert check["status"] == "warn" and "old-one" in check["message"] and "auto" in check["message"]
+
     def test_dry_run_missing_prompt_is_misuse(self, tmp_path):
         """Missing --prompt → error_kind=misuse, exit 1, no browser launched."""
         from reverse_api.cli.agent import agent as agent_cmd

@@ -9,7 +9,6 @@ import math
 import os
 import signal
 import socket
-import subprocess
 import sys
 import time
 import urllib.parse
@@ -24,7 +23,7 @@ from typing import Any
 from .. import __version__
 from ..browser.address import normalize_url
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
-from ..system.processes import NEW_PROCESS_GROUP, stop_process_tree
+from ..system.processes import NEW_PROCESS_GROUP, descendants, still_running, stop_process_tree
 
 # How long an interrupted run has to save what it did and print its result.
 STOP_GRACE = 15.0
@@ -175,6 +174,7 @@ class Options:
     """The model the runs use, chosen here or in the settings; None when the SDK picks it."""
     effort: str | None = None
     sandbox: bool = False
+    show_credentials: bool = False
 
 
 def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
@@ -190,6 +190,8 @@ def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
         command.append(f"--effort={options.effort}")
     if options.sandbox:
         command.append("--sandbox")
+    if options.show_credentials:
+        command.append("--show-credentials")
     if max_cost is not None:
         command.append(f"--max-cost={max_cost!r}")
     return command
@@ -219,36 +221,11 @@ def _read_payload(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) and payload.get("status") in ("ok", "error") else None
 
 
-def _processes() -> dict[int, tuple[int, str]]:
-    """Each process with its parent and its start time, which tells it from a later one given the same id."""
-    try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart="], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    rows = (line.split(None, 2) for line in listed.splitlines())
-    return {int(pid): (int(parent), start) for pid, parent, start in rows}
-
-
-def _descendants(pid: int) -> dict[int, str]:
-    """The processes started by ``pid``, and by those, with their start times: a run keeps some, such as an OpenCode
-    server, in groups of their own."""
-    processes = _processes()
-    found: dict[int, str] = {}
-    todo = [pid]
-    while todo:
-        parent = todo.pop()
-        started = {child: start for child, (above, start) in processes.items() if above == parent}
-        found |= started
-        todo.extend(started)
-    return found
-
-
 async def _end(processes: dict[int, str]) -> None:
     """Ends these processes: asked first, then forced after three seconds."""
     for signum in (signal.SIGTERM, signal.SIGKILL):
         for _ in range(12):
-            alive = _processes() if processes else {}
-            processes = {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
+            processes = still_running(processes)
             if not processes:
                 return
             for pid in processes:
@@ -269,7 +246,7 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
         try:
             await asyncio.wait_for(proc.wait(), timeout=STOP_GRACE)
         except TimeoutError:
-            hung = {} if sys.platform == "win32" else _descendants(proc.pid)
+            hung = {} if sys.platform == "win32" else descendants(proc.pid)
     await stop_process_tree(proc)
     if sys.platform != "win32":
         await _end(hung)

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
+from rich.markup import escape
 
 from ...config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 from ...ui.opencode import OpenCodeUI
@@ -28,7 +29,8 @@ from .client import (
     opencode_request,
 )
 from .events import _dict, debug_log, format_error, usage_of
-from .managed import stop_managed_opencode_server
+from .managed import manages, stop_managed_opencode_server
+from .masking import answer_for, check_masking, masking_env
 from .redact import redact_urls
 from .sandbox import OpenCodeSandbox, free_address
 from .server import ensure_opencode_server
@@ -50,6 +52,7 @@ class OpenCodeEngineer(BaseEngineer):
     """Uses OpenCode AI to analyze HAR files and generate Python API scripts."""
 
     BASE_URL = "http://127.0.0.1:4096"
+    masks_commands = True  # on a server rae starts; the run says so on another one
 
     # Map short model names to full Anthropic model IDs
     MODEL_MAP = {
@@ -149,6 +152,9 @@ class OpenCodeEngineer(BaseEngineer):
                 offered = json.loads(env_overrides.get("OPENCODE_CONFIG_CONTENT") or "{}").get("providers") or {}
                 ollama = {name: provider for name, provider in offered.items() if name == "ollama"}
                 env_overrides = await asyncio.to_thread(self._sandbox.server_env, ollama)
+            if self.privacy:
+                answer_for(self.privacy)
+                env_overrides = masking_env(env_overrides)
             server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides, own=self._sandbox is not None)
             self._server_version = str(server.health.get("version") or "")
             if self._sandbox:
@@ -159,6 +165,13 @@ class OpenCodeEngineer(BaseEngineer):
                 # A reopened session works in its own directory, whose OpenCode config decides its models.
                 saved = _dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{self.resume_session}")))
                 self._directory = str(_dict(saved.get("location")).get("directory") or "") or None
+            if self.privacy and manages(self.BASE_URL):
+                await check_masking(client, self._location)
+            elif self.privacy:
+                self.opencode_ui.compatibility_warning(
+                    f"credentials are hidden from the model, except in what its own commands read: rae did not start the OpenCode at "
+                    f"{display_url(self.BASE_URL)}. Stop that server and rae starts one that hides them there too."
+                )
             if ollama_setup is not None:
                 await validate_opencode_ollama_provider(
                     client, self.opencode_model, self._location, base_url=ollama_setup.status.base_url
@@ -266,6 +279,9 @@ class OpenCodeEngineer(BaseEngineer):
             debug_log(f"Removed MCP server: {name}")
 
     def _let_go(self) -> None:
+        for file in answer_for(None):
+            why = "OpenCode's copy of what a command printed may hold credentials, delete it yourself:"
+            self.ui.console.print(f"  [yellow]{why}[/yellow] {escape(str(file))}")
         if self._sandbox:
             stop_managed_opencode_server()
             self._sandbox.end()

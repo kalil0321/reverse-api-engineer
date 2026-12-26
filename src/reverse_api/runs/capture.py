@@ -360,6 +360,8 @@ def run_auto_capture(
         output_language = context.config_manager.get("output_language", "python")
         from ..engines.base import configured_extras
 
+        # An empty --model leaves the choice to the settings.
+        options = spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume)
         engineer = spec.agent_class()(
             run_id=run_id,
             prompt=prompt,
@@ -372,8 +374,7 @@ def run_auto_capture(
             interactive=interactive,
             headless=headless,
             start_url=url,
-            # An empty --model leaves the choice to the settings.
-            **spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume),
+            **options,
         )
 
         engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
@@ -381,7 +382,9 @@ def run_auto_capture(
         if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
             console.print(f" [red]error:[/red] {escape(refused['error'])}")
             return refused
-        engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed)
+        engineer.on_session = session_recorder(
+            run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed, options=options
+        )
         if resume:
             engineer.resume_session, engineer.cost_before = resume_point(resume)
             # A new browser stretch records its own HAR instead of replacing the run's capture, even when two

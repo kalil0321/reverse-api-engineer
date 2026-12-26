@@ -142,6 +142,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
   "real_time_sync": true,
   "generate_cli": false,
   "generate_mcp": false,
+  "hide_credentials": true,
   "sandbox": false,
   "sdk": "claude"
 }
@@ -160,6 +161,32 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
 - **Ollama through OpenCode**: choose provider `ollama` in `/settings`; RAE starts an installed Ollama daemon if needed, lists only installed models with tool calling and 64k+ context, and supplies OpenCode's provider config inline. Models are never downloaded silently. Override with `RAE_OLLAMA_BASE_URL` or `RAE_OLLAMA_AUTO_START=0`.
 - **Output language**: `python`, `javascript`, `typescript`, `go`, `java`, `csharp`, `php`, `ruby`, `c`, or `powershell`. C needs a POSIX toolchain (`cc`, libcurl headers) — macOS/Linux, or WSL/MSYS2 on Windows. PowerShell needs `pwsh` 7+ (PowerShell Core, not Windows PowerShell 5.1). Its runner executes the generated `Example.ps1` beside `api_client.psm1`; argument overrides are not supported. Edit the example or import the module to call its exported functions with your own arguments.
 - **A CLI and an MCP server**: with `generate_cli` and `generate_mcp` (or `/settings`), a Python, JavaScript or TypeScript run also writes `cli.<ext>`, one subcommand per operation with JSON output, and `mcp_server.<ext>`, one tool per operation over stdio with the official MCP SDK, both on top of the client and its `.env`, and tests them. The server only reads unless you set its `<PREFIX>_MCP_ALLOW_WRITES=1`, and the README it writes shows how to register it (`claude mcp add ...`). Run the CLI with `rae run <run_id> --file cli.py -- <subcommand>`. The settings apply to new runs; a resumed conversation keeps the brief it started with.
+
+### Hidden credentials
+
+rae recognizes a site's credentials (cookies, tokens, keys and passwords) by their name, their place or their form, and hides those it recognizes from the model. In what the browser and the recording show, it puts a stand-in such as `hidden_session_3fa2b7c901` in their place. The model writes the stand-in in the client's `.env`, and rae puts the real value there, on your machine.
+
+It is on by default, with Playwright MCP, with your own Chrome (`chrome-mcp`), and in engineer mode. `--show-credentials`, or `"hide_credentials": false`, turns it off, for a site whose sign-in the model has to study with the real values. The flag holds for its command; in the session it opens, until you change the setting in `/settings`.
+
+It is no guarantee. These reach the model as they are:
+
+- **Your prompt and the start address**: put no password in them, nor an address that signs you in.
+- **The rest of the page**: names, messages, orders; and screenshots.
+- **The earlier turns of a reopened conversation** that began before this feature or with `--show-credentials`. rae says so when it reopens one; a new run starts without them.
+- **What the agent's own commands print**, with the `agy`, `antigravity` and `hermes` SDKs, with an OpenCode server that you started yourself, with `codex`, `copilot` and `cursor` on Windows, and with `cursor` when the output folder is under `/tmp`: rae says so when the run starts. Elsewhere it is masked, except what a tool other than the shell says when it fails.
+- **Some new values that a command prints**: one with nothing around it that says what it is, and a password that reads like ordinary words. A password saved in the client's `.env` is hidden wherever it is printed, unless it is one plain word, such as `sunshine`, or shorter than six characters. One saved under a name that does not say so, such as `SITE_LOGIN`, is not hidden everywhere.
+- **Everything**, with `agent-browser` or an OpenCode server on another machine: rae says so when the run starts.
+
+The HAR and the client's `.env` on your disk hold the real values. `reverse-api-engineer purge` removes what rae recorded of a run, with these copies of its conversation:
+
+- **rae's own**: the message log of the run.
+- **`claude`**: its session, in `~/.claude/projects` or under `CLAUDE_CONFIG_DIR`.
+- **`codex`**: its session, in rae's Codex home (`~/.reverse-api/codex`). One in a `codex_home` you set stays.
+- **`antigravity`**: its session, in `~/.reverse-api/antigravity_sessions`.
+
+What `opencode`, `copilot`, `cursor`, `hermes` and `agy` keep themselves stays, and so does what the model's provider keeps on its side.
+
+For a recording that must not leave your machine, see [isolated runs](#isolated-runs).
 
 ### Isolated runs
 
@@ -247,7 +274,7 @@ Pass `--no-interactive` (and/or `--json`) to skip prompts. With `--json`, stdout
 | `script_path`    | `string` \| `null`  | Generated client; exists whenever `status` is `"ok"`.                 |
 | `report`         | `object` \| `null`  | What the agent found: see below. `null` when it wrote none; see `warnings`. |
 | `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
-| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
+| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `credentials_shown`, `credentials_in_earlier_turns`, `credentials_in_prompt`, `stand_ins_left`, `credential_misread`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
 | `usage`          | `object`            | `{input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, total_cost_usd}`, each present only when the SDK reports it, plus the SDK's own usage under `raw`. |
 | `error`          | `string` \| `null`  | When `status == "error"`.                                              |
 

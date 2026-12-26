@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import locale
 import os
 import re
@@ -77,6 +78,67 @@ async def stop_process_tree(proc: asyncio.subprocess.Process) -> None:
                 except OSError:
                     pass
     await stop_process(proc)
+
+
+def running() -> dict[int, tuple[int, str]]:
+    """Each process with its parent and its start time, which tells it from a later one given the same id. Empty without ``ps``."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    rows = [line.split(None, 3) for line in listed.splitlines()]
+    return {int(row[0]): (int(row[1]), row[3].strip()) for row in rows if len(row) == 4 and not row[2].startswith("Z")}
+
+
+def descendants(pid: int) -> dict[int, str]:
+    """The processes started by ``pid``, and by those, with their start times: some are in groups of their own."""
+    processes = running()
+    found: dict[int, str] = {}
+    todo = [pid]
+    while todo:
+        parent = todo.pop()
+        started = {child: start for child, (above, start) in processes.items() if above == parent and child not in found}
+        found |= started
+        todo.extend(started)
+    return found
+
+
+def still_running(processes: dict[int, str]) -> dict[int, str]:
+    """Those of ``processes`` that did not end, one that only took the id of another left out."""
+    alive = running() if processes else {}
+    return {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
+
+
+def _kill_tree(process: subprocess.Popen[bytes]) -> None:
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+    process.kill()
+
+
+def run_within(cmd: list[str], seconds: float, *, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """Runs a command and keeps what it prints. When its time is over it is stopped with all it started, such as a browser, and
+    ``TimeoutExpired`` holds what it had printed."""
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env, start_new_session=sys.platform != "win32")
+    with process:
+        try:
+            out, err = process.communicate(timeout=seconds)
+        except subprocess.TimeoutExpired as expired:
+            _kill_tree(process)
+            try:
+                out, err = process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:  # a process that left the group still holds the pipes
+                out, err = expired.output or b"", expired.stderr or b""
+                for pipe in (process.stdout, process.stderr):
+                    if pipe:
+                        pipe.close()
+            raise subprocess.TimeoutExpired(cmd, seconds, out, err) from None
+        except BaseException:
+            _kill_tree(process)
+            raise
+    return subprocess.CompletedProcess(cmd, process.returncode, out, err)
 
 
 def try_lock(handle: IO[Any]) -> bool:

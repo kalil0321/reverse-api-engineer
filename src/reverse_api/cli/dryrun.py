@@ -38,9 +38,11 @@ def build_dry_run_payload(
     import subprocess
 
     from ..browser.agentbrowser import check_agent_browser_runtime
+    from ..engines.agent import PROVIDERS
 
     checks: list[dict] = []
-    agent_provider = context.config_manager.get("agent_provider", "chrome-mcp")
+    saved_provider = context.config_manager.get("agent_provider", "chrome-mcp")
+    agent_provider = saved_provider if saved_provider in PROVIDERS else "auto"  # as AgentMode takes it
     global_agent_browser = shutil.which("agent-browser")
 
     # 1. Prompt
@@ -63,13 +65,13 @@ def build_dry_run_payload(
         checks.append({"name": "url", "status": "ok", "message": "(none — agent will pick a start)"})
 
     # 3. Agent provider
-    if agent_provider in ("auto", "chrome-mcp", "agent-browser"):
+    if agent_provider == saved_provider:
         checks.append({"name": "agent_provider", "status": "ok", "message": agent_provider})
     else:
         checks.append({
             "name": "agent_provider",
-            "status": "error",
-            "message": f"unknown agent_provider {agent_provider!r}; expected 'auto', 'chrome-mcp', or 'agent-browser'",
+            "status": "warn",
+            "message": f"unknown agent_provider {saved_provider!r}, so a run uses 'auto'; the others are 'chrome-mcp' and 'agent-browser'",
         })
 
     # 4. SDK + API key presence (we only check env var existence, not validity).

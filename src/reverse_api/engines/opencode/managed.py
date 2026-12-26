@@ -41,6 +41,11 @@ def opencode_password(base_url: str | None = None) -> str:
     return ""
 
 
+def manages(base_url: str) -> bool:
+    """Whether the server at this address is the one rae started, still running."""
+    return _PROCESS is not None and _PROCESS_URL == base_url and _PROCESS.poll() is None
+
+
 def _server_address(base_url: str) -> tuple[str, int]:
     parsed = urlparse(base_url)
     host = parsed.hostname

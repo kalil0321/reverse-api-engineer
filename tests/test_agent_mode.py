@@ -169,7 +169,7 @@ class Runtime:
                 raise Stop
 
         monkeypatch.setattr(openai_codex, "AsyncCodex", Codex)
-        monkeypatch.setattr(codex_engineer, "codex_config", lambda home: None)
+        monkeypatch.setattr(codex_engineer, "codex_config", lambda *_given: None)
 
 
 def agent_browser_installed(monkeypatch: pytest.MonkeyPatch, installed: bool) -> None:

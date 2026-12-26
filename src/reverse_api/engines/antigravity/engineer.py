@@ -84,6 +84,8 @@ class AntigravityEngineer(BaseEngineer):
 
     def _workspace_roots(self) -> list[str]:
         """Directories the agent may access: only the run's output root (HAR + scripts) and local sync dir if present."""
+        if self.privacy:
+            return [str(self.scripts_dir.resolve()), str(self.work_dir.resolve())]
         roots: list[str] = [str(self.scripts_dir.parent.parent.resolve())]
         har_root = str(self.har_path.parent.resolve())
         if har_root not in roots and not Path(har_root).is_relative_to(Path(roots[0])):

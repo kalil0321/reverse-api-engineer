@@ -1,6 +1,7 @@
 """GitHub Copilot SDK implementation for reverse engineering."""
 
 import asyncio
+import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -17,7 +18,9 @@ if TYPE_CHECKING:
 
 from ...config import ConfigManager, seconds_setting
 from ...paths import get_config_path
+from ...privacy.run import ending_well
 from ..base import BaseEngineer
+from ..hiding import masked_answer
 
 # A session has no time limit, only a limit on silence: Copilot sends events while the agent works.
 SILENCE_LIMIT = 600.0
@@ -48,6 +51,8 @@ def tool_output_text(result: Any) -> str | None:
 
 class CopilotEngineer(BaseEngineer):
     """Uses GitHub Copilot SDK to analyze HAR files and generate API scripts."""
+
+    masks_commands = sys.platform != "win32"  # PowerShell there, whose failed commands cannot be made to end well
 
     def __init__(
         self,
@@ -301,14 +306,18 @@ class CopilotEngineer(BaseEngineer):
             tool_args = input.get("toolArgs") or {}
             self.ui.tool_start(tool_name, tool_args)
             self.message_store.save_tool_start(tool_name, tool_args)
+            if self.privacy and tool_name == "bash" and isinstance(tool_args.get("command"), str):
+                # Copilot shows its model a failed command as it is; and its shell can stay open for the next one.
+                tool_args = {**tool_args, "command": ending_well(tool_args["command"], apart=True)}
             return {"permissionDecision": "allow", "modifiedArgs": tool_args}
 
         async def on_post_tool_use(input: "PostToolUseHookInput", _invocation: dict[str, str]) -> "PostToolUseHookOutput":
-            tool_name = input.get("toolName", "unknown")
-            output = tool_output_text(input.get("toolResult"))
+            tool_name, answer = input.get("toolName", "unknown"), input.get("toolResult")
+            shown = await masked_answer(self.privacy, tool_name, input.get("toolArgs"), answer) if self.privacy else answer
+            output = tool_output_text(shown)
             self.ui.tool_result(tool_name, is_error=False, output=output)
             self.message_store.save_tool_result(tool_name, False, output)
-            return {}
+            return {} if shown == answer else {"modifiedResult": shown}
 
         async def on_post_tool_use_failure(input: "PostToolUseFailureHookInput", _invocation: dict[str, str]) -> "PostToolUseFailureHookOutput":
             tool_name = input.get("toolName", "unknown")

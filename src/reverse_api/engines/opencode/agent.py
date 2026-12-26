@@ -10,6 +10,10 @@ from .urls import is_local_url
 class OpenCodeAutoEngineer(AgentMode, OpenCodeEngineer):
     """Agent mode on OpenCode, whose server takes the browser MCP server for the session only."""
 
+    def _credentials_shown_by(self) -> str | None:
+        local = self.sandboxed or is_local_url(self.BASE_URL)  # a sandboxed run starts its own server here
+        return super()._credentials_shown_by() or (None if local else "a browser started by a remote OpenCode server")
+
     def _get_opencode_mcp_config(self) -> dict | None:
         """The registration of this session's browser server, or None with agent-browser."""
         server = self._browser_server()
