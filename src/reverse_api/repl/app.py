@@ -412,7 +412,7 @@ class Session:
     def interrupt(self) -> None:
         """ctrl+c: stop the run, then leave; with no run, clear the bar, then leave."""
         st = self.st
-        if st.running and self.bridge.stopping and not st.queue:
+        if st.running and self.bridge.stopping and not (st.queue or self.undelivered):
             self.quit()  # quitting waits for the run's cleanup instead of cutting it short
         elif st.running or st.waiting:
             self.stop()
@@ -456,14 +456,19 @@ class Session:
             with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
                 worker.join(timeout)
 
-    def quit(self) -> None:
+    def end_worker(self) -> None:
+        """Asks the open run to end, whatever it is doing. Asked again, it leaves the run's cleanup alone."""
         with self.bridge.turn:
             self.st.queue.clear()  # nothing new starts on the way out
             self.after_run = None
             if self.st.running:
                 self.bridge.cancel()
             if self.st.waiting:
+                self.bridge.stopping = True
                 self.bridge.follow_ups.put(None)
+
+    def quit(self) -> None:
+        self.end_worker()
         if self.app is not None:
             self.app.exit()
 

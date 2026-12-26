@@ -19,13 +19,13 @@ def normalize_url(url: str) -> str:
 
 def typed_address(text: str) -> str:
     """What the address bar would open for these words: the address they give, else a search on Google.
-    Words with any mark of an address, a path or a query are never searched, as they can be private: Chrome refuses
-    what is no address after all, and the page asks again."""
+    Only plain words are searched, with at most a last question mark or a name like C#. Anything else can be private:
+    Chrome refuses what is no address after all, and the page asks again."""
     text = text.strip()
     if has_scheme(text):
         return re.sub(r"\s", "%20", text)
-    marked = re.search(r"[/\\=@\[]|[?:]\S|\S#\S|^\S*\.\S*[?#]", text)
-    if not marked and (re.search(r"\s", text) or not re.search(r"[.#]", text) and text.lower() != "localhost"):
+    words = re.sub(r"(?i)\b[a-z]#(?=\s|$)", "", text).rstrip("?")
+    if not re.search(r"[/\\?#=@:\[]", words) and (re.search(r"\s", words) or "." not in words and words.lower() != "localhost"):
         return f"https://www.google.com/search?q={quote_plus(text)}"
     text = re.sub(r"\s", "%20", text.lstrip("/"))
     host = re.split(r"[/?#]", text)[0].rsplit("@", 1)[-1]

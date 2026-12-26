@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual mode lists every cookie of a request in its capture: one in an unusual format, such as JSON, left the others out (#316).
 - Manual mode says how many answers it could not read and marks them in the capture, and tells you when a later tab could not be recorded.
 - A message sent to a session that fails before it answers comes back to the bar, with those queued behind it, instead of being lost or starting another run.
+- When the history cannot be saved, the session says so and names the run, also after `/new`.
 - Esc at the very start of a Claude run also stops the short request that names its folder.
 - A link opens the file it names when that name holds an emoji.
 

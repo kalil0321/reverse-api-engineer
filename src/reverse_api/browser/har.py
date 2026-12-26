@@ -359,8 +359,8 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
             entry["response"]["content"]["encoding"] = "base64"
     if address := response.get("remoteIPAddress"):
         entry["serverIPAddress"] = address
-    if note := exchange.note or (_UNREAD if exchange.unread else None):
-        entry["comment"] = note
+    if notes := [note for note in (exchange.note, _UNREAD if exchange.unread else "") if note]:
+        entry["comment"] = "; ".join(notes)
     if exchange.failure:
         entry["response"]["_failureText"] = exchange.failure
     if exchange.messages:

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..repl.ledger import warn
 from .address import typed_address
 from .devtools import DevTools, DevToolsError, DevToolsTimeout
 from .har import Recorder
@@ -17,17 +18,6 @@ from .start import start_page
 
 _RELATED = [{"type": "service_worker", "exclude": True}, {"type": "shared_worker", "exclude": True}, {}]
 """The workers a site shares between tabs would tell of the user's other windows."""
-
-
-def _warn(message: str) -> None:
-    """Says what a capture lacks, also when /new left its run: what is printed then is not shown."""
-    from ..repl.ledger import active
-
-    session = active()
-    if session is not None:
-        session.report(message)
-    else:
-        print(message)
 
 
 class WindowRecording:
@@ -52,6 +42,7 @@ class WindowRecording:
         self._following: dict[str, asyncio.Task[bool]] = {}
         self._recording: set[str] = set()
         """The sessions of the tabs whose traffic Chrome reports."""
+        self._started = False
 
     async def record(self, start_url: str | None, har: Path, stop: threading.Event, *, accept_within: float = 15.0) -> bool:
         """Until the window is closed, or ``stop`` is set, which it tells by its result. Writes the HAR either way,
@@ -74,9 +65,9 @@ class WindowRecording:
             if self.recorder.exchanges or stopped:
                 self.recorder.save(har)
         if missing := self.recorder.unread():
-            _warn(f"{missing} answer{'s' if missing > 1 else ''} could not be read, only that {'they' if missing > 1 else 'it'} came")
+            warn(f"{missing} answer{'s' if missing > 1 else ''} could not be read, only that {'they' if missing > 1 else 'it'} came")
         if self.chrome.failure:
-            _warn(f"part of the traffic could not be read: {self.chrome.failure}")
+            warn(f"part of the traffic could not be read: {self.chrome.failure}")
         return stopped
 
     async def _start(self, start_url: str | None, accept_within: float) -> None:
@@ -141,16 +132,17 @@ class WindowRecording:
     async def _empty_tab(self) -> str:
         """The tab rae's own Chrome opens on. The tabs of an earlier time can come before it, or in its place."""
         asked, tenth, last = False, 0, 100
-        while tenth < last:
+        while True:
             for tab, session in self.tabs.items():
                 if session and self._pages.get(tab) in ("", "about:blank"):
                     return tab
             if tenth >= 20 and self.tabs and not asked:
                 asked, last = True, tenth + 80
                 await self.chrome.call("Target.createTarget", {"url": "about:blank"})
+            if tenth == last:
+                raise DevToolsError("Chrome opened no tab")
             await asyncio.sleep(0.1)
             tenth += 1
-        raise DevToolsError("Chrome opened no tab")
 
     async def _ask_where(self, session: str) -> None:
         """Shows the start page, again after an address Chrome refuses, until the user goes somewhere."""
@@ -220,11 +212,12 @@ class WindowRecording:
         except DevToolsError:
             # The first tab's failure ends the capture. For a later one, unless it only closed, the user is told.
             await asyncio.sleep(0.5)
-            if self._recording and session == self.tabs.get(page) and not self.chrome.closed.is_set():
-                _warn("a tab could not be recorded in full: close it and open it again")
+            if self._started and session == self.tabs.get(page) and not self.chrome.closed.is_set():
+                warn("a tab could not be recorded in full: close it and open it again")
             raise
         if session == self.tabs.get(page):
             self._recording.add(session)
+            self._started = True
         if late and (missed := await self.recorder.add_loaded_document(session)):
             # Not reloaded here: that could break a sign-in under way in it.
             print(f"a tab loaded before rae could follow it, reload it to record all of it: {urlsplit(missed).hostname}")

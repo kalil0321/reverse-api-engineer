@@ -494,3 +494,11 @@ def active() -> Bridge | None:
 def activate(bridge: Bridge | None) -> None:
     global _bridge
     _bridge = bridge
+
+
+def warn(message: str, file: IO[str] | None = None) -> None:
+    """Says what a run lost, also when /new left it: what such a run prints is not shown."""
+    if _bridge is not None:
+        _bridge.report(message)
+    else:
+        print(message, file=file)

@@ -52,6 +52,7 @@ def run_session(
             for name in ("SIGTERM", "SIGHUP"):
                 if hasattr(signal, name):
                     signal.signal(getattr(signal, name), exit_on_signal)
+            session.end_worker()  # done already, unless the app itself failed
             session.wait_for_run()
     finally:
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session

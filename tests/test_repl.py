@@ -1606,6 +1606,13 @@ class TestRunLifecycle:
             session.interrupt()
         leave.assert_called_once()
 
+    def test_ctrl_c_before_a_message_comes_back_drops_it_first(self, app_session):
+        session, _history = app_session
+        session.st.running, session.bridge.stopping, session.undelivered = True, True, ["and the prices"]
+        with patch.object(session, "quit") as leave:
+            session.interrupt()
+        assert not leave.called and session.undelivered == []
+
     def test_a_prompt_typed_after_esc_is_a_run_of_its_own(self, app_session):
         session, _history = app_session
         session.loop = Loop()
@@ -1674,6 +1681,67 @@ class TestRunLifecycle:
         session.print_transcript()
         printed = capsys.readouterr().out
         assert "the run you left: sync error: disk full" in printed and "the run you left: no space left" in printed
+
+    @pytest.mark.parametrize("left", [False, True])
+    def test_a_history_that_was_not_saved_is_told_wherever_the_user_is(self, app_session, monkeypatch, tmp_path, capsys, left):
+        from reverse_api.runs import session as sessions
+
+        session, _history = app_session
+        path = tmp_path / "saved" / "history.json"
+        path.parent.mkdir()
+        path.write_text("[]")
+        manager = sessions.SessionManager(path)
+        monkeypatch.setattr(sessions, "open", MagicMock(side_effect=PermissionError("denied")), raising=False)
+        monkeypatch.setattr(bridge_mod, "_bridge", session.bridge)
+        session.st.running, session.st.leaving = True, left
+        from_the_run(manager.add_run, "abc123", "jobs")
+        session.print_transcript()
+        told = " ".join(capsys.readouterr().out.split())
+        assert "history not saved" in told and "abc123" in told and ("the run you left" in told) == left
+
+    def test_a_finished_run_closes_in_peace_when_the_user_leaves(self, app_session, monkeypatch):
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+        closed: list = []
+
+        async def conversation():
+            session.bridge.bind_task()
+            await session.bridge.follow_up()
+            await asyncio.sleep(0.3)
+            closed.append(True)
+            return {}
+
+        async def used():
+            session.work(lambda: asyncio.run(conversation()))
+            while not session.st.waiting:
+                await asyncio.sleep(0.01)
+            session.quit()
+            while session.st.waiting:
+                await asyncio.sleep(0.01)
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", used)
+        entry.run_session()
+        assert closed == [True] and "interrupted" not in plain(session.transcript)
+
+    def test_a_run_that_waits_ends_when_the_session_breaks(self, app_session, monkeypatch):
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+        told: list = []
+
+        async def broken():
+            session.st.waiting = True
+            session.worker = threading.Thread(target=lambda: told.append(session.bridge.follow_ups.get(timeout=5)), daemon=True)
+            session.worker.start()
+            raise RuntimeError("the terminal went away")
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", broken)
+        with pytest.raises(RuntimeError):
+            entry.run_session()
+        assert told == [None]
 
     def test_the_session_is_over_however_it_ends(self, app_session, monkeypatch):
         from reverse_api.repl import entry

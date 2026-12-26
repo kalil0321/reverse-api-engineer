@@ -200,6 +200,8 @@ async def test_without_an_address_a_page_asks_for_one(tmp_path, typed, opened):
         ("C:\\HR\\pay report.xlsx", "https://C:\\HR\\pay%20report.xlsx"),
         ("payroll.internal#Q1 draft", "https://payroll.internal#Q1%20draft"),
         ("payroll.internal? token", "https://payroll.internal?%20token"),
+        ("localhost# Q1 draft", "http://localhost#%20Q1%20draft"),
+        ("localhost? Q1 draft", "http://localhost?%20Q1%20draft"),
         ("jobs in C# and Java", "https://www.google.com/search?q=jobs+in+C%23+and+Java"),
         ("jobs in C# in Paris?", "https://www.google.com/search?q=jobs+in+C%23+in+Paris%3F"),
         ("jobs at example.com & co", "https://www.google.com/search?q=jobs+at+example.com+%26+co"),
@@ -260,6 +262,18 @@ async def test_a_page_too_slow_to_answer_leaves_the_form_working(tmp_path):
     asked = [params["expression"] for method, params, _ in chrome.calls if method == "Runtime.evaluate" and "shown" in params["expression"]]
     shown = [json.loads(script[script.index('({"html"') + 1 : -1])["shown"] for script in asked]
     assert shown == [False, True]
+
+
+async def test_a_tab_that_opens_at_the_last_moment_is_the_one_recorded(monkeypatch):
+    recording, slept = WindowRecording("ws://x", own_chrome=False), []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 100:
+            recording.tabs["first"], recording._pages["first"] = "s-first", "about:blank"
+
+    monkeypatch.setattr("reverse_api.browser.window.asyncio.sleep", sleep)
+    assert await recording._empty_tab() == "first" and len(slept) == 100
 
 
 @pytest.mark.parametrize("blank", ["later", "never", "never, and late"])
@@ -893,9 +907,9 @@ async def test_a_later_tab_that_cannot_be_recorded_is_told(capsys, closed):
 
 @pytest.mark.parametrize("in_session", [False, True])
 def test_what_a_capture_lacks_goes_to_the_session_or_the_terminal(monkeypatch, capsys, in_session):
-    from reverse_api.browser import window
+    from reverse_api.repl import ledger
 
     session = MagicMock()
-    monkeypatch.setattr("reverse_api.repl.ledger.active", lambda: session if in_session else None)
-    window._warn("part of the traffic could not be read")
+    monkeypatch.setattr(ledger, "_bridge", session if in_session else None)
+    ledger.warn("part of the traffic could not be read")
     assert session.report.called == in_session and ("part of" in capsys.readouterr().out) != in_session
