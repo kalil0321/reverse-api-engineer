@@ -1,9 +1,18 @@
-<p align="center"><a href="https://reverseapi.dev/docs/"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/readme-letter.png" width="100%" alt="Hey, I built rae, an open source tool that turns websites with no API into an API client. You say what you want, for example “all the jobs at this company”. You browse the site, or an agent does it for you. rae reads what the pages exchange with their server, writes a client in your language, and runs it to check that it works. It runs on your machine, with the AI you already use: Claude Code, Codex, Cursor, OpenCode, Copilot and others. I hope it saves you some time, Kalil"></a></p>
+<p align="center"><a href="https://reverseapi.dev"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-banner.png" width="100%" alt="Turn websites into APIs"></a></p>
 
-<p align="center"><a href="https://reverseapi.dev/docs/installation/"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/readme-install.png" width="100%" alt="uv tool install reverse-api-engineer"></a></p>
+<p align="center">English · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.fr.md">Français</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">中文</a></p>
 
-<p align="center"><sub>To copy:</sub> <code>uv tool install reverse-api-engineer</code></p>
+<p align="center">Say what you want from a website that has no API. Browse it yourself, or let an agent do it.<br>rae reads the requests behind the pages, writes a client in your language and checks that it works.</p>
 
-<p align="center"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif" width="100%" alt="rae turns the charts page of Steam into an API client"></p>
+```bash
+uv tool install reverse-api-engineer
+reverse-api-engineer
+```
 
-<p align="center"><sub>Turn websites into APIs. <a href="https://reverseapi.dev">reverseapi.dev</a> · <a href="https://reverseapi.dev/docs/">Docs</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">MIT license</a><br>English · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.fr.md">Français</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">中文</a></sub></p>
+<p align="center">Runs on your machine, with the AI you already use: Claude Code, Codex, Cursor, OpenCode, Copilot and others.</p>
+
+<p align="center"><b><a href="https://reverseapi.dev/docs/quick-start/">Quick start</a></b> · <a href="https://reverseapi.dev/docs/">Docs</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">MIT license</a></p>
+
+<br>
+
+<p align="center"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif" width="85%" alt="rae turns the charts page of Steam into an API client"></p>
