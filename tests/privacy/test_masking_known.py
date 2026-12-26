@@ -261,6 +261,7 @@ def test_a_field_a_command_prints_is_hidden_like_in_an_answer(masker, kind, writ
         *(("password", value) for value in ("[object Object]", "[hidden]")),
         ("password", "^(?=.*[0-9]).{8,}$"),
         *(("token", value) for value in ("string", "csrf_token", "ACME_TOKEN_2", "oauth2-token-v2", "self.token1", "your-token-here")),
+        *(("password", value) for value in ("process.env.AUTH0_PASSWORD!", "import.meta.env.VITE_PASS2!", "input#password1", "minlength=8")),
         ("token", "X-Csrf-Token"),
         *(("api_key", value) for value in ("ACME_API_KEY", "x-api-key-2024", "header", "process.env.KEY_12")),
         ("passwordHint", "eight letters, 2 digits"),

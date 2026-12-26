@@ -47,7 +47,7 @@ _ABOUT_RE = re.compile(
 )
 _SETTING_RE = re.compile(
     r"(?i)[_-](?:key|endpoint|route|css|class|xpath|file|env|var|store|prefix|param|query|header|selector|subject|template|sender|deadline|expiry"
-    r"|ms|seconds|minutes|hours|days|timeout|ttl|interval|window|duration|period|cooldown|lifetime|delay|grace|cost|factor|rounds|iterations|attempts|retries|limit)$"
+    r"|expires[_-]in|ms|seconds|minutes|hours|days|timeout|ttl|interval|window|duration|period|cooldown|lifetime|delay|grace|cost|factor|rounds|iterations|attempts|retries|limit)$"
 )
 _ENDS_AS_PASSWORD_RE = re.compile(r"(?i)(?:pass(?:word|wd|phrase|code)?|pwd|pin|otp|cvv|code|token|secret)$")
 _ROUTE_RE = re.compile(r"/[\w/.-]*")
@@ -61,7 +61,7 @@ _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][\w$]*(?:(?:[.:/-]|::|->)[A-Za-z_$][\w$]
 # A template, a call, a selector, a pattern.
 _CODE_RE = re.compile(
     r"^[$%^<]|[$#{]\{|\w\(.*\)|\(\?|^\{.*\}$|\[[\w-]+[*^$~|]?=.*\]|\w\[[\w-]*\]|^\[[\w-]+\]$"
-    r"|^[#.][A-Za-z][\w-]*(?:[\s.#>:].*)?$|=>|%s|\\"
+    r"|^[#.][A-Za-z][\w-]*(?:[\s.#>:].*)?$|=>|%s|\\|^(?:process|import\.meta)\.env\b|^(?:input|textarea|form)[#.][A-Za-z]|^(?:min|max)_?length\b"
 )
 # [Lake] View 59, and neither a list nor [object Object].
 _BRACKETED_RE = re.compile(r"\[[A-Za-z]\w*\][^\[\],]*[^\s\[\],]$")
@@ -147,8 +147,8 @@ def is_blank(value: str) -> bool:
 
 
 def _in_words(name: str) -> str:
-    """``site_Pass`` for ``sitePass2``: the number is that of a second account."""
-    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", re.sub(r"[_-]?\d+$", "", name))
+    """``site_Pass`` for ``sitePass2``: the number is that of a second account. ``PassWord`` stays one word."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])(?!(?<=[Pp]ass)(?:Word|Wd|Phrase|Code))", "_", re.sub(r"[_-]?\d+$", "", name))
 
 
 def is_saved_password(name: str, value: str) -> bool:
