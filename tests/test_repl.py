@@ -1699,6 +1699,36 @@ class TestRunLifecycle:
         told = " ".join(capsys.readouterr().out.split())
         assert "history not saved" in told and "abc123" in told and ("the run you left" in told) == left
 
+    def test_a_run_whose_message_was_lost_on_the_way_still_ends(self, app_session):
+        session, _history = app_session
+        ended = threading.Event()
+
+        async def conversation():
+            session.bridge.bind_task()
+            await session.bridge.follow_up()
+
+        def run():
+            try:
+                asyncio.run(conversation())
+            finally:
+                ended.set()
+
+        session.work(run)
+        while not session.st.waiting:
+            threading.Event().wait(0.01)
+        with patch.object(session.view, "user", side_effect=RuntimeError("the terminal went away")), pytest.raises(RuntimeError):
+            session.submit("and the prices")
+        session.end_worker()
+        assert ended.wait(5)
+
+    @pytest.mark.parametrize("left", [False, True])
+    def test_an_error_the_page_did_not_show_is_told(self, app_session, capsys, left):
+        session, _history = app_session
+        session.st.running, session.st.leaving = True, left
+        from_the_run(session.finish, {"error": "no space left on device", "error_reported": True})
+        session.print_transcript()
+        assert ("the run you left: no space left on device" in " ".join(capsys.readouterr().out.split())) == left
+
     def test_a_finished_run_closes_in_peace_when_the_user_leaves(self, app_session, monkeypatch):
         from reverse_api.repl import entry
 

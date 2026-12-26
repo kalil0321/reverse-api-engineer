@@ -24,7 +24,9 @@ def typed_address(text: str) -> str:
     text = text.strip()
     if has_scheme(text):
         return re.sub(r"\s", "%20", text)
-    words = re.sub(r"(?i)\b[a-z]#(?=\s|$)", "", text).rstrip("?")
+    if re.match(r"/(?!/)", text):  # a file's path, whose first folder is no site
+        return "http://%20" + re.sub(r"\s", "%20", text)
+    words = re.sub(r"(?i)(?<!\S)[a-z]#(?!\S)", "", text.rstrip("?"))
     if not re.search(r"[/\\?#=@:\[]", words) and (re.search(r"\s", words) or "." not in words and words.lower() != "localhost"):
         return f"https://www.google.com/search?q={quote_plus(text)}"
     text = re.sub(r"\s", "%20", text.lstrip("/"))
