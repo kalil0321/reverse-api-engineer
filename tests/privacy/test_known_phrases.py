@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import locale
 import secrets
 
 import pytest
@@ -13,7 +14,7 @@ from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.run import RunPrivacy
 from reverse_api.privacy.shell import _Output
 from reverse_api.privacy.shield import Shield
-from reverse_api.privacy.vault import EnvFiller, Vault
+from reverse_api.privacy.vault import STAND_IN_RE, EnvFiller, Vault
 from tests.fake_secrets import fake_secret
 
 A_DATE = "2026-12-25T10:00:00Z"
@@ -221,7 +222,7 @@ WRITTEN_DURING_A_RUN = [
 ]
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-32"])
 def test_a_password_is_known_however_windows_saved_the_file(app_dir, tmp_path, encoding):
     value, token, vault = f"{word().title()}7!", fake_secret("k7Q"), Vault.create()
     env = tmp_path / ".env"
@@ -250,6 +251,73 @@ def test_a_password_is_known_in_a_file_with_an_accent_from_an_old_editor(app_dir
         assert value not in Masker(vault).known(f"it says {value} here") and value not in later.masker.known(f"it says {value} here")
     finally:
         later.close()
+
+
+def check_saved(tmp_path, raw, values, visible=()):
+    env, vault = tmp_path / ".env", Vault.create()
+    env.write_bytes(raw)
+    EnvFiller(vault, env).fill()
+    later = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
+    try:
+        for value in values:
+            answer = asyncio.run(masked_answer(later, "Bash", {"command": "make"}, {"stdout": value}))
+            assert STAND_IN_RE.fullmatch(answer["stdout"]) and later.vault.fill(answer["stdout"]) == value
+            assert Masker(vault).known(value) == answer["stdout"]
+        for value in visible:
+            assert not vault.knows(value) and not later.vault.knows(value)
+    finally:
+        later.close()
+        vault.destroy()
+    assert env.read_bytes() == raw
+
+
+@pytest.mark.parametrize("encoding", ["utf-32-le", "utf-32-be"])
+def test_a_password_in_utf32_with_a_bom_is_hidden(tmp_path, encoding):
+    value = f"{word().title()}7!"
+    check_saved(tmp_path, f"\ufeffSITE_PASSWORD={value}\r\n".encode(encoding), [value])
+
+
+def test_each_reading_of_an_unmarked_password_is_hidden(tmp_path, monkeypatch):
+    monkeypatch.setattr(locale, "getencoding", lambda: "cp1251")
+    raw = f"Ж{word()}7!".encode("cp1251")
+    values = [raw.decode(reader, "replace") for reader in ("cp1251", "cp1252", "utf-8")]
+    check_saved(tmp_path, b"SITE_PASSWORD=" + raw + b"\r\n", values)
+
+
+def test_a_guessed_encoding_is_never_used_to_fill_the_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(locale, "getencoding", lambda: "cp1251")
+    vault, env = Vault.create(), tmp_path / ".env"
+    stand_in = vault.hide(fake_secret(), "key")
+    raw = f"# Ж\r\nSITE_API_KEY={stand_in}\r\n".encode("cp1251")
+    env.write_bytes(raw)
+    assert not EnvFiller(vault, env).fill() and env.read_bytes() == raw
+
+
+def test_a_password_written_as_utf8_can_be_read_in_the_local_code_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(locale, "getencoding", lambda: "cp1251")
+    vault, env = Vault.create(), tmp_path / ".env"
+    value = f"é{word()}7!"
+    env.write_bytes(f"SITE_PASSWORD={vault.hide(value, 'x')}\r\n".encode("utf-32"))
+    assert EnvFiller(vault, env).fill()
+    assert env.read_bytes() == f"SITE_PASSWORD={value}\r\n".encode()
+    shown = value.encode().decode("cp1251")
+    assert shown not in Masker(vault).known(shown)
+
+
+def test_a_hash_in_a_bare_password_can_start_a_comment(tmp_path):
+    value = word()[:5] + "7"
+    check_saved(tmp_path, f"export SITE_PASSWORD = {value}#note\n".encode(), [value + "#note", value])
+
+
+@pytest.mark.parametrize("quote", ["'", '"', "`"])
+def test_a_hash_in_a_quoted_password_stays_in_it(tmp_path, quote):
+    value = f"{word()}7!"
+    check_saved(tmp_path, f"SITE_PASSWORD={quote}{value}#note{quote}\n".encode(), [value + "#note"], [value])
+
+
+def test_no_short_password_or_setting_is_taken_from_before_a_hash(tmp_path):
+    short, setting = word()[:4] + "7", fake_secret("k7Q")
+    check_saved(tmp_path, f"SITE_PASSWORD={short}#note\nSITE_MODE={setting}#note\n".encode(), [short + "#note"], [short, setting])
 
 
 @pytest.mark.parametrize("letter", ["\u00e9", "\u00c1", "\u00e0", "\u20ac"])
