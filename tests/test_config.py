@@ -217,6 +217,7 @@ class TestDefaultConfig:
             "generate_mcp",
             "generate_receipt",
             "manual_browser",
+            "editor",
             "sdk",
         }
         assert set(DEFAULT_CONFIG.keys()) == expected_keys

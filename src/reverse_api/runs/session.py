@@ -185,14 +185,22 @@ class SessionManager:
             self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Another process saving between the read and the replacement would lose its run. Without the lock it saves all
         # the same: some network filesystems have none.
-        with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
-            self._save()
+        from ..repl.ledger import warn  # it reaches back here through the engines
 
-    def _save(self) -> None:
+        warnings: list[str] = []
+        try:
+            with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
+                self._save(warnings)
+        finally:
+            for warning in warnings:  # said once the lock is free: the session may be waiting for it
+                warn(warning, sys.stderr)
+
+    def _save(self, warnings: list[str]) -> None:
         try:
             parses = self._merge_saved()
         except OSError as e:
-            print(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it", file=sys.stderr)
+            unsaved = f" · run {', '.join(sorted(self._added))} is not in it" if self._added else ""
+            warnings.append(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it{unsaved}")
             return
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Close the temporary file before replacement (required on Windows),
@@ -211,7 +219,7 @@ class SessionManager:
                 backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
                 self.history_path.replace(backup)
                 why = "unreadable history" if not parses else "history, part of which cannot be saved back,"
-                print(f"warning: kept the {why} as {backup}", file=sys.stderr)
+                warnings.append(f"warning: kept the {why} as {backup}")
             temp_path.replace(self.history_path)
         finally:
             if temp_path is not None:

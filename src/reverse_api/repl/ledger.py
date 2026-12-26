@@ -10,6 +10,7 @@ import asyncio
 import json
 import queue
 import re
+import threading
 from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
@@ -48,7 +49,10 @@ class Bridge:
         self.verified = False  # the agent called report_client_verified in this run
         self.workspace: tuple[Path, Path | None] | None = None  # the run's folder and its synced copy
         self.stopping = False  # the run is already on its way out: stopped once, or ended while it waited
+        self.turn = threading.RLock()  # whose turn it is, the user's or the agent's: the app and the run both change it
         self.failed = False  # the engine already said why the run failed
+        self.talking = False  # the run took a message after its first prompt
+        self.report: Callable[[str], None] = view.error  # an error to show even once /new left the run
         self.on_stop: Callable[[], None] | None = None  # how esc stops a stretch that has no asyncio task
         self.reset_plan()
 
@@ -56,18 +60,24 @@ class Bridge:
         return LedgerUI(self)
 
     def bind_task(self) -> None:
-        """Remember the engine's task so esc can cancel it from the app's thread."""
-        self.stopping = False
-        try:
-            self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
-        except RuntimeError:
-            self.loop, self.task = None, None
+        """Remember the engine's task so esc can cancel it from the app's thread. A stop asked for earlier still holds."""
+        with self.turn:
+            try:
+                self.loop, self.task = asyncio.get_running_loop(), asyncio.current_task()
+            except RuntimeError:
+                self.loop, self.task = None, None
+            if self.stopping and self.task is not None:
+                self.task.cancel()
 
     def cancel(self) -> bool:
         if self.on_stop is not None:
             # A stretch that is not an engine's task, such as manual capture's browser, stops its own way.
             stop, self.on_stop = self.on_stop, None
+            self.stopping = True
             stop()
+            return True
+        if self.task is None:
+            self.stopping = True  # bind_task does the rest
             return True
         if self.loop and self.task and not self.task.done():
             # Cancelling again would cut the SDK's cleanup short and leave its CLI process behind.
@@ -76,6 +86,15 @@ class Bridge:
                 self.loop.call_soon_threadsafe(self.task.cancel)
             return True
         return False
+
+    def stops_with(self, stop: Callable[[], None]) -> bool:
+        """What esc does until this is cleared, for a stretch that is not an engine's task. False when the run is
+        already stopped: the stretch is not to begin."""
+        with self.turn:
+            if self.stopping:
+                return False
+            self.on_stop = stop
+            return True
 
     def reset_plan(self) -> None:
         self.plan: dict[str, dict[str, Any]] = {}  # the agent's tasks by id, in the order it made them
@@ -183,11 +202,16 @@ class Bridge:
         """The next message for this run: a queued one, or whatever the user types; None ends the run."""
         st = self.st
         self.flush_card()
-        if st.queue:
-            text: str | None = st.queue.pop(0)
-            self.view.user(text or "")
+        with self.turn:
+            st.reopening = False
+            if self.stopping:
+                return None  # ended while its session was opening: what is queued since is for the next run
+            text = st.queue.pop(0) if st.queue else None
+            if text is None:
+                st.running, st.waiting = False, True
+        if text is not None:
+            self.view.user(text)
         else:
-            st.running, st.waiting = False, True
             self.invalidate()
             text = await asyncio.get_running_loop().run_in_executor(None, self.follow_ups.get)
             st.waiting = False
@@ -196,6 +220,7 @@ class Bridge:
                 self.invalidate()
                 return None
         self.failed = False  # an error shown in an earlier turn says nothing of how this one ends
+        self.talking, st.unanswered = True, text
         st.running, st.verb, st.kind = True, "thinking", "other"
         self.invalidate()
         return text
@@ -248,6 +273,8 @@ class LedgerUI:
     def header(self, run_id: str, prompt: str, model: str | None = None, sdk: str | None = None, mode: str | None = None) -> None:
         self.b.bind_task()
         st = self.st
+        if st.leaving:
+            return  # /new came while the session opened: the page is no longer this run's
         st.run_id, st.step, st.tokens, st.run_cost = run_id, 0, 0, 0.0
         st.running, st.waiting, st.verb, st.kind = True, False, "starting", "other"
         self.b.cost_base = st.cost
@@ -384,6 +411,8 @@ class LedgerUI:
 
     def success(self, script_path: str, local_path: str | None = None) -> None:
         _ = local_path
+        if self.st.leaving:
+            return
         path = Path(script_path)
         if path.exists():
             self.st.last_client = path  # /open works for any client, verified or not
@@ -393,6 +422,8 @@ class LedgerUI:
 
     def usage(self, usage: dict[str, Any]) -> None:
         st = self.st
+        if st.leaving:
+            return
         st.tokens = usage_tokens(usage)
         cost = usage.get("estimated_cost_usd")
         if isinstance(cost, (int, float)):
@@ -413,7 +444,7 @@ class LedgerUI:
         _ = message
 
     def sync_error(self, message: str) -> None:
-        self.view.notice(f"sync error: {message}")
+        self.b.report(f"sync error: {message}")
         self._changed()
 
 
@@ -463,3 +494,11 @@ def active() -> Bridge | None:
 def activate(bridge: Bridge | None) -> None:
     global _bridge
     _bridge = bridge
+
+
+def warn(message: str, file: IO[str] | None = None) -> None:
+    """Says what a run lost, also when /new left it: what such a run prints is not shown."""
+    if _bridge is not None:
+        _bridge.report(message)
+    else:
+        print(message, file=file)

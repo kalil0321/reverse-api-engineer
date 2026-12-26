@@ -41,8 +41,8 @@ class Preferences:
             if key == "chrome_browser_url" and value and not is_browser_url(value):
                 self.session.view.notice(f"not saved: {INVALID_BROWSER_URL}")
             elif value is not None:
-                # "" clears the setting, not sets it: the default folder, the Hermes or agy default model, auto-connect.
-                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url")
+                # "" clears the setting, not sets it: the default folder or app, the Hermes or agy default model, auto-connect.
+                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url", "editor")
                 self.save_setting(key, None if key in cleared and not value else value)
             self.open_settings(key)
 
@@ -83,7 +83,8 @@ class Preferences:
         old = settings.shown(cfg, key)
         cfg.update(values)
         self.reload_settings()
-        self.session.view.event(settings.LABELS[key], old, settings.shown(cfg, key), "from the next run" if self.session.st.run_open else "")
+        later = self.session.st.run_open and key != "editor"
+        self.session.view.event(settings.LABELS[key], old, settings.shown(cfg, key), "from the next run" if later else "")
         if key in ("claude_code_model", "sdk"):
             self.session.menus.fit_effort()
         if key == "agent_provider" and value in settings.NOTES:

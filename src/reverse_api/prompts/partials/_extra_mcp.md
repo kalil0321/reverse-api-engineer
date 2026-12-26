@@ -1,5 +1,5 @@
 
-**MCP server:** also write a Model Context Protocol server beside the client, `{scripts_dir}/mcp_server{extension}`, that exposes the client to AI agents over stdio:
+**MCP server:** also write a Model Context Protocol server beside the client, `{scripts_dir}/mcp_server{extension}`, that exposes the client to agents over stdio:
 - One tool per operation of the client, each with a short description and a JSON schema for its inputs. Keep results small: return the fields that matter and cap long lists
 - It imports the client instead of copying its code, and loads credentials from the same `.env`. Importing the client must run nothing: its example usage runs only when the client is run directly. Never put a credential in the server's code, a tool description, or the client config the README shows
 - Tools only read by default. An operation that changes something on the user's account (create, update, delete, send, pay) is registered only when the environment sets an opt-in variable with this API's prefix, such as `ACME_MCP_ALLOW_WRITES=1`, and its description says what it changes. Without that variable the server does not list it at all

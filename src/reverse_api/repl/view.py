@@ -9,9 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from markdown_it import MarkdownIt
 from rich.console import Group, RenderableType
-from rich.markdown import Markdown
 from rich.markup import escape
 from rich.padding import Padding
 from rich.syntax import Syntax
@@ -23,6 +21,7 @@ from ..runs.usage import recorded_cost, usage_tokens
 from .bar import KIND_TINT, InputBar
 from .code import LANGUAGE_NAMES, first_definition
 from .logo import LOGO_COLS, logo_rows
+from .opening import AgentMarkdown
 from .state import SessionState, model_label
 from .style import (
     AMBER,
@@ -48,14 +47,6 @@ CODE_PREVIEW = 8
 OUTPUT_PREVIEW = 3
 NOTE_LINES = 3
 TOP_PADDING = 1
-
-
-class AgentMarkdown(Markdown):
-    """Markdown without HTML, so placeholders like /lst/<make>/<model> stay visible."""
-
-    def __init__(self, markup: str, **kwargs: Any) -> None:
-        super().__init__(markup, **kwargs)
-        self.parsed = MarkdownIt().enable("strikethrough").enable("table").disable(["html_inline", "html_block"]).parse(markup)
 
 
 def run_summary(run: dict[str, Any]) -> str:
@@ -103,14 +94,25 @@ class LedgerView:
         # A message being revealed, and what arrived after it: engines write from their thread,
         # the app reveals on its frames, so both go through this lock.
         self._lock = threading.RLock()
+        self._app_thread = threading.get_ident()
         self._live: dict[str, Any] | None = None
         self._pending: list[tuple[RenderableType | Raw, RenderableType | Raw | None]] = []
         self.bar = InputBar(self)
 
     # writing to the transcript
 
+    def _left(self) -> bool:
+        """Whether this comes from the run /new left, still closing on its own threads: the page is the user's now."""
+        return self.st.leaving and threading.get_ident() != self._app_thread
+
+    def fold(self, more: bool = True) -> None:
+        if more and not self._left():
+            self.st.folded = True
+
     def out(self, inline: RenderableType | Raw, full: RenderableType | Raw | None = None) -> None:
         with self._lock:
+            if self._left():
+                return
             if self._live is not None:
                 self._pending.append((inline, full))  # shown once the message above has finished
                 return
@@ -129,11 +131,11 @@ class LedgerView:
 
     # streaming messages
 
-    def _message_grid(self, text: str) -> Table:
+    def _message_grid(self, text: str, links: bool = True) -> Table:
         grid = Table.grid(padding=(0, 1))
         grid.add_column(width=2, justify="right")
         grid.add_column(max_width=min(96, width() - 4))
-        grid.add_row(f"[{self.st.accent}]¶[/]", AgentMarkdown(terminal_safe(text), code_theme=CODE_THEME))
+        grid.add_row(f"[{self.st.accent}]¶[/]", AgentMarkdown(text, links=links, code_theme=CODE_THEME))
         return grid
 
     def _note_grid(self, text: str, live: bool = False, full: bool = False) -> Table:
@@ -145,7 +147,7 @@ class LedgerView:
         grid.add_column(max_width=min(92, width() - 8))
         body = Text("\n".join(shown), style=f"italic {DIM}")
         if len(shown) < len(lines) and not live:
-            self.st.folded = True
+            self.fold()
             body.append(f"\n+{len(lines) - len(shown)} lines · ctrl+o full output", style=DIM)
         grid.add_row(Text("┊", style=HAIRLINE), body)
         return grid
@@ -153,16 +155,21 @@ class LedgerView:
     def stream(self, delta: str, kind: str = "message") -> None:
         """A piece of the agent's text, or of its reasoning (kind "note"), as it is generated."""
         with self._lock:
+            if self._left():
+                return
             if self._live is not None and (self._live["closing"] or self._live["kind"] != kind):
                 self._finalize()
             if self._live is None:
                 self.gap()
                 self._live = {"target": "", "shown": 0, "closing": False, "kind": kind}
             self._live["target"] += delta
+            self.st.unanswered = ""
 
     def stream_done(self, final: str | None = None, kind: str = "message") -> None:
         """The text is complete; ``final`` replaces what streamed, or starts a reveal when nothing did."""
         with self._lock:
+            if self._left():
+                return
             # A live text that is already complete belongs to an earlier message, still being revealed.
             if self._live is not None and (self._live["kind"] != kind or self._live["closing"]):
                 self._finalize()
@@ -174,6 +181,7 @@ class LedgerView:
             if final and final.strip():
                 self._live["target"] = final
             self._live["closing"] = True
+            self.st.unanswered = ""
 
     def tick(self) -> None:
         """Reveal a little more of the live message; called on every frame of the app."""
@@ -195,7 +203,7 @@ class LedgerView:
             if live["kind"] == "note":
                 self.t.set_live(self._note_grid(partial, live=True))
             else:
-                self.t.set_live(Group(self._message_grid(escape_partial(partial) + " ▍")))
+                self.t.set_live(Group(self._message_grid(escape_partial(partial) + " ▍", links=False)))
 
     def flush_live(self) -> None:
         """Settle the live message at once, with everything that waited behind it."""
@@ -280,6 +288,7 @@ class LedgerView:
     def step(self, verb: str, target: str, kind: str = "other", path: Path | None = None, url: str | None = None) -> None:
         st = self.st
         st.step += 1
+        st.unanswered = ""
         tint = KIND_TINT.get(kind, PASTEL_OTHER)
         # One line per step: a target that wrapped would start again at the left edge, under the numbers.
         room = max(10, width() - INDENT - 2)
@@ -304,7 +313,7 @@ class LedgerView:
         # Browser tools answer in markdown; their heading marks are noise in a receipt.
         lines = [re.sub(r"^#+\s+", "", line.rstrip()) for line in lines if line.strip()] or ["done"]
         more = max(0, len(lines) - OUTPUT_PREVIEW)
-        self.st.folded = self.st.folded or more > 0
+        self.fold(more > 0)
         # The full copy is only styled if ctrl+o asks for it: tool output can run to thousands of lines.
         self.out(block(lines[:OUTPUT_PREVIEW], more, cut=True), Deferred(lambda: block(lines, 0, cut=False)))
 
@@ -327,7 +336,7 @@ class LedgerView:
         """Written code, previewed from its first definition; ctrl+o shows all of it."""
         total = source.count("\n") + 1
         first = first_definition(source)
-        self.st.folded = self.st.folded or total > CODE_PREVIEW
+        self.fold(total > CODE_PREVIEW)
         preview = Syntax(
             source, language, theme=CODE_THEME, line_numbers=True, line_range=(first, first + CODE_PREVIEW - 1), background_color="default"
         )
@@ -350,7 +359,7 @@ class LedgerView:
         for row in shown:
             row.no_wrap, row.overflow = True, "ellipsis"  # a wrapped line would start again at the left edge; ctrl+o keeps it whole
         if len(rows) > len(shown):
-            self.st.folded = True
+            self.fold()
             shown.append(Text.assemble(" " * (INDENT + 2), (f"+{len(rows) - len(shown)} lines · ctrl+o full output", DIM)))
         self.out(Group(*shown), Group(*rows))
 
@@ -404,7 +413,7 @@ class LedgerView:
         self.gap()
         self.out("\n".join(lines))
         self.out("")
-        st.last_client = path
+        st.last_client = st.last_client if self._left() else path
 
     def run_details(self, run: dict[str, Any]) -> None:
         """A past run picked in /history: when and how it ran, what it cost, where its client is."""
@@ -471,8 +480,8 @@ class LedgerView:
         self.out(f"      [{HAIRLINE}]┊[/] [{INK_SOFT}]{escape(text)}[/]")
         self.out("")
 
-    def interrupted(self) -> None:
-        self.out(f"      [{HAIRLINE}]┊[/] [{PINK}]interrupted[/] [{DIM}]· the partial capture is kept[/]")
+    def interrupted(self, kept: bool = True) -> None:
+        self.out(f"      [{HAIRLINE}]┊[/] [{PINK}]interrupted[/]" + (f" [{DIM}]· the partial capture is kept[/]" if kept else ""))
         self.out("")
 
     # the bar

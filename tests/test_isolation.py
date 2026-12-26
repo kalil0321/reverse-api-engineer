@@ -305,7 +305,7 @@ def nothing_starts(monkeypatch):
         "reverse_api.browser.chrome.check_auto_connect",
         "reverse_api.browser.chrome.check_browser_url",
         "reverse_api.repl.updates.check_for_updates",
-        "reverse_api.repl.app.Session",
+        "reverse_api.repl.entry.Session",
         "reverse_api.cli.run.run",
         "subprocess.run",
     ):
@@ -395,11 +395,11 @@ class TestRefusedRuns:
         assert result.exit_code == 1 and "no run abc123" in result.output + result.stderr
 
     def test_the_session_entry_itself_refuses(self, monkeypatch):
-        from reverse_api.repl import app
+        from reverse_api.repl import entry
 
         monkeypatch.setenv("RAE_ISOLATED", "1")
         with pytest.raises(IsolationError, match="interactive session"):
-            app.run_session()
+            entry.run_session()
 
     def test_runs_started_another_way_are_refused_before_they_read_the_history(self, nothing_starts):
         configure(isolated=True)

@@ -25,8 +25,18 @@ class ClientSync:
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts or ./docs."""
-        if self.engineer.names_folder_with_claude and self.engineer.max_cost is None:  # the naming would be paid outside the budget
-            name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False)
+        from ..repl.ledger import active
+
+        session = active()
+        # A model is asked, outside any budget. Not for a session only opened, which is to cost nothing until it is
+        # written to, nor for a run already stopped.
+        paid = self.engineer.max_cost is None and not self.engineer.resume_session
+
+        def wanted() -> bool:
+            return not (self.is_closed() or (session and session.stopping))
+
+        if self.engineer.names_folder_with_claude and paid and wanted():
+            name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False, wanted=wanted)
         else:
             name = _slugify(self.engineer.prompt)
         return safe_folder_name(name, self.engineer.run_id)
