@@ -39,7 +39,7 @@ def test_the_setting_turns_it_off(tmp_path):
 
 def test_it_gives_away_nothing_of_the_user(tmp_path):
     section = engineer(tmp_path, extras=("receipt",))._get_codegen_instructions().split(TITLE)[1]
-    assert "One that names a person or a company is given by its variable" in section
+    assert "When it names a person or a company, say only that it does" in section
     assert "No value from `.env` or from the user's account goes in this section" in section
 
 
@@ -48,5 +48,5 @@ def test_it_gives_away_nothing_of_the_user(tmp_path):
 def test_an_isolated_client_has_it_too(language, dependency, wanted):
     observed = {"observations": [{"url": "https://shop.example/api", "count": 1}]}
     system = isolated._messages("the prices", None, observed, language, wanted)[0]["content"]
-    assert ("Permission and limits" in system) == wanted
+    assert ("Permission and limits" in system) == wanted == ("no name, address or other value of a person" in system)
     assert ("the libraries the client needs" in system) == bool(dependency) and (dependency or "") in system
