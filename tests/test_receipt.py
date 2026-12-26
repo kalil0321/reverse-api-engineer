@@ -40,7 +40,7 @@ def test_the_setting_turns_it_off(tmp_path):
 def test_it_gives_away_nothing_of_the_user(tmp_path):
     section = engineer(tmp_path, extras=("receipt",))._get_codegen_instructions().split(TITLE)[1]
     assert "When it names a person or a company, say only that it does" in section
-    assert "No value from `.env` or from the user's account goes in this section" in section
+    assert "no name, email or other detail of the user, their company or anyone seen on the site" in section
 
 
 @pytest.mark.parametrize(("language", "dependency"), [("python", "`requirements.txt`"), ("go", "`go.mod`"), ("c", None)])
