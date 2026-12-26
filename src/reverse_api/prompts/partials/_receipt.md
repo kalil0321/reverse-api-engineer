@@ -5,8 +5,8 @@
 - **Terms and robots.txt**: what robots.txt says of the paths the client calls and any delay it asks for, with the date you read it, and the address of the site's terms if you came across one. Say what you did not read. Never write that the terms allow this use: the user has to read them
 - **Pace**: the delay between two requests and the most requests or pages one run makes, as the code sets them, and where to change them. Say so when it has no limit
 - **When it stops**: what it does on a 401, a 403 and a 429, and whether it waits as long as `Retry-After` asks
-- **How it presents itself**: the User-Agent it sends, as it is, also when it is a browser's
+- **How it presents itself**: the User-Agent it sends, as it is, also when it is a browser's. One that names a person or a company is given by its variable in `.env` instead
 - **What it changes**: the calls that write something on the site and what guards them, or "it only reads"
 - **Personal data**: the fields about people it returns, or "none". How long to keep them is the user's choice: say that it is to be decided
 
-When a later change to the client makes a line untrue, correct it.
+No value from `.env` or from the user's account goes in this section, in an address either. When a later change to the client makes a line untrue, correct it.

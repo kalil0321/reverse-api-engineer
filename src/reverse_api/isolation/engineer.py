@@ -197,8 +197,8 @@ def _entries(path: Path) -> list[Any]:
 _RECEIPT_LINE = (
     '- `README.md` ends with a section "Permission and limits": the requests that write something on the site, or "it only reads"; '
     "the delay and the number of requests a run is held to in your code, or that it has none; what the code does on a 401, a 403 and a 429; "
-    'the User-Agent it sends; the fields about people it returns, or "none"; and, for the user to do before running it: confirm they have '
-    "the right to, and read the site's terms and robots.txt, which you have not seen."
+    'the User-Agent it sends; the fields about people it returns, or that the traffic you were given shows none; and, for the user to do before running it: '
+    "confirm they have the right to, and read the site's terms and robots.txt, which you have not seen."
 )
 
 

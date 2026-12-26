@@ -37,10 +37,16 @@ def test_the_setting_turns_it_off(tmp_path):
     assert "receipt" not in off and TITLE not in engineer(tmp_path, extras=off)._get_codegen_instructions()
 
 
-@pytest.mark.parametrize("language", ["python", "go"])
+def test_it_gives_away_nothing_of_the_user(tmp_path):
+    section = engineer(tmp_path, extras=("receipt",))._get_codegen_instructions().split(TITLE)[1]
+    assert "One that names a person or a company is given by its variable" in section
+    assert "No value from `.env` or from the user's account goes in this section" in section
+
+
+@pytest.mark.parametrize(("language", "dependency"), [("python", "`requirements.txt`"), ("go", "`go.mod`"), ("c", None)])
 @pytest.mark.parametrize("wanted", [True, False])
-def test_an_isolated_client_has_it_too(language, wanted):
+def test_an_isolated_client_has_it_too(language, dependency, wanted):
     observed = {"observations": [{"url": "https://shop.example/api", "count": 1}]}
     system = isolated._messages("the prices", None, observed, language, wanted)[0]["content"]
     assert ("Permission and limits" in system) == wanted
-    assert "requirements.txt" in system or language == "go"
+    assert ("the libraries the client needs" in system) == bool(dependency) and (dependency or "") in system
