@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..engines import registry
+from . import opening
 from .state import model_label
 
 LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")
@@ -40,6 +41,7 @@ SETTINGS = (
     ("generate_mcp", "also write an mcp server", "toggle"),
     ("output_dir", "output directory", "text"),
     ("real_time_sync", "real-time sync", "toggle"),
+    ("editor", "open files with", "choice"),
 )
 LABELS = {key: label for key, label, _ in SETTINGS}
 KINDS = {key: kind for key, _, kind in SETTINGS}
@@ -78,6 +80,8 @@ def shown(cfg: Any, key: str) -> str:
         return value or "auto-connect"
     if key == "manual_browser":
         return value or "asks the first time"
+    if key == "editor":
+        return value or "the system's own app"
     if isinstance(value, bool):
         return "on" if value else "off"
     return "default" if value is None else str(value)
@@ -91,6 +95,8 @@ def choices(key: str, model_choices: list[dict[str, str]], current: Any) -> list
         return [(value, value, note) for value, note in PROVIDERS]
     if key == "manual_browser":
         return [(value, value, note) for value, note in MANUAL_BROWSERS]
+    if key == "editor":
+        return [("", "default", "the system's own app"), *((name, name, opening.EDITORS[name][0]) for name in opening.installed_editors())]
     if key == "output_language":
         return [(value, value, "") for value in LANGUAGES]
     items = [(c["value"], model_label(c["value"]), c["name"].split("[")[-1].rstrip("]").lower()) for c in model_choices]

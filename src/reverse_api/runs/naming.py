@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 
 from ..engines.claude.options import build_sdk_settings
@@ -11,7 +12,7 @@ from ..paths import get_config_path
 from ..system.processes import SDK_MAX_BUFFER_SIZE
 
 
-def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: bool = True) -> str:
+def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: bool = True, wanted: Callable[[], bool] = lambda: True) -> str:
     """Generate a clean folder name from a prompt.
 
     A Claude run asks Haiku, on the provider the run already sends its prompt to. Every other SDK, and any
@@ -60,7 +61,7 @@ def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: boo
         quiet = active() or not show_progress
         spinner = nullcontext() if quiet else Status(" [dim]generating folder name...[/dim]", console=console, spinner="dots", spinner_style="dim")
         with spinner:
-            return asyncio.run(_generate_folder_name_in_time(prompt))
+            return asyncio.run(_generate_folder_name_in_time(prompt, wanted))
     except Exception:
         pass
 
@@ -68,13 +69,13 @@ def generate_folder_name(prompt: str, sdk: str | None = None, show_progress: boo
     return _slugify(prompt)
 
 
-async def _generate_folder_name_in_time(prompt: str) -> str:
+async def _generate_folder_name_in_time(prompt: str, wanted: Callable[[], bool]) -> str:
     import asyncio
 
-    return await asyncio.wait_for(_generate_folder_name_async(prompt), FOLDER_NAME_WAIT)
+    return await asyncio.wait_for(_generate_folder_name_async(prompt, wanted), FOLDER_NAME_WAIT)
 
 
-async def _generate_folder_name_async(prompt: str) -> str:
+async def _generate_folder_name_async(prompt: str, wanted: Callable[[], bool] = lambda: True) -> str:
     """Async helper to generate folder name using Claude Agent SDK."""
     import logging
 
@@ -103,6 +104,8 @@ async def _generate_folder_name_async(prompt: str) -> str:
     from ..prompts import FOLDER_NAME_PROMPT
 
     async with ClaudeSDKClient(options=options) as client:
+        if not wanted():  # stopped while the SDK started: nothing is asked, nor paid for
+            return _slugify(prompt)
         await client.query(FOLDER_NAME_PROMPT.format(prompt=prompt))
 
         async for message in client.receive_response():

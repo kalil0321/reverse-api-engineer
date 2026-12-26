@@ -806,6 +806,12 @@ class TestSyncFolderNaming:
         eng.names_folder_with_claude = True  # the engines Haiku names a folder for
         return eng
 
+    def test_opening_a_past_session_asks_no_model_for_a_folder_name(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.resume_session = "s1"
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", lambda *_args, **_kwargs: pytest.fail("this is paid"))
+        assert "jobs" in eng.sync.folder_name()
+
     def test_the_run_starts_before_its_folder_is_named_and_loses_no_file(self, tmp_path, monkeypatch):
         import threading
 
@@ -827,6 +833,7 @@ class TestSyncFolderNaming:
         eng.sync.stop()
 
         assert (tmp_path / "scripts" / "jobs_api" / "api_client.py").read_text() == "print('jobs')\n"
+        assert not asked[0].pop("wanted")(), "the run is over"
         assert eng.sync.watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
 

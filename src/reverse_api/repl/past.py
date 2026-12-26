@@ -39,10 +39,13 @@ class PastRuns:
         empty: str = "no runs yet",
         current: str | None = None,
     ) -> None:
-        if self.session.st.running and self.session.bridge.stopping:
-            # A run wrapping up records its cost last: the list waits for it rather than show the cost before.
-            self.session.after_run = lambda: self.pick_run(cmd, title, then, keep, empty, current)
-            return
+        with self.session.bridge.turn:
+            closing = self.session.st.running and self.session.bridge.stopping
+            # A run wrapping up records its cost last: the list waits for it rather than show the cost before,
+            # unless a conversation or a prompt already waits for that.
+            if closing and self.session.after_run is None and not self.session.st.queue and not self.session.undelivered:
+                self.session.after_run = lambda: self.pick_run(cmd, title, then, keep, empty, current)
+                return
         runs = context.session_manager.get_history(limit=len(context.session_manager.history))
         runs = [r for r in runs if keep is None or keep(r)][:HISTORY_RUNS]
         if not runs:
@@ -73,14 +76,13 @@ class PastRuns:
 
     def resume(self, run_id: str) -> None:
         """Reopen a past run's SDK session; the next message in the bar continues its conversation."""
-        st = self.session.st
         run = context.session_manager.get_run(run_id)
         self.session.view.command("/resume", run_id)
-        if st.running and not self.session.bridge.stopping:
-            self.session.view.notice("a run is in progress · esc stops it")
-        elif run is None:
+        if run is None:
             self.session.view.notice(f"no run {run_id}")
-        elif not records.resumable(run):
+        elif records.resumable(run):
+            self.switch(lambda: self.reopen(run_id, run))
+        else:
             # Its conversation can still be read; there is just no session to continue it in.
 
             def show() -> None:
@@ -89,18 +91,29 @@ class PastRuns:
                 self.session.view.notice(f"run {run_id} saved no session, so it cannot continue · /history re-engineers it")
                 self.session.invalidate()
 
-            if st.running:
-                self.session.after_run = show  # a run still closing: its last lines and the replayed ones would interleave
-            else:
-                show()
-        elif st.running or st.waiting:
-            # The open conversation only waits for a follow-up, or is already closing: end it, then switch.
-            self.session.after_run = lambda: self.reopen(run_id, run)
-            if st.waiting:
-                self.session.end_run()
-        else:
-            self.reopen(run_id, run)
+            self.switch(show, keep_open=True)
         self.session.invalidate()
+
+    def switch(self, then: Callable[[], None], keep_open: bool = False) -> None:
+        """Leaves the open conversation for another, once it has closed: their last and first lines would interleave.
+        ``keep_open`` lets one that waits for a message go on instead."""
+        session, st = self.session, self.session.st
+        with session.bridge.turn:
+            at_work = st.busy and not session.bridge.stopping
+            if (st.waiting and not keep_open) or st.opening:
+                session.end_run()
+            messages: list[str] = []
+            if not at_work:
+                messages, st.queue = st.queue, []
+            closing = st.running and not at_work
+            if closing:
+                session.after_run = then
+        if at_work:
+            session.view.notice("a run is in progress · esc stops it")
+            return
+        session.give_back(messages, "written before you picked this run")
+        if not closing:
+            then()
 
     def reopen(self, run_id: str, run: dict[str, Any]) -> None:
         st = self.session.st
@@ -108,7 +121,8 @@ class PastRuns:
             self.session.view.run_details(run)
         self.session.view.gap()
         st.host, st.client_name = host_in(str(run.get("prompt") or "")), ""
-        st.started, st.running, st.verb, st.kind = time.time(), True, "reopening", "other"
+        st.started, st.running, st.reopening = time.time(), True, True
+        self.session.continuing = True
         self.session.work(lambda: runs.resume_run(run_id, **self.session.limits))
         self.session.invalidate()
 
@@ -175,8 +189,9 @@ class PastRuns:
         return True
 
     def reengineer(self, run_id: str) -> None:
-        if self.session.st.running or self.session.st.waiting:
+        with self.session.bridge.turn:
+            if free := not (self.session.st.running or self.session.st.waiting):
+                self.session.view.command("re-engineer", run_id)
+                self.session.start(run_id, mode="engineer", echo=False)
+        if not free:
             self.session.view.notice("a run is open · /new ends it first")
-            return
-        self.session.view.command("re-engineer", run_id)
-        self.session.start(run_id, mode="engineer", echo=False)

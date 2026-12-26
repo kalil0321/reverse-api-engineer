@@ -50,7 +50,8 @@ def _manual_browser(session: Any) -> str:
     question = "which browser should manual mode record? /settings changes it later"
     session.view.question(question)
     asked = session.ask_user({"question": question, "options": list(MANUAL_BROWSERS)})
-    session.on_stop = asked.cancel
+    if not session.stops_with(asked.cancel):
+        asked.cancel()
     try:
         answer = asked.result()
     finally:
@@ -105,15 +106,17 @@ def run_manual_capture(
     try:
         own_chrome = _manual_browser(session) == "mine"
     except CancelledError:
-        return {"error": "interrupted"}
+        return {"error": "interrupted", "kept": False}
     _require_browser(own_chrome)  # before a run is recorded, so none is left behind
+    if session is not None and session.stopping:
+        return {"error": "interrupted", "kept": False}
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
     sdk = context.config_manager.get("sdk", "claude")
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
-    if session is not None:
-        session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
+    if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
+        return {"error": "interrupted", "kept": False}
     started = False
     try:
         har_path = browser.start(start_url=url)
@@ -134,8 +137,8 @@ def run_manual_capture(
                 paths={"har_dir": str(get_har_dir(run_id, output_dir))},
             )
 
-    if browser.stopped:
-        # Stopped rather than finished: the capture is saved, and /history can engineer it later.
+    if browser.stopped or (session is not None and session.stopping):
+        # Stopped rather than finished, or stopped while it was being saved: the capture is saved, and /history can engineer it later.
         return {"run_id": run_id, "error": "interrupted"}
 
     if reverse_engineer:
