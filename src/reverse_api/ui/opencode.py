@@ -45,28 +45,28 @@ class OpenCodeUI(LiveHooks):
     def health_check(self, health: dict[str, Any]) -> None:
         """Display server health status."""
         version = health.get("version", "unknown")
-        self.console.print(f"  [dim]server: OpenCode v{version}[/dim]")
+        self.console.print(f"  [dim]server: OpenCode v{escape(str(version))}[/dim]")
 
     def server_started(self, package: str, base_url: str) -> None:
         """Display managed server startup."""
-        self.console.print(f"  [dim]started: {package} at {base_url}[/dim]")
+        self.console.print(f"  [dim]started: {escape(package)} at {escape(base_url)}[/dim]")
 
     def compatibility_warning(self, message: str) -> None:
         """Display a concise warning for an older or unknown server version."""
-        self.console.print(f"  [yellow]warning:[/yellow] {message}")
+        self.console.print(f"  [yellow]warning:[/yellow] {escape(message)}")
 
     def ollama_ready(self, model: str, started: bool = False) -> None:
         """Display the validated Ollama model and daemon state."""
         action = "started" if started else "connected"
-        self.console.print(f"  [dim]ollama: {action}, using {model}[/dim]")
+        self.console.print(f"  [dim]ollama: {action}, using {escape(model)}[/dim]")
 
     def session_created(self, session_id: str) -> None:
         """Display session creation."""
-        self.console.print(f"  [dim]session: {session_id[:16]}...[/dim]")
+        self.console.print(f"  [dim]session: {escape(session_id[:16])}...[/dim]")
 
     def model_info(self, provider: str, model: str) -> None:
         """Display the actual provider and model being used."""
-        self.console.print(f"  [dim]using: {provider}/{model}[/dim]")
+        self.console.print(f"  [dim]using: {escape(provider)}/{escape(model)}[/dim]")
 
     def start_streaming(self) -> None:
         """Start the live display for streaming updates."""

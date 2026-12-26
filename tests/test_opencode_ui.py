@@ -72,6 +72,18 @@ class TestOpenCodeUI:
         assert "warning:" in output
         assert "older than the tested version" in output
 
+    def test_status_lines_escape_rich_markup(self):
+        """Dynamic values with brackets are shown verbatim instead of parsed as Rich markup."""
+        ui, console = self._make_ui()
+        ui.server_started("pkg[1]", "http://127.0.0.1:4096/[path]")
+        ui.compatibility_warning("bad [/yellow] warning")
+        ui.health_check({"version": "2.0[/dim]"})
+        output = console.file.getvalue()
+        assert "pkg[1]" in output
+        assert "http://127.0.0.1:4096/[path]" in output
+        assert "bad [/yellow] warning" in output
+        assert "2.0[/dim]" in output
+
     def test_ollama_ready(self):
         """Ollama status shows whether RAE started or reused the daemon."""
         ui, console = self._make_ui()

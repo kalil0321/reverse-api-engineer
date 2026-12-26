@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from rich.markup import escape
+
 from ..agent import AgentMode
 from .engineer import AgyEngineer
 from .servers import BrowserServerEntry, reclaim_left_servers
@@ -43,7 +45,7 @@ class AgyAutoEngineer(AgentMode, AgyEngineer):
         removing = asyncio.get_running_loop().run_in_executor(None, entry.unregister)
         removed = await asyncio.shield(removing)
         if not removed:
-            self.ui.console.print(f"  [yellow]could not remove {entry.name} from agy's MCP servers; the next agent run will[/yellow]")
+            self.ui.console.print(f"  [yellow]could not remove {escape(entry.name)} from agy's MCP servers; the next agent run will[/yellow]")
 
     async def _opening_message(self, brief: str) -> str | None:
         message = await super()._opening_message(brief)
