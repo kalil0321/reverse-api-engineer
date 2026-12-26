@@ -98,8 +98,13 @@ def seconds_setting(env_var: str, configured: Callable[[], object], default: flo
         if math.isfinite(value) and value > 0:
             return value
     saved = configured()
-    if isinstance(saved, (int, float)) and not isinstance(saved, bool) and math.isfinite(saved) and saved > 0:
-        return float(saved)
+    if isinstance(saved, (int, float)) and not isinstance(saved, bool):
+        try:
+            value = float(saved)
+        except OverflowError:  # JSON integers may be too large for a float.
+            return default
+        if math.isfinite(value) and value > 0:
+            return value
     return default
 
 

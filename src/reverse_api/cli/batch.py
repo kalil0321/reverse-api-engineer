@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import os
 import signal
 import socket
@@ -204,7 +205,14 @@ def _cost(payload: dict[str, Any]) -> float | None:
     cost = usage.get("total_cost_usd") if isinstance(usage, dict) else None
     if cost is None and payload.get("error_kind") == "misuse":
         return 0.0  # refused before it started
-    return float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+    if not isinstance(cost, (int, float)) or isinstance(cost, bool):
+        return None
+    try:
+        amount = float(cost)
+    except OverflowError:
+        return None
+    # Unknown costs consume the held share; an invalid cost must not credit the budget or abort the batch.
+    return amount if math.isfinite(amount) and amount >= 0 else None
 
 
 def _read_payload(path: Path) -> dict[str, Any] | None:

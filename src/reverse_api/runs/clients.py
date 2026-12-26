@@ -101,7 +101,7 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
     # Validate run_id (same rules as get_scripts_dir)
     if not run_id:
         raise ValueError("run_id cannot be empty")
-    if not re.match(r"^[a-zA-Z0-9_-]+$", run_id):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", run_id):
         raise ValueError(f"Invalid run_id: {run_id}")
     if len(run_id) > 64:
         raise ValueError(f"run_id too long: {len(run_id)} characters (max 64)")

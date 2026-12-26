@@ -209,7 +209,6 @@ try {
   emit({
     type: "error",
     message: String(e?.message || e),
-    stack: typeof e?.stack === "string" ? e.stack : undefined,
   });
   stopCommands();
   process.exit(1);
