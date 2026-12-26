@@ -500,3 +500,54 @@ def test_a_capture_without_a_har_is_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr("signal.signal", lambda *_: None)
     with pytest.raises(RuntimeError, match="before its traffic could be saved"):
         ManualBrowser("r1", "p", output_dir=str(tmp_path)).start()
+
+
+def test_recorder_save_writes_private_har_file(tmp_path):
+    import os
+    import sys
+
+    har_path = tmp_path / "recording.har"
+    Recorder(MagicMock()).save(har_path)
+    data = json.loads(har_path.read_text(encoding="utf-8"))
+    assert data["log"]["version"] == "1.2"
+    if sys.platform != "win32":
+        assert (os.stat(har_path).st_mode & 0o777) == 0o600
+
+
+def test_recorder_save_tightens_existing_file_permissions(tmp_path):
+    import os
+    import sys
+
+    if sys.platform == "win32" or not hasattr(os, "fchmod"):
+        pytest.skip("POSIX file mode bits and os.fchmod are required")
+
+    har_path = tmp_path / "recording.har"
+    har_path.write_text("old", encoding="utf-8")
+    os.chmod(har_path, 0o644)
+
+    Recorder(MagicMock()).save(har_path)
+
+    data = json.loads(har_path.read_text(encoding="utf-8"))
+    assert data["log"]["version"] == "1.2"
+    assert (os.stat(har_path).st_mode & 0o777) == 0o600
+
+
+def test_recorder_save_rejects_symlink_without_modifying_target(tmp_path):
+    import os
+    import sys
+
+    if sys.platform == "win32" or not hasattr(os, "O_NOFOLLOW"):
+        pytest.skip("POSIX O_NOFOLLOW is required")
+
+    target = tmp_path / "target.har"
+    target.write_text("keep", encoding="utf-8")
+    link = tmp_path / "recording.har"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not permitted in this environment")
+
+    with pytest.raises(OSError):
+        Recorder(MagicMock()).save(link)
+
+    assert target.read_text(encoding="utf-8") == "keep"
