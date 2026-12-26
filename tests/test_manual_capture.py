@@ -11,9 +11,11 @@ import click
 import pytest
 
 from reverse_api.browser import launch
+from reverse_api.browser.address import typed_address
 from reverse_api.browser.chrome import AutoConnectStatus
 from reverse_api.browser.devtools import DevToolsError
 from reverse_api.browser.har import Recorder
+from reverse_api.browser.start import start_page
 from reverse_api.browser.window import WindowRecording
 from reverse_api.config import ConfigManager
 from reverse_api.runs import capture, context
@@ -112,8 +114,8 @@ class Capture:
         self.recording.chrome = self.recording.recorder.chrome = self.chrome = chrome
         self.har, self.stop = tmp_path / "r.har", threading.Event()
 
-    async def start(self):
-        self.done = asyncio.create_task(self.recording.record("https://a.example", self.har, self.stop, accept_within=30))
+    async def start(self, url="https://a.example"):
+        self.done = asyncio.create_task(self.recording.record(url, self.har, self.stop, accept_within=30))
         await asyncio.sleep(0.15)
         return self
 
@@ -135,6 +137,52 @@ async def test_the_first_page_is_opened_once_its_tab_is_ready(tmp_path):
     await capture.ends()
     sent = [method for method, _, session in chrome.calls if session == "s-ours"]
     assert sent.index("Network.enable") < sent.index("Runtime.evaluate") < sent.index("Page.navigate")
+
+
+class AskingChrome(FakeChrome):
+    """Its user answers the start page with ``typed``, or goes elsewhere by the address bar."""
+
+    def __init__(self, typed):
+        super().__init__({"ours": 2})
+        self.typed = typed
+
+    async def call(self, method, params=None, session=None, timeout=0):
+        answer = await super().call(method, params, session, timeout)
+        if method != "Runtime.evaluate" or "<form>" not in params["expression"]:
+            return answer
+        assert timeout is None, "the user takes the time they want"
+        if self.typed is None:
+            raise DevToolsError("Inspected target navigated or closed")
+        return {"result": {"value": self.typed}}
+
+
+@pytest.mark.parametrize(("typed", "opened"), [("shop.example/jobs", ["https://shop.example/jobs"]), (None, [])])
+async def test_without_an_address_a_page_asks_for_one(tmp_path, typed, opened):
+    capture = await Capture(tmp_path, chrome := AskingChrome(typed)).start(None)
+    assert await capture.ends() is True
+    assert [params["url"] for method, params, _ in chrome.calls if method == "Page.navigate"] == opened
+
+
+@pytest.mark.parametrize(
+    ("typed", "opened"),
+    [
+        (" jobs.example.com/x?a=1 ", "https://jobs.example.com/x?a=1"),
+        ("http://a.example", "http://a.example"),
+        ("localhost:3000/a", "http://localhost:3000/a"),
+        ("127.0.0.1:8000", "http://127.0.0.1:8000"),
+        ("openai", "https://www.google.com/search?q=openai"),
+        ("jobs at example.com & co", "https://www.google.com/search?q=jobs+at+example.com+%26+co"),
+    ],
+)
+def test_what_is_typed_is_opened_as_the_address_bar_would(typed, opened):
+    assert typed_address(typed) == opened
+
+
+def test_the_start_page_says_what_was_asked_and_offers_its_site():
+    script = start_page('jobs at shop.com</script><script>x()</script> "now"')
+    given = json.loads(script[script.index('({"html"') + 1 : -1])
+    assert given["asked"] == 'jobs at shop.com</script><script>x()</script> "now"' and given["site"] == "shop.com"
+    assert "http" not in given["html"], "it asks nothing of any site"
 
 
 async def test_only_the_recorded_window_is_attached_to(tmp_path):

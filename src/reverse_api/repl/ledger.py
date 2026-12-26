@@ -182,6 +182,7 @@ class Bridge:
     async def follow_up(self) -> str | None:
         """The next message for this run: a queued one, or whatever the user types; None ends the run."""
         st = self.st
+        st.reopening = False
         self.flush_card()
         if st.queue:
             text: str | None = st.queue.pop(0)

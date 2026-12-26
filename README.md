@@ -197,7 +197,7 @@ The reduction keeps names that read as structure, so a username written in lower
 - `/resume [run_id]`: show a past run's conversation as it was and continue it where it stopped, on any SDK. Works for agent and engineer runs from this version on, which save their SDK session.
 - `/output` (ctrl+o): everything from the session, unfolded. `/open`: the latest client.
 - `/help` (or `/commands`): what rae does, its modes, commands and keys.
-- `/new`, `/clear`, `/exit` (or `/quit`).
+- `/new` (or `/clear`): a clean page. `/exit` (or `/quit`).
 
 Scriptable subcommands (pipe to `jq`):
 

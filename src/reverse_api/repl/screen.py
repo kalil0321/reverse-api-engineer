@@ -236,7 +236,7 @@ class Screen:
             HSplit(
                 [
                     transcript_window,
-                    ConditionalContainer(text_window(lambda: FormattedText(view.bar.spinner())), filter=Condition(lambda: st.running)),
+                    ConditionalContainer(text_window(lambda: FormattedText(view.bar.spinner())), filter=Condition(lambda: st.busy)),
                     text_window(lambda: FormattedText(view.bar.seam())),
                     VSplit(
                         [

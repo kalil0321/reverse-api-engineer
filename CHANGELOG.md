@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
 - **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
 - **Manual mode in your own Chrome**: the first capture asks whether to open a separate Chrome or a new window of yours, already signed in, of which only that window is recorded. `manual_browser` in `/settings` changes it.
+- **A start page for manual mode**: without an address, the browser opens on a page that recalls what you asked for and asks which site to go to.
 - **Open files in your editor**: a full path the agent names, such as the client's folder, opens with a click. `/settings`, then "open files with", picks Cursor, VS Code, Windsurf or Zed; without it the system's own app opens them.
 - **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` and `opencode` SDKs on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
 - **Claude Sonnet 5.6** (`claude-sonnet-5-6`), now the default Claude model in place of Sonnet 4.6. A model saved in your config stays the one used.
@@ -26,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A long list is shown to be complete from its pages alone (`report.items.listed`), without opening every item.
 
 ### Changed
+- `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
+- Reopening a past session no longer looks like a run at work: nothing is asked of the model until your next message.
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.

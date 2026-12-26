@@ -135,18 +135,19 @@ class Session:
         cmd, arg = cmd.lower(), arg.strip()
         cmd = ALIASES.get(cmd, cmd)
         st, view = self.st, self.view
-        if cmd not in PICKER_COMMANDS | {"/exit", "/clear"}:
+        if cmd not in PICKER_COMMANDS | {"/exit"} and (cmd != "/new" or st.running):
             view.command(cmd, arg)
         if cmd == "/exit":
             self.quit()
         elif cmd == "/new":
             self.after_run = None  # a /resume asked for while a run wrapped up no longer applies
-            if st.waiting:
-                self.end_run()
-            elif st.running:
+            if st.running:
                 view.notice("a run is in progress · esc stops it")
             else:
-                view.notice("ready · describe the API you want")
+                if st.waiting:
+                    self.end_run()
+                    self.after_run = self.clean_page  # again, for what the run says as it closes
+                self.clean_page()
         elif cmd == "/help":
             view.help(MODES, COMMANDS, KEYS)
         elif cmd == "/model":
@@ -183,18 +184,6 @@ class Session:
                 self.open(str(st.last_client))
             else:
                 view.notice("no client yet")
-        elif cmd == "/clear":
-            if st.running:
-                view.notice("a run is in progress · esc stops it")
-            else:
-                if st.waiting:
-                    self.end_run()
-                view.flush_live()
-                self.transcript.clear()
-                self.screen.selection = None
-                st.scroll, st.folded, st.cost, st.tokens, st.step = 0, False, 0.0, 0, 0
-                st.last_client, st.client_name, st.host, st.run_id = None, "", "", None
-                self.bridge.cost_base = 0.0
         elif cmd == "/settings":
             self.preferences.open_settings()
         elif cmd == "/history":
@@ -326,7 +315,7 @@ class Session:
         while not self.bridge.follow_ups.empty():
             self.bridge.follow_ups.get_nowait()
         st.run_model = st.run_sdk = st.run_effort = None
-        st.waiting = False
+        st.waiting = st.reopening = False
         after, self.after_run = self.after_run, None
         if after is not None:
             # A run asked for while this one wrapped up, such as /resume; it takes the queued prompts as its messages.
@@ -381,6 +370,15 @@ class Session:
             self.buf.reset()
         else:
             self.quit()
+
+    def clean_page(self) -> None:
+        st = self.st
+        self.view.flush_live()
+        self.transcript.clear()
+        self.screen.selection = None
+        st.scroll, st.folded, st.cost, st.tokens, st.step = 0, False, 0.0, 0, 0
+        st.last_client, st.client_name, st.host, st.run_id = None, "", "", None
+        self.bridge.cost_base = 0.0
 
     def show_output(self) -> None:
         items = list(self.transcript.full)

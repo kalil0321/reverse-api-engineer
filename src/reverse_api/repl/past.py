@@ -108,7 +108,7 @@ class PastRuns:
             self.session.view.run_details(run)
         self.session.view.gap()
         st.host, st.client_name = host_in(str(run.get("prompt") or "")), ""
-        st.started, st.running, st.verb, st.kind = time.time(), True, "reopening", "other"
+        st.started, st.running, st.reopening = time.time(), True, True
         self.session.work(lambda: runs.resume_run(run_id, **self.session.limits))
         self.session.invalidate()
 

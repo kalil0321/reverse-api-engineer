@@ -694,7 +694,7 @@ class TestCommands:
         session.buf.text = "/qu"
         assert [c for c, _ in session.menus.palette_items()] == ["/exit"]
         session.buf.text = "/c"
-        assert {c for c, _ in session.menus.palette_items()} == {"/clear", "/help"}
+        assert {c for c, _ in session.menus.palette_items()} == {"/new", "/help"}
 
     def test_an_exact_command_wins_over_longer_ones(self, app_session):
         session, _history = app_session
@@ -716,7 +716,7 @@ class TestCommands:
     def test_clear_forgets_the_run_id(self, app_session):
         session, _history = app_session
         session.st.run_id = "abc123"
-        session.run_command("/clear")
+        session.run_command("/new")
         assert session.st.run_id is None
 
     def test_clear_starts_over_with_no_usage(self, app_session):
@@ -1413,6 +1413,35 @@ class TestRunLifecycle:
         start.assert_called_once_with("the next capture")
         assert not st.running
 
+    @pytest.mark.parametrize("command", ["/new", "/clear"])
+    def test_a_new_page_keeps_nothing_of_the_run_that_closes(self, app_session, command):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.waiting = True
+        session.view.user("all jobs on example.com")
+        session.run_command(command)
+        assert session.transcript.items == [], "the command itself is not on the new page"
+        session.view.notice("copied to ./scripts")
+        session.finish({"script_path": "x"})
+        assert session.transcript.items == [] and not session.st.run_open
+
+    def test_opening_a_past_session_shows_no_work_until_it_is_asked_something(self, app_session):
+        session, _history = app_session
+        st = session.st
+        st.running, st.reopening = True, True
+        session.bridge.ui().header("a1", "jobs")
+        assert not st.busy and "opening the conversation" in "".join(text for _, text in session.view.bar.status())
+        st.queue = ["add pagination"]
+        assert st.busy, "a message sent meanwhile is work"
+        assert asyncio.run(session.bridge.follow_up()) == "add pagination"
+        assert st.busy and not st.reopening
+
+    def test_a_past_session_that_does_not_open_leaves_nothing_behind(self, app_session):
+        session, _history = app_session
+        session.st.running, session.st.reopening = True, True
+        session.finish({"error": "No conversation found"})
+        assert not session.st.reopening and not session.st.running
+
     def test_a_cut_stream_settles_when_the_run_ends(self, app_session):
         session, _history = app_session
         ui = session.bridge.ui()
@@ -1608,7 +1637,7 @@ class TestResume:
         with patch.object(session, "work") as work:
             pick(session.st, "a1")
         work.assert_called_once()
-        assert session.st.running and session.st.verb == "reopening"
+        assert session.st.running and session.st.reopening
         assert "› /resume a1" in plain(session.transcript)
 
     def test_history_offers_resume_only_when_the_run_has_a_session(self, app_session):
@@ -1659,7 +1688,7 @@ class TestResume:
         assert "effort xhigh" in text, "the effort the run thought at"
         # The replay draws the past run's numbers without making them this session's.
         assert session.st.cost == 0 and session.st.step == 0 and not session.bridge.verified
-        assert session.st.running and session.st.verb == "reopening"
+        assert session.st.running and session.st.reopening
         work.assert_called_once()
 
     def test_a_replayed_log_ignores_entries_that_are_not_messages(self, app_session, tmp_path):

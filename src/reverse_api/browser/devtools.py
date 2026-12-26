@@ -48,7 +48,9 @@ class DevTools:
         if self._http:
             await self._http.close()
 
-    async def call(self, method: str, params: dict[str, Any] | None = None, session: str | None = None, timeout: float = 15.0) -> dict[str, Any]:
+    async def call(
+        self, method: str, params: dict[str, Any] | None = None, session: str | None = None, timeout: float | None = 15.0
+    ) -> dict[str, Any]:
         if self.closed.is_set():
             raise DevToolsError("Chrome is closed")
         self._last_id += 1
