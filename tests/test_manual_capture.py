@@ -500,3 +500,15 @@ def test_a_capture_without_a_har_is_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr("signal.signal", lambda *_: None)
     with pytest.raises(RuntimeError, match="before its traffic could be saved"):
         ManualBrowser("r1", "p", output_dir=str(tmp_path)).start()
+
+
+def test_recorder_save_writes_private_har_file(tmp_path):
+    import os
+    import sys
+
+    har_path = tmp_path / "recording.har"
+    Recorder(MagicMock()).save(har_path)
+    data = json.loads(har_path.read_text(encoding="utf-8"))
+    assert data["log"]["version"] == "1.2"
+    if sys.platform != "win32":
+        assert (os.stat(har_path).st_mode & 0o777) == 0o600

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -287,7 +288,13 @@ class Recorder:
         self._join_headers()
         entries = [_entry(exchange) for exchange in sorted(self.exchanges, key=lambda e: e.wall)]
         log = {"version": "1.2", "creator": {"name": "reverse-api-engineer", "version": "1"}, "pages": pages, "entries": entries}
-        path.write_text(json.dumps({"log": log}, ensure_ascii=False, indent=2), encoding="utf-8")
+        payload = json.dumps({"log": log}, ensure_ascii=False, indent=2)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
 
 
 def _size(body: str, encoded: bool) -> int:
