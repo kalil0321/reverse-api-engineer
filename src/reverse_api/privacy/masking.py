@@ -12,6 +12,7 @@ from typing import Any
 
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS
 from .judging import holds_value, is_code, is_cookie_attribute, is_generated, is_literal, is_written_out, names_a_credential, signs_in
+from .prose import without_told
 from .vault import Vault, in_every_text
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
@@ -34,7 +35,6 @@ _ASSIGNED_RE = re.compile(
     r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63})(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
 )
 _PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
-_USERINFO_RE = re.compile(r"(?P<lead>https?://)(?P<user>[^\s/@:\"'<>]{1,256}):(?P<password>[^\s/@\"'<>]{1,256})@")
 # A tag as HTML has it, in a text of JSON (backslashes, \\u003c) or of another tag (&lt;).
 _OPENS, _CLOSES = r"(?:<|\\{1,7}u003c|&(?:amp;)?lt;)", r"(?:>|\\{1,7}u003e|&(?:amp;)?gt;)"
 _TAG_RE = re.compile(rf"{_OPENS}(?:input|meta)\b(?P<inside>(?:[^<>&\\]|(?!{_OPENS}|{_CLOSES})[&\\]){{1,8192}}+){_CLOSES}", re.I)
@@ -207,6 +207,7 @@ class Masker:
             named = names_a_credential(m["name"]) and holds_value(m["name"], m["value"])
             return _put(m, "value", hide(m["value"], m["name"])) if named or signs_in(m["name"], m["value"]) else m[0]
 
+        text = without_told(text, hide, self._sits, literal=literal)
         if "eyJ" in text:
             text = _JWT_RE.sub(lambda m: hide(m[0], "jwt"), text)
         text = _NUMBER_RE.sub(lambda m: self._number(m, literal), text)
@@ -310,8 +311,6 @@ class Masker:
         text = _in_fields(text, field)
         text = _ASSIGNED_RE.sub(assigned, text)
         text = _PARAMETER_RE.sub(parameter, text)
-        if "@" in text:
-            text = _USERINFO_RE.sub(lambda m: f"{m['lead']}{m['user']}:{self.vault.hide(m['password'], 'password')}@", text)
         if 'textbox "' in text:
             text = _PASSWORD_BOX_RE.sub(lambda m: m["lead"] + self.vault.hide(m["value"], "password"), text)
         if cookies:
