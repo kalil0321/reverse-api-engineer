@@ -106,17 +106,17 @@ def run_manual_capture(
     try:
         own_chrome = _manual_browser(session) == "mine"
     except CancelledError:
-        return {"error": "interrupted"}
+        return {"error": "interrupted", "kept": False}
     _require_browser(own_chrome)  # before a run is recorded, so none is left behind
     if session is not None and session.stopping:
-        return {"error": "interrupted"}
+        return {"error": "interrupted", "kept": False}
 
     run_id = generate_run_id()
     timestamp = get_timestamp()
     sdk = context.config_manager.get("sdk", "claude")
     browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
     if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
-        return {"error": "interrupted"}
+        return {"error": "interrupted", "kept": False}
     started = False
     try:
         har_path = browser.start(start_url=url)

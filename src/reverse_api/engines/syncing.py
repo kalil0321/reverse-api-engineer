@@ -30,9 +30,13 @@ class ClientSync:
         session = active()
         # A model is asked, outside any budget. Not for a session only opened, which is to cost nothing until it is
         # written to, nor for a run already stopped.
-        paid = self.engineer.max_cost is None and not self.engineer.resume_session and not (session and session.stopping)
-        if self.engineer.names_folder_with_claude and paid:
-            name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False)
+        paid = self.engineer.max_cost is None and not self.engineer.resume_session
+
+        def wanted() -> bool:
+            return not (self.is_closed() or (session and session.stopping))
+
+        if self.engineer.names_folder_with_claude and paid and wanted():
+            name = generate_folder_name(self.engineer.prompt, sdk="claude", show_progress=False, wanted=wanted)
         else:
             name = _slugify(self.engineer.prompt)
         return safe_folder_name(name, self.engineer.run_id)

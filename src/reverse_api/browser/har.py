@@ -45,10 +45,12 @@ class Exchange:
     reported: bool = True
     """Whether Chrome reports its headers apart."""
     note: str = ""
+    unread: bool = False
     session: str = ""
     """The one its answer comes in."""
 
 
+_UNREAD = "rae could not read what this answer held"
 _UNSEEN = "loaded before the recording started: its method and headers are not known"
 
 
@@ -248,11 +250,13 @@ class Recorder:
         task.add_done_callback(self._bodies.discard)
 
     async def _body(self, key: tuple[str, str], exchange: Exchange) -> None:
+        status = int((exchange.response or {}).get("status") or 0)
+        exchange.unread = exchange.size > 0 and status not in (204, 304) and exchange.request.get("method") != "HEAD"
         try:
             answer = await self.chrome.call("Network.getResponseBody", {"requestId": key[1]}, key[0])
         except DevToolsError:
             return  # no body, or its page is gone
-        exchange.body, exchange.encoded = answer.get("body"), bool(answer.get("base64Encoded"))
+        exchange.body, exchange.encoded, exchange.unread = answer.get("body"), bool(answer.get("base64Encoded")), False
 
     async def _body_so_far(self, key: tuple[str, str], exchange: Exchange) -> None:
         """What has come of an answer that is still coming, such as a stream."""
@@ -269,6 +273,10 @@ class Recorder:
         except DevToolsError:
             return
         exchange.request["postData"] = whole or exchange.request["postData"]
+
+    def unread(self) -> int:
+        """How many answers a client could need came without what they held."""
+        return sum(exchange.unread and exchange.kind in ("Document", "Fetch", "XHR") for exchange in self.exchanges)
 
     async def settle(self, timeout: float = 5.0) -> None:
         """Reads what the answers still coming have so far, and waits for the bodies being read."""
@@ -349,8 +357,8 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
             entry["response"]["content"]["encoding"] = "base64"
     if address := response.get("remoteIPAddress"):
         entry["serverIPAddress"] = address
-    if exchange.note:
-        entry["comment"] = exchange.note
+    if note := exchange.note or (_UNREAD if exchange.unread else None):
+        entry["comment"] = note
     if exchange.failure:
         entry["response"]["_failureText"] = exchange.failure
     if exchange.messages:

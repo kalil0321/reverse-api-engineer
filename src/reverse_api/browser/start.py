@@ -14,7 +14,9 @@ from ..repl.words import host_in
 _SHOW = """(({html, asked, site, refused, shown}) => {
   if (location.href !== "about:blank") return null;
   if (!shown) { document.open(); document.write(html); document.close(); }
-  const form = document.querySelector("form"), where = document.getElementById("where"), said = document.getElementById("asked");
+  const form = document.querySelector("form");
+  if (!form) return null;
+  const where = document.getElementById("where"), said = document.getElementById("asked");
   if (!shown) {
     if (asked) { said.querySelector("em").textContent = asked; said.hidden = false; }
     document.getElementById("refused").hidden = !refused;
@@ -22,7 +24,8 @@ _SHOW = """(({html, asked, site, refused, shown}) => {
   }
   return new Promise(done => form.addEventListener("submit", event => {
     event.preventDefault();
-    if (where.value.trim()) done(where.value);
+    document.getElementById("refused").hidden = true;
+    if (where.value.replaceAll("/", "").trim()) done(where.value);
   }));
 })(%s)"""
 

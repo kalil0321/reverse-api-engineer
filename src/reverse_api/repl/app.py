@@ -15,6 +15,7 @@ import time
 import warnings
 from collections.abc import Callable
 from concurrent.futures import Future
+from pathlib import Path
 from typing import IO, Any, cast
 
 from prompt_toolkit.application import Application
@@ -66,7 +67,7 @@ class Session:
         self.real_out, self.real_err = sys.stdout, sys.stderr
         self.after_run: Callable[[], None] | None = None  # what starts once the open run has wrapped up
         self.continuing = False  # the open conversation is a past one
-        self.undelivered: list[str] = []  # written for a past conversation that failed: no runs of their own
+        self.undelivered: list[str] = []  # written for a conversation that failed: no runs of their own
         self.late: list[str] = []  # errors of a run /new left
         self.first: tuple[str, Callable[[], Any]] | None = None  # a run a subcommand handed over
         # Per mode, how a subcommand's options (--headless, --output-dir...) start each prompt: runner(prompt, model),
@@ -89,7 +90,8 @@ class Session:
 
     def open(self, target: str) -> None:
         """A clicked link, or /open: read at each click, so a changed setting counts at once."""
-        if not open_target(target, context.config_manager.get("editor")):
+        folders = [folder for folder in (*(self.bridge.workspace or ()), Path.cwd()) if folder]
+        if not open_target(target, context.config_manager.get("editor"), folders):
             self.view.notice(f"this link cannot be opened from here · {target}")
             self.invalidate()
 
@@ -276,7 +278,8 @@ class Session:
 
     def work(self, fn: Callable[[], Any]) -> None:
         """Run an engine in a worker thread; its UI calls stream into the conversation through the bridge."""
-        self.bridge.failed = self.bridge.stopping = False
+        self.bridge.failed = self.bridge.stopping = self.bridge.talking = False
+        self.st.unanswered = ""
         while not self.bridge.follow_ups.empty():
             self.bridge.follow_ups.get_nowait()
 
@@ -327,7 +330,8 @@ class Session:
         st.question = None
         if isinstance(result, dict) and result.get("error") and not result.get("error_reported"):
             if result["error"] in ("interrupted", "Agent analysis cancelled."):
-                self.view.interrupted()
+                if not (self.continuing and self.after_run):  # left for another one while it opened
+                    self.view.interrupted(kept=result.get("kept", True))
             elif not self.bridge.failed:
                 self.view.error(str(result["error"]))
         with self.bridge.turn:
@@ -335,9 +339,11 @@ class Session:
             while not self.bridge.follow_ups.empty():
                 self.bridge.follow_ups.get_nowait()
             st.waiting = False
-            failed = not isinstance(result, dict) or bool(result.get("error"))
-            if self.continuing and failed and not self.bridge.stopping:
-                self.undelivered, st.queue = st.queue, []
+            # An engine that fails after a good turn still gives that turn's result.
+            failed = self.bridge.failed or not isinstance(result, dict) or bool(result.get("error"))
+            if (self.continuing or self.bridge.talking) and failed and not self.bridge.stopping:
+                self.undelivered, st.queue = [text for text in (st.unanswered, *st.queue) if text], []
+            st.unanswered = ""
             if self.after_run is None and not st.queue and not self.undelivered:
                 self.settle()
             else:
@@ -362,6 +368,8 @@ class Session:
         with self.bridge.turn:
             after, self.after_run = self.after_run, None
             undelivered, self.undelivered = self.undelivered, []
+            if undelivered and after is None:  # what was typed since is for the same conversation
+                undelivered, self.st.queue = undelivered + self.st.queue, []
             self.settle()
         self.give_back(undelivered, "the session could not go on")
         if after is not None:

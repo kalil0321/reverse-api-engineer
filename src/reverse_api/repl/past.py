@@ -189,8 +189,9 @@ class PastRuns:
         return True
 
     def reengineer(self, run_id: str) -> None:
-        if self.session.st.running or self.session.st.waiting:
+        with self.session.bridge.turn:
+            if free := not (self.session.st.running or self.session.st.waiting):
+                self.session.view.command("re-engineer", run_id)
+                self.session.start(run_id, mode="engineer", echo=False)
+        if not free:
             self.session.view.notice("a run is open · /new ends it first")
-            return
-        self.session.view.command("re-engineer", run_id)
-        self.session.start(run_id, mode="engineer", echo=False)

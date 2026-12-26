@@ -833,6 +833,7 @@ class TestSyncFolderNaming:
         eng.sync.stop()
 
         assert (tmp_path / "scripts" / "jobs_api" / "api_client.py").read_text() == "print('jobs')\n"
+        assert not asked[0].pop("wanted")(), "the run is over"
         assert eng.sync.watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
 

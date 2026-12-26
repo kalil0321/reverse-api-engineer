@@ -19,6 +19,17 @@ _RELATED = [{"type": "service_worker", "exclude": True}, {"type": "shared_worker
 """The workers a site shares between tabs would tell of the user's other windows."""
 
 
+def _warn(message: str) -> None:
+    """Says what a capture lacks, also when /new left its run: what it prints then is not shown."""
+    from ..repl.ledger import active
+
+    session = active()
+    if session is not None and session.st.leaving:
+        session.report(message)
+    else:
+        print(message)
+
+
 class WindowRecording:
     """``own_chrome`` is the user's Chrome: only the window opened here, its new tabs and its popups are attached to."""
 
@@ -62,8 +73,10 @@ class WindowRecording:
             await self._end(starting)
             if self.recorder.exchanges or stopped:
                 self.recorder.save(har)
+        if missing := self.recorder.unread():
+            _warn(f"{missing} answer{'s' if missing > 1 else ''} could not be read, only that {'they' if missing > 1 else 'it'} came")
         if self.chrome.failure:
-            print(f"part of the traffic could not be read: {self.chrome.failure}")
+            _warn(f"part of the traffic could not be read: {self.chrome.failure}")
         return stopped
 
     async def _start(self, start_url: str | None, accept_within: float) -> None:
@@ -127,11 +140,13 @@ class WindowRecording:
 
     async def _empty_tab(self) -> str:
         """The tab rae's own Chrome opens on. The tabs of an earlier time can come before it, or in its place."""
+        asked = False
         for tenth in range(100):
             for tab, session in self.tabs.items():
                 if session and self._pages.get(tab) in ("", "about:blank"):
                     return tab
-            if tenth == 20 and self.tabs:
+            if tenth >= 20 and self.tabs and not asked:
+                asked = True
                 await self.chrome.call("Target.createTarget", {"url": "about:blank"})
             await asyncio.sleep(0.1)
         raise DevToolsError("Chrome opened no tab")
@@ -195,11 +210,18 @@ class WindowRecording:
             return
         related = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": _RELATED}
         # Sent together, in this order: a page Chrome holds answers none of them before the last.
-        await asyncio.gather(
-            self.recorder.follow(session, page, self._pages.get(page, "")),
-            self.chrome.call("Target.setAutoAttach", related, session),
-            self.chrome.call("Runtime.runIfWaitingForDebugger", {}, session),
-        )
+        try:
+            await asyncio.gather(
+                self.recorder.follow(session, page, self._pages.get(page, "")),
+                self.chrome.call("Target.setAutoAttach", related, session),
+                self.chrome.call("Runtime.runIfWaitingForDebugger", {}, session),
+            )
+        except DevToolsError:
+            # The first tab's failure ends the capture. For a later one, unless it only closed, the user is told.
+            await asyncio.sleep(0.5)
+            if self._recording and session == self.tabs.get(page) and not self.chrome.closed.is_set():
+                _warn("a tab could not be recorded in full: close it and open it again")
+            raise
         if session == self.tabs.get(page):
             self._recording.add(session)
         if late and (missed := await self.recorder.add_loaded_document(session)):

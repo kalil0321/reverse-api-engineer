@@ -9,9 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from markdown_it import MarkdownIt
 from rich.console import Group, RenderableType
-from rich.markdown import Markdown
 from rich.markup import escape
 from rich.padding import Padding
 from rich.syntax import Syntax
@@ -23,7 +21,7 @@ from ..runs.usage import recorded_cost, usage_tokens
 from .bar import KIND_TINT, InputBar
 from .code import LANGUAGE_NAMES, first_definition
 from .logo import LOGO_COLS, logo_rows
-from .opening import link_paths
+from .opening import AgentMarkdown
 from .state import SessionState, model_label
 from .style import (
     AMBER,
@@ -49,15 +47,6 @@ CODE_PREVIEW = 8
 OUTPUT_PREVIEW = 3
 NOTE_LINES = 3
 TOP_PADDING = 1
-
-
-class AgentMarkdown(Markdown):
-    """Markdown without HTML, so placeholders like /lst/<make>/<model> stay visible, and with links on the paths it names."""
-
-    def __init__(self, markup: str, **kwargs: Any) -> None:
-        super().__init__(markup, **kwargs)
-        parser = MarkdownIt().enable("strikethrough").enable("table").disable(["html_inline", "html_block"])
-        self.parsed = link_paths(parser.parse(markup))
 
 
 def run_summary(run: dict[str, Any]) -> str:
@@ -142,11 +131,11 @@ class LedgerView:
 
     # streaming messages
 
-    def _message_grid(self, text: str) -> Table:
+    def _message_grid(self, text: str, links: bool = True) -> Table:
         grid = Table.grid(padding=(0, 1))
         grid.add_column(width=2, justify="right")
         grid.add_column(max_width=min(96, width() - 4))
-        grid.add_row(f"[{self.st.accent}]¶[/]", AgentMarkdown(terminal_safe(text), code_theme=CODE_THEME))
+        grid.add_row(f"[{self.st.accent}]¶[/]", AgentMarkdown(text, links=links, code_theme=CODE_THEME))
         return grid
 
     def _note_grid(self, text: str, live: bool = False, full: bool = False) -> Table:
@@ -174,6 +163,7 @@ class LedgerView:
                 self.gap()
                 self._live = {"target": "", "shown": 0, "closing": False, "kind": kind}
             self._live["target"] += delta
+            self.st.unanswered = ""
 
     def stream_done(self, final: str | None = None, kind: str = "message") -> None:
         """The text is complete; ``final`` replaces what streamed, or starts a reveal when nothing did."""
@@ -191,6 +181,7 @@ class LedgerView:
             if final and final.strip():
                 self._live["target"] = final
             self._live["closing"] = True
+            self.st.unanswered = ""
 
     def tick(self) -> None:
         """Reveal a little more of the live message; called on every frame of the app."""
@@ -212,7 +203,7 @@ class LedgerView:
             if live["kind"] == "note":
                 self.t.set_live(self._note_grid(partial, live=True))
             else:
-                self.t.set_live(Group(self._message_grid(escape_partial(partial) + " ▍")))
+                self.t.set_live(Group(self._message_grid(escape_partial(partial) + " ▍", links=False)))
 
     def flush_live(self) -> None:
         """Settle the live message at once, with everything that waited behind it."""
@@ -297,6 +288,7 @@ class LedgerView:
     def step(self, verb: str, target: str, kind: str = "other", path: Path | None = None, url: str | None = None) -> None:
         st = self.st
         st.step += 1
+        st.unanswered = ""
         tint = KIND_TINT.get(kind, PASTEL_OTHER)
         # One line per step: a target that wrapped would start again at the left edge, under the numbers.
         room = max(10, width() - INDENT - 2)
@@ -488,8 +480,8 @@ class LedgerView:
         self.out(f"      [{HAIRLINE}]┊[/] [{INK_SOFT}]{escape(text)}[/]")
         self.out("")
 
-    def interrupted(self) -> None:
-        self.out(f"      [{HAIRLINE}]┊[/] [{PINK}]interrupted[/] [{DIM}]· the partial capture is kept[/]")
+    def interrupted(self, kept: bool = True) -> None:
+        self.out(f"      [{HAIRLINE}]┊[/] [{PINK}]interrupted[/]" + (f" [{DIM}]· the partial capture is kept[/]" if kept else ""))
         self.out("")
 
     # the bar

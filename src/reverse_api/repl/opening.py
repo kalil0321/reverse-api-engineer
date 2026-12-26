@@ -8,11 +8,17 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
+from markdown_it import MarkdownIt
 from markdown_it.token import Token
+from rich.markdown import Markdown
+
+from .text import terminal_safe
 
 # Setting, the application's name on macOS, its command elsewhere. Its links start with the setting: cursor://file/...
 EDITORS = {
@@ -50,17 +56,22 @@ def _installed(app: str, command: str) -> bool:
         return shutil.which(command) is not None
 
 
-def open_target(target: str, editor: str | None = None) -> bool:
+def open_target(target: str, editor: str | None = None, folders: Sequence[Path] = ()) -> bool:
     """Opens a clicked link: a web page, or a file or folder of this machine. An answer can hold any other link,
-    which is left alone. Without an ``editor`` that is there, the system opens a file it shows, else shows where it is."""
+    which is left alone. Without an ``editor`` that is there, the system opens a file it shows, else shows where it is.
+    A link such as README.md is looked for in ``folders``."""
     try:
         if target.lower().startswith(("http://", "https://")):
             _system(target)
             return True
         path = Path(file_path(target) if target.lower().startswith("file:") else target)
+        if not path.is_absolute():
+            path = next((there for folder in folders if (there := folder / unquote(target)).exists()), path)
         if not path.is_absolute() or on_another_machine(str(path)) or not path.exists():
             return False
         real = path.resolve()  # what a link leads to is what opens
+        if on_another_machine(str(real)):
+            return False
         if editor in installed_editors() and not (sys.platform == "win32" and real.drive.startswith("\\\\")):
             _in_editor(real, editor)
         else:
@@ -87,7 +98,7 @@ def _show(path: Path) -> None:
             _start(["open", "-R", str(path)])
         else:
             _folder(path)
-    elif kind in _SHOWN or (kind in _SOURCES and not mac and not windows and not os.access(path, os.X_OK)):
+    elif kind in _SHOWN if mac or windows else kind in _SHOWN | _SOURCES and not os.access(path, os.X_OK):
         _system(str(path))
     elif mac:
         _start(["open", "-t" if kind in _SOURCES else "-R", str(path)])  # as text, or shown in the Finder
@@ -119,6 +130,20 @@ def _system(target: str) -> None:
 
 def _start(command: list[str]) -> None:
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # noqa: S603
+
+
+class AgentMarkdown(Markdown):
+    """Markdown without HTML, so placeholders like /lst/<make>/<model> stay visible. With ``links``, the paths it names
+    open with a click; drawn again on every frame, a message still arriving does without, as each looks at the disk."""
+
+    def __init__(self, markup: str, links: bool = True, **kwargs: Any) -> None:
+        super().__init__("", **kwargs)
+        parser = MarkdownIt().enable("strikethrough").enable("table").disable(["html_inline", "html_block"])
+        parsed = parser.parse(markup)
+        self.parsed = link_paths(parsed) if links else parsed
+        for token in self.parsed:  # after the links, which keep a file's own name
+            for part in (token, *(token.children or ())):
+                part.content = terminal_safe(part.content)
 
 
 def link_paths(tokens: list[Token]) -> list[Token]:

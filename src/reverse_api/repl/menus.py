@@ -29,7 +29,7 @@ EFFORT_NOTES = {
 
 
 COMMANDS = {
-    "/new": "start over on a clean page",
+    "/new": "start over on a clean page (or /clear)",
     "/model": "choose the model",
     "/effort": "how hard the agent thinks",
     "/mode": "choose the mode",

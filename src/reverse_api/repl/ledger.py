@@ -51,6 +51,7 @@ class Bridge:
         self.stopping = False  # the run is already on its way out: stopped once, or ended while it waited
         self.turn = threading.RLock()  # whose turn it is, the user's or the agent's: the app and the run both change it
         self.failed = False  # the engine already said why the run failed
+        self.talking = False  # the run took a message after its first prompt
         self.report: Callable[[str], None] = view.error  # an error to show even once /new left the run
         self.on_stop: Callable[[], None] | None = None  # how esc stops a stretch that has no asyncio task
         self.reset_plan()
@@ -219,6 +220,7 @@ class Bridge:
                 self.invalidate()
                 return None
         self.failed = False  # an error shown in an earlier turn says nothing of how this one ends
+        self.talking, st.unanswered = True, text
         st.running, st.verb, st.kind = True, "thinking", "other"
         self.invalidate()
         return text
@@ -444,7 +446,8 @@ class LedgerUI:
     def sync_error(self, message: str) -> None:
         if self.st.leaving:
             self.b.report(f"sync error: {message}")
-        self.view.notice(f"sync error: {message}")
+        else:
+            self.view.notice(f"sync error: {message}")
         self._changed()
 
 

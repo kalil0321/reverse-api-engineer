@@ -61,7 +61,7 @@ def test_a_stop_at_the_question_starts_nothing(config, monkeypatch):
     session = answering(None)
     monkeypatch.setattr("reverse_api.repl.ledger.active", lambda: session)
     threading.Timer(0.2, lambda: session.on_stop()).start()
-    assert capture.run_manual_capture(prompt="p") == {"error": "interrupted"}
+    assert capture.run_manual_capture(prompt="p") == {"error": "interrupted", "kept": False}
 
 
 @pytest.mark.parametrize("when", ["before the question", "before the browser"])
@@ -74,7 +74,7 @@ def test_a_stop_before_the_browser_opens_opens_none(config, monkeypatch, tmp_pat
     if when == "before the question":
         session.ask_user.return_value = Future()
     monkeypatch.setattr("reverse_api.browser.manual.ManualBrowser.start", lambda *_args, **_kwargs: pytest.fail("it was stopped"))
-    assert capture.run_manual_capture(prompt="p", output_dir=str(tmp_path)) == {"error": "interrupted"}
+    assert capture.run_manual_capture(prompt="p", output_dir=str(tmp_path)) == {"error": "interrupted", "kept": False}
 
 
 def test_the_users_chrome_must_accept_connections(config, monkeypatch):
@@ -195,7 +195,10 @@ async def test_without_an_address_a_page_asks_for_one(tmp_path, typed, opened):
         ("//intranet/reports/Q1 draft", "http://intranet/reports/Q1%20draft"),
         ("payroll ?ticket=example", "http://payroll%20?ticket=example"),
         ("a.example/go?next=https://b.example", "https://a.example/go?next=https://b.example"),
-        ("jobs in C# and 24/7", "https://www.google.com/search?q=jobs+in+C%23+and+24%2F7"),
+        ("//payroll", "http://payroll"),
+        ("payroll.internal? ticket=example", "https://payroll.internal?%20ticket=example"),
+        ("C:\\HR\\pay report.xlsx", "https://C:\\HR\\pay%20report.xlsx"),
+        ("jobs in C# in Paris?", "https://www.google.com/search?q=jobs+in+C%23+in+Paris%3F"),
         ("jobs at example.com & co", "https://www.google.com/search?q=jobs+at+example.com+%26+co"),
     ],
 )
@@ -256,7 +259,7 @@ async def test_a_page_too_slow_to_answer_leaves_the_form_working(tmp_path):
     assert shown == [False, True]
 
 
-@pytest.mark.parametrize("blank", ["later", "never"])
+@pytest.mark.parametrize("blank", ["later", "never", "never, and late"])
 async def test_the_start_page_waits_for_an_empty_tab(tmp_path, blank):
     recording, stop = WindowRecording("ws://x", own_chrome=False, prompt="jobs"), threading.Event()
 
@@ -267,7 +270,10 @@ async def test_the_start_page_waits_for_an_empty_tab(tmp_path, blank):
     class Restoring(AskingChrome):
         async def call(self, method, params=None, session=None, timeout=0):
             if method == "Target.setAutoAttach" and session is None:
-                opens("restored", "https://old.example")
+                if blank == "never, and late":
+                    asyncio.get_running_loop().call_later(2.3, opens, "restored", "https://old.example")
+                else:
+                    opens("restored", "https://old.example")
                 if blank == "later":
                     asyncio.get_running_loop().call_later(0.3, opens, "first", "about:blank")
             if method == "Target.createTarget":
@@ -279,7 +285,7 @@ async def test_the_start_page_waits_for_an_empty_tab(tmp_path, blank):
     recording.chrome = recording.recorder.chrome = chrome = Restoring("shop.example")
     await asyncio.wait_for(recording.record(None, tmp_path / "r.har", stop), 10)
     assert [session for method, _, session in chrome.calls if method == "Page.navigate"] == ["s-first"]
-    assert ("Target.createTarget" in [method for method, _, _ in chrome.calls]) == (blank == "never")
+    assert ("Target.createTarget" in [method for method, _, _ in chrome.calls]) == (blank != "later")
 
 
 @pytest.mark.parametrize(("socket", "prompt"), [("ws://127.0.0.1:9222/x", "jobs"), ("ws://chrome.example/x", "")])
@@ -825,3 +831,56 @@ async def test_a_very_large_message_does_not_end_the_capture():
     finally:
         await client.close()
         await runner.cleanup()
+
+
+async def test_an_answer_that_could_not_be_read_is_told(tmp_path, capsys):
+    class Forgetful(FakeChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            if method == "Network.getResponseBody" and params["requestId"] == "lost":
+                raise DevToolsError("No resource with given identifier found")
+            return {"body": "[]"} if method == "Network.getResponseBody" else await super().call(method, params, session, timeout)
+
+    recorder = Recorder(Forgetful({}))
+    await recorder.follow("s", "tab", "https://shop.example")
+    for name in ("lost", "read"):
+        request = {"url": f"https://shop.example/{name}", "method": "GET", "headers": {}}
+        recorder.event("Network.requestWillBeSent", {"requestId": name, "request": request, "type": "XHR", "wallTime": 1.0, "timestamp": 1.0}, "s")
+        recorder.event("Network.responseReceived", {"requestId": name, "response": {"status": 200, "headers": {}}, "type": "XHR"}, "s")
+        recorder.event("Network.loadingFinished", {"requestId": name, "timestamp": 2.0, "encodedDataLength": 40}, "s")
+    await recorder.settle()
+    assert recorder.unread() == 1
+    recorder.save(tmp_path / "r.har")
+    entries = json.loads((tmp_path / "r.har").read_text())["log"]["entries"]
+    assert ["could not read" in entry.get("comment", "") for entry in entries] == [True, False]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+async def test_a_later_tab_that_cannot_be_recorded_is_told(capsys, closed):
+    recording = WindowRecording("ws://x", own_chrome=False)
+
+    class Refusing(FakeChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            if method == "Network.enable" and session == "s-second":
+                raise DevToolsError("refused")
+            return await super().call(method, params, session, timeout)
+
+    recording.chrome = recording.recorder.chrome = Refusing({})
+    for name in ("first", "second"):
+        info = {"targetId": name, "type": "page", "url": "about:blank"}
+        recording._event("Target.attachedToTarget", {"targetInfo": info, "sessionId": f"s-{name}", "waitingForDebugger": True}, None)
+        followed = recording._following[name]
+        if name == "second" and closed:
+            recording._event("Target.targetDestroyed", {"targetId": name}, None)
+        await followed
+    assert ("could not be recorded" in capsys.readouterr().out) == (not closed)
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_what_a_capture_lacks_is_told_even_after_new(monkeypatch, capsys, left):
+    from reverse_api.browser import window
+
+    session = MagicMock()
+    session.st.leaving = left
+    monkeypatch.setattr("reverse_api.repl.ledger.active", lambda: session)
+    window._warn("part of the traffic could not be read")
+    assert session.report.called == left and ("part of" in capsys.readouterr().out) != left

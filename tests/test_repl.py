@@ -1502,7 +1502,7 @@ class TestRunLifecycle:
         session, history = app_session
         session.loop = Loop()
         history.get_run.return_value = {"run_id": "b2", "prompt": "jobs", "sdk_session": {"id": "s", "mode": "agent"}}
-        session.st.running, session.st.reopening = True, True
+        session.st.running, session.st.reopening, session.continuing = True, True, True
         with patch.object(session, "work") as work:
             session.run_command("/resume b2")
             work.assert_not_called()
@@ -1510,8 +1510,9 @@ class TestRunLifecycle:
                 from_the_run(lambda: asyncio.run(announce(session, "a1")))
             session.submit("add pagination")
             assert asyncio.run(session.bridge.follow_up()) is None
-            session.finish({})
+            session.finish({"error": "interrupted"})
         work.assert_called_once()
+        assert "interrupted" not in plain(session.transcript)
         assert session.st.queue == ["add pagination"], "it goes to the session picked last"
 
     def test_a_message_goes_back_to_the_bar_when_its_session_does_not_open(self, app_session):
@@ -1535,7 +1536,53 @@ class TestRunLifecycle:
         with patch.object(session, "start") as start:
             session.finish({"error": "no such thread"})
         start.assert_not_called()
-        assert "↑ brings back: second · third" in plain(session.transcript) and session.buf.text == ""
+        assert "↑ brings back: first · second · third" in plain(session.transcript) and session.buf.text == ""
+
+    def test_a_message_typed_right_after_a_failure_goes_back_with_the_others(self, app_session):
+        session, _history = app_session
+        later: list = []
+        session.loop = type("Later", (), {"call_soon_threadsafe": lambda self, fn: later.append(fn)})()
+        session.st.running, session.continuing, session.st.queue = True, True, ["first"]
+        from_the_run(session.finish, {"error": "no such thread"})
+        session.submit("second")
+        with patch.object(session, "start") as start:
+            later[-1]()
+        start.assert_not_called()
+        assert "↑ brings back: first · second" in plain(session.transcript)
+
+    @pytest.mark.parametrize("answered", [False, True])
+    def test_a_message_the_agent_never_answered_goes_back_to_the_bar(self, app_session, answered):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.running, session.continuing, session.st.queue = True, True, ["add pagination"]
+        assert asyncio.run(session.bridge.follow_up()) == "add pagination"
+        if answered:
+            session.bridge.ui().thinking("on it")
+        session.bridge.ui().error("no such thread")
+        session.finish(None)
+        assert session.buf.text == ("" if answered else "add pagination")
+
+    def test_what_is_queued_in_a_run_that_breaks_after_a_good_turn_starts_no_run(self, app_session):
+        session, _history = app_session
+        session.loop = Loop()
+        session.st.running, session.st.queue = True, ["add pagination", "then the prices"]
+        assert asyncio.run(session.bridge.follow_up()) == "add pagination"
+        session.bridge.ui().thinking("on it")
+        session.bridge.ui().error("connection lost")
+        with patch.object(session, "start") as start:
+            session.finish({"script_path": "client.py"})  # the turn before had one
+        start.assert_not_called()
+        assert session.buf.text == "then the prices" and not session.st.run_open
+
+    def test_a_link_beside_the_client_opens_from_its_folder(self, app_session, tmp_path):
+        session, _history = app_session
+        (tmp_path / "READ ME.md").write_text("x")
+        session.bridge.workspace = (tmp_path, None)
+        with patch("reverse_api.repl.opening._show") as show:
+            session.open("READ%20ME.md")
+            session.open("absent.md")
+        show.assert_called_once_with((tmp_path / "READ ME.md").resolve())
+        assert "cannot be opened from here · absent.md" in plain(session.transcript)
 
     def test_a_prompt_typed_after_esc_is_a_run_of_its_own(self, app_session):
         session, _history = app_session

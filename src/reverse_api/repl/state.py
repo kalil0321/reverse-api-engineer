@@ -69,6 +69,7 @@ class SessionState:
     client_name: str = ""
     last_client: Path | None = None
     queue: list[str] = field(default_factory=list)
+    unanswered: str = ""  # the message the agent took and has shown nothing for yet
     scroll: int = 0  # lines scrolled up from the latest output
     folded: bool = False  # some output was cut short, so ctrl+o has more to show
     flash: tuple[str, float] | None = None  # a short confirmation for the status row, until its time

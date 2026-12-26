@@ -9,8 +9,8 @@ from prompt_toolkit.data_structures import Point
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
 from reverse_api.repl import opening, settings
+from reverse_api.repl.opening import AgentMarkdown
 from reverse_api.repl.transcript import Transcript
-from reverse_api.repl.view import AgentMarkdown
 
 CLICK = MouseEvent(Point(0, 0), MouseEventType.MOUSE_UP, MouseButton.LEFT, frozenset())
 
@@ -84,7 +84,9 @@ def test_on_linux_a_script_marked_as_a_program_is_only_shown(monkeypatch, starte
     opening.open_target(str(client / "api_client.py"))
     (client / "api_client.py").chmod(0o755)
     opening.open_target(str(client / "api_client.py"))
-    assert started == [["xdg-open", str(client / "api_client.py")], ["xdg-open", str(client)]]
+    (client / "README.md").chmod(0o755)
+    opening.open_target(str(client / "README.md"))
+    assert started == [["xdg-open", str(client / "api_client.py")], ["xdg-open", str(client)], ["xdg-open", str(client)]]
 
 
 def test_on_linux_a_file_it_would_run_shows_its_folder_and_a_dotted_folder_opens(monkeypatch, started, client):
@@ -209,3 +211,17 @@ def test_what_is_no_file_here_is_no_link(words):
 def test_code_blocks_and_links_keep_their_own_meaning(client):
     assert clickable(f"```\n{client}\n```") == []
     assert [target for _, target in clickable(f"[`{client}`](https://example.com/)")] == ["https://example.com/"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the names are written as on macOS and Linux")
+def test_a_link_keeps_the_name_of_its_file_and_waits_for_the_whole_message(tmp_path):
+    file = tmp_path / "report\U0001f1eb\U0001f1f7.md"
+    file.write_text("x")
+    (tmp_path / "report.md").write_text("another")
+
+    def links(**options):
+        parts = [part for token in AgentMarkdown(f"see `{file}`", **options).parsed for part in token.children or ()]
+        assert not any("\U0001f1eb" in part.content for part in parts)
+        return [part.attrs["href"] for part in parts if part.type == "link_open"]
+
+    assert links() == [file.as_uri()] and links(links=False) == []
