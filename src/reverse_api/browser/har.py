@@ -9,7 +9,6 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -72,14 +71,17 @@ def _header(pairs: list[tuple[str, str]], wanted: str) -> str:
 
 
 def _cookies(pairs: list[tuple[str, str]], header: str) -> list[dict[str, str]]:
+    """The cookies of a Cookie or Set-Cookie header, their values as sent. http.cookies would drop them all for one it
+    cannot read, such as a JSON value, which browsers send."""
     found = []
     for name, value in pairs:
         if name.lower() != header:
             continue
-        try:
-            found += [{"name": key, "value": morsel.value} for key, morsel in SimpleCookie(value).items()]
-        except CookieError:
-            continue
+        parts = value.split(";")
+        for part in parts if header == "cookie" else parts[:1]:  # attributes follow the cookie in Set-Cookie
+            key, equals, held = part.partition("=")
+            if equals:
+                found.append({"name": key.strip(), "value": held.strip()})
     return found
 
 
