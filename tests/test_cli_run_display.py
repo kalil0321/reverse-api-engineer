@@ -134,3 +134,26 @@ async def test_options_that_read_alike_can_both_be_picked(tmp_path):
     eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path))
     with patch("questionary.checkbox", side_effect=picking(0, 1, multi=True)):
         assert await eng._ask_user_questions([{"question": "auth?", "multiSelect": True, "options": ALIKE}]) == {"auth?": "A - B, A"}
+
+
+def test_list_limit_zero_reports_no_matching_runs(history, tmp_path):
+    history.add_run("run1", "p", timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
+    result = CliRunner().invoke(cli.main, ["list", "--limit", "0"])
+    assert result.exit_code == 0, result.output
+    assert "No matching runs found." in result.output
+
+
+def test_list_rejects_a_negative_limit(history, tmp_path):
+    history.add_run("run1", "p", timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
+    result = CliRunner().invoke(cli.main, ["list", "--limit", "-1"])
+    assert result.exit_code == 2
+    assert "Invalid value" in result.output
+    assert "run1" not in result.output
+
+
+def test_list_json_honours_limit(history, tmp_path):
+    for run_id in ("run1", "run2"):
+        history.add_run(run_id, "p", timestamp="2026-01-01", paths=saved_run(tmp_path / run_id, run_id))
+    result = CliRunner().invoke(cli.main, ["list", "--json", "--limit", "1"])
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(result.output)) == 1

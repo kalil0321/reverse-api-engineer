@@ -189,7 +189,7 @@ JSON output (--json) is always a flat array (possibly empty []).
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
 @click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
-@click.option("--limit", "-n", type=int, default=None, help="Limit number of results.")
+@click.option("--limit", "-n", type=click.IntRange(min=0), default=None, help="Limit number of results.")
 @click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
