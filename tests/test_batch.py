@@ -31,7 +31,8 @@ def note(what):
     log.write(json.dumps([what, url, cost, time.time(), os.getpid()]) + "\\n"); log.flush()
 note("start")
 def answer(status, error=None):
-    print(json.dumps({"status": status, "error": error, "usage": {"total_cost_usd": 0.1}, "warnings": [], "script_path": "x"}), flush=True)
+    reported_cost = json.loads(os.environ["CHILD_REPORTED_COST"]) if "badcost" in url else 0.1
+    print(json.dumps({"status": status, "error": error, "usage": {"total_cost_usd": reported_cost}, "warnings": [], "script_path": "x"}), flush=True)
 try:
     if "crash" in url:
         sys.exit(3)
@@ -116,6 +117,21 @@ def test_the_budget_is_shared_and_what_is_left_goes_on(tmp_path, child):
     code, lines, _ = run(tmp_path, "\n".join(f"https://{i}.example" for i in range(4)), "-j", "1", "--max-total-cost", "0.4", "--max-cost", "0.12")
     caps = [cost for what, _, cost, *_ in child() if what == "start"]
     assert code == 0 and caps == [0.1, 0.1, 0.1, 0.1] and lines[-1]["total_cost_usd"] == 0.4
+
+
+@pytest.mark.parametrize("reported", ["-0.5", "1e400", "-1e400", "NaN", "1" + "0" * 400])
+def test_invalid_child_cost_consumes_its_held_share(tmp_path, child, monkeypatch, reported):
+    monkeypatch.setenv("CHILD_REPORTED_COST", reported)
+    code, lines, _ = run(tmp_path, "https://badcost.example\nhttps://b.example", "-j", "1", "--max-total-cost", "0.20")
+    caps = [cost for what, _, cost, *_ in child() if what == "start"]
+    assert code == 0 and caps == [0.1, 0.1]
+    assert lines[0]["cost_usd"] is None and lines[1]["cost_usd"] == 0.1
+    assert lines[-1]["total_cost_usd"] == 0.1
+
+
+@pytest.mark.parametrize("cost", [0, 0.125, 1])
+def test_valid_child_cost_is_preserved(cost):
+    assert batch._cost({"usage": {"total_cost_usd": cost}}) == cost
 
 
 @pytest.mark.parametrize("total,warned", [("0.5", True), ("5", False)])
