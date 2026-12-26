@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
 - `batch` calls a site `unreachable` when it did not answer or is down, apart from `blocked`: the same run can work later.
 - A long list is shown to be complete from its pages alone (`report.items.listed`), without opening every item.
+- **Permission and limits in each client's README**: the agent ends it with the data the client reads, what robots.txt says, its pace, when it stops, the User-Agent it sends, what it changes and the personal data it returns, and what is left for you to confirm. `generate_receipt` in `/settings` turns it off (#278, #315).
 
 ### Changed
 - `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
