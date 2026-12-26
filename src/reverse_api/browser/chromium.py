@@ -21,7 +21,7 @@ def _wait(context: BrowserContext, stop: threading.Event) -> None:
                 return
 
 
-def record(start_url: str, har: Path, stop: threading.Event) -> bool:
+def record(start_url: str | None, har: Path, stop: threading.Event) -> bool:
     """Whether it ended by ``stop``."""
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(
@@ -34,7 +34,7 @@ def record(start_url: str, har: Path, stop: threading.Event) -> bool:
         context.add_init_script(STEALTH_JS)
         page = context.new_page()
         try:
-            page.goto(start_url, wait_until="commit")
+            page.goto(start_url or "https://www.google.com", wait_until="commit")
         except Exception:
             pass  # the page is slow or down, or the user already left it: the browser is theirs from here
         _wait(context, stop)

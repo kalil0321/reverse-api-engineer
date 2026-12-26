@@ -29,7 +29,7 @@ EFFORT_NOTES = {
 
 
 COMMANDS = {
-    "/new": "start a new capture",
+    "/new": "start over on a clean page (or /clear)",
     "/model": "choose the model",
     "/effort": "how hard the agent thinks",
     "/mode": "choose the mode",
@@ -39,13 +39,12 @@ COMMANDS = {
     "/resume": "a past run's conversation, to continue it",
     "/output": "everything from this session, unfolded",
     "/open": "open the latest client",
-    "/clear": "clear the conversation and start over",
     "/help": "what rae does, its modes, commands and keys",
     "/exit": "quit rae",
 }
 
 
-ALIASES = {"/quit": "/exit", "/commands": "/help"}
+ALIASES = {"/quit": "/exit", "/commands": "/help", "/clear": "/new"}
 
 # Commands that open a picker are echoed once a choice shows something, not when the picker opens.
 PICKER_COMMANDS = {"/model", "/effort", "/mode", "/engineer", "/history", "/resume", "/settings"}

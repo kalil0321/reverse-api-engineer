@@ -216,6 +216,7 @@ class TestDefaultConfig:
             "generate_cli",
             "generate_mcp",
             "manual_browser",
+            "editor",
             "sdk",
         }
         assert set(DEFAULT_CONFIG.keys()) == expected_keys

@@ -10,8 +10,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .devtools import DevTools, DevToolsError
+from ..repl.ledger import warn
+from .address import typed_address
+from .devtools import DevTools, DevToolsError, DevToolsTimeout
 from .har import Recorder
+from .start import start_page
 
 _RELATED = [{"type": "service_worker", "exclude": True}, {"type": "shared_worker", "exclude": True}, {}]
 """The workers a site shares between tabs would tell of the user's other windows."""
@@ -20,8 +23,9 @@ _RELATED = [{"type": "service_worker", "exclude": True}, {"type": "shared_worker
 class WindowRecording:
     """``own_chrome`` is the user's Chrome: only the window opened here, its new tabs and its popups are attached to."""
 
-    def __init__(self, url: str, *, own_chrome: bool) -> None:
+    def __init__(self, url: str, *, own_chrome: bool, prompt: str = "") -> None:
         self.own_chrome = own_chrome
+        self.prompt = prompt
         self.chrome = DevTools(url, self._event)
         self.recorder = Recorder(self.chrome)
         self.windows: set[int] = set()
@@ -34,11 +38,15 @@ class WindowRecording:
         self._one_by_one = asyncio.Lock()  # a popup's own popup is judged after it
         self._last_check = 0.0
         self._pages: dict[str, str] = {}
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._tasks: set[asyncio.Task[bool]] = set()
+        self._following: dict[str, asyncio.Task[bool]] = {}
+        self._recording: set[str] = set()
+        """The sessions of the tabs whose traffic Chrome reports."""
+        self._started = False
 
-    async def record(self, start_url: str, har: Path, stop: threading.Event, *, accept_within: float = 15.0) -> bool:
+    async def record(self, start_url: str | None, har: Path, stop: threading.Event, *, accept_within: float = 15.0) -> bool:
         """Until the window is closed, or ``stop`` is set, which it tells by its result. Writes the HAR either way,
-        unless the browser went before it recorded anything."""
+        unless the browser went before it recorded anything. Without a ``start_url``, a page asks where to go."""
         stopped = False
         starting = asyncio.create_task(self._start(start_url, accept_within))
         try:
@@ -56,11 +64,13 @@ class WindowRecording:
             await self._end(starting)
             if self.recorder.exchanges or stopped:
                 self.recorder.save(har)
+        if missing := self.recorder.unread():
+            warn(f"{missing} answer{'s' if missing > 1 else ''} could not be read, only that {'they' if missing > 1 else 'it'} came")
         if self.chrome.failure:
-            print(f"part of the traffic could not be read: {self.chrome.failure}")
+            warn(f"part of the traffic could not be read: {self.chrome.failure}")
         return stopped
 
-    async def _start(self, start_url: str, accept_within: float) -> None:
+    async def _start(self, start_url: str | None, accept_within: float) -> None:
         await self.chrome.open(accept_within)
         await self._open(start_url)
 
@@ -87,7 +97,7 @@ class WindowRecording:
         await asyncio.gather(starting, *self._tasks, return_exceptions=True)
         await self.chrome.close()
 
-    async def _open(self, start_url: str) -> None:
+    async def _open(self, start_url: str | None) -> None:
         await self.chrome.call("Target.setDiscoverTargets", {"discover": True})
         if self.own_chrome:
             target = await self._new_window()
@@ -98,6 +108,7 @@ class WindowRecording:
                     raise DevToolsError("Chrome opened no window")
                 self.windows.add(window)
                 await self._attach(target)
+                await self._ready(self.tabs.get(target))
             except BaseException:  # a stop included: no empty window is left behind
                 if not self.windows or await self._ours(target):
                     await asyncio.shield(self._close_tab(target))
@@ -107,15 +118,62 @@ class WindowRecording:
                 "Target.setAutoAttach",
                 {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": [{"type": "page"}]},
             )
-            for _ in range(100):  # Chrome opens its first tab a moment after it answers
-                if any(self.tabs.values()):
-                    break
-                await asyncio.sleep(0.1)
-            target = next((tab for tab, session in self.tabs.items() if session), "")
-        if target not in self.tabs:
-            raise DevToolsError("Chrome opened no tab")
-        # Not awaited: a slow page, or one the user leaves at once for another, is no reason to stop.
-        self._do(self.chrome.call("Page.navigate", {"url": start_url}, self.tabs[target]))
+            target = await self._empty_tab()
+            session = self.tabs[target]
+            if following := self._following.get(target):
+                await following
+            if session not in self._recording and target not in self._gone:
+                raise DevToolsError("Chrome did not let rae record its tab")
+            await self._ready(self.tabs.get(target))
+        if session := self.tabs.get(target):  # else the user closed it already, and maybe went on in another
+            # Not awaited: a slow page, or one the user leaves at once for another, is no reason to stop.
+            self._do(self._navigate(start_url, session) if start_url else self._ask_where(session))
+
+    async def _empty_tab(self) -> str:
+        """The tab rae's own Chrome opens on. The tabs of an earlier time can come before it, or in its place."""
+        asked, tenth, last = False, 0, 100
+        while True:
+            for tab, session in self.tabs.items():
+                if session and self._pages.get(tab) in ("", "about:blank"):
+                    return tab
+            if tenth >= 20 and self.tabs and not asked:
+                asked, last = True, tenth + 80
+                await self.chrome.call("Target.createTarget", {"url": "about:blank"})
+            if tenth == last:
+                raise DevToolsError("Chrome opened no tab")
+            await asyncio.sleep(0.1)
+            tenth += 1
+
+    async def _ask_where(self, session: str) -> None:
+        """Shows the start page, again after an address Chrome refuses, until the user goes somewhere."""
+        await self.chrome.call("Page.bringToFront", {}, session)  # the keyboard goes to the page, not to the address bar
+        typed, slow = None, False
+        while True:
+            # Its answer is what was typed there. It fails when the user went elsewhere by the address bar.
+            asked = {"expression": start_page(self.prompt, typed, shown=slow), "awaitPromise": True, "returnByValue": True}
+            typed = ((await self.chrome.call("Runtime.evaluate", asked, session, timeout=None)).get("result") or {}).get("value")
+            if not isinstance(typed, str) or (goes := await self._navigate(typed_address(typed), session)):
+                return
+            slow = goes is None
+
+    async def _navigate(self, url: str, session: str) -> bool | None:
+        """Whether the tab goes there. None when the page is slow to answer: it can still come."""
+        try:
+            return not (await self.chrome.call("Page.navigate", {"url": url}, session)).get("errorText")
+        except DevToolsTimeout:
+            return None
+        except DevToolsError:
+            return False
+
+    async def _ready(self, session: str | None) -> None:
+        """Waits for a new, empty tab to be idle: sent to a page before that, Chrome can leave out its first requests."""
+        if session is None:
+            return  # the tab is gone
+        idle = "new Promise(done => requestIdleCallback(() => done(), {timeout: 1000}))"
+        try:
+            await self.chrome.call("Runtime.evaluate", {"expression": idle, "awaitPromise": True}, session, timeout=3.0)
+        except DevToolsError:
+            pass  # it is opened all the same
 
     async def _new_window(self) -> str:
         opening = asyncio.ensure_future(self.chrome.call("Target.createTarget", {"url": "about:blank", "newWindow": True}))
@@ -145,11 +203,21 @@ class WindowRecording:
             return
         related = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True, "filter": _RELATED}
         # Sent together, in this order: a page Chrome holds answers none of them before the last.
-        await asyncio.gather(
-            self.recorder.follow(session, page, self._pages.get(page, "")),
-            self.chrome.call("Target.setAutoAttach", related, session),
-            self.chrome.call("Runtime.runIfWaitingForDebugger", {}, session),
-        )
+        try:
+            await asyncio.gather(
+                self.recorder.follow(session, page, self._pages.get(page, "")),
+                self.chrome.call("Target.setAutoAttach", related, session),
+                self.chrome.call("Runtime.runIfWaitingForDebugger", {}, session),
+            )
+        except DevToolsError:
+            # The first tab's failure ends the capture. For a later one, unless it only closed, the user is told.
+            await asyncio.sleep(0.5)
+            if self._started and session == self.tabs.get(page) and not self.chrome.closed.is_set():
+                warn("a tab could not be recorded in full: close it and open it again")
+            raise
+        if session == self.tabs.get(page):
+            self._recording.add(session)
+            self._started = True
         if late and (missed := await self.recorder.add_loaded_document(session)):
             # Not reloaded here: that could break a sign-in under way in it.
             print(f"a tab loaded before rae could follow it, reload it to record all of it: {urlsplit(missed).hostname}")
@@ -235,16 +303,20 @@ class WindowRecording:
         except DevToolsError:
             pass  # already closed
 
-    def _do(self, work: Any) -> None:
-        async def quietly() -> None:
+    def _do(self, work: Any) -> asyncio.Task[bool]:
+        """Runs it meanwhile. The task tells whether Chrome did all of it."""
+
+        async def quietly() -> bool:
             try:
                 await work
             except DevToolsError:
-                pass  # the tab went away meanwhile
+                return False  # the tab went away meanwhile
+            return True
 
         task = asyncio.create_task(quietly())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def _event(self, method: str, given: dict[str, Any], session: str | None) -> None:
         if method.startswith("Network.") and session:
@@ -258,7 +330,8 @@ class WindowRecording:
             elif not self.own_chrome:
                 self.tabs[info["targetId"]] = given["sessionId"]
                 self._pages[info["targetId"]] = info["url"]
-                self._do(self._follow(given["sessionId"], info["targetId"], late=not given.get("waitingForDebugger")))
+                late = not given.get("waitingForDebugger")
+                self._following[info["targetId"]] = self._do(self._follow(given["sessionId"], info["targetId"], late=late))
         elif method == "Target.targetCreated" and self.own_chrome and self.windows:
             info = given["targetInfo"]
             if info["type"] == "page" and info["targetId"] not in self._recorded:
@@ -271,4 +344,6 @@ class WindowRecording:
                 self.recorder.page_at(info["targetId"], info["url"])
         elif method == "Target.targetDestroyed":
             self._gone.add(given["targetId"])
-            self.tabs.pop(given["targetId"], None)
+            self._following.pop(given["targetId"], None)
+            if ended := self.tabs.pop(given["targetId"], None):
+                self._recording.discard(ended)

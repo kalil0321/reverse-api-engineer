@@ -208,7 +208,7 @@ def test_the_stream_reports_progress_and_the_result_without_the_prompt(ollama, r
 
 def test_in_a_terminal_it_says_what_it_does_and_never_opens_the_session(ollama, run, monkeypatch):
     monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
-    monkeypatch.setattr("reverse_api.repl.app.Session", lambda *a, **k: pytest.fail("the session opened"))
+    monkeypatch.setattr("reverse_api.repl.entry.Session", lambda *a, **k: pytest.fail("the session opened"))
     result = CliRunner().invoke(cli.main, ["engineer", run[0]])
     output = " ".join((result.output + result.stderr).split())
     assert result.exit_code == 0, output

@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -40,6 +41,42 @@ def saved_run(base, run_id, folder="scripts", file="api_client.py"):
     (base / "messages").mkdir()
     (base / "messages" / f"{run_id}.jsonl").write_text("")
     return {"har_dir": str(base / "har" / run_id), "script_path": str(base / folder / run_id / file)}
+
+
+@pytest.mark.parametrize(("mode", "folder", "file"), [("client", "scripts", "api_client.py"), ("docs", "docs", "openapi.json")])
+@pytest.mark.parametrize("recorded", [False, True], ids=["default-path", "recorded-path"])
+def test_history_keeps_listing_when_a_run_folder_is_now_a_file(history, tmp_path, monkeypatch, mode, folder, file, recorded):
+    monkeypatch.chdir(tmp_path)
+    base = tmp_path / ("custom" if recorded else "default")
+    run_dir = base / folder / "collision"
+    run_dir.parent.mkdir(parents=True)
+    run_dir.write_text("local file")
+    paths = {"script_path": str(run_dir / file)} if recorded else {}
+
+    history.add_run("healthy", "p", paths=saved_run(tmp_path / "healthy", "healthy"))
+    history.add_run("collision", "p")
+    history.update_run("collision", output_mode=mode, paths=paths)
+
+    runner = CliRunner()
+    listed = runner.invoke(cli.main, ["list", "--json"])
+    assert listed.exit_code == 0, listed.exception
+    by_id = {entry["run_id"]: entry for entry in json.loads(listed.output)}
+    assert by_id["healthy"]["files"] == ["api_client.py"]
+    assert by_id["collision"]["files"] == []
+    assert by_id["collision"]["file_count"] == 0
+    assert by_id["collision"]["local_path"] is None
+    assert by_id["collision"]["script_dir"] == str(run_dir)
+
+    shown = runner.invoke(cli.main, ["show", "collision", "--json"])
+    assert shown.exit_code == 0, shown.exception
+    details = json.loads(shown.output)
+    assert details["status"] == "ok"
+    assert details["script_dir_exists"] is False
+    assert details["files"] == []
+    assert details["file_count"] == 0
+    assert runner.invoke(cli.main, ["list", "--full"]).exit_code == 0
+    assert runner.invoke(cli.main, ["show", "collision"]).exit_code == 0
+    assert run_dir.read_text() == "local file"
 
 
 @pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["show"], ["run", "run1", "--ls"]])
@@ -84,7 +121,7 @@ def test_a_run_whose_folder_became_a_file_has_nothing_to_run(history, tmp_path):
     (tmp_path / "default/scripts/run1").write_text("the user's own")
     history.add_run("run1", "p")
     result = CliRunner().invoke(cli.main, ["run", "run1", "--ls"])
-    assert isinstance(result.exception, SystemExit) and "run1" in result.output
+    assert result.exit_code == 1 and "No runnable scripts found for run run1" in " ".join(result.output.split())
 
 
 PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, "No such file or directory", "pip")]
@@ -154,18 +191,12 @@ async def test_options_that_read_alike_can_both_be_picked(tmp_path):
         assert await eng._ask_user_questions([{"question": "auth?", "multiSelect": True, "options": ALIKE}]) == {"auth?": "A - B, A"}
 
 
-def test_list_limit_zero_reports_no_matching_runs(history, tmp_path):
+@pytest.mark.parametrize("limit", ["0", "-1", "two", "1.5"])
+def test_list_asks_for_a_positive_number_in_plain_words(history, tmp_path, limit):
     history.add_run("run1", "p", timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
-    result = CliRunner().invoke(cli.main, ["list", "--limit", "0"])
-    assert result.exit_code == 0, result.output
-    assert "No matching runs found." in result.output
-
-
-def test_list_rejects_a_negative_limit(history, tmp_path):
-    history.add_run("run1", "p", timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
-    result = CliRunner().invoke(cli.main, ["list", "--limit", "-1"])
+    result = CliRunner().invoke(cli.main, ["list", "--limit", limit])
     assert result.exit_code == 2
-    assert "Invalid value" in result.output
+    assert "please enter a positive number" in result.output
     assert "run1" not in result.output
 
 
@@ -175,3 +206,12 @@ def test_list_json_honours_limit(history, tmp_path):
     result = CliRunner().invoke(cli.main, ["list", "--json", "--limit", "1"])
     assert result.exit_code == 0, result.output
     assert len(json.loads(result.output)) == 1
+
+
+@pytest.mark.parametrize("given", ["0", "17", "1.5", "abc"])
+def test_a_number_of_parallel_runs_is_between_1_and_16(given):
+    from reverse_api.cli.options import Count
+
+    assert Count(16).convert("16", None, None) == 16
+    with pytest.raises(click.BadParameter, match="from 1 to 16"):
+        Count(16).convert(given, None, None)
