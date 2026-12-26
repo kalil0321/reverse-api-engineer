@@ -6,11 +6,14 @@ import codecs
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
+from ..system.files import names_another
 from .masking import Masker
 from .vault import Vault
 
@@ -68,10 +71,47 @@ def masked_file(source: Path, destination: Path, masker: Masker) -> None:
     destination.write_bytes(masked.encode(encoding, "surrogatepass"))
 
 
+def _check_leftovers(folder: Path) -> None:
+    """An open file can stop cleanup before it reaches a link deeper in the copy."""
+    for path in folder.iterdir():
+        info = path.lstat()
+        if names_another(info) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
+            raise OSError(f"Remove the link at {path} before copying the recording.")
+        if stat.S_ISDIR(info.st_mode):
+            _check_leftovers(path)
+
+
+def _file_in_use(error: OSError) -> bool:
+    return sys.platform == "win32" and getattr(error, "winerror", None) in (32, 33)
+
+
+def _prepare_copy(folder: Path) -> None:
+    try:
+        original = folder.lstat()
+    except FileNotFoundError:
+        folder.mkdir(parents=True, mode=0o700)
+        return
+    if names_another(original) or not stat.S_ISDIR(original.st_mode):
+        raise OSError(f"Choose a folder for the recording that is not a link or junction: {folder}")
+    for _ in range(3):
+        try:
+            shutil.rmtree(folder)
+        except OSError as error:
+            if not _file_in_use(error):
+                raise
+            time.sleep(0.1)
+            current = folder.lstat()
+            if names_another(current) or not os.path.samestat(original, current):
+                raise OSError(f"The recording folder changed. Check {folder} and try again.") from error
+        else:
+            folder.mkdir(mode=0o700)
+            return
+    _check_leftovers(folder)
+
+
 def masked_copy(source: Path, destination: Path, masker: Masker) -> None:
     """A masked copy of a recording's folder. The HAR goes first: it says which values the other files may repeat."""
-    shutil.rmtree(destination, ignore_errors=True)
-    destination.mkdir(parents=True, mode=0o700, exist_ok=True)  # Windows keeps a folder with an open file
+    _prepare_copy(destination)
     pairs = [(p, destination / p.relative_to(source)) for p in sorted(source.rglob("*")) if p.is_file() and not p.is_symlink()]
     for _, copy in pairs:
         copy.parent.mkdir(parents=True, exist_ok=True)

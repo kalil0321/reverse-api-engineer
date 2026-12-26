@@ -346,6 +346,15 @@ def test_a_run_outside_history_is_found_under_the_output_dir(ollama, tmp_path):
     assert engineer(run_id, "-o", str(tmp_path / "out"), "--json").exit_code == 0
 
 
+def test_an_isolated_run_uses_the_saved_folder_when_history_has_no_path(ollama, tmp_path):
+    context.config_manager.set("output_dir", str(tmp_path))
+    run_id = capture(tmp_path, [entry("GET", "https://app.example.com/api/a", body='{"a": 1}')], in_history=False)
+    context.session_manager.add_run(run_id, "the search api")
+    assert engineer(run_id, "--dry-run").exit_code == 0
+    assert engineer(run_id, "--json").exit_code == 0
+    assert (tmp_path / "scripts" / run_id / "isolated" / "api_client.py").is_file()
+
+
 def test_a_bad_run_id_is_not_echoed(ollama):
     secret = fake_secret()
     result = engineer(f"https://a.example/?t={secret}", "--json")

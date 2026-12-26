@@ -19,7 +19,6 @@ from .start import (
     isolation_policy,
     refuse_isolated,
     set_process_title,
-    swallowed,
 )
 
 
@@ -152,7 +151,6 @@ def agent(
 
     set_process_title()
     choose_credentials(show_credentials)
-    isolated = isolated or swallowed(prompt, url, model, output_dir, effort)
     if url:
         url = normalize_url(url)
 

@@ -176,7 +176,7 @@ def _har(run_id: str, har_path: Path | None, output_dir: str | None) -> Path:
         else:
             paths = run.get("paths") if isinstance(run, dict) else None
             har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-            path = (Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id) / "recording.har"
+            path = (Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(output_dir) / "har" / run_id) / "recording.har"
     if not path.is_file():
         raise Refused(f"run {run_id} has no HAR to engineer", "misuse")
     if path.stat().st_size > MAX_HAR_BYTES:

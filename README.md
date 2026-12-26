@@ -148,7 +148,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
 }
 ```
 
-A run checks the settings it uses before it starts a browser or a model. It refuses one it cannot use, such as an unknown language or an address that is not one, and says what it expects; `agent --dry-run` says it too.
+Run `agent --dry-run -p "your task"` to check the selected SDK, browser provider and output folder before starting. It catches mistakes such as an unknown output language. Some problems, including whether the browser can open the address, only show up during the run.
 
 - **Models**: Sonnet 5.6 (the default), Sonnet 5.5, Opus 5.6 (most capable), Opus 5.5, Opus 4.6 and Haiku 5.5 (fastest). Sonnet 4.6 and Haiku 4.5 are still accepted in config and by `--model`. For OpenCode see [models.dev](https://models.dev).
 - **SDK**: `claude` (default), `opencode`, `codex` (OpenAI Codex), `cursor`, `copilot` (GitHub Copilot), `hermes`, `agy` (the Antigravity CLI, on your agy sign-in), or `antigravity` (the Antigravity SDK, with a Gemini API key).
@@ -175,8 +175,8 @@ It is no guarantee. These reach the model as they are:
 - **Your prompt and the start address**: put no password in them, nor an address that signs you in.
 - **The rest of the page**: names, messages, orders; and screenshots.
 - **The earlier turns of a reopened conversation** that began before this feature or with `--show-credentials`. rae says so when it reopens one; a new run starts without them.
-- **What the agent's own commands print**, with the `agy`, `antigravity` and `hermes` SDKs, with an OpenCode server that you started yourself, with `codex`, `copilot` and `cursor` on Windows, and with `cursor` when the output folder is under `/tmp`: rae says so when the run starts. Elsewhere it is masked, except what a tool other than the shell says when it fails.
-- **Some new values that a command prints**: one with nothing around it that says what it is, and a password that reads like ordinary words. A password saved in the client's `.env` is hidden wherever it is printed, unless it is one plain word, such as `sunshine`, or shorter than six characters. One saved under a name that does not say so, such as `SITE_LOGIN`, is not hidden everywhere.
+- **What the agent's own commands print**, with the `agy`, `antigravity` and `hermes` SDKs, with an OpenCode server that you started yourself, with `codex`, `copilot` and `cursor` on Windows, and with `cursor` when the output folder is under `/tmp`: rae says so when the run starts. Elsewhere rae checks command output for credentials. Error messages from other tools can still expose them.
+- **Passwords in command output** can reach the model even when saved in the client's `.env`. Short or ordinary words, names such as `SITE_LOGIN`, and differences in how programs read the file's encoding or comments can all cause misses. Avoid printing secrets.
 - **Everything**, with `agent-browser` or an OpenCode server on another machine: rae says so when the run starts.
 
 The HAR and the client's `.env` on your disk hold the real values. `reverse-api-engineer purge` removes what rae recorded of a run, with these copies of its conversation:

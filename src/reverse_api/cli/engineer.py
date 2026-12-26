@@ -18,7 +18,6 @@ from .start import (
     isolation_policy,
     refuse_isolated,
     set_process_title,
-    swallowed,
 )
 
 
@@ -147,7 +146,6 @@ def engineer(
 
     set_process_title()
     choose_credentials(show_credentials)
-    isolated = isolated or swallowed(run_id, prompt, model, output_dir, effort)
     policy = isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt

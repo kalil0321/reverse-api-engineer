@@ -7,8 +7,8 @@ from typing import Any
 
 import click
 
-# Misspelled too, or with the long dash an editor puts for two short ones.
-_LIKE_AN_OPTION_RE = re.compile(r"--|[-\u2013\u2014]{1,2}[A-Za-z][\w-]*(?:=.*)?", re.S)
+# Catch misspelled long options and the long dash an editor may insert.
+_LONG_OPTION = re.compile(r"--|[-\u2013\u2014]{1,2}[A-Za-z][\w-]*")
 
 
 class LazyModelChoice(click.ParamType):
@@ -73,19 +73,31 @@ class Folder(click.ParamType):
 
 
 class Command(click.Command):
-    """A command whose options never take another option for their value: ``--url --dry-run`` would start a run."""
+    """Catch missing values before Click keeps only the last occurrence of an option."""
 
     def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
         options = [param for param in self.params if isinstance(param, click.Option)]
         names = {name for option in options for name in (*option.opts, *option.secondary_opts)}
-        with_value = {name for option in options if not option.is_flag and not option.count for name in option.opts}
         names.update(ctx.help_option_names)
+        with_value = {name: option for option in options if not option.is_flag and not option.count for name in option.opts}
+        flags = names - with_value.keys()
         for name, value in zip(args, args[1:], strict=False):
             if name == "--":
                 break
-            if re.fullmatch("-[A-Za-z]{2,}", name) and not any(f"-{letter}" in with_value for letter in name[1:-1]):
+            if name.startswith("-") and len(name) > 2 and all(f"-{letter}" in flags for letter in name[1:-1]):
                 name = f"-{name[-1]}"  # -yo is -y -o
-            # --isolated is left to start.swallowed, which isolates the run all the same.
-            if name in with_value and value != "--isolated" and (value in names or _LIKE_AN_OPTION_RE.fullmatch(value)):
-                raise click.UsageError(f"Option {name!r} requires an argument, and {value!r} is another option.", ctx)
+            if name not in with_value:
+                continue
+            word, equals, _ = value.partition("=")
+            long_form = equals or value.startswith(("--", "\u2013", "\u2014"))
+            if value[:2] in names:
+                word = value[:2]  # -m can have the whole model attached
+            elif not long_form or not _LONG_OPTION.fullmatch(word):
+                continue
+            full = max(with_value[name].opts, key=len)
+            raise click.UsageError(
+                f"Option {name!r} requires an argument. {word!r} looks like an option. "
+                f"For a value starting with a dash, write {full}=-name.",
+                ctx,
+            )
         return super().parse_args(ctx, args)

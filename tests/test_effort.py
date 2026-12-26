@@ -87,4 +87,4 @@ def test_an_empty_level_is_refused_and_a_command_leaves_nothing_to_the_next():
 
 def test_the_flag_does_not_swallow_isolated():
     result = CliRunner().invoke(main, ["agent", "-p", "jobs", "--json", "--effort", "--isolated"])
-    assert result.exit_code != 0 and "isolated" in json.loads(result.stdout)["error"]
+    assert result.exit_code == 2 and "--isolated" in result.stderr

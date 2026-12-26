@@ -16,6 +16,7 @@ from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 from ..paths import _validate_path_component, get_base_output_dir
 from ..runs import context
 from ..runs.clients import client_languages
+from ..runs.records import output_dir_for
 
 
 def build_dry_run_payload(
@@ -302,7 +303,7 @@ def _capture_checks(run_id: str | None, output_dir: str | None) -> list[dict[str
     found = [{"name": "run", "status": "ok", "message": run_id}]
     paths = run.get("paths") if isinstance(run, dict) else None
     har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-    har = Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id
+    har = Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(output_dir) / "har" / run_id
     if (har / "recording.har").is_file():
         found.append({"name": "har", "status": "ok", "message": "recording.har"})
     else:
@@ -322,6 +323,7 @@ def build_engineer_dry_run_payload(
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
     sdk = context.config_manager.get("sdk", "claude")
+    output_dir = output_dir_for(run_id, output_dir) if run_id else output_dir
     if output_dir and (problem := inputs.setting_problem("output_dir", output_dir)):
         language, checks = None, [{"name": "output_dir", "status": "error", "message": problem}]
     else:
@@ -366,6 +368,8 @@ def build_isolated_dry_run_payload(
 ) -> dict[str, Any]:
     """--dry-run of an isolated run: the policy's checks only. Nothing is probed, started or written, and the prompt
     and URL are not echoed back."""
+    if kind == "engineer":
+        output_dir = output_dir_for(run_id, output_dir) if run_id else output_dir
     if isinstance(policy, isolation.IsolationError):
         checks = [{"name": "isolated", "status": "error", "message": str(policy).removeprefix("isolated: ")}]
         would_run: dict[str, Any] = {"isolation": None, "output_dir": output_dir}

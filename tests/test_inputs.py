@@ -3,6 +3,8 @@
 import json
 import os
 import sys
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import click
@@ -10,13 +12,20 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api import inputs
-from reverse_api.cli import main
+from reverse_api.cli import batch, main
 from reverse_api.cli.options import Amount
 from reverse_api.config import ConfigManager
 from reverse_api.engines.registry import SDKS
 from reverse_api.runs import capture, context, engineering
 from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS, client_languages
 from tests.fake_secrets import fake_secret
+
+
+@pytest.fixture(autouse=True)
+def no_batch(monkeypatch):
+    run = MagicMock(return_value={"status": "ok"})
+    monkeypatch.setattr(batch, "run_batch", run)
+    return run
 
 
 @pytest.fixture
@@ -43,6 +52,7 @@ WRONG = [
     ("cursor", {"cursor_setting_sources": ["project", 1]}, "cursor_setting_sources"),
     ("copilot", {"copilot_silence_limit": 0}, "seconds above 0"),
     ("opencode", {"opencode_silence_limit": 10**400}, "seconds above 0"),
+    ("opencode", {"opencode_provider": "ollama", "opencode_base_url": "http://[::1"}, "opencode_base_url"),
     ("opencode", {"opencode_base_url": "nonsense"}, "it must start with http:// or https://"),
     ("opencode", {"opencode_provider": "ollama", "ollama_base_url": "file:///x"}, "ollama_base_url"),
     ("codx", {}, "sdk 'codx' must be one of claude, "),
@@ -115,6 +125,25 @@ def test_ollama_is_looked_at_when_the_run_uses_it(saved):
     assert inputs.refusal(config, "opencode") is None
 
 
+def test_a_malformed_opencode_address_is_a_json_error_for_engineer(saved, tmp_path):
+    saved(sdk="opencode", opencode_provider="ollama", opencode_base_url="http://[::1")
+    (tmp_path / "recording.har").write_text("{}")
+    context.session_manager.add_run("abc123", "p", paths={"har_dir": str(tmp_path)})
+    result = CliRunner().invoke(main, ["engineer", "abc123", "--dry-run"])
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 1 and payload["error_kind"] == "config_invalid" and "opencode_base_url" in payload["error"]
+
+
+def test_a_model_without_effort_ignores_the_saved_level(saved):
+    haiku, sonnet = "claude-haiku-4-5", "claude-sonnet-5-6"
+    config = saved(claude_code_model=haiku, claude_effort="hihg")
+    assert inputs.refusal(config, "claude") is None
+    assert "claude_effort" in inputs.refusal(config, "claude", model=sonnet)["error"]
+    config = saved(claude_code_model=sonnet, claude_effort="hihg")
+    assert inputs.refusal(config, "claude", model=haiku) is None
+    assert inputs.refusal(config, "claude", resume={"sdk_session": {"model": haiku}}) is None
+
+
 def test_an_address_with_a_password_is_not_repeated(saved):
     secret = fake_secret("p7Q")
     assert secret not in inputs.refusal(saved(sdk="opencode", opencode_base_url=f"ftp://me:{secret}@host"), "opencode")["error"]
@@ -143,6 +172,34 @@ def test_an_address_with_a_password_is_not_repeated(saved):
 def test_an_option_is_never_the_value_of_another(command, option, next_one):
     said = CliRunner().invoke(main, [*command, option, next_one], input="https://a.example")
     assert said.exit_code == 2 and ("requires an argument" in said.stderr or "No such option" in said.stderr)
+
+
+@pytest.mark.parametrize("command", ["agent", "engineer", "batch"])
+@pytest.mark.parametrize("args", [["-mollama/qwen3:8b"], ["-mgpt-4.1"], ["--isolated", "-o", "."]])
+def test_a_missing_folder_cannot_hide_a_model_or_isolation(command, args, monkeypatch):
+    callback = MagicMock()
+    monkeypatch.setattr(main.commands[command], "callback", callback)
+    result = CliRunner().invoke(main, [command, *(["-"] if command == "batch" else []), "-p", "p", "-o", *args])
+    assert result.exit_code == 2 and "--output-dir=-name" in result.stderr
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("folder", ["-test", "-mgpt-4.1", "--isolated"])
+def test_batch_keeps_dash_values_in_the_child_command(saved, no_batch, folder):
+    saved(sdk="copilot")
+    arg = ["-o", folder] if folder == "-test" else [f"--output-dir={folder}"]
+    result = CliRunner().invoke(main, ["batch", "-", "-p", "-foo", *arg, "-mgpt-4.1"], input="https://a.example")
+    assert result.exit_code == 0
+    jobs, options = no_batch.call_args.args[:2]
+    command = batch._command.__wrapped__(jobs[0], options, None)
+    with main.commands["agent"].make_context("agent", command[5:]) as child:
+        assert child.params["prompt"] == "-foo" and child.params["output_dir"] == folder
+        assert child.params["model"] == "gpt-4.1"
+
+
+def test_an_agent_takes_dash_values_that_name_no_option():
+    with main.commands["agent"].make_context("agent", ["-p", "-foo", "-o", "-test", "-u", "-a.example"]) as agent:
+        assert agent.params["prompt"] == "-foo" and agent.params["output_dir"] == "-test" and agent.params["url"] == "-a.example"
 
 
 def test_the_last_of_several_short_options_takes_no_option(tmp_path):
@@ -325,3 +382,92 @@ def test_an_amount_keeps_an_ordinary_number():
 
 def test_every_language_and_sdk_is_a_choice():
     assert set(inputs.LANGUAGES) == set(OUTPUT_LANGUAGE_EXTENSIONS) and inputs.CHOICES["sdk"] == tuple(SDKS)
+
+
+class TestEngineerDryRun:
+    def har(self, root: Path, run_id: str = "abc123") -> Path:
+        har_dir = root / "har" / run_id
+        har_dir.mkdir(parents=True)
+        (har_dir / "recording.har").write_text("{}")
+        return har_dir
+
+    def run(self, *args: str) -> tuple[int, dict[str, Any]]:
+        result = CliRunner().invoke(main, ["engineer", *args])
+        return result.exit_code, json.loads(result.stdout)
+
+    def test_it_checks_the_run_its_har_and_the_sdk(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+        context.session_manager.add_run("abc123", "the jobs", paths={"har_dir": str(self.har(tmp_path))})
+        code, payload = self.run("abc123", "--dry-run", "--fresh")
+        assert code == 0, payload
+        assert {c["name"]: c["status"] for c in payload["checks"]} == {"run": "ok", "har": "ok", "sdk:claude": "ok"}
+        assert payload["fresh"] is True and payload["would_run"]["sdk"] == "claude"
+
+    def test_a_run_without_its_har_or_with_a_folder_in_its_place_fails(self, tmp_path):
+        har_dir = tmp_path / "har"
+        har_dir.mkdir()
+        context.session_manager.add_run("abc123", "the jobs", paths={"har_dir": str(har_dir)})
+        assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
+        (har_dir / "recording.har").mkdir()
+        assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
+
+    def test_a_run_outside_history_is_looked_for_under_the_output_dir(self, tmp_path):
+        self.har(tmp_path)
+        _, payload = self.run("abc123", "--dry-run", "-o", str(tmp_path))
+        assert payload["checks"][:2] == [
+            {"name": "run", "status": "ok", "message": "abc123 (not in history)"},
+            {"name": "har", "status": "ok", "message": "recording.har"},
+        ]
+
+    @pytest.mark.parametrize("override", [False, True])
+    def test_the_saved_folder_holds_the_capture_and_client(self, saved, tmp_path, monkeypatch, override):
+        monkeypatch.chdir(tmp_path)
+        saved(output_dir="other" if override else ".", output_language="pyton")
+        self.har(tmp_path)
+        client = tmp_path / "scripts" / "abc123" / "api_client.py"
+        client.parent.mkdir(parents=True)
+        client.touch()
+        run = MagicMock(return_value={})
+        monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", run)
+        engineering.run_engineer("abc123", output_dir="." if override else None)
+        run.assert_called_once()
+        assert run.call_args.kwargs["output_dir"] == "."
+        assert run.call_args.kwargs["har_path"] == tmp_path / "har" / "abc123" / "recording.har"
+        code, payload = self.run("abc123", "--dry-run", *(["-o", "."] if override else []))
+        assert code == 0 and payload["would_run"]["output_dir"] == "."
+
+    @pytest.mark.parametrize(("asked", "expected"), [(None, "first"), ("asked", "asked")])
+    def test_a_client_already_there_is_engineered_where_it_is(self, saved, tmp_path, monkeypatch, asked, expected):
+        monkeypatch.chdir(tmp_path)
+        client = tmp_path / "first" / "scripts" / "abc123" / "api_client.py"
+        client.parent.mkdir(parents=True)
+        client.touch()
+        context.session_manager.add_run("abc123", "p", paths={"har_dir": str(self.har(tmp_path)), "script_path": str(client)})
+        saved(output_dir="set-later")
+        run = MagicMock(return_value={})
+        monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", run)
+        engineering.run_engineer("abc123", output_dir=asked)
+        assert (tmp_path / run.call_args.kwargs["output_dir"]) == tmp_path / expected
+        _, payload = self.run("abc123", "--dry-run", *(["-o", asked] if asked else []))
+        assert tmp_path / payload["would_run"]["output_dir"] == tmp_path / expected
+
+    def test_a_malformed_history_entry_is_a_missing_har(self):
+        context.session_manager.add_run("abc123", "the jobs", paths=42)
+        assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
+
+    def test_without_a_run_it_is_misuse_and_it_creates_nothing(self):
+        code, payload = self.run("--dry-run")
+        assert code == 1 and payload["error_kind"] == "misuse" and payload["error"] == "run: RUN_ID is required"
+        assert self.run("nope", "--dry-run")[1]["error"] == "run: no run nope"
+        assert not (context.config_manager.config_path.parent / "runs" / "har" / "nope").exists()
+        assert self.run("../x", "--dry-run")[1]["error"] == "run: RUN_ID is not a run id"
+
+    def test_hermes_is_checked_for_engineering_not_refused_as_for_agent_capture(self, monkeypatch, saved):
+        saved(sdk="hermes")
+        monkeypatch.setattr("reverse_api.engines.hermes.engineer.hermes_binary", lambda: "/usr/local/bin/hermes")
+        check = next(c for c in self.run("x", "--dry-run")[1]["checks"] if c["name"] == "sdk:hermes")
+        assert check["status"] == "ok"
+
+    def test_the_model_reported_is_the_one_the_engineer_would_use(self, saved):
+        saved(sdk="opencode", opencode_model="big-pickle")
+        assert self.run("x", "--dry-run", "-m", "other")[1]["would_run"]["model"] == "big-pickle"

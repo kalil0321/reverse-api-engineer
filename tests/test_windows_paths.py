@@ -3,6 +3,7 @@
 import json
 import nturl2path
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -12,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from reverse_api.privacy import outputs, printed, server
+from reverse_api.privacy import capture, outputs, printed, server
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.vault import Vault
 from reverse_api.system import node, processes
@@ -132,20 +133,108 @@ def test_the_agents_folder_can_be_on_a_share(monkeypatch):
     assert str(found._workspace) == r"C:\my folder"
 
 
-def test_a_capture_is_copied_over_a_folder_windows_could_not_remove(tmp_path, monkeypatch):
-    from reverse_api.privacy import capture
-
-    source, copy, vault = tmp_path / "har", tmp_path / "copy", Vault.create()
-    for folder in (source, copy):
-        folder.mkdir()
-    (source / "page.txt").write_text("hello", encoding="utf-8")
-    monkeypatch.setattr(capture.shutil, "rmtree", lambda *args, **kwargs: None)  # a program has a file of it open
+@pytest.fixture
+def recording(tmp_path):
+    source, copy = tmp_path / "har", tmp_path / "copy"
+    source.mkdir()
+    copy.mkdir()
+    (source / "page.txt").write_text("hello")
+    (copy / "page.txt").write_text("old")
+    vault = Vault.create()
     try:
-        capture.masked_copy(source, copy, Masker(vault))
+        yield source, copy, Masker(vault)
     finally:
-        monkeypatch.undo()
         vault.destroy()
-    assert (copy / "page.txt").read_text(encoding="utf-8") == "hello"
+
+
+def test_a_capture_never_writes_through_a_link(recording):
+    source, other, masker = recording
+    link = other.with_name("link")
+    try:
+        link.symlink_to(other, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot make directory links here")
+    with pytest.raises(OSError):
+        capture.masked_copy(source, link, masker)
+    assert (other / "page.txt").read_text() == "old"
+
+
+def test_a_capture_never_clears_a_junction(recording, monkeypatch):
+    _, copy, _ = recording
+    lstat = Path.lstat
+    junction = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=REPARSE_POINT, st_reparse_tag=JUNCTION)
+    monkeypatch.setattr(Path, "lstat", lambda path: junction if path == copy else lstat(path))
+    with pytest.raises(OSError):
+        capture.masked_copy(*recording)
+    assert (copy / "page.txt").read_text() == "old"
+
+
+def test_a_capture_stops_if_cleanup_fails(recording, windows):
+    _, copy, _ = recording
+    denied = PermissionError("access denied")
+    denied.winerror = 5
+
+    def clear(path, ignore_errors=False):
+        if not ignore_errors:
+            raise denied
+
+    with patch.object(shutil, "rmtree", clear), pytest.raises(PermissionError):
+        capture.masked_copy(*recording)
+    assert (copy / "page.txt").read_text() == "old"
+
+
+@pytest.fixture
+def busy(windows):
+    error = PermissionError("file in use")
+    error.winerror = 32
+    return error
+
+
+def test_a_capture_stops_if_the_folder_changes_during_cleanup(recording, busy):
+    _, copy, _ = recording
+
+    def replace(path, **kwargs):
+        path.rename(path.with_name("previous"))
+        path.mkdir()
+        raise busy
+
+    with patch.object(shutil, "rmtree", replace), patch("time.sleep"), pytest.raises(OSError):
+        capture.masked_copy(*recording)
+    assert not list(copy.iterdir())
+
+
+def test_an_open_file_does_not_allow_a_link_inside_the_copy(recording, busy):
+    source, copy, masker = recording
+    other = copy.with_name("other")
+    other.mkdir()
+    try:
+        (copy / "pages").symlink_to(other, target_is_directory=True)
+    except OSError:
+        pytest.skip("cannot make directory links here")
+    (source / "pages").mkdir()
+    (source / "pages" / "new.txt").write_text("new")
+    with patch.object(shutil, "rmtree", side_effect=busy), patch("time.sleep"), pytest.raises(OSError):
+        capture.masked_copy(source, copy, masker)
+    assert not (other / "new.txt").exists()
+
+
+@pytest.mark.parametrize("stays_open", [True, False])
+def test_a_capture_retries_an_open_file_then_reuses_only_a_real_folder(recording, busy, stays_open):
+    _, copy, _ = recording
+    old = copy / "extra"
+    old.touch()
+    remove = shutil.rmtree
+
+    def clear(path, **kwargs):
+        if stays_open or cleanup.call_count == 1:
+            raise busy
+        remove(path)
+
+    with patch.object(shutil, "rmtree", side_effect=clear) as cleanup, patch("time.sleep"):
+        capture.masked_copy(*recording)
+    assert cleanup.call_count >= 2
+    assert old.exists() is stays_open
+    assert (copy / "page.txt").read_text() == "hello"
 
 
 def test_the_history_is_saved_once_its_reader_is_done(tmp_path, monkeypatch):

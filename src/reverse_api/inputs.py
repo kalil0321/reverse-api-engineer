@@ -11,6 +11,7 @@ import re
 import sys
 import urllib.parse
 from collections.abc import Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,7 @@ def address_problem(url: str) -> str | None:
         parts = urllib.parse.urlsplit(url)
         host, port = parts.hostname, parts.port
     except ValueError:
-        return "its host or its port is not one"
+        return "check the host name and port number"
     if parts.scheme.lower() not in ("http", "https"):
         return "it must start with http:// or https://"
     if not host or host.startswith("--"):  # https://--json, from an option that was given no value
@@ -114,8 +115,12 @@ def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | No
     from .engines.opencode.urls import is_local_url
 
     keys = _OF_SDK.get(sdk, ())
+    before = (resume or {}).get("sdk_session") or {}
+    if sdk == "claude":
+        chosen = model or before.get("model") or config.get("claude_code_model") or ""
+        if not effort.levels_of(sdk, chosen):
+            keys = ()
     if sdk == "opencode":
-        before = (resume or {}).get("sdk_session") or {}
         chosen = model or config.get("opencode_model") or ""
         named = chosen.partition("/")[0] if "/" in chosen else None
         if (before.get("provider") or named or config.get("opencode_provider")) == "ollama":
@@ -161,8 +166,8 @@ def refusal(
         return _refused(f"output_dir {folder!r} {problem}", "misuse" if output_dir else "config_invalid")
     if refused := language_refusal(language):
         return refused
-    given = [("agent_provider", "agent_provider", browser), *(_given(config, sdk, model, resume) if sdk is not None else ())]
-    for key, name, value in given:
+    given = _given(config, sdk, model, resume) if sdk is not None else ()
+    for key, name, value in chain([("agent_provider", "agent_provider", browser)], given):
         if problem := setting_problem(key, value):
             said = name if key in _ADDRESSES else f"{name} {value!r}"  # an address may hold a password
             where = "" if name != key else "; fix it in /settings or in config.json"

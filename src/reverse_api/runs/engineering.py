@@ -19,7 +19,7 @@ from ..paths import get_har_dir
 from . import context
 from .clients import client_languages
 from .naming import _slugify, generate_folder_name, safe_folder_name
-from .records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
+from .records import has_client, keep_session_cost, output_dir_for, resume_point, run_totals, session_recorder, session_sdk
 
 console = Console()
 
@@ -96,6 +96,8 @@ def run_engineer(
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session;
     ``local_copy`` also leaves the client under ./scripts."""
     policy = isolation.require("engineer")
+    if not resume:  # a session goes on where it was
+        output_dir = output_dir_for(run_id, output_dir)
     if policy.enabled:
         from ..isolation.engineer import run as run_isolated
 
@@ -136,7 +138,7 @@ def run_engineer(
             # Detect where it was saved
             paths = run_data.get("paths")
             paths = paths if isinstance(paths, dict) else {}
-            har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, None))
+            har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, output_dir))
             har_path = har_dir / "recording.har"
             if not har_path.exists() and not resume:
                 if run_data.get("mode") == "chrome-mcp":

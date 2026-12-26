@@ -21,6 +21,19 @@ def has_client(run_id: str) -> bool:
     return isinstance(recorded, str) and Path(recorded).is_file()
 
 
+def output_dir_for(run_id: str, given: str | None) -> str | None:
+    """Where a run is engineered: the folder asked for, else the one that holds its client, else the saved setting."""
+    if given:
+        return given
+    run = context.session_manager.get_run(run_id) or {}
+    paths = run.get("paths")
+    recorded = paths.get("script_path") if isinstance(paths, dict) else None
+    folder = Path(recorded).parent if isinstance(recorded, str) and recorded else None
+    if folder and folder.is_dir() and (folder.parent.name, folder.name) == ("scripts", run_id):
+        return str(folder.parent.parent)
+    return context.config_manager.get("output_dir")
+
+
 def resumable(run: dict[str, Any] | None) -> bool:
     session = (run or {}).get("sdk_session")
     return isinstance(session, dict) and bool(session.get("id"))

@@ -39,11 +39,6 @@ def isolation_policy(flag: bool) -> isolation.Policy | isolation.IsolationError 
     return policy if policy.enabled else None
 
 
-def swallowed(*values: str | None) -> bool:
-    """Whether an option took ``--isolated`` as its value, as `-u --isolated` does: the run is treated as isolated."""
-    return any(value == "--isolated" for value in values)
-
-
 def emit_dry_run(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
