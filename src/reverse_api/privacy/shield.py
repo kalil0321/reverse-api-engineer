@@ -126,6 +126,8 @@ class Shield:
             return holds_value(name, value) if from_a_field else is_generated(value) or (name == last and is_written_out(name, value))
 
         def hidden(value: str) -> str:
+            if value in script:  # value ? "filled" : "empty"
+                return value
             name = next((name for name in names if holds(name, value)), None)
             return self.masker.vault.hide(value, name) if name else value
 
@@ -213,7 +215,7 @@ class Shield:
 
 
 def _splits_cookies(given: str) -> bool:
-    return "cookie" in given and ("split" in given or "parse" in given)
+    return "cookie" in given and any(word in given for word in ("split", "parse", "cookies.get"))
 
 
 def _ids(message: Any) -> list[int | str]:

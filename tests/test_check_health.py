@@ -219,7 +219,7 @@ def test_empty_and_ancillary_lists_do_not_hide_records(answer):
 
 
 @pytest.mark.parametrize(
-    "answer", [{"results": [], "query": "paris", "sort": "new", "city": "paris"}, {"items": [], "query": "x", "city": "y", "sort": "new", "total": 0}]
+    "answer", [{"results": [], "query": "paris", "sort": "new", "city": "paris"}, {"items": [], "category": "shoes", "sort": "price", "total": 0}]
 )
 def test_a_search_that_found_nothing_is_no_record(answer):
     assert items_of(json.dumps(answer))[0] == []

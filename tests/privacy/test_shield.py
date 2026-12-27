@@ -136,6 +136,11 @@ def test_what_is_said_of_a_password_box_stays(part):
         assert said in _evaluated(f"() => document.querySelector('[type=password]').{part}", f'```json\n"{said}"\n```')[0]
 
 
+def test_whether_a_password_box_is_filled_is_told():
+    script = "() => document.querySelector('[type=password]').value ? 'filled' : 'empty'"
+    assert "filled" in _evaluated(script, '```json\n"filled"\n```')[0]
+
+
 @pytest.mark.parametrize("words", ["{}Mountain!", "my{}Password123", "{} valley"])
 def test_a_password_of_words_read_from_its_box_is_masked(words):
     password = words.format(fake_secret("Blue")[:4].title())
@@ -143,8 +148,9 @@ def test_a_password_of_words_read_from_its_box_is_masked(words):
     assert password not in said and password in vault.fill(said)
 
 
-def test_cookies_made_into_an_object_are_masked():
-    secret, script = fake_secret("a7Q"), "() => Object.fromEntries(document.cookie.split('; ').map(c => c.split('=')))"
+@pytest.mark.parametrize("script", ["() => Object.fromEntries(document.cookie.split('; ').map(c => c.split('=')))", "() => Cookies.get()"])
+def test_cookies_made_into_an_object_are_masked(script):
+    secret = fake_secret("a7Q")
     cookies = {"remember_me": secret, "lang": "en-US", "theme": "dark-mode"}
     said, _ = _evaluated(script, f"```json\n{json.dumps(cookies)}\n```", cookies)
     assert secret not in said and said.count("dark-mode") == 2

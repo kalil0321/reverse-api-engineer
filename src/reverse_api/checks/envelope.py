@@ -15,7 +15,7 @@ _FAILED = ("error", "fail", "failed", "failure", "denied", "forbidden", "unautho
 _DATA = ("data", "items", "results", "records", "rows", "entries", "hits")
 _FOUND = ("results", "records", "hits")
 _COUNTS = ("count", "total", "totalcount", "totalresults", "numresults", "resultcount", "nbresults")
-_SEARCHED = frozenset("q query search keyword keywords term page offset limit perpage pagesize".split())
+_SEARCHED = frozenset("q query search keyword keywords term page offset limit perpage pagesize sort sortby orderby filter".split())
 # A name made of these words alone is about the request, or stands beside the answer.
 _ABOUT = frozenset(
     " ".join((*ERRORS, *_SAID, *_STATUS)).split()
