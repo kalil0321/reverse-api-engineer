@@ -361,6 +361,11 @@ class FileSyncWatcher:
         }
 
 
+def has_files(source_dir: Path) -> bool:
+    """Whether there is something to copy."""
+    return any(item.is_file() and not item.is_symlink() and not _should_skip_path(item.relative_to(source_dir)) for item in source_dir.rglob("*"))
+
+
 def _should_skip_path(relative_path: Path) -> bool:
     """Check if a relative path should be skipped during sync.
 

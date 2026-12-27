@@ -16,6 +16,7 @@ from reverse_api.engines.opencode import managed, redact, urls
 from reverse_api.engines.opencode import server as opencode_server
 from reverse_api.engines.opencode import settings as opencode_settings
 from tests.clock import clock
+from reverse_api.system import processes
 from tests.fake_secrets import fake_secret
 
 SECRET, OTHER, MINE, PRINTED = fake_secret(), fake_secret(), fake_secret("m"), fake_secret("p")
@@ -568,8 +569,8 @@ def test_windows_shutdown_terminates_entire_tree():
     process = MagicMock(pid=12345)
     process.poll.return_value = None
     managed._PROCESS = process
-    with patch.object(managed.sys, "platform", "win32"):
-        with patch.object(managed.subprocess, "run", return_value=MagicMock(returncode=0)) as run:
+    with patch.object(processes.sys, "platform", "win32"):
+        with patch.object(processes.subprocess, "run", return_value=MagicMock(returncode=0)) as run:
             managed.stop_managed_opencode_server()
     assert run.call_args.args[0][1:] == ["/PID", "12345", "/T", "/F"]
     assert run.call_args.args[0][0].endswith("taskkill.exe")
@@ -582,8 +583,8 @@ def test_windows_shutdown_falls_back_when_taskkill_unavailable():
     process = MagicMock(pid=12345)
     process.poll.return_value = None
     managed._PROCESS = process
-    with patch.object(managed.sys, "platform", "win32"):
-        with patch.object(managed.subprocess, "run", side_effect=OSError("missing taskkill")):
+    with patch.object(processes.sys, "platform", "win32"):
+        with patch.object(processes.subprocess, "run", side_effect=OSError("missing taskkill")):
             managed.stop_managed_opencode_server()
     process.terminate.assert_called_once_with()
     process.wait.assert_called_once_with(timeout=3)
@@ -593,35 +594,35 @@ def test_stopping_the_server_stops_its_whole_process_group():
     process = MagicMock(pid=4242)
     process.poll.return_value = None
     managed._PROCESS = process
-    with patch.object(managed.sys, "platform", "darwin"), patch.object(managed.os, "killpg", create=True) as killpg:
+    with patch.object(processes.sys, "platform", "darwin"), patch.object(processes.os, "killpg", create=True) as killpg:
         killpg.side_effect = [None, ProcessLookupError()]  # SIGTERM, then the group is found empty
         managed.stop_managed_opencode_server()
     process.terminate.assert_called_once_with()
-    assert [c.args for c in killpg.call_args_list] == [(4242, managed.signal.SIGTERM), (4242, 0)]
+    assert [c.args for c in killpg.call_args_list] == [(4242, signal.SIGTERM), (4242, 0)]
 
 
 def test_a_server_whose_launcher_exited_is_still_stopped():
     process = MagicMock(pid=4242)
     process.poll.return_value = 0  # npx is gone, opencode may not be
     managed._PROCESS = process
-    with patch.object(managed.sys, "platform", "linux"), patch.object(managed.os, "killpg", create=True) as killpg:
+    with patch.object(processes.sys, "platform", "linux"), patch.object(processes.os, "killpg", create=True) as killpg:
         killpg.side_effect = [None, None, ProcessLookupError()]
         managed.stop_managed_opencode_server()
     process.terminate.assert_not_called()
-    assert [c.args for c in killpg.call_args_list] == [(4242, managed.signal.SIGTERM), (4242, 0), (4242, 0)]
+    assert [c.args for c in killpg.call_args_list] == [(4242, signal.SIGTERM), (4242, 0), (4242, 0)]
 
 
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="process groups are POSIX")
 def test_a_group_left_after_the_grace_period_is_killed():
-    with patch.object(managed.os, "killpg", create=True) as killpg:
-        managed._stop_group(4242, grace=0)
-    assert [c.args for c in killpg.call_args_list] == [(4242, managed.signal.SIGTERM), (4242, managed.signal.SIGKILL)]
+    with patch.object(processes.os, "killpg", create=True) as killpg:
+        processes._stop_group(4242, grace=0)
+    assert [c.args for c in killpg.call_args_list] == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
 
 
 def test_only_a_real_process_id_is_signalled():
-    with patch.object(managed.os, "killpg", create=True) as killpg:
-        managed._stop_group(MagicMock())
-        managed._stop_group(1)
+    with patch.object(processes.os, "killpg", create=True) as killpg:
+        processes._stop_group(MagicMock())
+        processes._stop_group(1)
     killpg.assert_not_called()
 
 

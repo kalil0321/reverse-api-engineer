@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
+- Leaving a session is quicker: `ctrl+c` quits at once when the agent is not working, the conversation is in the terminal right away, and stopping Claude in the middle of its work takes about a second instead of five.
 - `list --limit` takes a number from 1: `--limit 0` is refused, as `-1` was.
 - Reopening a past session no longer looks like a run at work: nothing is asked of the model until your next message.
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.

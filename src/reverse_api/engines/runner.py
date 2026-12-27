@@ -103,6 +103,7 @@ def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
         result = asyncio.run(engineer.analyze_and_generate())
         return RunOutcome(result, failure=errors[-1] if errors else None)
     except KeyboardInterrupt as exc:
+        engineer.sync.stopped = True
         result = getattr(exc, "partial_result", None)
         # Python 3.11+ Runner translates SIGINT cancellation to KeyboardInterrupt,
         # with the tagged CancelledError as context.
@@ -112,6 +113,7 @@ def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
         engineer.ui.console.print("\n  [dim]run aborted[/dim]")
         return RunOutcome(result, "interrupted")
     except asyncio.CancelledError as exc:
+        engineer.sync.stopped = True
         return RunOutcome(getattr(exc, "partial_result", None), "cancelled")
     finally:
         engineer.sync.stop()
