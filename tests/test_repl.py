@@ -3077,6 +3077,9 @@ def test_an_update_is_only_a_newer_release():
     assert updates.version_key("0.15.0.dev2") > updates.version_key("0.15.0.dev1")
     assert updates.version_key("0.15.0rc1") > updates.version_key("0.15.0rc1.dev1")
     assert updates.version_key("0.15.0.post1") > updates.version_key("0.15.0.post1.dev1") > updates.version_key("0.15.0")
+    assert updates.version_key("0.19.0.post1") > updates.version_key("0.19.0.post0") > updates.version_key("0.19.0.post0.dev1")
+    assert updates.version_key("0.19.0.post0.dev1") > updates.version_key("0.19.0") > updates.version_key("0.19.0rc1.post0")
+    assert updates.version_key("0.19.0rc1.post0") > updates.version_key("0.19.0rc1.post0.dev1") > updates.version_key("0.19.0rc1")
 
 
 def test_a_kill_quits_the_session_like_ctrl_d(app_session):

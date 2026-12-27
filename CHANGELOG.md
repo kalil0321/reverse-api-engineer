@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/effort` in a session offers only the levels the selected Claude model takes, and a model without the chosen level gets `high`.
 - The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
+- Isolated runs hide credentials in URL fragments and hash routes, even before a `?` in a value or after 1,024 parameters.
 - Antigravity SDK runs keep their history short and wait out Gemini's rate limits (429) and overloads (503), which ended free tier runs (#273).
 - `/settings` no longer saves a **chrome browser url** that is not an address, such as a prompt pasted there by mistake, and a run with one already saved says so without printing it.
 - Isolated runs keep a page's unnamed JSON scripts apart, such as its JSON-LD blocks, instead of showing the model only the last one (#276).
@@ -66,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Esc at the very start of a Claude run also stops the short request that names its folder.
 - A link opens the file it names when that name holds an emoji.
 - Run reports hide credentials in example requests, including URLs inside JSON bodies, and wherever those values appear again (#321).
+- The terminal now recognizes `.post0` and `.post0.dev1` as newer than the release they follow (#324).
+- `list` and `show` still display saved runs when the working directory or a local scripts folder is missing or unreadable.
+- Sync retries failed deletions, updates copies of recreated files and keeps the local copy if it cannot check the source (#314).
 
 ## [0.19.0] - 2026-12-23
 
