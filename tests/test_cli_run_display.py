@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -200,6 +201,22 @@ def test_history_keeps_readable_files_when_saved_folder_scan_fails(history, tmp_
     assert runner.invoke(cli.main, ["list", "--full"]).exit_code == 0
     assert runner.invoke(cli.main, ["show", "blocked"]).exit_code == 0
     assert denied.read_text() == "synthetic"
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 0)(), reason="needs a folder its owner cannot read")
+def test_history_lists_a_run_in_a_folder_it_may_not_enter(history, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    history.add_run("healthy", "p", paths=saved_run(tmp_path / "healthy", "healthy"))
+    history.add_run("blocked", "p", paths=saved_run(tmp_path / "blocked", "blocked"))
+    runner = CliRunner()
+    (tmp_path / "blocked").chmod(0)
+    try:
+        listed = runner.invoke(cli.main, ["list", "--json"])
+        shown = runner.invoke(cli.main, ["show", "blocked", "--json"])
+    finally:
+        (tmp_path / "blocked").chmod(0o700)
+    assert {entry["run_id"]: entry["file_count"] for entry in json.loads(listed.stdout)} == {"healthy": 1, "blocked": 0}
+    assert json.loads(shown.stdout)["har_dir_exists"] is False
 
 
 @pytest.mark.parametrize("denied", ["root", "child", "late_root"])
