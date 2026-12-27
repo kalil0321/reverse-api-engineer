@@ -69,10 +69,14 @@ reverse-api-engineer
 
 设置 `CURSOR_API_KEY`，安装 Node.js 22.13 或更高版本和 npm。桥接程序会按需把 SDK 依赖安装到 Python 包里的 `bridges/cursor/node_modules`。
 
+Cursor 在 client 目录中打开新会话，恢复会话时沿用原工作区。
+隐藏凭据时，Cursor 默认不加载你的设置和 MCP 服务器，除非你在 `cursor_setting_sources` 中指定来源。
+在 Windows 或 `/tmp` 下，模型可能看到未经处理的命令输出。
+
 | 设置 | Cursor 加载的配置层 |
 | --- | --- |
-| `cursor_web_search: true` | 项目、用户、插件和团队 |
-| `cursor_web_search: false` | 项目和用户 |
+| `cursor_web_search: true` 且已关闭隐藏功能 | 项目、用户、插件和团队 |
+| `cursor_web_search: false` 且已关闭隐藏功能 | 项目和用户 |
 | `cursor_setting_sources` 非空 | 使用你列出的配置层，覆盖 `cursor_web_search` |
 
 选择这些配置层并不能保证某个搜索工具一定可用。

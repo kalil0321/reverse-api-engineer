@@ -426,10 +426,12 @@ async def test_a_hung_run_takes_down_what_it_started_elsewhere(tmp_path, monkeyp
     pid = int(await proc.stdout.readline())
     await batch._stop(proc)
     for _ in range(40):  # init reaps it
-        if pid not in batch._processes():
-            break
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
         await asyncio.sleep(0.05)
-    assert pid not in batch._processes()
+    pytest.fail("the worker is still running")
 
 
 async def test_a_run_asked_to_stop_can_still_answer():

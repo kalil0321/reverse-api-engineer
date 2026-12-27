@@ -41,6 +41,7 @@ reverse-api-engineer engineer abc123def456 -p "Add a filter by country"
 ## 更多细节
 
 - `--dry-run` 会检查能否基于这次运行继续工作，不会调用模型。
+- rae 默认向模型[隐藏识别出的凭据](/docs/configuration/agent)。加上 `--show-credentials` 可让模型看到这些值。
 - 如果 rae 的历史记录里没有这次录制，把文件放到 `<folder>/har/<id>/recording.har`，再传入 `--output-dir <folder>`。
 - 每次修改的费用都会累加到这次运行的历史记录里。
 - 如果只想用本地模型处理录制文件，详见[隔离运行](/docs/configuration/isolated-runs)。

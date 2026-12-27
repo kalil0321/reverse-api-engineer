@@ -1,6 +1,8 @@
 """GitHub Copilot SDK implementation for reverse engineering."""
 
 import asyncio
+import re
+import sys
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -17,7 +19,9 @@ if TYPE_CHECKING:
 
 from ...config import ConfigManager, seconds_setting
 from ...paths import get_config_path
+from ...privacy.run import ends_session
 from ..base import BaseEngineer
+from ..hiding import masked_answer
 
 # A session has no time limit, only a limit on silence: Copilot sends events while the agent works.
 SILENCE_LIMIT = 600.0
@@ -48,6 +52,8 @@ def tool_output_text(result: Any) -> str | None:
 
 class CopilotEngineer(BaseEngineer):
     """Uses GitHub Copilot SDK to analyze HAR files and generate API scripts."""
+
+    masks_commands = sys.platform != "win32"  # PowerShell there, whose failed commands cannot be made to end well
 
     def __init__(
         self,
@@ -223,6 +229,7 @@ class CopilotEngineer(BaseEngineer):
                 client,
                 model=self.copilot_model,
                 streaming=True,
+                **({"working_directory": str(self.scripts_dir)} if self.privacy else {}),
                 infinite_sessions={"enabled": True},
                 tools=[ask_user_tool],
                 **({"mcp_servers": servers} if servers else {}),
@@ -301,18 +308,28 @@ class CopilotEngineer(BaseEngineer):
             tool_args = input.get("toolArgs") or {}
             self.ui.tool_start(tool_name, tool_args)
             self.message_store.save_tool_start(tool_name, tool_args)
+            if self.privacy and tool_name == "bash" and isinstance(tool_args.get("command"), str):
+                tool_args = {**tool_args, "command": self.privacy.shell_command(tool_args["command"], persistent=True)}
             return {"permissionDecision": "allow", "modifiedArgs": tool_args}
 
         async def on_post_tool_use(input: "PostToolUseHookInput", _invocation: dict[str, str]) -> "PostToolUseHookOutput":
-            tool_name = input.get("toolName", "unknown")
-            output = tool_output_text(input.get("toolResult"))
-            self.ui.tool_result(tool_name, is_error=False, output=output)
-            self.message_store.save_tool_result(tool_name, False, output)
-            return {}
+            tool_name, answer = input.get("toolName", "unknown"), input.get("toolResult")
+            shown = await masked_answer(self.privacy, tool_name, input.get("toolArgs"), answer) if self.privacy else answer
+            output = tool_output_text(shown)
+            command = str((input.get("toolArgs") or {}).get("command", ""))
+            fallback = self.privacy and tool_name == "bash" and ("rae_code=$?" in command or ends_session(command))
+            if fallback and isinstance(shown, dict) and re.search(r"Exit code [1-9]\d*\s*\Z", output or ""):
+                shown = {**shown, "resultType": "failure"}
+            failed = isinstance(shown, dict) and shown.get("resultType") == "failure"
+            self.ui.tool_result(tool_name, is_error=failed, output=output)
+            self.message_store.save_tool_result(tool_name, failed, output)
+            return {} if shown == answer else {"modifiedResult": shown}
 
         async def on_post_tool_use_failure(input: "PostToolUseFailureHookInput", _invocation: dict[str, str]) -> "PostToolUseFailureHookOutput":
             tool_name = input.get("toolName", "unknown")
             error = str(input.get("error") or "the tool failed")
+            if self.privacy:
+                error = await masked_answer(self.privacy, tool_name, input.get("toolArgs"), error)
             self.ui.tool_result(tool_name, is_error=True, output=error)
             self.message_store.save_tool_result(tool_name, True, error)
             return {}

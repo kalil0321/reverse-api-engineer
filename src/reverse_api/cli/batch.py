@@ -9,7 +9,6 @@ import math
 import os
 import signal
 import socket
-import subprocess
 import sys
 import time
 import urllib.parse
@@ -24,7 +23,9 @@ from typing import Any
 from .. import __version__
 from ..browser.address import normalize_url
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
-from ..system.processes import NEW_PROCESS_GROUP, stop_process_tree
+from ..privacy.unresolved import stand_in_error
+from ..runs.files import writer
+from ..system.processes import NEW_PROCESS_GROUP, descendants, still_running, stop_process_tree
 
 # How long an interrupted run has to save what it did and print its result.
 STOP_GRACE = 15.0
@@ -86,7 +87,8 @@ UNREACHABLE = ("dns", "timeout", "site_down")
 
 def succeeded(row: dict[str, Any]) -> bool:
     """Whether a result brought something: a client can be left by a run the site kept out."""
-    nothing = any(isinstance(w, dict) and w.get("code") == "no_items" for w in row.get("warnings") or [])
+    warnings = row.get("warnings") or []
+    nothing = stand_in_error(warnings) or any(isinstance(w, dict) and w.get("code") == "no_items" for w in warnings)
     return row.get("status") == "ok" and not nothing and row.get("outcome") not in ("blocked", "unreachable", "not_found", "empty")
 
 
@@ -107,6 +109,8 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     """A run's result in one word, with why when it is not ok: the agent's own word, unless the numbers say otherwise."""
     report = payload.get("report") or {}
     said, reason = report.get("outcome"), report.get("reason")
+    if error := stand_in_error(payload.get("warnings") or []):
+        return "error", error
     if payload["status"] == "error":
         if payload.get("error_kind") == "budget_exceeded":
             return "budget", payload.get("error")
@@ -195,6 +199,7 @@ class Options:
     """The model the runs use, chosen here or in the settings; None when the SDK picks it."""
     effort: str | None = None
     sandbox: bool = False
+    show_credentials: bool = False
 
 
 def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
@@ -210,6 +215,8 @@ def _command(job: Job, options: Options, max_cost: float | None) -> list[str]:
         command.append(f"--effort={options.effort}")
     if options.sandbox:
         command.append("--sandbox")
+    if options.show_credentials:
+        command.append("--show-credentials")
     if max_cost is not None:
         command.append(f"--max-cost={max_cost!r}")
     return command
@@ -239,36 +246,11 @@ def _read_payload(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) and payload.get("status") in ("ok", "error") else None
 
 
-def _processes() -> dict[int, tuple[int, str]]:
-    """Each process with its parent and its start time, which tells it from a later one given the same id."""
-    try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,lstart="], capture_output=True, text=True, timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    rows = (line.split(None, 2) for line in listed.splitlines())
-    return {int(pid): (int(parent), start) for pid, parent, start in rows}
-
-
-def _descendants(pid: int) -> dict[int, str]:
-    """The processes started by ``pid``, and by those, with their start times: a run keeps some, such as an OpenCode
-    server, in groups of their own."""
-    processes = _processes()
-    found: dict[int, str] = {}
-    todo = [pid]
-    while todo:
-        parent = todo.pop()
-        started = {child: start for child, (above, start) in processes.items() if above == parent}
-        found |= started
-        todo.extend(started)
-    return found
-
-
 async def _end(processes: dict[int, str]) -> None:
     """Ends these processes: asked first, then forced after three seconds."""
     for signum in (signal.SIGTERM, signal.SIGKILL):
         for _ in range(12):
-            alive = _processes() if processes else {}
-            processes = {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
+            processes = still_running(processes)
             if not processes:
                 return
             for pid in processes:
@@ -289,7 +271,7 @@ async def _stop(proc: asyncio.subprocess.Process) -> None:
         try:
             await asyncio.wait_for(proc.wait(), timeout=STOP_GRACE)
         except TimeoutError:
-            hung = {} if sys.platform == "win32" else _descendants(proc.pid)
+            hung = {} if sys.platform == "win32" else descendants(proc.pid)
     await stop_process_tree(proc)
     if sys.platform != "win32":
         await _end(hung)
@@ -383,6 +365,7 @@ class Batch:
             self._finish(index, payload, 0.0, None)
             return
         env = os.environ.copy()
+        env["RAE_BATCH_DIR"] = str(self.folder)
         if self._own_servers:
             # A port is free again until the run's server takes it: no other run gets the same one meanwhile.
             while (url := _own_opencode_url()) in self._addresses:
@@ -394,7 +377,7 @@ class Batch:
         started = time.monotonic()
         code: int | None = None
         try:
-            with open(out, "wb", opener=_private_file) as stdout, open(log_path, "wb", opener=_private_file) as stderr:
+            with open(out, "xb", opener=_private_file) as stdout, open(log_path, "xb", opener=_private_file) as stderr:
                 proc = await asyncio.create_subprocess_exec(
                     *_command(job, self.options, share),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -477,8 +460,13 @@ def run_batch(
     folder = base / "batch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.mkdir(mode=0o700)
-    (folder / "results.jsonl").touch(mode=0o600, exist_ok=False)
     batch = Batch(jobs, options, folder, emit, log)
+    with writer(folder):
+        (folder / "results.jsonl").touch(mode=0o600, exist_ok=False)
+        return _run_batch(batch, skipped)
+
+
+def _run_batch(batch: Batch, skipped: int) -> dict[str, Any]:
     interrupted = False
     # A shell starts a background job with SIGINT ignored, and children inherit that: they could not be asked to stop.
     inherited = signal.getsignal(signal.SIGINT)
@@ -493,5 +481,5 @@ def run_batch(
         if inherited is signal.SIG_IGN:
             signal.signal(signal.SIGINT, inherited)
     summary = {**batch.summary(interrupted), "skipped": skipped}
-    emit(summary)
+    batch.emit(summary)
     return summary

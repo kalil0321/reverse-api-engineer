@@ -34,6 +34,7 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 | `manual_browser` | `null` | 询问你要使用哪份[手动模式的用户配置](/docs/modes/manual)。`rae` 使用独立配置，`mine` 在你自己的 Chrome 里打开新窗口。 |
 | `agent_browser_npx_package` | `"agent-browser@0.45.1"` | 缺少命令时，用于全局安装或通过 npx 运行的包。 |
 | `agent_browser_notes` | `""` | 给 agent-browser 的 prompt 补充自己的指令。 |
+| `hide_credentials` | `true` | 向模型隐藏识别出的站点凭据。详见[适用范围](/docs/configuration/agent)。 |
 | `sandbox` | `false` | 要求[在 sandbox 中执行 agent 命令](/docs/configuration/sandbox)。请用布尔值。即使是字符串 `"false"` 也会启用 sandbox。 |
 | `isolated` | `false` | 要求[在本地分析且不使用工具](/docs/configuration/isolated-runs)。值不是布尔类型时，任务无法运行。 |
 | `isolated_model` | `null` | 在隔离模式下，engineer 使用这里指定的本地 Ollama 模型。也可以通过 `--model` 选择已安装的模型。 |
@@ -54,7 +55,7 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 | `copilot_model` | `"gpt-5"` | Copilot 模型 ID。 |
 | `copilot_silence_limit` | `null` | Copilot 允许连续无响应的秒数。默认时限为 600 秒。 |
 | `cursor_model` | `"composer-2.5"` | Cursor 模型 ID。 |
-| `cursor_web_search` | `true` | 除了项目和用户配置，还会加载插件和团队配置。 |
+| `cursor_web_search` | `true` | 仅在关闭凭据隐藏且未指定配置来源时，额外加载插件和团队配置。 |
 | `cursor_setting_sources` | `null` | 用非空的字符串列表直接指定要加载的 Cursor 配置层。 |
 | `hermes_model` | `null` | 覆盖 Hermes 配置的模型。 |
 | `hermes_provider` | `null` | 覆盖 Hermes 配置的服务商。 |
@@ -83,7 +84,7 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 | 键 | 默认值 | 作用 |
 | --- | --- | --- |
 | `editor` | `null` | 点击回复中的完整路径时，默认用系统应用打开文件。设为 `cursor`、`vscode`、`windsurf` 或 `zed` 可以改用相应的编辑器。在 `/settings` 里选择 **open files with**。 |
-| `output_dir` | `null` | 设置录制、批量运行、检查和运行器准备环境时使用的根目录。默认为数据目录里的 `runs`。直接执行 `engineer` 命令时，请传入 `--output-dir`。 |
+| `output_dir` | `null` | 默认为数据目录下的 `runs/`。`engineer` 优先沿用该次运行的目录。`--output-dir` 优先级最高。 |
 | `output_language` | `"python"` | 生成新 client 和从头重写时使用的语言。 |
 | `real_time_sync` | `true` | 在生成过程中把符合条件的文件复制到项目中。 |
 | `generate_cli` | `false` | 为支持这项功能的 client 生成 CLI。 |
@@ -148,7 +149,7 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 | --- | --- |
 | 未知的键 | 忽略。 |
 | 类型错误 | 通常会打印警告并使用默认值。布尔值和数字不要加引号。 |
-| 文件不可读、顶层值不是对象，或策略键重复 | 在运行前停止。策略键包括 `sandbox`、`isolated`、`allowed_origins` 和 `isolated_model`。详见[故障排查](/docs/troubleshooting)。 |
+| 文件不可读、顶层值不是对象，或策略键重复 | 在运行前停止。策略键包括 `hide_credentials`、`sandbox`、`isolated`、`allowed_origins` 和 `isolated_model`。详见[故障排查](/docs/troubleshooting)。 |
 | `model` | 没有 `claude_code_model` 时，用它作为别名。 |
 | `agent_provider` 为 `browser-use` 或 `stagehand` | 使用 `auto`。 |
 | `agent-browser@0`、`opencode-ai` 或 `opencode-ai@<version>` | 使用对应的默认包。 |

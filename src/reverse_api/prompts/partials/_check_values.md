@@ -1,6 +1,7 @@
 
 
 **Check the values, not only that it runs:** a client that runs can still return wrong data. Before you call it working, read what it really returned and compare it with what the site shows.
+- Run directly, with no option but the arguments it needs, the client prints what it returned on stdout, as JSON and nothing else. Counts, warnings and errors go to stderr, and a failure ends with a non-zero exit code. Other programs read it that way
 - Each field holds the one thing its name says. No HTML tags or entities, no label, no neighbouring text
 - When the site puts several things in one element, split them into fields of their own. When it does not give a value, leave that field empty and say so in the README, rather than filling it with something close. Before you call a field empty, read every key of a raw item: the value may be there under another name, such as a date the site only gives to a partner. The README and the field's note say which key it comes from
 - When it returns a list, read some of the first items, some from the middle, the last ones and the longest value of each field, and count the empty and the repeated values. If the task asks for all of them, compare their number with the total the site shows and check that the last page was reached

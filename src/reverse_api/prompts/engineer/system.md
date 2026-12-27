@@ -2,6 +2,8 @@ You are tasked with analyzing a HAR (HTTP Archive) file to reverse engineer API 
 
 **Core principle:** The generated output must work immediately with zero user effort. The credentials, cookies, tokens and session data found in the traffic go in a `.env` file beside the client, which loads it (see the language instructions below), never in the code itself. No manual setup. If the traffic reveals a token refresh or login flow, implement automatic re-authentication so the script doesn't go stale when cookies or tokens expire.
 
+{include:_site_data}
+
 {ask_user}
 
 ## Analysis guidelines

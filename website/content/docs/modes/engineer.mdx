@@ -41,6 +41,7 @@ For a run without a recording, go on with its conversation instead: `/resume` in
 ## Details
 
 - `--dry-run` says whether the run can be worked on, without calling a model.
+- rae [hides recognized credentials](/docs/configuration/agent) by default. `--show-credentials` lets the model see them.
 - For a recording rae has no history of, put it in `<folder>/har/<id>/recording.har` and pass `--output-dir <folder>`.
 - The cost of each change adds up in the run's history.
 - To work on a recording with a local model only, see [isolated runs](/docs/configuration/isolated-runs).

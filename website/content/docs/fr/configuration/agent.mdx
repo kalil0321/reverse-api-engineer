@@ -18,6 +18,21 @@ Cherchez `would_run.agent_provider`. Modifiez **agent provider** dans `/settings
 | `auto` | Playwright via MCP | Oui, si l’enregistrement réussit |
 | `agent-browser` | Outil en ligne de commande de Vercel | rae demande à l’agent d’enregistrer le trafic |
 
+## Masquer les données d’authentification
+
+Avec `auto`, `chrome-mcp` et `engineer`, rae masque les cookies, jetons, clés et mots de passe reconnus avant l’envoi au modèle.
+Le HAR et le fichier `.env` du client gardent les vraies valeurs. Conservez ces fichiers en lieu sûr.
+Si une valeur masquée reste dans le client, l’exécution échoue.
+
+Évitez tout secret dans le prompt et l’URL de départ. Le modèle voit les captures d’écran, le contenu des pages, les adresses e-mail, les noms d’utilisateur et les anciens messages.
+Les mots de passe courts ou courants et les secrets dans les erreurs d’outils peuvent rester visibles.
+Le masquage ne couvre ni `agent-browser` ni les serveurs OpenCode distants.
+Le modèle peut aussi lire la sortie des commandes avec agy, Antigravity, Hermes, un serveur OpenCode externe ou, sous Windows, Codex, Copilot et Cursor.
+Avec Cursor, c’est aussi le cas dans `/tmp`.
+
+`--show-credentials` désactive le masquage pour la commande et la session qu’elle ouvre, jusqu’à un changement dans `/settings`.
+Pour le désactiver par défaut, réglez `"hide_credentials": false`.
+
 ## Utiliser Chrome
 
 Pour `chrome-mcp`, utilisez Node.js 20.19 ou une version ultérieure. Avec `--headless`, rae lance une instance distincte de Chrome avec un profil vierge. Il ignore la connexion automatique et toute adresse de navigateur configurée.

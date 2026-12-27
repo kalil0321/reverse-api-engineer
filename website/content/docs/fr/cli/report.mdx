@@ -51,6 +51,11 @@ Chaque avertissement comporte un `code` et un `message`. Un tableau vide ne suff
 | `report_missing` | Aucun fichier de rapport ordinaire n’était disponible. rae ignore les liens symboliques. |
 | `report_unreadable` | rae n’a pas pu lire le fichier comme un objet JSON ou sa taille dépassait 256 Kio. |
 | `secret_in_report` | Une donnée d’authentification semble avoir échappé au filtrage. rae a écarté le rapport. |
+| `credentials_shown` | Le navigateur a montré les données d’authentification au modèle. |
+| `credentials_in_earlier_turns` | Des messages précédents peuvent contenir des données d’authentification. |
+| `credentials_in_prompt` | Vérifiez le prompt et l’URL de départ. |
+| `stand_ins_left` | Remplacez les valeurs de substitution restantes dans `.env`. |
+| `credential_misread` | Vérifiez comment le client lit la valeur dans `.env`. |
 | `html_in_values` | Le texte de l’échantillon ressemble à du HTML ou contient des entités HTML. |
 | `no_items` | Le nombre d’éléments indiqué était nul. |
 | `incomplete_items` | Les décomptes, des listes ignorées, une page supplémentaire ou l’évaluation de l’agent indiquent qu’il manque des données. |

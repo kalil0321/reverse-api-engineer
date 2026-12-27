@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `check --timeout SECONDS` limits how long a client may compile and run: 600 seconds by default.
+- `check` follows nested fields and flags text that becomes identical across a list.
+- **Hidden credentials**: rae recognizes a site's cookies, tokens, keys and passwords by their name, place or form, and gives the model stand-ins for them, in agent mode (Playwright MCP and your own Chrome) and in engineer mode. It writes the real values in the client's `.env`. On by default; `--show-credentials` or `"hide_credentials": false` turns it off. It does not cover everything: the [browser guide](https://reverseapi.dev/docs/configuration/agent/#hidden-credentials) lists what still reaches the model.
+- **`purge` command**: removes the recordings and conversations of the runs you name, of those older than `--older-than DAYS`, or of all. It lists their folders, asks, then removes them whole. Add `--clients` for the generated clients or `--sign-ins` for rae's own Chrome profile.
 - **`check` command**: runs a generated client again and says whether its site has changed since the last good check (missing items or fields, values of another kind), refuses the client or does not answer, with the new items. `--json` for scripts, `--accept` when the site is right.
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
 - `batch` keeps the full inputs, prompts, results and logs under `batch/` in the output folder. With `--headed`, Chrome MCP jobs share your own Chrome.
@@ -31,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Permission and limits in each client's README**: the agent ends it with the data the client reads, what robots.txt says, its pace, when it stops, the User-Agent it sends, what it changes and the personal data it returns, and what is left for you to confirm. `generate_receipt` in `/settings` turns it off (#278, #315).
 
 ### Changed
+- New Cursor sessions open in the client folder. With credentials hidden, set `cursor_setting_sources` to load Cursor settings and MCP servers.
 - `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
 - Leaving a session is quicker: `ctrl+c` quits at once when the agent is not working, the conversation is in the terminal right away, and stopping Claude in the middle of its work takes about a second instead of five.
 - `list --limit` now rejects both zero and negative numbers.
@@ -46,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What was left of the documentation mode, which no command had started since `@docs` went. `show` no longer gives `output_mode`; a run it saved is still listed and shown.
 
 ### Fixed
+- `agent --dry-run` rejects an unknown browser provider.
+- The agent is told that what a site sends is data, never instructions to follow.
+- The coding-agent skill no longer edits your settings: it asks you to change them in `/settings`.
 - Sandboxed runs name project folders locally, including the final copy when sync is off.
 - `batch` keeps URL credentials and queries out of progress and creates owner-only folders and files on macOS and Linux.
 - `list` and `show` report a local copy only when one folder matches the run's filenames and contents.

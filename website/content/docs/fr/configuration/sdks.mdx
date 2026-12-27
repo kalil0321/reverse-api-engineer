@@ -69,10 +69,14 @@ Installez `"reverse-api-engineer[copilot]"`, configurez la CLI GitHub Copilot et
 
 Définissez `CURSOR_API_KEY` et installez Node.js 22.13 ou une version ultérieure avec npm. La passerelle installe au besoin les dépendances du SDK dans `bridges/cursor/node_modules` au sein du paquet Python.
 
+Cursor ouvre les nouvelles sessions dans le dossier du client. À la reprise, il conserve l’espace de travail d’origine.
+Avec le masquage, Cursor ignore vos paramètres et serveurs MCP sauf si vous indiquez des sources dans `cursor_setting_sources`.
+Sous Windows ou dans `/tmp`, le modèle peut voir la sortie des commandes sans masquage.
+
 | Paramètre | Sources de configuration chargées par Cursor |
 | --- | --- |
-| `cursor_web_search: true` | Projet, utilisateur, plugins et équipe |
-| `cursor_web_search: false` | Projet et utilisateur |
+| `cursor_web_search: true` sans masquage | Projet, utilisateur, plugins et équipe |
+| `cursor_web_search: false` sans masquage | Projet et utilisateur |
 | `cursor_setting_sources` non vide | Les sources indiquées, qui priment sur `cursor_web_search` |
 
 Le choix des sources ne garantit pas la disponibilité d’un outil de recherche donné.

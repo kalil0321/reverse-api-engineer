@@ -51,6 +51,11 @@ rae 会评估报告里的证据，不会重新统计网站上的条目。比如�
 | `report_missing` | 没有可用的常规报告文件。rae 会忽略符号链接。 |
 | `report_unreadable` | rae 无法把文件解析成 JSON 对象，或文件超过了 256 KiB。 |
 | `secret_in_report` | 过滤后仍有疑似凭据，rae 已省略报告。 |
+| `credentials_shown` | 浏览器向模型显示了凭据。 |
+| `credentials_in_earlier_turns` | 之前的消息可能含有凭据。 |
+| `credentials_in_prompt` | 请检查 prompt 和起始网址中是否含有凭据。 |
+| `stand_ins_left` | 请替换 `.env` 中剩余的占位符。 |
+| `credential_misread` | 请检查 client 读取 `.env` 中凭据的方式。 |
 | `html_in_values` | 样本文本看起来像 HTML，或含有 HTML 实体。 |
 | `no_items` | 报告中的条目数为零。 |
 | `incomplete_items` | 计数、跳过的列表、额外的页面或 agent 的判断表明数据有遗漏。 |

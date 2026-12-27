@@ -9,7 +9,17 @@ import click
 
 from . import runs, start
 from .options import LazyModelChoice, Usd
-from .start import choose_effort, choose_sandbox, emit_dry_run, end_as_misuse, isolation_policy, refuse_isolated, set_process_title, swallowed
+from .start import (
+    choose_credentials,
+    choose_effort,
+    choose_sandbox,
+    emit_dry_run,
+    end_as_misuse,
+    isolation_policy,
+    refuse_isolated,
+    set_process_title,
+    swallowed,
+)
 
 
 @click.command(
@@ -101,6 +111,7 @@ Exit codes:
 @click.option("--max-cost", type=Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
+@click.option("--show-credentials", is_flag=True, help="Let the model see the site's cookies, tokens and passwords, hidden by default.")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -121,6 +132,7 @@ def engineer(
     max_cost: float | None = None,
     effort: str | None = None,
     sandbox: bool = False,
+    show_credentials: bool = False,
 ) -> None:
     """Run reverse engineering on a previous run."""
     from ..output.payload import (
@@ -133,6 +145,7 @@ def engineer(
     from .dryrun import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
 
     set_process_title()
+    choose_credentials(show_credentials)
     isolated = isolated or swallowed(run_id, prompt, model, output_dir, effort)
     policy = isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.

@@ -48,7 +48,7 @@ class Preferences:
             self.open_settings(key)
 
         if kind == "toggle":
-            self.save_setting(key, not cfg.get(key, True))
+            self.save_setting(key, settings.shown(cfg, key) != "on")
             self.open_settings(key)
         elif kind == "choice":
             from ..ui.terminal import get_model_choices
@@ -79,9 +79,13 @@ class Preferences:
         """Saves a setting, or the config ``values`` behind it, and notes the change in the conversation."""
         cfg = context.config_manager
         values = values or {key: value}
-        if key not in effort.SETTINGS.values() and all(cfg.get(k) == v for k, v in values.items()):
-            return
         old = settings.shown(cfg, key)
+        if key == "hide_credentials":
+            from ..privacy import run as privacy
+
+            privacy.choose(False)  # from here on the setting decides, not --show-credentials
+        elif key not in effort.SETTINGS.values() and all(cfg.get(k) == v for k, v in values.items()):
+            return
         cfg.update(values)
         self.reload_settings()
         later = self.session.st.run_open and key != "editor"

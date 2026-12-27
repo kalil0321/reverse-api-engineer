@@ -34,6 +34,7 @@ Dans `would_run`, cherchez `agent_provider`, `sdk`, `model` et `output_dir`. Ave
 | `manual_browser` | `null` | rae demande quel [profil utiliser en mode manuel](/docs/modes/manual). Le choix `rae` ouvre un profil distinct et `mine` ouvre une nouvelle fenêtre de votre Chrome. |
 | `agent_browser_npx_package` | `"agent-browser@0.45.1"` | Paquet à installer globalement ou à lancer via npx si la commande est introuvable. |
 | `agent_browser_notes` | `""` | Ajoutez vos propres consignes au prompt d’agent-browser. |
+| `hide_credentials` | `true` | Masque les données d’authentification reconnues. [Limites](/docs/configuration/agent). |
 | `sandbox` | `false` | Demandez [l’exécution des commandes de l’agent dans une sandbox](/docs/configuration/sandbox). Utilisez un booléen. Même la chaîne `"false"` active la sandbox. |
 | `isolated` | `false` | Imposez une [analyse locale sans outils](/docs/configuration/isolated-runs). Toute valeur autre qu’un booléen empêche l’exécution. |
 | `isolated_model` | `null` | Choisissez un modèle Ollama installé pour le mode engineer isolé, ici ou avec `--model`. |
@@ -54,7 +55,7 @@ Consultez la page [Modèles, effort et coût](/docs/configuration/models) pour c
 | `copilot_model` | `"gpt-5"` | Identifiant du modèle Copilot. |
 | `copilot_silence_limit` | `null` | Durée d’inactivité autorisée pour Copilot, en secondes. La limite par défaut est de 600 secondes. |
 | `cursor_model` | `"composer-2.5"` | Identifiant du modèle Cursor. |
-| `cursor_web_search` | `true` | Ajoute les paramètres des plugins et de l’équipe à ceux du projet et de l’utilisateur. |
+| `cursor_web_search` | `true` | Ajoute les plugins et l’équipe si le masquage est désactivé et qu’aucune source n’est indiquée. |
 | `cursor_setting_sources` | `null` | Indiquez les sources de configuration de Cursor dans une liste non vide de chaînes. |
 | `hermes_model` | `null` | Remplace le modèle configuré dans Hermes. |
 | `hermes_provider` | `null` | Remplace le fournisseur configuré dans Hermes. |
@@ -83,7 +84,7 @@ Consultez la page sur les [emplacements des fichiers et les langages](/docs/conf
 | Clé | Par défaut | Effet |
 | --- | --- | --- |
 | `editor` | `null` | Cliquez sur un chemin complet dans une réponse pour ouvrir le fichier avec l’application par défaut du système. Pour utiliser un éditeur, indiquez `cursor`, `vscode`, `windsurf` ou `zed`. Dans `/settings`, choisissez **open files with**. |
-| `output_dir` | `null` | Définissez la racine pour les captures, les lots, les vérifications et la préparation de l’environnement d’exécution. Par défaut, rae utilise `runs` dans le dossier de données. Passez `--output-dir` quand vous lancez directement `engineer`. |
+| `output_dir` | `null` | Par défaut, `runs/` dans le dossier de données. `engineer` privilégie le dossier enregistré. `--output-dir` prime. |
 | `output_language` | `"python"` | Langage des nouveaux clients et des réécritures complètes. |
 | `real_time_sync` | `true` | Copie les fichiers admissibles dans le projet pendant la génération. |
 | `generate_cli` | `false` | Demande une CLI pour les clients compatibles. |
@@ -148,7 +149,7 @@ Si le délai d’inactivité défini dans l’environnement est invalide, rae ut
 | --- | --- |
 | Clé inconnue | rae l’ignore. |
 | Type incorrect | En général, rae affiche un avertissement et utilise la valeur par défaut. Écrivez les booléens et les nombres sans guillemets. |
-| Fichier illisible, valeur autre qu’un objet ou paramètre de sécurité en double | rae s’arrête avant l’exécution. Les clés concernées sont `sandbox`, `isolated`, `allowed_origins` et `isolated_model`. Consultez la page [Dépannage](/docs/troubleshooting). |
+| Fichier illisible, valeur autre qu’un objet ou paramètre de sécurité en double | rae s’arrête avant l’exécution. Les clés concernées sont `hide_credentials`, `sandbox`, `isolated`, `allowed_origins` et `isolated_model`. Consultez la page [Dépannage](/docs/troubleshooting). |
 | `model` | Sert d’alias en l’absence de `claude_code_model`. |
 | `browser-use` ou `stagehand` pour `agent_provider` | rae utilise `auto`. |
 | `agent-browser@0`, `opencode-ai` ou `opencode-ai@<version>` | rae utilise le paquet par défaut correspondant. |

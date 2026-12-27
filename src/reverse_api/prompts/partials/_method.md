@@ -20,6 +20,7 @@ Go straight to the browser when the mission needs the user's session, a login, a
 
 **For a client that watches for a change,** try it on two saved copies of what it reads before you call it done: one where only the rest changed (other items, prices, adverts, dates), which it must ignore, and one where what it watches changed, which it must report.
 
+{include:_site_data}
 **When something fails,** find out why before you try again: read the body of the refusal, compare your request with the browser's header by header. After three different attempts at the same obstacle, take the next source, or say what blocks and stop.
 
 **When the site refuses you** (a 403, "Access Denied", "Just a moment", a 202 or 200 that holds only a script, or a connection that opens and then stays silent), go up one step at a time, only with requests that read, and call the site blocked only after both:

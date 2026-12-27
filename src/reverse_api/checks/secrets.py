@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..privacy.env_lines import ASSIGN_RE, SINGLE, readable, readings, saved_pairs, statements, unescaped
 from .vocabulary import (
     BINARY_EXTENSIONS,
     CAPTURED_COOKIE_NAMES,
@@ -37,10 +38,8 @@ _PLACEHOLDER_RE = re.compile(r"^<[^<>]{1,256}>$|^\u2039[^\u2039\u203a]{1,256}\u2
 _NON_WORD_RE = re.compile(r"[^a-z0-9]")
 # {name}, {os.environ.get('ACME_TOKEN')}, ${ACME_TOKEN}, $env:ACME_TOKEN, #{token}, %s, %(token)s
 _INTERPOLATION_RE = re.compile(r"\{[^{}\n]{0,256}\}|\$[A-Za-z_{(]|#\{|%(?:[sdvq]|\(\w{1,64}\)[sdvq])")
-# A key that is not an identifier is not an assignment, and as a name it could show a value.
-_DOTENV_ASSIGN_RE = re.compile(r"\s{0,64}(?:export\s{1,16})?(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,255})\s{0,16}=")
-_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"')
-_SINGLE_QUOTED_RE = re.compile(r"'([^']{0,65536})'")
+_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.){0,65536})"', re.S)
+_SINGLE_QUOTED_RE = re.compile(f"'({SINGLE})'")
 _INLINE_COMMENT_RE = re.compile(r"\s#")
 _COOKIE_PAIR_RE = re.compile(r"\s{0,16}[A-Za-z0-9_.-]{1,128}=(?!=)")
 _WORD_SPLIT_RE = re.compile(r"[\s,]+")
@@ -288,20 +287,17 @@ def _named_strings(pattern: re.Pattern[str], line: str) -> Iterator[tuple[str, s
 
 def _parse_dotenv_line(line: str) -> tuple[str, str] | None:
     """A dotenv line's key and value, without its quotes or a trailing comment, or None when it assigns nothing."""
-    match = _DOTENV_ASSIGN_RE.match(line)
+    match = ASSIGN_RE.match(line)
     if match is None:
         return None
     # The space before a comment stays, so `KEY= # note` is empty.
     raw = line[match.end() :]
     value = raw.lstrip()
-    if value.startswith('"'):
-        quoted = _DOUBLE_QUOTED_RE.match(value)
-    elif value.startswith("'"):
-        quoted = _SINGLE_QUOTED_RE.match(value)
-    else:
+    if value[:1] not in ('"', "'"):
         return match["key"], _INLINE_COMMENT_RE.split(raw, maxsplit=1)[0].strip()
+    quoted = (_DOUBLE_QUOTED_RE if value[0] == '"' else _SINGLE_QUOTED_RE).match(value)
     # An unclosed quote runs to the end of the line.
-    return match["key"], quoted[1] if quoted else value[1:].strip()
+    return match["key"], unescaped(quoted[1], value[0]) if quoted else value[1:].strip()
 
 
 def _is_dotenv_style(name: str) -> bool:
@@ -309,21 +305,18 @@ def _is_dotenv_style(name: str) -> bool:
 
 
 def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
-    """Return ``(var_name, value)`` pairs from ``scripts_dir/.env`` worth scanning for."""
+    """Only credentials matter for the code scan. A setting such as production can appear in code."""
     try:
-        content = _read_bounded(str(scripts_dir / ".env"))[:_MAX_FILE_BYTES].decode("utf-8", errors="replace")
+        content = readable(_read_bounded(str(scripts_dir / ".env"))[:_MAX_FILE_BYTES])
     except _Unscannable:
         return []
-
-    secrets: list[tuple[str, str]] = []
-    for line in content.splitlines():
-        pair = _parse_dotenv_line(line)
-        # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
-        if pair and (_url_secret(pair[1]) if _is_url(pair[1]) else reads_as_credential(pair[0]) and _is_nontrivial_env_value(pair[1])):
-            secrets.append(pair)
-    # Match longest values first so a more specific key name is reported.
-    secrets.sort(key=lambda item: len(item[1]), reverse=True)
-    return secrets
+    secrets = []
+    for line in statements(content):
+        if pair := _parse_dotenv_line(line):
+            key, value = pair
+            if _url_secret(value) if _is_url(value) else reads_as_credential(key) and _is_nontrivial_env_value(value):
+                secrets.append(pair)
+    return sorted(secrets, key=lambda item: len(item[1]), reverse=True)
 
 
 def _iter_scannable_files(scripts_dir: Path) -> Iterator[Path]:
@@ -335,14 +328,18 @@ def _iter_scannable_files(scripts_dir: Path) -> Iterator[Path]:
                 yield Path(dirpath, name)
 
 
-def _read_text_lines(path: Path) -> list[str]:
+def _read_text(path: Path) -> str:
     raw = _read_bounded(str(path))
     if len(raw) > _MAX_FILE_BYTES:
         raise _Unscannable("over 2 MiB")
     if b"\x00" in raw:
         raise _Unscannable("binary")
     # Credentials are ASCII, so a file in another encoding is still scanned whole.
-    return raw.decode("utf-8", errors="replace").splitlines()
+    return raw.decode("utf-8", errors="replace")
+
+
+def _read_text_lines(path: Path) -> list[str]:
+    return _read_text(path).splitlines()
 
 
 def _match_line_pattern(line: str, *, dotenv_style: bool = False) -> tuple[str, str] | None:
@@ -524,6 +521,40 @@ def without_secrets(value: Any, scripts_dir: Path) -> Any:
         return [clean(inner) for inner in item] if isinstance(item, list) else item
 
     return clean(masked)
+
+
+def check_masker(scripts_dir: Path | None) -> _Masker | None:
+    """The credentials a client can read, short ones included. None if the file cannot be checked."""
+    from ..privacy.judging import is_mixed  # which reads this module
+
+    mask = _Masker([])
+    if scripts_dir is None:
+        return mask
+    path = scripts_dir / ".env"
+    try:
+        path.lstat()
+        raw = _read_bounded(str(path))
+    except FileNotFoundError:
+        return mask
+    except (OSError, _Unscannable):
+        return None
+    if len(raw) > _MAX_FILE_BYTES:
+        return None
+    for text in readings(raw):
+        pairs = saved_pairs(text)
+        # saved_pairs leaves out short values.
+        for line in statements(text):
+            if pair := _parse_dotenv_line(line):
+                raw_value = line.partition("=")[2].strip()
+                pairs.append(pair)
+                if raw_value.startswith("`"):
+                    pairs.append((pair[0], raw_value[1:].partition("`")[0]))
+                elif not raw_value.startswith(("'", '"')):
+                    pairs.append((pair[0], raw_value.partition("#")[0].rstrip()))
+        # A setting such as PAGE_SIZE=20 is also in the items.
+        mask.values.update(value for name, value in pairs if len(value) >= 4 and (reads_as_credential(name) or is_mixed(value)))
+        mask.values.update(secret for _, value in pairs if _is_url(value) and (secret := _url_secret(value)))
+    return mask
 
 
 def text_holds_secret(text: str, scripts_dir: Path) -> bool:

@@ -53,7 +53,8 @@ description: 你自己浏览网站，rae 根据观察到的请求编写 client�
 - **只做相关操作。** 录制内容越短，读取越快，费用也越低。
 
 <Callout type="warn" title="录制文件包含你的会话信息">
-录制文件包含网站和浏览器之间传输的全部内容，包括 Cookie 和你输入的密码，LLM 也会读取这些内容。访问重要网站时，请使用测试账号。如果希望 LLM 完全看不到具体的值，详见[隔离运行](/docs/configuration/isolated-runs)。
+录制文件保留 Cookie 和密码。rae 会向模型[隐藏识别出的凭据](/docs/configuration/agent)。
+请使用测试账号。若要只在本机处理，请参阅[隔离运行](/docs/configuration/isolated-runs)。
 </Callout>
 
 ## 更多细节

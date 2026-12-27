@@ -119,9 +119,9 @@ def _in_editor(path: Path, editor: str) -> None:
 
 def _system(target: str) -> None:
     if sys.platform == "win32":
-        os.startfile(target)  # type: ignore[attr-defined]  # noqa: S606
-        return
-    _start(["open" if sys.platform == "darwin" else "xdg-open", target])
+        os.startfile(target)  # noqa: S606
+    else:
+        _start(["open" if sys.platform == "darwin" else "xdg-open", target])
 
 
 def _start(command: list[str]) -> None:

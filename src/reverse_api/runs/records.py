@@ -11,7 +11,7 @@ from ..engines.claude.options import build_sdk_effort, predates_effort
 from ..output.payload import _secret_in_output_error
 from ..paths import get_base_output_dir
 from . import context
-from .session import run_output_dir
+from .session import run_output_dir, with_session
 
 
 def output_for_run(run: dict[str, Any] | None, output_dir: str | None) -> str | None:
@@ -66,21 +66,26 @@ def resume_point(resume: dict[str, Any]) -> tuple[str, float]:
 
 def session_recorder(
     run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, headless: bool = False,
-    sandboxed: bool = False, local_copy: bool | None = None,
+    sandboxed: bool = False, local_copy: bool | None = None, options: dict[str, Any] | None = None,
 ) -> Callable[[str], None]:
     """Saves an engine's SDK session on its run as soon as the SDK names it, so even a cut-short run can be resumed.
 
     The session keeps what reopening it needs: its SDK and model, and the output folder, which fixes the
-    workspace the SDK filed the session under.
+    workspace the SDK filed the session under. ``options`` are those the registry gave the engine.
     """
+    from .conversations import store_for
+
+    given = options or {}
     session: dict[str, Any] = {
         "mode": mode,
         "sdk": sdk,
         "model": model,
         "output_dir": str(get_base_output_dir(output_dir).resolve()),
     }
+    if store := store_for(sdk, given.get("codex_home")):
+        session["store"] = str(store)
     if sdk == "opencode":
-        session["provider"] = context.config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
+        session["provider"] = given.get("opencode_provider") or context.config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
     if sdk == "claude" and not predates_effort(model):
         from ..repl.state import default_effort
 
@@ -88,13 +93,20 @@ def session_recorder(
         session["effort"] = build_sdk_effort(model).get("effort") or default_effort(model)
     if sdk == "codex" and context.config_manager.get("codex_effort"):
         session["effort"] = context.config_manager.get("codex_effort")
+    if sdk == "cursor":
+        session["in_run_folder"] = given.get("in_run_folder", True)  # where Cursor keeps the agent, see CursorEngineer
     if sandboxed:
         session["sandbox"] = True  # reopened in one too
     if local_copy is not None:
         session["local_copy"] = local_copy
     if headless:
         session["headless"] = True  # a resume keeps its own browser rather than attaching to the user's Chrome
-    return lambda sid: context.session_manager.update_run(run_id=run_id, sdk_session={**session, "id": sid, "cost": 0.0})
+
+    def record(sid: str) -> None:
+        run = context.session_manager.get_run(run_id) or {}
+        context.session_manager.update_run(run_id=run_id, **with_session(run, {**session, "id": sid, "cost": 0.0}))
+
+    return record
 
 
 def keep_session_cost(run_id: str, cost_before: float, usage: dict[str, Any]) -> None:

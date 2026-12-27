@@ -38,6 +38,7 @@ reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}"
 | `--headless`、`--headed` | 浏览器默认以 headless 模式启动。搭配使用 `--headed` 和 `chrome-mcp` 时，各个任务会共用你正在运行的 Chrome。用 `-j 1` 可以让任务在这份用户配置下逐个运行。 |
 | `-m`、`--model`、`--effort` | 为每个 agent 设置[模型和推理强度](/docs/configuration/models)。 |
 | `--sandbox` | 对每个任务应用 [sandbox 规则](/docs/configuration/sandbox)。 |
+| `--show-credentials` | 允许模型查看本批次每个网站的凭据。 |
 | `-o`、`--output-dir` | 指定存放 client 和日志的根目录。未指定时，rae 会沿用你的[输出设置](/docs/configuration/output)。 |
 
 ### 共用预算

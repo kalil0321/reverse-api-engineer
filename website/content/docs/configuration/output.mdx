@@ -120,7 +120,7 @@ A Claude run can ask Claude for a name. Sandboxed runs and runs with a budget al
 
 | When | What happens |
 | --- | --- |
-| You pass `--json`, `--json-stream` or `--output-dir` to `agent` or `engineer` | rae skips the project copy. |
+| You pass `--json`, `--json-stream` or `--output-dir` to `agent` or `engineer` | rae skips the project copy, also when you resume the run. |
 | You set `output_dir` in the settings | `agent` can still copy. `engineer` skips the copy when it reuses a custom output folder. |
 | You turn off sync | The main files stay in place. Ordinary engineering, including after manual capture, can still copy on completion. Agent capture skips the final copy. |
 | You interrupt a run | A partial copy may remain. |
@@ -131,15 +131,26 @@ The project copy can include `.env`. Recordings, messages, batch results and log
 
 ## Delete a run's files
 
+Stop the run first. Preview what rae would remove, then run the command without `--dry-run` to confirm.
+
 ```bash
-reverse-api-engineer show abc123def456 --json
+reverse-api-engineer purge abc123def456 --dry-run
+reverse-api-engineer purge --older-than 30 --dry-run
 ```
 
-1. Stop active work and look up the exact run ID. Use `har_dir`, `script_dir` and `messages_path` to locate the files. Back up anything you want to keep.
-2. In your file manager, delete that run's folders under `har/`, `scripts/` and `checks/` where present. Delete the matching `messages/<run_id>.jsonl` separately.
-3. Remove any unwanted project copy and batch logs separately. Leave shared browser profiles and environments in place.
+Pass one or more run IDs or use `--all` to include batches. `-o` limits the search to one output folder.
+`--older-than DAYS` counts from the last change anywhere in the run, including the client. Running jobs are skipped.
 
-Deleting a client leaves the history entry and browser profile intact. For disposable work, use a separate `RAE_HOME` and track any output you put outside it.
+Once you confirm, rae deletes every listed file and folder, including anything you added.
+In its own data folder, rae recognizes exact run and batch names even without a history entry.
+Elsewhere, it uses recorded run paths and finds batches by their recorded folder or the run IDs in their results.
+
+`purge` removes recordings, message logs and available Claude, Antigravity and rae-managed Codex sessions.
+Other SDK copies, custom Codex homes, provider records and copies in your projects stay.
+
+- `--clients` includes client folders, their `.env` files and check baselines. A run stays in history while its client remains.
+- `--sign-ins` deletes rae’s whole Chrome profile, including history, bookmarks and settings. Your usual Chrome profile stays.
+- `-y` or `--yes` skips confirmation. Pair `--json` with `--dry-run` or `--yes`.
 
 ## Details
 

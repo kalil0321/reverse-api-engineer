@@ -102,6 +102,13 @@ def choose_sandbox(on: bool, *, isolated: bool) -> str | None:
     return "--sandbox does not apply to an isolated run, which runs no command" if on and isolated else None
 
 
+def choose_credentials(show: bool) -> None:
+    """Whether the model of this process's runs sees the credentials of a site."""
+    from ..privacy import run as privacy
+
+    privacy.choose(show)
+
+
 def end_as_misuse(message: str, *, as_json: bool, json_stream: bool, build: Callable[[str], dict[str, Any]]) -> NoReturn:
     if as_json or json_stream:
         payload = build(message)

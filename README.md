@@ -13,6 +13,9 @@ reverse-api-engineer
 
 <p align="center"><b><a href="https://reverseapi.dev/docs/quick-start/">Quick start</a></b> · <a href="https://reverseapi.dev/docs/">Docs</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">MIT license</a></p>
 
+rae [hides recognized credentials](https://reverseapi.dev/docs/configuration/agent/#hidden-credentials) from the model by default.
+Use [`purge`](https://reverseapi.dev/docs/configuration/output/) to remove saved recordings and conversations.
+
 <br>
 
 <p align="center"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif" width="85%" alt="rae turns the charts page of Steam into an API client"></p>

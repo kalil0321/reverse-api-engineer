@@ -18,6 +18,20 @@ reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "
 | `auto` | 通过 MCP 使用 Playwright | 录制成功就会保存 |
 | `agent-browser` | Vercel 的命令行工具 | rae 会让 agent 录制 |
 
+## 隐藏凭据
+
+使用 `auto`、`chrome-mcp` 或 `engineer` 时，rae 默认会把识别出的 Cookie、令牌、密钥和密码替换为占位符，再交给模型。
+HAR 和 client 的 `.env` 仍保存真实值，请妥善保管。
+如果完成的 client 里还留有占位符，运行会失败。
+
+不要在 prompt 或起始网址中填写凭据。模型仍能看到截图、页面内容、邮箱地址、用户名和之前的消息。
+较短的密码、常用词和工具报错中的凭据可能仍然可见。`agent-browser` 和远程 OpenCode 服务器不受保护。
+使用 agy、Antigravity、Hermes、外部 OpenCode 服务器，或在 Windows 上使用 Codex、Copilot、Cursor 时，模型也可能看到命令的原始输出。
+Cursor 的输出目录位于 `/tmp` 下时也一样。
+
+`--show-credentials` 对本次命令及其打开的会话关闭隐藏功能，直到你在 `/settings` 中修改设置。
+要默认关闭，请设置 `"hide_credentials": false`。
+
 ## 使用 Chrome
 
 `chrome-mcp` 需要 Node.js 20.19 或更高版本。加上 `--headless` 后，rae 会用全新的用户配置启动独立的 Chrome，跳过自动连接，也会忽略已配置的浏览器地址。

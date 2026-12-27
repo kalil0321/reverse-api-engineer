@@ -150,6 +150,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Codex home for Codex SDK sessions. None is rae's own (~/.reverse-api/codex), which shares only your Codex
     # sign-in; a path such as "~/.codex" loads that home's whole setup: config, MCP servers, hooks, skills and AGENTS.md.
     "codex_home": None,
+    # The model sees stand-ins in place of the cookies, tokens, keys and passwords of a site; only the client's .env gets
+    # the values. --show-credentials turns it off for a run (privacy/run.py).
+    "hide_credentials": True,
     # Hold the agent's commands and files in a sandbox (Claude SDK only, see engines/sandbox.py). --sandbox turns it on for a run.
     "sandbox": False,
     # Isolated runs (see isolation/policy.py): local analysis only, no execution, no raw capture kept. RAE_ISOLATED=1 and
@@ -180,7 +183,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model", "sandbox"})
+_POLICY_KEYS = frozenset({"isolated", "allowed_origins", "isolated_model", "sandbox", "hide_credentials"})
 
 
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -198,7 +201,7 @@ class ConfigManager:
 
     def __init__(self, config_path: Path, *, warn: bool = True) -> None:
         self.config_path = config_path
-        self.config = copy.deepcopy(DEFAULT_CONFIG)  # list defaults must not be shared between instances
+        self.config: dict[str, Any] = {}
         self._session_only: set[str] = set()
         self.warn = warn
         self.isolation_unknown: str | None = None
@@ -208,6 +211,7 @@ class ConfigManager:
     def load(self) -> None:
         """Load configuration from disk."""
         self.isolation_unknown = None
+        self.config = copy.deepcopy(DEFAULT_CONFIG) | {key: self.config[key] for key in self._session_only}
         path = self.config_path
         if path.exists() or path.is_symlink():
             try:
@@ -255,6 +259,19 @@ class ConfigManager:
         if self.warn:
             print(f"warning: {message}", file=sys.stderr)
 
+    def _unsaved(self, changed: dict[str, Any] | None, why: str) -> None:
+        changes = changed or {}
+        self._session_only.update(changes.keys() - _POLICY_KEYS)
+        if "hide_credentials" not in changes:
+            self._warn(f"{why}. The change is kept for this session only")
+        elif changes["hide_credentials"] is True:
+            self._session_only.add("hide_credentials")
+            self._warn(f"{why}. Credential hiding is on for this session only")
+        else:
+            self._session_only.discard("hide_credentials")
+            self.load()
+            self._warn(f"{why}. Using the saved hide_credentials setting")
+
     def save(self, changed: dict[str, Any] | None = None) -> None:
         """Save changed settings over the latest file, serializing the whole read-modify-write across processes.
 
@@ -267,10 +284,7 @@ class ConfigManager:
         path.parent.mkdir(parents=True, exist_ok=True)
         with held_lock(path.with_name(f".{path.name}.lock")) as held:
             if not held:
-                if changed:
-                    # A session choice must never hide isolation enabled on disk.
-                    self._session_only.update(changed.keys() - _POLICY_KEYS)
-                self._warn(f"could not lock {path}; the change is kept for this session only")
+                self._unsaved(changed, f"could not lock {path}")
                 return
             self._save_locked(changed)
 
@@ -282,10 +296,10 @@ class ConfigManager:
             try:
                 found = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
             except (OSError, ValueError, UnicodeError, RecursionError) as e:
-                self._warn(f"{path} cannot be read ({e}); the change is kept for this session only")
+                self._unsaved(changed, f"{path} cannot be read ({e})")
                 return
             if not isinstance(found, dict):
-                self._warn(f"{path} must contain a JSON object; the change is kept for this session only")
+                self._unsaved(changed, f"{path} must contain a JSON object")
                 return
             current = found
         if changed is None:
@@ -322,4 +336,9 @@ class ConfigManager:
         if settings:
             effort.forget(*settings)  # an effort picked in the session takes over from the command line's
         self.config.update(settings)
-        self.save(dict(settings))
+        try:
+            self.save(dict(settings))
+        except OSError as error:
+            if "hide_credentials" not in settings:
+                raise
+            self._unsaved(settings, f"could not save {self.config_path} ({error})")

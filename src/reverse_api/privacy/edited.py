@@ -1,0 +1,96 @@
+"""Puts the values a file holds back in what the model made of it, each written as it was at that place."""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from ..checks.secrets import _is_dotenv_style, _parse_dotenv_line
+from .env_lines import each_statement, filled_line, statements
+from .vault import STAND_IN_RE, Vault, spellings
+
+# With its quotes: a number in JSON gets them with its stand-in.
+_PLACE_RE = re.compile(rf"""(?P<q>\\{{0,7}}["'])(?P<quoted>{STAND_IN_RE.pattern})(?P=q)|(?P<bare>{STAND_IN_RE.pattern})""")
+_AROUND = 200
+
+
+@dataclass
+class _Place:
+    """Where the model saw a stand-in, and what the file has there. ``alone`` when the file has no quotes around it."""
+
+    start: int
+    end: int
+    held: str
+    alone: bool
+
+
+def _ways(vault: Vault, stand_in: str) -> list[str]:
+    value = vault.fill(stand_in)
+    return [stand_in] if value == stand_in else [*sorted({value, *spellings(value)}, key=len, reverse=True), stand_in]
+
+
+def _places(vault: Vault, held: str, shown: str) -> dict[str, list[_Place]]:
+    """The places of each stand-in in the text the model saw, as far as the file can be followed in it."""
+    found: dict[str, list[_Place]] = {}
+    seen = at = 0
+    for match in _PLACE_RE.finditer(shown):
+        between, quote, stand_in = shown[seen : match.start()], match["q"] or "", match["quoted"] or match["bare"]
+        at += len(between)
+        if not held.startswith(between, at - len(between)):
+            break
+        for way in _ways(vault, stand_in):
+            alone = way.isdigit() and not held.startswith(quote, at)
+            written = way if alone else quote + way + quote
+            if held.startswith(written, at):
+                found.setdefault(stand_in, []).append(_Place(match.start(), match.end(), way, alone))
+                at += len(written)
+                break
+        else:
+            break
+        seen = match.end()
+    return found
+
+
+def _alike(one: str, other: str) -> int:
+    return len(os.path.commonprefix([one, other]))
+
+
+def _filler(vault: Vault, held: str, shown: str) -> Callable[[str], str]:
+    """What replaces the stand-ins of a text by what stood at the place most like theirs."""
+    places = _places(vault, held, shown)
+
+    def written(match: re.Match[str]) -> str:
+        text, quote, stand_in = match.string, match["q"] or "", match["quoted"] or match["bare"]
+        before, after = text[max(match.start() - _AROUND, 0) : match.start()][::-1], text[match.end() : match.end() + _AROUND]
+
+        def likeness(place: _Place) -> int:
+            start, end = place.start, place.end
+            return _alike(before, shown[max(start - _AROUND, 0) : start][::-1]) + _alike(after, shown[end : end + _AROUND])
+
+        if place := max(places.get(stand_in, []), key=likeness, default=None):
+            return place.held if place.alone else quote + place.held + quote
+        return quote + next(way for way in [vault.fill(stand_in), *_ways(vault, stand_in)] if way in held or way == stand_in) + quote
+
+    return lambda text: _PLACE_RE.sub(written, text)
+
+
+def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, text: str) -> str:
+    """The text the model made of a file, with the file's own values. A value the file does not hold stays hidden."""
+    if not STAND_IN_RE.search(text):
+        return text
+    shown = mask(held)
+    if not _is_dotenv_style(name):
+        return _filler(vault, held, shown)(text)
+    kept = {mask(line): line for line in statements(held)}
+    values = "".join(f"\n{key}={value}" for key, value in filter(None, map(_parse_dotenv_line, statements(held))))
+    fill = _filler(vault, values, mask(values))
+
+    def line(text: str) -> str:
+        if text in kept:
+            return kept[text]
+        lead = f"\n{pair[0]}=" if (pair := _parse_dotenv_line(text)) else ""
+        return filled_line(text, lambda value: fill(lead + value)[len(lead) :])
+
+    return each_statement(text, line)

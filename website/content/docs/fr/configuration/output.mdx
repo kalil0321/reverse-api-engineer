@@ -120,7 +120,7 @@ rae peut demander un nom à Claude. Avec le sandbox ou un plafond de dépenses, 
 
 | Situation | Comportement |
 | --- | --- |
-| Vous passez `--json`, `--json-stream` ou `--output-dir` à `agent` ou `engineer` | rae ne copie rien dans le projet. |
+| Vous passez `--json`, `--json-stream` ou `--output-dir` à `agent` ou `engineer` | rae ne copie rien dans le projet, même à la reprise. |
 | Vous configurez `output_dir` | `agent` peut encore copier les fichiers. `engineer` ne les copie pas s’il réutilise un dossier personnalisé. |
 | Vous désactivez la synchronisation | Les fichiers principaux restent en place. En mode engineer classique, y compris après une capture manuelle, rae peut encore copier les fichiers à la fin. En mode agent, la capture se termine sans copie finale. |
 | Vous interrompez une exécution | Une copie partielle peut subsister. |
@@ -131,15 +131,27 @@ La copie dans le projet peut inclure `.env`. Les enregistrements, les messages, 
 
 ## Supprimer les fichiers d’une exécution
 
+Arrêtez d’abord l’exécution. Vérifiez la liste, puis relancez la commande sans `--dry-run` pour confirmer.
+
 ```bash
-reverse-api-engineer show abc123def456 --json
+reverse-api-engineer purge abc123def456 --dry-run
+reverse-api-engineer purge --older-than 30 --dry-run
 ```
 
-1. Arrêtez les tâches en cours et retrouvez l’identifiant exact de l’exécution. Utilisez `har_dir`, `script_dir` et `messages_path` pour localiser les fichiers. Sauvegardez ce que vous souhaitez conserver.
-2. Dans votre gestionnaire de fichiers, supprimez les dossiers de cette exécution sous `har/`, `scripts/` et `checks/` s’ils existent. Supprimez séparément le fichier `messages/<run_id>.jsonl` correspondant.
-3. Supprimez séparément les copies dans le projet et les logs des lots dont vous n’avez plus besoin. Conservez les profils de navigateur et les environnements partagés.
+Indiquez un ou plusieurs identifiants ou utilisez `--all` pour inclure les lots. `-o` limite la recherche à un dossier de sortie.
+`--older-than DAYS` compte les jours depuis la dernière modification, y compris dans le client. Les exécutions en cours sont ignorées.
 
-Supprimer un client laisse intacts l’entrée de l’historique et le profil du navigateur. Pour un travail temporaire, utilisez un dossier `RAE_HOME` distinct et gardez la trace des fichiers de sortie placés ailleurs.
+Après confirmation, rae supprime tous les fichiers et dossiers affichés, y compris ce que vous y avez ajouté.
+Dans son propre dossier, rae reconnaît les noms exacts des exécutions et des lots, même sans entrée dans l’historique.
+Ailleurs, rae utilise les chemins de l’historique et retrouve les lots par leur dossier enregistré ou les identifiants de leurs résultats.
+
+`purge` supprime les enregistrements, les messages et les sessions accessibles de Claude, d’Antigravity et du Codex géré par rae.
+Les autres SDK, les dossiers Codex personnalisés, les fournisseurs et vos projets conservent leurs copies.
+
+- `--clients` inclut les dossiers clients, leurs fichiers `.env` et les références de `check`.
+  L’exécution reste dans l’historique tant que son client existe.
+- `--sign-ins` efface le profil Chrome de rae, historique, favoris et paramètres compris. Votre profil habituel reste intact.
+- `-y` ou `--yes` évite la confirmation. Avec `--json`, ajoutez `--dry-run` ou `--yes`.
 
 ## Précisions
 

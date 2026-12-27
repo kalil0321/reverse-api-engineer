@@ -79,23 +79,143 @@ async def stop_process_tree(proc: asyncio.subprocess.Process) -> None:
     await stop_process(proc)
 
 
+def running() -> dict[int, tuple[int, str]] | None:
+    """Each process with its parent and start time, or None when ps cannot even see this process."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], capture_output=True, text=True, timeout=10)
+        if listed.returncode:
+            return None
+        rows = (line.split(None, 3) for line in listed.stdout.splitlines())
+        live = {int(row[0]): (int(row[1]), row[3].strip()) for row in rows if len(row) == 4 and not row[2].startswith("Z")}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return live if os.getpid() in live else None
+
+
+def descendants(pid: int) -> dict[int, str]:
+    """The processes started by ``pid``, and by those, with their start times: some are in groups of their own."""
+    processes = running()
+    if processes is None:
+        return {}
+    found: dict[int, str] = {}
+    todo = [pid]
+    while todo:
+        parent = todo.pop()
+        started = {child: start for child, (above, start) in processes.items() if above == parent and child not in found}
+        found |= started
+        todo.extend(started)
+    return found
+
+
+def still_running(processes: dict[int, str]) -> dict[int, str]:
+    """Those of ``processes`` that did not end, one that only took the id of another left out."""
+    if not processes or (alive := running()) is None:
+        return {}  # only send signals to workers whose start time we can verify
+    return {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
+
+
+def _kill_tree(process: subprocess.Popen[bytes], family: dict[int, str], job: int | None) -> None:
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = ctypes.c_void_p(job)
+        if not job or not kernel.TerminateJobObject(handle, 1):
+            _stop_windows_tree(process)
+            return
+
+        class Accounting(ctypes.Structure):
+            _fields_ = [
+                ("times", ctypes.c_int64 * 4), ("faults", ctypes.c_ulong), ("total", ctypes.c_ulong),
+                ("active", ctypes.c_ulong), ("terminated", ctypes.c_ulong),
+            ]
+
+        counts = Accounting()
+        deadline = time.monotonic() + 3
+        while kernel.QueryInformationJobObject(handle, 1, ctypes.byref(counts), ctypes.sizeof(counts), None):
+            if not counts.active:
+                return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        raise OSError("could not confirm that the client's processes stopped")
+    else:
+        if process.poll() is None:
+            family.update(descendants(process.pid))
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.kill()
+        deadline = time.monotonic() + 3
+        while family := still_running(family):
+            for pid in family:
+                with suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            if time.monotonic() >= deadline:
+                raise OSError("could not stop all the client's processes")
+            time.sleep(0.05)
+
+
+def run_within(cmd: list[str], seconds: float, *, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """Run a client until its deadline, keeping partial output on timeout."""
+    deadline = time.monotonic() + seconds
+    family: dict[int, str] = {}
+    job = None
+    with subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env, start_new_session=sys.platform != "win32"
+    ) as process:
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel = ctypes.windll.kernel32
+            kernel.CreateJobObjectW.restype = ctypes.c_void_p
+            job = kernel.CreateJobObjectW(None, None)
+            handle = ctypes.c_void_p(getattr(process, "_handle", 0))
+            if job and not kernel.AssignProcessToJobObject(ctypes.c_void_p(job), handle):
+                kernel.CloseHandle(ctypes.c_void_p(job))
+                job = None
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                try:
+                    out, err = process.communicate(timeout=remaining if sys.platform == "win32" else min(remaining, 0.5))
+                    return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() >= deadline:
+                        raise
+                    # A detached worker loses its parent id when the launcher exits.
+                    if sys.platform != "win32" and process.poll() is None:
+                        family.update(descendants(process.pid))
+        except BaseException as error:
+            _kill_tree(process, family, job)
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            try:
+                out, err = process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out, err = error.output or b"", error.stderr or b""
+            raise subprocess.TimeoutExpired(cmd, seconds, out, err) from None
+        finally:
+            if sys.platform == "win32" and job:
+                kernel.CloseHandle(ctypes.c_void_p(job))
+
+
 def stop_started_tree(process: subprocess.Popen[Any]) -> None:
     """``stop_process_tree`` for a plain ``Popen``, started with NEW_PROCESS_GROUP too."""
     if sys.platform == "win32":
         _stop_windows_tree(process)
-        return
-    if process.poll() is None:
-        try:
-            process.terminate()
-        except OSError:
-            pass
-    _stop_group(process.pid)
-    if process.poll() is None:
-        try:
-            process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=3)
+    else:
+        if process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        _stop_group(process.pid)
+        if process.poll() is None:
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
 
 
 def _stop_windows_tree(process: subprocess.Popen[Any]) -> None:
@@ -129,7 +249,7 @@ def _stop_windows_tree(process: subprocess.Popen[Any]) -> None:
 def _stop_group(pid: object, grace: float = 3.0) -> None:
     """SIGTERM to a process group, then SIGKILL once the grace period ends with any of its members left."""
     # Only a real child's id: process group 1 is everything the init process leads.
-    if not isinstance(pid, int) or pid <= 1 or not hasattr(os, "killpg"):
+    if not isinstance(pid, int) or pid <= 1 or not hasattr(os, "killpg") or not hasattr(signal, "SIGKILL"):
         return
     try:
         os.killpg(pid, signal.SIGTERM)
@@ -250,9 +370,7 @@ def resolve_windows_command(argv: list[str]) -> list[str]:
     CreateProcess does not search PATHEXT, while .cmd files can invoke cmd.exe
     even with shell=False. list2cmdline does not escape batch metacharacters.
     """
-    if sys.platform == "win32":
-        return _resolve_batch_command(argv)
-    return argv
+    return _resolve_batch_command(argv) if sys.platform == "win32" else argv
 
 
 def _resolve_batch_command(argv: list[str]) -> list[str]:

@@ -41,6 +41,7 @@ En l’absence d’enregistrement, reprenez la conversation correspondante avec 
 ## Précisions
 
 - L’option `--dry-run` vérifie si vous pouvez reprendre cette exécution. Cette vérification ne fait appel à aucun modèle.
+- rae [masque les données reconnues](/docs/configuration/agent) par défaut. `--show-credentials` les révèle au modèle.
 - Si l’enregistrement ne figure pas dans l’historique de rae, placez-le dans `<folder>/har/<id>/recording.har` et passez l’option `--output-dir <folder>`.
 - Le coût de chaque modification s’ajoute au total dans l’historique de l’exécution.
 - Pour travailler sur un enregistrement avec un modèle local uniquement, consultez la page sur les [exécutions isolées](/docs/configuration/isolated-runs).

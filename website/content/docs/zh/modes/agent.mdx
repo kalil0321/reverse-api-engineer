@@ -50,6 +50,7 @@ reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
 
 <Callout type="info" title="agent 有哪些权限">
 agent 会在你的电脑上运行命令来测试代码。`--sandbox` 可以[限制它的访问范围](/docs/configuration/sandbox)，只允许访问本次运行的目录和公网网站。
+rae 默认向模型[隐藏识别出的凭据](/docs/configuration/agent)。加上 `--show-credentials` 可让模型看到这些值。
 </Callout>
 
 <Cards>

@@ -6,12 +6,15 @@ import asyncio
 import json
 import os
 import shutil
+import sys
 from typing import Any
 
 from ...system.processes import SDK_MAX_BUFFER_SIZE, stop_process
 from ...ui.terminal import ClaudeUI
 from ..base import BaseEngineer
+from ..hiding import _earlier_capture
 from .bridge import BRIDGE_DIR, BRIDGE_SCRIPT, ensure_cursor_bridge_deps
+from .hidden import SHELL_NOTE, answer, out_of_reach
 
 
 class CursorStreamUI(ClaudeUI):
@@ -49,6 +52,7 @@ class CursorEngineer(BaseEngineer):
         cursor_model: str | None = None,
         cursor_web_search: bool = True,
         cursor_setting_sources: list[str] | None = None,
+        in_run_folder: bool = True,
         **kwargs: Any,
     ) -> None:
         cm = cursor_model or model or "composer-2.5"
@@ -56,6 +60,9 @@ class CursorEngineer(BaseEngineer):
         self.cursor_model = cm
         self.cursor_web_search = cursor_web_search
         self.cursor_setting_sources = cursor_setting_sources
+        self.in_run_folder = in_run_folder
+        # The tools that mask what they show need bash, and paths that start at one root.
+        self.masks_commands = sys.platform != "win32" and not any(map(out_of_reach, (self.scripts_dir, self.work_dir)))
         vb = self.ui.verbose
         from ...repl.ledger import CursorLedgerUI, active
 
@@ -91,7 +98,40 @@ class CursorEngineer(BaseEngineer):
         self.message_store.save_todos(todos)
 
     def _workspace_cwd(self) -> str:
-        return str(self.scripts_dir.parent.parent)
+        """The run's own folder: the one above holds the recordings of every run. Cursor files an agent under its folder,
+        so a reopened one stays where it was made."""
+        return str(self.scripts_dir if self.in_run_folder else self.scripts_dir.parent.parent)
+
+    @property
+    def _hides(self) -> bool:
+        return self.privacy is not None and self.masks_commands
+
+    def _work_dir_note(self) -> str:
+        return super()._work_dir_note() + (SHELL_NOTE if self._hides else "")
+
+    def _first_message(self, system_prompt: str, opening: str) -> str:
+        note = SHELL_NOTE if self._hides and not self.resume_session else ""
+        return super()._first_message(system_prompt, opening) + note
+
+    def _request(self, prompt: str, mcp_servers: dict[str, Any] | None, resume_agent_id: str | None) -> dict[str, Any]:
+        """What the bridge is asked to do for one turn."""
+        req: dict[str, Any] = {"cwd": self._workspace_cwd(), "modelId": self.cursor_model, "prompt": prompt}
+        if api_key := os.environ.get("CURSOR_API_KEY"):
+            req["apiKey"] = api_key
+        if mcp_servers:
+            req["mcpServers"] = mcp_servers
+        if resume_agent_id:
+            req["resumeAgentId"] = resume_agent_id
+        if self.cursor_setting_sources:
+            req["settingSources"] = [str(x) for x in self.cursor_setting_sources]
+        elif self.privacy:
+            req["settingSources"] = []  # the user's own MCP servers answer the model without passing through rae
+        else:
+            req["cursorWebSearch"] = bool(self.cursor_web_search)
+        if self._hides and self.privacy:
+            masked = (self.privacy.copy, self.privacy.logs, _earlier_capture(self))
+            req["hidden"] = {"masked": [str(folder) for folder in masked]}
+        return req
 
     def _merge_usage_from_bridge(self, usage: dict[str, Any] | None) -> None:
         if not isinstance(usage, dict) or not usage:
@@ -159,7 +199,8 @@ class CursorEngineer(BaseEngineer):
                 # this is a TUI-only render and never reaches the json-stream.
                 self._cursor_emit_todo_ui(name, args)
                 if name == "mcp" and isinstance(args.get("toolName"), str):  # Cursor's one tool for every MCP server
-                    name = f"mcp__{args.get('providerIdentifier') or 'server'}__{args['toolName']}"
+                    own = args.get("providerIdentifier") == "custom-user-tools"  # the shell rae gives it
+                    name = args["toolName"] if own else f"mcp__{args.get('providerIdentifier') or 'server'}__{args['toolName']}"
                     inner = args.get("args")
                     args = inner if isinstance(inner, dict) else {}
                     if call_id:
@@ -194,22 +235,7 @@ class CursorEngineer(BaseEngineer):
         mcp_servers: dict[str, Any] | None,
         resume_agent_id: str | None,
     ) -> dict[str, Any]:
-        api_key = os.environ.get("CURSOR_API_KEY", "")
-        req: dict[str, Any] = {
-            "cwd": self._workspace_cwd(),
-            "modelId": self.cursor_model,
-            "prompt": prompt,
-        }
-        if api_key:
-            req["apiKey"] = api_key
-        if mcp_servers:
-            req["mcpServers"] = mcp_servers
-        if resume_agent_id:
-            req["resumeAgentId"] = resume_agent_id
-        if isinstance(self.cursor_setting_sources, list) and self.cursor_setting_sources:
-            req["settingSources"] = [str(x) for x in self.cursor_setting_sources]
-        else:
-            req["cursorWebSearch"] = bool(self.cursor_web_search)
+        req = self._request(prompt, mcp_servers, resume_agent_id)
 
         pre = ensure_cursor_bridge_deps()
         if pre:
@@ -248,12 +274,13 @@ class CursorEngineer(BaseEngineer):
 
         if proc.stdin:
             try:
-                proc.stdin.write(json.dumps(req).encode("utf-8"))
+                proc.stdin.write(json.dumps(req).encode("utf-8") + b"\n")
                 await proc.stdin.drain()
             except (BrokenPipeError, ConnectionResetError):
                 pass  # the bridge exited before reading the request; its stderr or exit code says why
             finally:
-                proc.stdin.close()
+                if not self._hides:  # the bridge asks nothing back
+                    proc.stdin.close()
 
         assert proc.stdout is not None
         stderr_task = asyncio.create_task(_pump_stderr())
@@ -296,6 +323,9 @@ class CursorEngineer(BaseEngineer):
                 t = obj.get("type")
                 if t == "stream" and isinstance(obj.get("event"), dict):
                     await self._dispatch_stream_event(obj["event"])
+                elif t == "ask" and self.privacy and proc.stdin:
+                    proc.stdin.write(await answer(self.privacy, obj))
+                    await proc.stdin.drain()
                 elif t == "agent":
                     self._record_session(obj.get("agentId"))
                 elif t == "done":
@@ -328,6 +358,8 @@ class CursorEngineer(BaseEngineer):
             if ret is None:
                 ret = {"error": str(e)}
         finally:
+            if proc.stdin:
+                proc.stdin.close()
             if stop_now:
                 # A stalled or unreadable stream leaves the bridge mid-run.
                 await stop_process(proc)

@@ -34,6 +34,7 @@ Look in `would_run` for `agent_provider`, `sdk`, `model` and `output_dir`. With 
 | `manual_browser` | `null` | Asks which [manual profile](/docs/modes/manual) to use. `rae` opens a separate profile and `mine` uses a new window of your Chrome. |
 | `agent_browser_npx_package` | `"agent-browser@0.45.1"` | Package for global installation or npx fallback if the command is missing. |
 | `agent_browser_notes` | `""` | Add your own instructions to the agent-browser prompt. |
+| `hide_credentials` | `true` | Hide recognized site credentials from the model. [Coverage and exceptions](/docs/configuration/agent). |
 | `sandbox` | `false` | Request [sandboxed agent commands](/docs/configuration/sandbox). Use a boolean. Even the string `"false"` requests a sandbox. |
 | `isolated` | `false` | Require [local analysis without tools](/docs/configuration/isolated-runs). A non-boolean prevents runs. |
 | `isolated_model` | `null` | Choose an installed Ollama model for isolated engineering here or with `--model`. |
@@ -54,7 +55,7 @@ See [models and effort](/docs/configuration/models) for command overrides and su
 | `copilot_model` | `"gpt-5"` | Copilot model ID. |
 | `copilot_silence_limit` | `null` | Seconds Copilot can remain silent. Built-in limit is 600. |
 | `cursor_model` | `"composer-2.5"` | Cursor model ID. |
-| `cursor_web_search` | `true` | Includes plugin and team settings alongside project and user settings. |
+| `cursor_web_search` | `true` | Adds plugin and team settings only when masking is off and no sources are listed. |
 | `cursor_setting_sources` | `null` | A nonempty string list selects Cursor settings layers directly. |
 | `hermes_model` | `null` | Overrides Hermes's configured model. |
 | `hermes_provider` | `null` | Overrides Hermes's configured provider. |
@@ -83,7 +84,7 @@ See [file locations and languages](/docs/configuration/output) for command-speci
 | Key | Default | What it does |
 | --- | --- | --- |
 | `editor` | `null` | Click a full path in an answer to open it in your system app. Set `cursor`, `vscode`, `windsurf` or `zed` to use an editor instead. In `/settings`, choose **open files with**. |
-| `output_dir` | `null` | Set the root for capture, batch, checks and runner setup. Defaults to `runs` in the data directory. Pass `--output-dir` to direct `engineer` commands. |
+| `output_dir` | `null` | Defaults to `runs/` in the data directory. `engineer` prefers the run’s folder. `--output-dir` takes priority. |
 | `output_language` | `"python"` | Language for new clients and fresh rewrites. |
 | `real_time_sync` | `true` | Copies eligible files to the project during generation. |
 | `generate_cli` | `false` | Request a CLI on supported clients. |
@@ -148,7 +149,7 @@ If a silence override is invalid, rae uses the saved number or the built-in limi
 | --- | --- |
 | Unknown key | Ignores it. |
 | Wrong type | Usually prints a warning and uses the default. Use unquoted booleans and numbers. |
-| Unreadable file, a value other than an object, or a repeated policy key | Stops before a run. The policy keys are `sandbox`, `isolated`, `allowed_origins` and `isolated_model`. See [troubleshooting](/docs/troubleshooting). |
+| Unreadable file, a value other than an object, or a repeated policy key | Stops before a run. The policy keys are `hide_credentials`, `sandbox`, `isolated`, `allowed_origins` and `isolated_model`. See [troubleshooting](/docs/troubleshooting). |
 | `model` | Uses it as an alias when `claude_code_model` is absent. |
 | `browser-use` or `stagehand` as `agent_provider` | Uses `auto`. |
 | `agent-browser@0`, `opencode-ai` or `opencode-ai@<version>` | Uses the corresponding default package. |

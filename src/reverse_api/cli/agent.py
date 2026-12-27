@@ -11,6 +11,7 @@ from . import runs, start
 from .options import LazyModelChoice, Usd
 from .start import (
     break_as_ctrl_c,
+    choose_credentials,
     choose_effort,
     choose_sandbox,
     emit_dry_run,
@@ -111,6 +112,7 @@ Exit codes:
 @click.option("--max-cost", type=Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
+@click.option("--show-credentials", is_flag=True, help="Let the model see the site's cookies, tokens and passwords, hidden by default.")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -131,6 +133,7 @@ def agent(
     max_cost: float | None = None,
     effort: str | None = None,
     sandbox: bool = False,
+    show_credentials: bool = False,
 ) -> None:
     """Run autonomous agent browser session.
 
@@ -147,6 +150,7 @@ def agent(
     from .dryrun import build_dry_run_payload, build_isolated_dry_run_payload
 
     set_process_title()
+    choose_credentials(show_credentials)
     isolated = isolated or swallowed(prompt, url, model, output_dir, effort)
     if url:
         url = normalize_url(url)

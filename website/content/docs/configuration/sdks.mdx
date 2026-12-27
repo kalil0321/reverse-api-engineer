@@ -69,10 +69,14 @@ Install `"reverse-api-engineer[copilot]"`, set up the GitHub Copilot CLI and sig
 
 Set `CURSOR_API_KEY` and install Node.js 22.13 or later with npm. The bridge installs SDK dependencies under `bridges/cursor/node_modules` in the Python package as needed.
 
+New Cursor sessions open in the client folder. Resuming keeps the original workspace.
+While credentials are hidden, Cursor skips your settings and MCP servers unless you list sources in `cursor_setting_sources`.
+On Windows or under `/tmp`, Cursor commands can show unmasked output to the model.
+
 | Setting | Layers Cursor loads |
 | --- | --- |
-| `cursor_web_search: true` | Project, user, plugins and team |
-| `cursor_web_search: false` | Project and user |
+| `cursor_web_search: true` with masking off | Project, user, plugins and team |
+| `cursor_web_search: false` with masking off | Project and user |
 | Nonempty `cursor_setting_sources` | The layers you list, overriding `cursor_web_search` |
 
 The layers you select don't guarantee that a specific search tool is available.

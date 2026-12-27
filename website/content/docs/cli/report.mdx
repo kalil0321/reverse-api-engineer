@@ -51,6 +51,11 @@ Each warning has a `code` and a `message`. An empty array alone doesn't establis
 | `report_missing` | No regular report file was available. rae ignores symbolic links. |
 | `report_unreadable` | rae couldn’t read the file as a JSON object, or it exceeded 256 KiB. |
 | `secret_in_report` | A possible credential remained after filtering. rae left out the report. |
+| `credentials_shown` | The browser exposed credentials to the model. |
+| `credentials_in_earlier_turns` | Earlier messages may contain credentials. |
+| `credentials_in_prompt` | Check the prompt and starting URL for credentials. |
+| `stand_ins_left` | Replace the remaining placeholders in `.env`. |
+| `credential_misread` | Check how the client reads a value in `.env`. |
 | `html_in_values` | Sample text looks like HTML or contains HTML entities. |
 | `no_items` | The reported count was zero. |
 | `incomplete_items` | Counts, skipped lists, an extra page or the agent's assessment indicate missing data. |
