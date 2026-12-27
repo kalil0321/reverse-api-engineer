@@ -158,8 +158,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   const { slug } = await params;
   const page = getDocPage(slug);
   if (!page) return {};
+  const pageTitle = page.frontmatter.pageTitle ?? page.frontmatter.title;
+  const title = pageTitle.includes(appName) ? pageTitle : `${pageTitle} · ${appName}`;
   return {
-    title: page.frontmatter.title,
+    title: { absolute: title },
     description: page.frontmatter.description,
     alternates: {
       // The English text under another address is a copy, not a page of its own.
@@ -174,13 +176,13 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     openGraph: {
       type: 'article',
       siteName: appName,
-      title: `${page.frontmatter.title} · ${appName}`,
+      title,
       description: page.frontmatter.description,
       url: page.url,
     },
     twitter: {
       card: 'summary',
-      title: `${page.frontmatter.title} · ${appName}`,
+      title,
       description: page.frontmatter.description,
     },
   };
