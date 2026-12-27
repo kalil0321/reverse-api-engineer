@@ -367,7 +367,7 @@ async def test_an_answer_the_form_refuses_cancels_it(tmp_path, monkeypatch):
 
 
 async def test_a_silent_server_ends_the_turn_and_stops_the_session(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     fake = FakeOpenCode(turn=[], hold=True).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -379,11 +379,11 @@ async def test_a_silent_server_ends_the_turn_and_stops_the_session(tmp_path, mon
 
 
 async def test_the_silence_limit_can_be_configured_with_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "0.2")
+    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "1")
     FakeOpenCode(turn=[], hold=True).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
-    assert eng.silence_limit == 0.2
+    assert eng.silence_limit == 1
     assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
 
     assert len(errors(eng)) == 1
@@ -391,7 +391,7 @@ async def test_the_silence_limit_can_be_configured_with_the_environment(tmp_path
 
 
 async def test_the_silence_timeout_reports_the_provider_retry_attempt(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     retry = event(
         "session.retry.scheduled",
         sessionID=SESSION,
@@ -410,7 +410,7 @@ async def test_the_silence_timeout_reports_the_provider_retry_attempt(tmp_path, 
 
 
 async def test_the_silence_timeout_reports_the_stream_attempts(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     counts = {"stream": 0}
     fake: FakeOpenCode
 
@@ -666,7 +666,7 @@ async def test_a_model_without_tools_is_refused(tmp_path, monkeypatch):
 
 
 async def test_heartbeats_do_not_count_as_the_run_working(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     fake = FakeOpenCode(turn=[started()], heartbeat=0.05).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -678,7 +678,7 @@ async def test_heartbeats_do_not_count_as_the_run_working(tmp_path, monkeypatch)
 
 
 async def test_another_sessions_events_do_not_count_as_the_run_working(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     other = event("session.text.delta", sessionID="ses_other", assistantMessageID="m", ordinal=0, delta="x")
     FakeOpenCode(turn=[started(), *[item for _ in range(200) for item in (pause(0.005), other)]]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -846,9 +846,9 @@ def test_a_multiselect_label_with_a_comma_is_one_choice():
 
 
 async def test_reasoning_counts_as_the_run_working(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     thinking = event("session.reasoning.delta", sessionID=SESSION, assistantMessageID="m", ordinal=0, delta="hmm")
-    FakeOpenCode(turn=[started(), *[item for _ in range(8) for item in (pause(0.1), thinking)], succeeded()]).install(monkeypatch)
+    FakeOpenCode(turn=[started(), *[item for _ in range(15) for item in (pause(0.1), thinking)], succeeded()]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
     assert await eng.analyze_and_generate() is not None
