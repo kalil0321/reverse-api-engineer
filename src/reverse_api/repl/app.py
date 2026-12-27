@@ -76,6 +76,7 @@ class Session:
         self.limits: dict[str, Any] = {}
         self.worker: threading.Thread | None = None
         self.update_checked = False
+        self.left_at: float | None = None  # when the user asked to leave
         self.printed: int | None = None  # how much of the transcript the terminal has, once the user left
         self.buf.on_text_changed += self.menus.reset_palette
         self.buf.on_text_changed += self.screen.drop_selection
@@ -452,23 +453,25 @@ class Session:
         st.cost, st.tokens, st.step, self.bridge.cost_base = 0.0, 0, 0, 0.0
         st.last_client, st.client_name, st.host, st.run_id = None, "", "", None
 
-    def wait_for_run(self, timeout: float = 60) -> None:
-        """After quitting: let a stopped run close its SDK session, sync its files and save its history."""
+    def wait_for_run(self, timeout: float = 60, told: Callable[[], Any] = lambda: None) -> None:
+        """After quitting: let a stopped run close its SDK session, sync its files and save its history. ``told`` is
+        called once the user knows what ctrl+c would lose: from then on it stops the wait."""
         worker = self.worker
         if worker is None:
             return
-        moment = min(timeout, 0.5)
-        with contextlib.suppress(KeyboardInterrupt):  # pressed again before the user is told what it would lose
-            worker.join(moment)
+        now = time.monotonic()
+        worker.join(max(0.0, min(timeout, (self.left_at or now) + 0.5 - now)))
         if not worker.is_alive():
             return
-        with contextlib.suppress(KeyboardInterrupt, OSError, UnicodeError):  # nor does a closed terminal cut the run short
+        with contextlib.suppress(OSError, UnicodeError):  # a closed terminal does not cut the run short
             print(" saving the run… ctrl+c leaves now and can lose it", file=self.real_err, flush=True)
-        with contextlib.suppress(KeyboardInterrupt):  # another ctrl+c: stop waiting, the transcript still prints
-            worker.join(timeout - moment)
+        with contextlib.suppress(KeyboardInterrupt):  # the transcript still prints
+            told()
+            worker.join(timeout)
 
     def end_worker(self) -> None:
         """Asks the open run to end, whatever it is doing. Asked again, it leaves the run's cleanup alone."""
+        self.left_at = self.left_at or time.monotonic()
         with self.bridge.turn:
             self.st.queue.clear()  # nothing new starts on the way out
             self.after_run = None

@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import subprocess
+import sys
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -36,7 +41,7 @@ def test_global_binary_short_circuits_npm():
         return "/fake/agent-browser" if name == "agent-browser" else None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=help_ok) as run:
+        with patch.object(agent_browser, "run_setup", return_value=help_ok) as run:
             st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
     assert st.notices == ()
@@ -54,7 +59,7 @@ def test_global_help_failure():
         return "/broken/ab" if name == "agent-browser" else None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=proc):
+        with patch.object(agent_browser, "run_setup", return_value=proc):
             st = agent_browser.ensure_agent_browser_runtime()
     assert not st.ok
     assert st.error and "failed" in st.error.lower()
@@ -80,7 +85,7 @@ def test_npm_global_install_then_help():
         return help_ok
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_fn):
-        with patch.object(agent_browser.subprocess, "run", side_effect=npm_then_help) as run:
+        with patch.object(agent_browser, "run_setup", side_effect=npm_then_help) as run:
             with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@test"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
@@ -106,7 +111,7 @@ def test_npm_missing_falls_back_npx():
         return None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=help_ok):
+        with patch.object(agent_browser, "run_setup", return_value=help_ok):
             with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@x"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
@@ -151,7 +156,7 @@ def test_global_install_missing_path_falls_back_npx():
         return None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", side_effect=[MagicMock(returncode=0), help_ok]) as run:
+        with patch.object(agent_browser, "run_setup", side_effect=[MagicMock(returncode=0), help_ok]) as run:
             with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@pin"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
@@ -175,7 +180,7 @@ def test_check_only_skips_npm_install():
         return None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=help_ok) as run:
+        with patch.object(agent_browser, "run_setup", return_value=help_ok) as run:
             st = agent_browser.check_agent_browser_runtime()
     assert st.ok
     assert any("npm install -g" in n for n in st.notices)
@@ -197,3 +202,28 @@ def test_check_missing_node_is_error():
         st = agent_browser.check_agent_browser_runtime()
     assert not st.ok
     assert st.error and "node" in st.error.lower()
+
+
+@pytest.mark.parametrize("stopped", [True, False], ids=["run stopped", "too long"])
+def test_a_setup_command_ends_with_the_run(monkeypatch, tmp_path, stopped):
+    started, done = tmp_path / "started", tmp_path / "done"
+    session = MagicMock(stopping=False)
+    monkeypatch.setattr("reverse_api.repl.ledger._bridge", session)
+    code = f"import time; open({str(started)!r}, 'w').close(); time.sleep(2); open({str(done)!r}, 'w').close()"
+
+    def stop_once_started():
+        while not started.exists():
+            time.sleep(0.01)
+        session.stopping = stopped
+
+    threading.Thread(target=stop_once_started, daemon=True).start()
+    with pytest.raises(asyncio.CancelledError if stopped else subprocess.TimeoutExpired):
+        agent_browser.run_setup([sys.executable, "-c", code], timeout=60 if stopped else 0.5)
+    time.sleep(2.2)
+    assert not done.exists(), "the command went on"
+
+
+def test_a_setup_command_gives_what_it_printed():
+    code = "import sys, time; print('out é'); time.sleep(0.5); print('err', file=sys.stderr); sys.exit(3)"
+    done = agent_browser.run_setup([sys.executable, "-X", "utf8", "-c", code], timeout=30)
+    assert (done.returncode, done.stdout.strip(), done.stderr.strip()) == (3, "out é", "err")

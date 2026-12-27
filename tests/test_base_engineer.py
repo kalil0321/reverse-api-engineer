@@ -899,6 +899,28 @@ class TestSyncFolderNaming:
         assert _run(eng, []).result == {"script_path": "api_client.py"}
         eng.ui.sync_error.assert_called_once()
 
+    def test_a_late_file_does_not_hold_the_result_of_a_stopped_run(self, tmp_path, monkeypatch):
+        import threading
+        import time
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        eng.sync.start()
+        eng.sync._naming.join(5)
+        (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
+        opened, watcher = threading.Event(), MagicMock()
+        monkeypatch.setattr("reverse_api.engines.syncing.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        monkeypatch.setattr(eng.sync, "open_watcher", lambda name: (opened.wait(5), (watcher, tmp_path / name))[1])
+        started = time.monotonic()
+        eng.sync.stop()
+        assert time.monotonic() - started < 1 and eng.local_scripts_dir is None
+        opened.set()
+        deadline = time.monotonic() + 5
+        while not watcher.stop.called and time.monotonic() < deadline:
+            time.sleep(0.01)
+        watcher.stop.assert_called_once()
+        assert eng.sync.watcher is None
+
     def test_a_run_stopped_in_a_session_stays_stopped_once_the_session_is_gone(self, tmp_path, monkeypatch):
         eng = self._engineer(tmp_path, monkeypatch)
         session = MagicMock(stopping=False)

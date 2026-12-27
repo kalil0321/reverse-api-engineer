@@ -2564,7 +2564,7 @@ class TestEngineerTarget:
 
         monkeypatch.setattr(entry, "Session", lambda: runs)
         monkeypatch.setattr(runs, "run", AsyncMock())
-        monkeypatch.setattr(runs, "wait_for_run", lambda: None)
+        monkeypatch.setattr(runs, "wait_for_run", lambda told: None)
         monkeypatch.setattr(runs, "print_transcript", lambda over=True: None)
         entry.run_session(mode="engineer", target="nba1")
         assert runs.st.engineer_target == ("nba1", "last night's NBA scores")
@@ -2786,7 +2786,7 @@ class TestReviewedSession:
         async def left():
             return None
 
-        def closing():
+        def closing(told):
             printed.append(capsys.readouterr().out)
             session.view.notice("the history is full")
 
@@ -2804,8 +2804,7 @@ class TestReviewedSession:
         session.print_transcript()
         assert capsys.readouterr().out == ""
 
-    @pytest.mark.parametrize("error", [OSError("gone"), KeyboardInterrupt()], ids=["closed terminal", "ctrl+c again"])
-    def test_leaving_never_cuts_the_run_short(self, app_session, monkeypatch, error):
+    def test_a_closed_terminal_never_cuts_the_run_short(self, app_session, monkeypatch):
         from reverse_api.repl import entry
 
         session, _history = app_session
@@ -2818,7 +2817,7 @@ class TestReviewedSession:
         monkeypatch.setattr(entry, "Session", lambda: session)
         monkeypatch.setattr(session, "run", left)
         monkeypatch.setattr(session, "real_err", MagicMock(write=MagicMock(side_effect=OSError("gone"))))
-        shown = MagicMock(side_effect=[error, None])
+        shown = MagicMock(side_effect=[OSError("gone"), None])
         monkeypatch.setattr(session, "print_transcript", shown)
         entry.run_session()
         assert saved == [True] and shown.call_count == 2
@@ -2853,14 +2852,6 @@ class TestReviewedSession:
         session.print_transcript()
         assert capsys.readouterr().out.count("the whole answer") == 1
 
-    def test_ctrl_c_while_quitting_stops_waiting_for_the_run(self, app_session):
-        session, _history = app_session
-        session.worker = MagicMock(is_alive=MagicMock(return_value=True), join=MagicMock(side_effect=KeyboardInterrupt))
-        try:
-            session.wait_for_run(timeout=5)
-        except KeyboardInterrupt:
-            pytest.fail("the ctrl+c escaped, so the transcript would not print")
-
     @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no SIGHUP")
     @pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
     def test_a_closed_terminal_or_a_kill_while_the_run_is_saved_loses_nothing(self, app_session, monkeypatch, name):
@@ -2886,19 +2877,71 @@ class TestReviewedSession:
                 signal.signal(signum, handler)
         assert saved == [True]
 
-    def test_a_hurried_second_ctrl_c_loses_nothing_before_the_user_is_told(self, app_session, monkeypatch):
+    @pytest.mark.parametrize("when", ["leaving", "printing", "waiting"])
+    def test_a_hurried_second_ctrl_c_loses_nothing_before_the_user_is_told(self, app_session, monkeypatch, when):
+        from reverse_api.repl import entry
+
         session, _history = app_session
-        told, waited = MagicMock(), []
+        order: list[str] = []
+        real_end = session.end_worker
 
-        def join(timeout):
-            waited.append((timeout, told.write.called))
-            if len(waited) == 1:
-                raise KeyboardInterrupt
+        def press(at):
+            if at == when:
+                order.append("ctrl+c")
+                signal.raise_signal(signal.SIGINT)
 
-        session.worker = MagicMock(is_alive=MagicMock(return_value=True), join=join)
+        class Run(threading.Thread):
+            def is_alive(self):
+                press("waiting")
+                return super().is_alive()
+
+        def save():
+            time.sleep(0.8)
+            order.append("saved")
+
+        async def left():
+            session.worker = Run(target=save, daemon=True)
+            session.worker.start()
+
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", left)
+        monkeypatch.setattr(session, "real_err", MagicMock(write=lambda text: order.append("told") if text.strip() else None))
+        monkeypatch.setattr(session, "end_worker", lambda: (press("leaving"), real_end()))
+        monkeypatch.setattr(session, "print_transcript", lambda over=True: over or press("printing"))
+        before = signal.getsignal(signal.SIGINT)
+        entry.run_session()
+        assert order[0] == "ctrl+c" and order[-2:] == ["told", "saved"]
+        assert signal.getsignal(signal.SIGINT) is before
+
+    def test_ctrl_c_stops_the_wait_once_the_user_is_told(self, app_session, monkeypatch):
+        from reverse_api.repl import entry
+
+        session, _history = app_session
+        shown, ended = MagicMock(), threading.Event()
+
+        class Run(threading.Thread):
+            def join(self, timeout=None):
+                if told.write.called:
+                    signal.raise_signal(signal.SIGINT)
+                super().join(timeout)
+
+        async def left():
+            session.worker = Run(target=ended.wait, args=(20,), daemon=True)
+            session.worker.start()
+
+        told = MagicMock()
+        monkeypatch.setattr(entry, "Session", lambda: session)
+        monkeypatch.setattr(session, "run", left)
         monkeypatch.setattr(session, "real_err", told)
-        session.wait_for_run(timeout=5)
-        assert waited == [(0.5, False), (4.5, True)]
+        monkeypatch.setattr(session, "print_transcript", shown)
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)  # ignored when the tests run in the background
+        started = time.monotonic()
+        try:
+            entry.run_session()
+        finally:
+            signal.signal(signal.SIGINT, before)
+            ended.set()
+        assert time.monotonic() - started < 5 and shown.call_count == 2
 
     def test_quitting_waits_for_the_run_to_wrap_up(self, app_session):
         session, _history = app_session

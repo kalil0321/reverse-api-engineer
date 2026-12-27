@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -56,15 +57,7 @@ class ClientSync:
                     return
                 if self.was_stopped() and not has_files(self.engineer.scripts_dir):
                     self._unopened = name  # opened at the end, if the run still writes something
-                    return
-                watcher, local_dir = self.open_watcher(name)
-                with self._lock:
-                    closed = self._closed
-                    if not closed:
-                        self.watcher, self.engineer.local_scripts_dir = watcher, local_dir
-                if closed:
-                    watcher.stop()  # the run ended while its folder opened
-                else:
+                elif local_dir := self.open(name):
                     self.engineer.ui.sync_started(str(local_dir))
             except Exception as e:
                 self.failed(e)
@@ -115,17 +108,36 @@ class ClientSync:
             raise
         return watcher, local_dir
 
+    def open(self, name: str) -> Path | None:
+        """Opens the folder the run is copied to, unless the run ends meanwhile."""
+        watcher, local_dir = self.open_watcher(name)
+        with self._lock:
+            if not self._closed:
+                self.watcher, self.engineer.local_scripts_dir = watcher, local_dir
+                return local_dir
+        watcher.stop()
+        return None
+
+    def open_late(self, name: str) -> None:
+        """For a run stopped before it wrote anything, which wrote something while it ended."""
+        try:
+            if has_files(self.engineer.scripts_dir):
+                self.open(name)
+        except Exception as e:
+            self.failed(e)
+
     def stop(self) -> None:
-        """Stop real-time file sync, once the folder it copies to has its name."""
+        """Stop real-time file sync, once the folder it copies to has its name. The run's result waits for this, so a
+        folder that is too slow to open is given up."""
+        deadline = time.monotonic() + FOLDER_NAME_WAIT + 15
         if self._naming is not None:
             self._naming.join(timeout=FOLDER_NAME_WAIT + 15)
             self._naming = None
         name, self._unopened = self._unopened, None
-        try:
-            if name and has_files(self.engineer.scripts_dir):
-                self.watcher, self.engineer.local_scripts_dir = self.open_watcher(name)
-        except Exception as e:
-            self.failed(e)
+        if name:
+            late = threading.Thread(target=self.open_late, args=(name,), daemon=True)
+            late.start()
+            late.join(timeout=max(0.0, deadline - time.monotonic()))
         with self._lock:
             self._closed = True  # a folder that opens later stops at once
             watcher, self.watcher = self.watcher, None
