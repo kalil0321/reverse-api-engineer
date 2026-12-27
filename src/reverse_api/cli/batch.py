@@ -314,6 +314,10 @@ def _own_opencode_url() -> str | None:
         return f"http://127.0.0.1:{free.getsockname()[1]}"
 
 
+def _private_file(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 class Batch:
     def __init__(self, jobs: list[Job], options: Options, folder: Path, emit: Callable[[dict[str, Any]], None], log: Callable[[str], None]) -> None:
         self.jobs = jobs
@@ -355,12 +359,16 @@ class Batch:
             "log_path": str(log_path) if log_path else None,
         }
         self.results[index] = line
-        with open(self.folder / "results.jsonl", "a", encoding="utf-8") as f:
+        with open(self.folder / "results.jsonl", "a", encoding="utf-8", opener=_private_file) as f:
             f.write(json.dumps(line) + "\n")
         self.emit(line)
         cost = _cost(payload)
-        said = payload["error"] if payload["status"] == "error" else payload.get("script_path")
-        self.log(f"[{len(self.results)}/{len(self.jobs)}] {outcome} {job.url} {'' if cost is None else f'${cost:.2f} '}{said or ''}")
+        site = f"job {index}"
+        with contextlib.suppress(ValueError):
+            site = urllib.parse.urlsplit(job.url).hostname or site
+        # A child's error can repeat the full address or prompt.
+        said = payload.get("error_kind") if payload["status"] == "error" else payload.get("script_path")
+        self.log(f"[{len(self.results)}/{len(self.jobs)}] {outcome} {site} {'' if cost is None else f'${cost:.2f} '}{said or ''}")
 
     def _failure(self, job: Job, error: str | BaseException, kind: str) -> dict[str, Any]:
         payload = _build_agent_payload({}, prompt=job.prompt, url=job.url, output_dir=self.options.output_dir, error=error)
@@ -386,7 +394,7 @@ class Batch:
         started = time.monotonic()
         code: int | None = None
         try:
-            with open(out, "wb") as stdout, open(log_path, "wb") as stderr:
+            with open(out, "wb", opener=_private_file) as stdout, open(log_path, "wb", opener=_private_file) as stderr:
                 proc = await asyncio.create_subprocess_exec(
                     *_command(job, self.options, share),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -467,8 +475,9 @@ def run_batch(
 ) -> dict[str, Any]:
     """Runs every job and returns the summary, which it also emits last. Ctrl-C stops the runs and keeps their results."""
     folder = base / "batch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    folder.mkdir(parents=True)
-    (folder / "results.jsonl").touch()
+    folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700)
+    (folder / "results.jsonl").touch(mode=0o600, exist_ok=False)
     batch = Batch(jobs, options, folder, emit, log)
     interrupted = False
     # A shell starts a background job with SIGINT ignored, and children inherit that: they could not be asked to stop.

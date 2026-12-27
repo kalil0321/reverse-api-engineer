@@ -30,9 +30,8 @@ class ClientSync:
 
     def folder_name(self) -> str:
         """The name of the run's copy under ./scripts."""
-        # A model is asked, outside any budget. Not for a session only opened, which is to cost nothing until it is
-        # written to, nor for a run already stopped.
-        paid = self.engineer.max_cost is None and not self.engineer.resume_session
+        # The naming request runs outside the session's sandbox and budget.
+        paid = not self.engineer.sandboxed and self.engineer.max_cost is None and not self.engineer.resume_session
 
         def wanted() -> bool:
             return not (self.is_closed() or self.was_stopped())

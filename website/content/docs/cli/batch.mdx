@@ -48,13 +48,16 @@ reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}"
   --max-cost 0.50 --max-total-cost 1 > results.ndjson
 ```
 
-Before launching a job, rae divides the unreserved budget among all waiting jobs, including this one. If the share is under one cent, the job gets a `budget_exceeded` result without starting. Otherwise `--max-cost` can lower the share further.
+rae divides the available budget among waiting jobs. If there is less than a cent per job, it allocates one cent at a time in input order.
+`--max-cost` can lower each share. Once less than a cent remains and all active jobs finish, waiting jobs get `budget_exceeded`.
 
-Unused funds go back into the pool. If a job reports no cost, rae counts its full reservation when scheduling more jobs. The summary adds only reported costs, and calls in progress can exceed their limits before usage arrives.
+Unused funds go back into the pool. If a job reports no cost, rae counts its full reservation when scheduling more jobs.
+Calls in progress can exceed their limits before usage arrives.
 
 ## Read the results
 
-Progress goes to standard error. Standard output gives you one `result` per line in completion order, then a `summary`.
+Progress on stderr shows only the host from each URL. Standard output gives one `result` per line in completion order, then a `summary`.
+Keep the output private. Both stdout and `results.jsonl` include the full input, URL with query string and expanded prompt.
 
 Each result includes the [agent fields](/docs/cli/scripted-usage) plus these fields.
 
@@ -91,13 +94,14 @@ Each earlier success skips one matching occurrence. rae matches the normalized U
 
 ## Details
 
-Under the output root, `batch/<timestamp>-<suffix>/results.jsonl` holds the result lines. Started jobs also have numbered files such as `0000.json` and `0000.log`.
+Under the output root, `batch/<timestamp>-<suffix>/results.jsonl` holds the result lines. Started jobs also have `0000.json`, `0000.log` and so on.
+On macOS and Linux, rae creates batch folders with mode `0700` and files with `0600`.
 
 | Summary fields | Meaning |
 | --- | --- |
 | `schema_version`, `status`, `interrupted` | Format, overall result and whether the batch stopped early. Check `interrupted` even on success. |
 | `total`, `skipped`, `ok`, `failed`, `not_run` | `total` excludes skipped jobs. A budget refusal with a result counts as failed. `not_run` counts jobs without results. |
 | `outcomes`, `with_warnings` | Counts by outcome and number of results with warnings. |
-| `total_cost_usd`, `results_path` | Sum of reported costs and location of the saved result lines. |
+| `total_cost_usd`, `results_path` | Sum of reported costs (`null` if a job reports a `null` cost) and path to the saved results. |
 
 With a summary, rae exits with `0` if every remaining job succeeded and `1` otherwise. Invalid input or options give `2`. A policy refusal can stop the command before the summary.

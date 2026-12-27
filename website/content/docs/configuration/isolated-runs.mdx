@@ -96,6 +96,8 @@ If an operation is missing, narrow the origins or record a shorter task. rae sto
 
 ### Which files rae saves
 
-rae checks the answer and scans staged files for possible secrets. The client is required. Allowed extras include `README.md`, `.env.example` and a language-specific dependency file where applicable.
+Before replacing the folder, rae scans for secrets and requires a nonempty client and `README.md`.
+If it detects a credential read from the environment, it also requires a nonempty `.env.example`.
+The model may include a dependency file. Its versions are untested.
 
 Java, C# and PowerShell clients may need additional files that isolated generation leaves out.

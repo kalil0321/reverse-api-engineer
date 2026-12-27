@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -25,7 +26,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from .. import prompts
-from ..checks.secrets import _is_link, format_findings, scan_output_dir
+from ..checks.secrets import _is_link, format_findings, reads_as_credential, scan_output_dir
 from ..engines.ollama.retry import attempts_suffix, request_with_retry, retry_suffix
 from ..engines.ollama.runtime import ollama_base_url
 from ..engines.opencode.client import HTTP_RETRY_ATTEMPTS, is_transient_http_status, retry_backoff_delay
@@ -66,6 +67,11 @@ _DEPENDENCY_FILES = {
     "php": "composer.json",
     "ruby": "Gemfile",
 }
+_ENV_READ = re.compile(
+    r"""(?:\b(?:getenv|lookupenv|getenvironmentvariable|environ\.get|env\.fetch)\s*\(\s*["']"""
+    r"""|\b(?:environ|env|_env)\s*\[\s*["']|\bprocess\.env\.|\$env:)([a-z_]\w*)""",
+    re.IGNORECASE,
+)
 _ANSWER = {
     "type": "object",
     "properties": {
@@ -354,6 +360,10 @@ def _write(files: dict[str, str], destination: Path) -> Path:
         findings = scan_output_dir(client)
         if findings:
             raise Refused(format_findings(findings), "secret_in_output")
+        if not files.get("README.md", "").strip():
+            raise Refused("the model's answer has no README.md")
+        if not files.get(".env.example", "").strip() and any(reads_as_credential(name) for name in _ENV_READ.findall(files[client.name])):
+            raise Refused("the client reads credentials but the model's answer has no .env.example")
         if old_marker != _previous_marker(destination):
             raise Refused(f"{destination} changed during the run", "permission_denied")
         if old_marker:

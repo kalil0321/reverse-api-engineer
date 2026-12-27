@@ -15,6 +15,9 @@ from reverse_api.engines.claude.engineer import ClaudeEngineer
 from reverse_api.engines.claude.sandbox import Sandbox
 from reverse_api.paths import get_scripts_dir
 from reverse_api.runs import context
+from reverse_api.runs.capture import run_auto_capture
+from reverse_api.runs.engineering import run_engineer
+from tests.fake_secrets import fake_secret
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +158,39 @@ def test_an_engineer_run_starts_its_session_in_the_sandbox(tmp_path, sandboxed):
     assert bool(seen[0].sandbox) is sandboxed
     assert seen[0].permission_mode == ("default" if sandboxed else "acceptEdits")
     assert ("**Sandbox:**" in str(seen[0].system_prompt) + "".join(engineer._run_prompts())) is sandboxed
+
+
+@pytest.mark.parametrize("live", [True, False], ids=["agent-sync", "engineer-final-copy"])
+def test_sandbox_names_the_copy_without_a_second_claude_client(tmp_path, monkeypatch, live):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SHOP_API_TOKEN", fake_secret())
+    context.config_manager.set("claude_setting_sources", ["user", "project"])
+    context.config_manager.set("real_time_sync", live)
+    sandbox.choose(True)
+
+    async def write(engineer, client):
+        script = engineer.scripts_dir / "api_client.py"
+        script.write_text("print([])")
+        return {"script_path": str(script)}
+
+    with (
+        patch("reverse_api.engines.sandbox._missing_programs", return_value=None),
+        patch("reverse_api.runs.sync.Observer"),
+        patch("claude_agent_sdk.ClaudeSDKClient") as sdk,
+        patch("reverse_api.engines.claude.engineer.ClaudeSDKClient", sdk),
+        patch.object(ClaudeEngineer, "_process_streaming_response", write),
+    ):
+        if live:
+            run_auto_capture("list jobs", headless=True, interactive=False)
+        else:
+            har = tmp_path / "recording.har"
+            har.write_text("{}")
+            run_engineer("run1", har_path=har, prompt="list jobs", interactive=False)
+
+    sdk.assert_called_once()
+    options = sdk.call_args.kwargs["options"]
+    assert options.sandbox["enabled"] and options.setting_sources == [] and options.env["SHOP_API_TOKEN"] == ""
+    assert (tmp_path / "scripts/list_jobs/api_client.py").read_text() == "print([])"
 
 
 @pytest.mark.parametrize(

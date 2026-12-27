@@ -15,6 +15,8 @@ from typing import TypedDict
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from .clients import skip_sync_path as _should_skip_path
+
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
     """A new folder under ``base_path``, created here so no two runs ever share one: ``base_name``, or that name with
@@ -364,30 +366,6 @@ class FileSyncWatcher:
 def has_files(source_dir: Path) -> bool:
     """Whether there is something to copy."""
     return any(item.is_file() and not item.is_symlink() and not _should_skip_path(item.relative_to(source_dir)) for item in source_dir.rglob("*"))
-
-
-def _should_skip_path(relative_path: Path) -> bool:
-    """Check if a relative path should be skipped during sync.
-
-    Checks for ignored directories (node_modules, __pycache__) and
-    temporary file patterns (.tmp, .swp, ~-prefixed).
-    """
-    name = relative_path.name
-
-    # Check for ignored directories
-    skip_dirs = {"node_modules", "__pycache__", ".cc-writes"}  # the last one is Claude Code's own
-    if skip_dirs & set(relative_path.parts):
-        return True
-
-    # Check for temporary file patterns
-    if name.endswith(".tmp") or ".tmp." in name:
-        return True
-    if name.startswith(".") and name.endswith(".swp"):
-        return True
-    if name.startswith("~"):
-        return True
-
-    return False
 
 
 def _is_link(st: os.stat_result) -> bool:

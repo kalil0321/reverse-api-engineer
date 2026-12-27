@@ -206,8 +206,7 @@ def run_engineer(
         if local_copy and not enable_sync:
             # Automatically copy to current directory with a readable name
             output_dir_path = Path(result["script_path"]).parent
-            # A name by Claude would be paid outside the budget.
-            name = generate_folder_name(prompt, sdk=sdk) if max_cost is None else _slugify(prompt)
+            name = _slugify(prompt) if sandboxed or max_cost is not None else generate_folder_name(prompt, sdk=sdk)
             base_name = safe_folder_name(name, run_id)
 
             from .sync import sync_directory_once

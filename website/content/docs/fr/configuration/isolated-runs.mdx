@@ -96,6 +96,8 @@ S’il manque une opération, réduisez la liste des origines ou enregistrez une
 
 ### Quels fichiers rae enregistre-t-il ?
 
-rae vérifie la réponse et recherche d’éventuels secrets dans les fichiers avant de les enregistrer. Le client est obligatoire. Les fichiers supplémentaires autorisés comprennent `README.md`, `.env.example` et, le cas échéant, un fichier de dépendances propre au langage.
+Avant de remplacer le dossier, rae recherche les secrets et exige un client et un `README.md` non vides.
+Si le client lit des identifiants dans l’environnement et que rae le détecte, il faut aussi un `.env.example` non vide.
+Le modèle peut fournir un fichier de dépendances. Les versions indiquées ne sont pas testées.
 
 Les clients Java, C# et PowerShell peuvent nécessiter des fichiers supplémentaires que la génération isolée ne fournit pas.

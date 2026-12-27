@@ -27,7 +27,8 @@ reverse-api-engineer show --json
 | `-m`、`--mode` | 精确匹配记录中的模式，比如 `manual`、`auto`、`chrome-mcp` 或 `agent-browser`。这里的 `-m` 指模式。 |
 | `-n`、`--limit` | 限制筛选后保留的记录数。请使用正整数。 |
 
-`list --json` 的每条记录都包含 `run_id`、`prompt`、`timestamp`、`model`、`mode`、`sdk`、`cost`、`script_dir`、`files`、`file_count` 和 `local_path`。查看 `script_dir` 和 `files` 就能知道这次运行实际生成了哪些文件。rae 按文件名匹配项目副本，所以 `local_path` 可能对应多个匹配项。
+`list --json` 的每条记录都包含 `run_id`、`prompt`、`timestamp`、`model`、`mode`、`sdk`、`cost`、`script_dir`、`files`、`file_count` 和 `local_path`。
+查看 `script_dir` 和 `files` 就能找到原始输出。只有一个项目副本的文件名和内容都匹配时，`list` 和 `show` 才会给出 `local_path`，否则为 `null`。
 
 查询成功时，`show --json` 还会返回以下字段。
 

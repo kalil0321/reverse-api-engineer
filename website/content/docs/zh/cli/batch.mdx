@@ -48,13 +48,14 @@ reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}"
   --max-cost 0.50 --max-total-cost 1 > results.ndjson
 ```
 
-每次启动任务前，rae 会把尚未预留的预算平分给所有等待中的任务，包括当前任务。如果分到的金额不足 1 美分，任务不会启动，直接返回 `budget_exceeded`。否则，`--max-cost` 还可以进一步限制这笔额度。
+rae 会把可用预算平分给等待中的任务。如果平均每个任务不足 1 美分，就按输入顺序每次分配 1 美分。`--max-cost` 可以进一步限制每份额度。所有运行中的任务结束后，如果余额不足 1 美分，等待中的任务会收到 `budget_exceeded`。
 
-没用完的金额会退回共享预算。如果任务没有上报费用，rae 在安排后续任务时会把预留额度全部算作已用预算。汇总只统计已上报的费用。在收到用量数据前，正在进行的调用可能已经超出限额。
+没用完的金额会退回共享预算。如果任务没有上报费用，rae 在安排后续任务时会把预留额度全部算作已用预算。在收到用量数据前，正在进行的调用可能已经超出限额。
 
 ## 查看结果
 
-进度写入标准错误。标准输出按任务完成顺序每行输出一条 `result`，最后输出一条 `summary`。
+进度写入标准错误，网址只显示主机名。标准输出按任务完成顺序每行输出一条 `result`，最后输出一条 `summary`。
+请妥善保管结果。标准输出和 `results.jsonl` 都会保留完整输入、含查询参数的网址和替换后的 prompt。
 
 除了 [agent 返回的字段](/docs/cli/scripted-usage)，每条结果还包含以下字段。
 
@@ -92,12 +93,13 @@ reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}"
 ## 更多细节
 
 在输出根目录下，`batch/<timestamp>-<suffix>/results.jsonl` 逐行保存结果。已启动的任务还会有带编号的文件，比如 `0000.json` 和 `0000.log`。
+在 macOS 和 Linux 上，rae 创建的批次目录权限为 `0700`，文件权限为 `0600`。
 
 | 汇总字段 | 含义 |
 | --- | --- |
 | `schema_version`、`status`、`interrupted` | 格式、整体结果和整批任务是否提前停止。即使成功，也要检查 `interrupted`。 |
 | `total`、`skipped`、`ok`、`failed`、`not_run` | `total` 不含跳过的任务。因预算不足而未启动但有结果的任务算失败。`not_run` 统计没有结果的任务。 |
 | `outcomes`、`with_warnings` | 各类结果的数量，以及带有警告的结果数量。 |
-| `total_cost_usd`、`results_path` | 已上报的费用总和，以及保存各行结果的文件路径。 |
+| `total_cost_usd`、`results_path` | 已上报的费用总和（若有任务上报的费用为 `null`，总和也为 `null`），以及保存结果的文件路径。 |
 
 如果生成了汇总，剩余任务全部成功时，rae 的退出码为 `0`，否则为 `1`。输入或选项无效时返回 `2`。如果策略拒绝执行，命令可能在输出汇总前就停止。
