@@ -10,6 +10,7 @@ const BASE_URL = '/docs';
 
 export interface DocFrontmatter {
   title: string;
+  pageTitle?: string;
   description?: string;
 }
 
