@@ -372,7 +372,7 @@ class TestCli:
         from reverse_api.engines.runner import run_reverse_engineering
 
         record = MagicMock()
-        engine = MagicMock()
+        engine = MagicMock(run_id="r1")
         engine.analyze_and_generate = AsyncMock(return_value={"script_path": "x"})
         with patch("reverse_api.engines.cursor.engineer.CursorEngineer", return_value=engine):
             run_reverse_engineering(run_id="r1", har_path=har_path, prompt="p", sdk="cursor", resume_session="agent-1", on_session=record)

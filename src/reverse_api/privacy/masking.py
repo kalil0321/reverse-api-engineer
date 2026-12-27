@@ -10,11 +10,10 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS
+from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
 from .judging import (
     holds_value,
     is_code,
-    is_cookie_attribute,
     is_generated,
     is_literal,
     is_saved_credential,
@@ -27,23 +26,20 @@ from .prose import without_told
 from .vault import Vault, in_every_text
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
-_HAR_KEYS = frozenset({"headers", "cookies", "url", "redirectURL", "queryString", "postData", "content"})
+_HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
 _COOKIE_HEADERS = frozenset({"cookie", "set-cookie", "set-cookie2"})
 _AUTH_HEADERS = frozenset({"authorization", "proxy-authorization"})
 
 _HEADER_LINE_RE = re.compile(r"(?m)^(?P<lead>[ \t>*<-]{0,16})(?P<name>[A-Za-z][\w-]{1,63})(?P<sep>[ \t]{0,4}:[ \t]{0,4})(?P<value>\S[^\r\n]*)")
 _HEADER_SOURCE_RE = re.compile(
-    r"""(?:str|string|bytes|Optional|None|dict|list)\b|(?:[\w-]+[ =])?(?:[$<{`]|(?:process\.env|os\.environ)\b)"""
+    r"""(?:str|string|bytes|Optional|None|dict|list)\b|[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+$|(?:[\w-]+[ =])?(?:[$<{`]|(?:process\.env|os\.environ)\b)"""
 )
 # A field's name and the opening quote of its value; the quotes carry backslashes when the JSON is itself in a string.
-_FIELD_RE = re.compile(r"""(?P<around>\\{0,7}["'])(?P<name>[\w.$:-]{2,64})(?P=around)\s{0,8}:\s{0,8}(?P<q>\\{0,7}["'])""")
+_FIELD_RE = re.compile(r"""(?<![\w.-])(?P<around>\\{0,7}["']|)(?P<name>[\w.$:-]{2,64})(?P=around)\s{0,8}:\s{0,8}(?P<q>\\{0,7}["'])""")
 _NUMBER_RE = re.compile(r"""(?P<lead>(?P<q>\\{0,7}["'])(?P<name>[\w.$:-]{2,64})(?P=q)\s{0,8}:\s{0,8})(?P<value>\d{4,64})(?![\w.+-])""")
-# A stand-in with no quotes, where JSON has a number.
-_BARE_RE = re.compile(r"(?<=[\s:,\[])hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?=\s{0,64}[,\]}])")
 _SHORT = 2_000
 _LONGEST_VALUE = 65_536
 _WORD_RE = re.compile(r"[^\s,\"']+")
-_PRINTED_WORD_RE = re.compile(r"(?<!\S)[A-Za-z]{16,}(?!\S)(?![ \t]*[=:(])")
 _NEXT_COOKIE_RE = re.compile(r"(\n|,\s{0,4}(?=[^\s;,=]{1,128}=))")
 _ESCAPE_REST_RE = re.compile(r"^(?:u0022|u0027|(?:25){0,3}(?:2[0267]|3[AaFfDd]|7[Bb]))")
 _ASSIGNED_RE = re.compile(
@@ -67,7 +63,7 @@ _NEAR_RE = re.compile(
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
 _VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
 _COOKIES_RE = re.compile(
-    rf"""(?i)(?:set-)?cookies?{_BETWEEN}{{1,16}}+"""
+    rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
 )
 _COOKIE_OPTION_RE = re.compile(r"""(?P<lead>\s(?:-b|--cookie)[ =]{1,4}(?P<q>["']))(?P<value>[^"'\r\n]{6,8192})(?P=q)""")
@@ -101,7 +97,7 @@ def _in_fields(text: str, hide: Callable[[str, str], str | None]) -> str:
         start, quote = field.end(), field["q"]
         at = start - len(quote)  # the value may hold fields of its own
         end = start
-        while (end := text.find(quote, end, start + _LONGEST_VALUE)) > start and text[end - 1] == "\\":
+        while (end := text.find(quote, end, start + _LONGEST_VALUE)) > start and _preceding_slashes(text, end, start) % (2 * len(quote)):
             end += len(quote)  # a quote inside the value
         if end <= start or (hidden := hide(field["name"], text[start:end])) is None:
             continue
@@ -134,10 +130,34 @@ def _as_read(value: str) -> str:
     return value
 
 
+def _header(name: str) -> bool:
+    low = name.lower()
+    return low in _COOKIE_HEADERS or low in _AUTH_HEADERS or (low.startswith("x-") and names_a_credential(low))
+
+
 class Masker:
     def __init__(self, vault: Vault) -> None:
         self.vault = vault
         self._short: dict[str, str] = {}
+
+    def _json_text(self, text: str, change: Callable[[Any], Any]) -> str | None:
+        if text.lstrip()[:1] not in ("{", "[", '"'):
+            return None
+        try:
+            data = json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+        shown = change(data)
+        if data == shown:
+            return text
+        # Keep the file's spacing and escapes if the exact replacements give the same data.
+        original = self.vault.without_known(text)
+        try:
+            if original != text and json.loads(original) == shown:
+                return original
+        except ValueError:
+            pass
+        return text.replace(text.strip(), json.dumps(shown, ensure_ascii=text.isascii()), 1)
 
     def _sits(self, value: str) -> bool:
         """Whether what stands in a credential's place is one, in a text that may be code."""
@@ -151,7 +171,7 @@ class Masker:
         for part in value.split(";"):
             name, eq, held = part.partition("=")
             bare = held.strip().strip('"')
-            hides = len(bare) >= 6 and not is_cookie_attribute(name) and (not literal or self._sits(bare))
+            hides = len(bare) >= 6 and (not literal or self._sits(bare))
             parts.append(name + eq + (held.replace(bare, self.vault.hide(bare, name.strip()), 1) if hides else held))
         return ";".join(parts)
 
@@ -184,39 +204,29 @@ class Masker:
         bare = text.strip()
         if bare and self.vault.knows(bare):
             return text.replace(bare, self.vault.hide(bare, "printed"), 1)
+        if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
+            return shown
         text = masked_form(text, self.vault.hide)
-        shown = str(self._without_known(self._sure(self.vault.without_phrases(text), literal=True)))
-        if self.vault.has_plain:
-            shown = _PRINTED_WORD_RE.sub(lambda m: found[1] if (found := self.vault.plain_at(m[0], 0)) else m[0], shown)
-        return self._still_json(text, shown, lambda data: self._without_known(self._json(self.vault.without_phrases(data), "", False)))
+        return str(self.without_known(self._sure(self.vault.without_phrases(text), literal=True)))
 
-    def _still_json(self, text: str, masked: str, again: Callable[[Any], Any]) -> str:
-        """The masked text, made ``again`` from the decoded data when a number replaced in it, or in a text of it, needs quotes."""
-        if masked == text or text.lstrip()[:1] not in ("{", "[") or not _BARE_RE.search(masked):
-            return masked
-        try:
-            return json.dumps(again(json.loads(text)), ensure_ascii=text.isascii())
-        except (ValueError, RecursionError):
-            return masked
+    def _printed_header(self, name: str, value: str) -> str:
+        return self.header(name, value, literal=_HEADER_SOURCE_RE.match(value) is not None)
 
     def _sure(self, text: str, *, literal: bool = False) -> str:
         """Without what is a credential by its own form, or by where it stands."""
         hide = self.vault.hide
 
         def field(name: str, value: str) -> str | None:
-            if name.lower() in _COOKIE_HEADERS | _AUTH_HEADERS:
-                return self.header(name, value, literal=literal)
+            if _header(name):
+                return self._printed_header(name, value)
             plain = _unescaped(value)
             return hide(plain, name) if names_a_credential(name) and (self.vault.knows(plain) or is_written_out(name, plain)) else None
 
         def line(m: re.Match[str]) -> str:
-            low = m["name"].lower()
-            is_header = low in _COOKIE_HEADERS or low in _AUTH_HEADERS or (low.startswith("x-") and names_a_credential(low))
-            if not is_header:
+            name, value = m["name"], m["value"]
+            if not _header(name):
                 return m[0]
-            value = m["value"]
-            source = literal and _HEADER_SOURCE_RE.match(value) is not None
-            return _put(m, "value", self.header(low, value, literal=source))
+            return _put(m, "value", self._printed_header(name, value) if literal else self.header(name, value))
 
         def cookie(m: re.Match[str]) -> str:
             """A value beside a name, in what may be a cookie of the browser."""
@@ -238,7 +248,7 @@ class Masker:
             text = _in_fields(text, field)
             text = _PARAMETER_RE.sub(lambda m: _put(m, "value", hide(m["value"], m["name"])) if signs_in(m["name"], m["value"]) else m[0], text)
         if "ookie" in text or "OOKIE" in text:
-            text = _COOKIES_RE.sub(lambda m: _put(m, "value", self.set_cookie(self.cookies(m["value"], literal=True), literal=True)), text)
+            text = _COOKIES_RE.sub(lambda m: _put(m, "value", self.header(m["name"], m["value"], literal=True)), text)
         text = _COOKIE_OPTION_RE.sub(lambda m: _put(m, "value", self.cookies(m["value"], literal=True)), text)
         text = _USER_OPTION_RE.sub(lambda m: _put(m, "value", hide(m["value"], "password")) if self._sits(m["value"]) else m[0], text)
         for sign, pattern in _BESIDE_A_NAME:
@@ -248,13 +258,14 @@ class Masker:
             text = _TAG_RE.sub(lambda m: self._tag(m, literal), text)
         return _NEAR_RE.sub(self._near, text)
 
-    def _without_known(self, value: Any) -> Any:
+    def without_known(self, value: Any) -> Any:
         """A text or decoded JSON without the values known from elsewhere, found late or early."""
         plain = self.vault.has_plain
 
         def change(text: str) -> str:
-            shown = self.vault.without_known(self._plain_known(text) if plain else text, up_to_date=True)
-            return self._still_json(text, shown, self._without_known)
+            if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
+                return shown
+            return self.vault.without_known(self._plain_known(text) if plain else text, up_to_date=True)
 
         return in_every_text(value, change)
 
@@ -290,26 +301,27 @@ class Masker:
 
     def text(self, text: str, *, cookies: bool = False) -> str:
         """What a page or a request holds, in any format. ``cookies`` when a script read the page's cookies."""
-        shown = str(self._without_known(self._recognized(self.vault.without_phrases(text), cookies=cookies)))
-        return self._still_json(text, shown, lambda data: self._without_known(self._json(self.vault.without_phrases(data), "", cookies)))
+        return str(self.without_known(self._recognized(text, cookies=cookies)))
 
     def _recognized(self, text: str, *, cookies: bool = False) -> str:
-        """Without the credentials that show by their form or their name; the values known from elsewhere stay."""
+        """A recording repeats the same headers and addresses in each request."""
         if len(text) < 6:
             return text
-        if len(text) > _SHORT or cookies:
-            return self._still_json(text, self._read(text, cookies), lambda data: self._json(data, "", cookies))
-        # A recording repeats the same headers and addresses in each request.
-        if (masked := self._short.get(text)) is None:
+        cache = len(text) <= _SHORT and not cookies
+        if cache and text in self._short:
+            return self._short[text]
+        masked = self._json_text(text, lambda data: self._json(data, "", cookies))
+        if masked is None:
+            masked = self._read(self.vault.without_phrases(text), cookies)
+        if cache:
             if len(self._short) > 20_000:
                 self._short.clear()
-            masked = self._still_json(text, self._read(text, cookies), lambda data: self._json(data, "", cookies))
             self._short[text] = masked
         return masked
 
     def _read(self, text: str, cookies: bool) -> str:
         def field(name: str, value: str) -> str | None:
-            if name.lower() in _COOKIE_HEADERS | _AUTH_HEADERS:
+            if _header(name):
                 return self.header(name, value)
             return self.vault.hide(_unescaped(value), name) if names_a_credential(name) and holds_value(name, value) else None
 
@@ -352,39 +364,39 @@ class Masker:
 
     def json(self, value: Any, *, cookies: bool = False) -> Any:
         """Decoded JSON, its shape unchanged."""
-        return self._without_known(self._json(self.vault.without_phrases(value), "", cookies))
+        return self.without_known(self._json(value, "", cookies))
 
-    def _json(self, value: Any, name: str, cookies: bool) -> Any:
+    def _json(self, value: Any, name: str, cookies: bool, *, literal: bool = False) -> Any:
+        low = name.lower()
         if isinstance(value, dict):
-            if isinstance(value.get("name"), str) and isinstance(value.get("value"), str):  # how a HAR lists headers
-                return {**{k: self._json(v, k, cookies) for k, v in value.items()}, "value": self.header(value["name"], value["value"])}
-            if name.lower().endswith("headers"):
-                return {k: self.header(k, v) if isinstance(v, str) else self._json(v, k, cookies) for k, v in value.items()}
-            return {k: self._json(v, k, cookies) for k, v in value.items()}
+            item = {k: self._json(v, k, cookies, literal=literal) for k, v in value.items()}
+            if isinstance(value.get("name"), str) and isinstance(value.get("value"), str):
+                key, held = value["name"], value["value"]
+                if cookies or low.endswith("cookies") or "domain" in value:
+                    item["value"] = self.vault.hide(held, key) if len(held) >= 6 else held
+                elif _header(key) or low.endswith("headers"):
+                    item["value"] = self.header(key, held)
+                elif names_a_credential(key):
+                    item["value"] = self._json(held, key, cookies, literal=literal)
+            return item
         if isinstance(value, list):
-            return [self._json(v, name, cookies) for v in value]
+            return [self._json(v, name, cookies, literal=literal) for v in value]
         if isinstance(value, int) and not isinstance(value, bool):
-            return value if (hidden := self._hidden_number(name, str(value))) is None else hidden
+            return value if (hidden := self._hidden_number(name, str(value), literal)) is None else hidden
         if not isinstance(value, str):
             return value
-        if name.lower() in _COOKIE_HEADERS and "=" in value:
-            return self.header(name, value)
-        if name and names_a_credential(name) and holds_value(name, value):
-            return self.vault.hide(value, name)
-        return self._recognized(value, cookies=cookies)
+        if _header(name) and (low not in _AUTH_HEADERS or "=" in value or len(value.split()) <= 2):
+            return self._printed_header(name, value) if literal else self.header(name, value)
+        if name and names_a_credential(name):
+            if not literal and holds_value(name, value, decoded=True):
+                return self.vault.hide(value, name)
+            if literal and (self.vault.knows(value) or is_written_out(name, value) or is_generated(value)):
+                return self.vault.hide(value, name)
+        return self.known(value) if literal else self._recognized(value, cookies=cookies)
 
     def _message(self, message: dict[str, Any]) -> None:
         for key in message.keys() - _HAR_KEYS:
             message[key] = self._json(message[key], key, False)
-        headers = message.get("headers") or []
-        if isinstance(headers, dict):
-            message["headers"] = self._json(headers, "headers", False)
-        for header in headers:
-            if isinstance(header, dict) and isinstance(header.get("value"), str):
-                header["value"] = self.header(str(header.get("name")), header["value"])
-        for cookie in message.get("cookies") or []:
-            if isinstance(cookie, dict) and isinstance(cookie.get("value"), str) and len(cookie["value"]) >= 6:
-                cookie["value"] = self.vault.hide(cookie["value"], str(cookie.get("name")))
         if isinstance(message.get("url"), str):
             message["url"] = self._recognized(message["url"])
         if isinstance(message.get("redirectURL"), str):
@@ -430,7 +442,7 @@ class Masker:
         is_json = "json" in str(content.get("mimeType"))
 
         def mask(text: str) -> str:
-            shown = str(self._without_known(text))
+            shown = str(self.without_known(text))
             return json.dumps(shown.strip()) if is_json and shown != text and text.strip().isdigit() else shown
 
         if content.get("encoding") == "base64":
@@ -440,7 +452,6 @@ class Masker:
 
     def har(self, har: Any) -> str:
         """A recording, as text. A second pass takes the values found late out of the entries that came before."""
-        har = self.vault.without_phrases(har)
         log = har.get("log") or {}
         for key in log.keys() - {"entries"}:
             log[key] = self._json(log[key], key, False)
@@ -450,8 +461,12 @@ class Masker:
             for side in ("request", "response"):
                 if isinstance(entry.get(side), dict):
                     self._message(entry[side])
-        for entry in log.get("entries") or []:
+        return self.har_again(har)
+
+    def har_again(self, har: Any) -> str:
+        """A masked recording without the values that something else told since."""
+        for entry in (har.get("log") or {}).get("entries") or []:
             for content in ((entry.get("request") or {}).get("postData"), (entry.get("response") or {}).get("content")):
                 if isinstance(content, dict) and isinstance(content.get("text"), str):
                     self._late(content)
-        return json.dumps(self._without_known(har), ensure_ascii=False)
+        return json.dumps(self.without_known(har), ensure_ascii=False)

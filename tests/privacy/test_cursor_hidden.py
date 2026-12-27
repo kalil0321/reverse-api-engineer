@@ -13,9 +13,11 @@ from reverse_api.engines.cursor.hidden import out_of_reach
 from reverse_api.engines.runner import run_engine
 from reverse_api.privacy import run as privacy
 from reverse_api.runs import context
-from reverse_api.runs.purge import remove, traces
+from reverse_api.runs.files import working
+from reverse_api.runs.records import session_recorder
 from tests.fake_secrets import fake_secret
 from tests.privacy.test_engines import RUN, build
+from tests.test_purge_command import purge
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32" or not shutil.which("node") or bridge._cursor_node_version_error() is not None, reason="needs Node 22.13 and bash"
@@ -204,11 +206,17 @@ def test_a_run_that_shows_them_keeps_cursors_own_tools(cursor):
 
 def test_what_a_purge_of_the_run_leaves_holds_no_credential(cursor, tmp_path):
     secret = fake_secret("a7Q")
-    cursor([{"shell": f"cat {tmp_path}/har/{RUN}/recording.har"}], secret=secret)
     context.session_manager.add_run(RUN, "the jobs", sdk="cursor", paths={"har_dir": str(tmp_path / "har" / RUN)})
-    found = traces(context.session_manager, str(tmp_path), only=True)
-    assert found[RUN].recorded and all(path.is_relative_to(tmp_path.resolve()) for path in found[RUN].recorded)
-    assert remove(found[RUN].recorded) == []
+
+    def before(eng):
+        eng.on_session = session_recorder(RUN, "engineer", "cursor", None, str(tmp_path))
+
+    with working(RUN):
+        cursor([{"shell": f"cat {tmp_path}/har/{RUN}/recording.har"}], secret=secret, before=before)
+    assert context.session_manager.get_run(RUN)["sdk_session"]["id"]
+    said = purge(RUN, "-o", str(tmp_path), "--yes", "--json")
+    assert said["folders"] == [str(tmp_path.resolve())] and said["runs"] == [RUN] and said["conversation_copies"] == ["cursor"]
+    assert not (tmp_path / "har" / RUN).exists() and not (tmp_path / "messages" / f"{RUN}.jsonl").exists()
     left = [path for path in tmp_path.rglob("*") if path.is_file()]
     assert tmp_path / "cursor-store.jsonl" in left and not [path for path in left if secret.encode() in path.read_bytes()]
 

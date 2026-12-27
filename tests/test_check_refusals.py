@@ -11,6 +11,8 @@ ENVELOPE = {"data": [], "count": 0, "offset": 0, "limit": 10}
 
 
 @pytest.mark.parametrize("answer", [
+    {"success": False, "message": "Unauthorized"},
+    {"error": "HTTP 403", "data": [], "meta": {"items": [{"id": 1}]}},
     {"error": "HTTP 403", "data": [], "links": [{"href": "help"}]},
     {"error": "HTTP 403", "data": [], "suggested": [{"id": 1}]},
     {"error": "HTTP 403", "data": None, "alternatives": [{"id": 1, "name": "x"}]},
@@ -36,7 +38,6 @@ def test_an_explicit_refusal_is_never_a_good_answer(client, answer, accept):  # 
 @pytest.mark.parametrize(("answer", "status"), [
     ({"code": 403, "message": "You may not read this"}, "blocked"),
     ({"status": "error", "message": "HTTP 401"}, "blocked"),
-    ({"success": False, "message": "Unauthorized"}, "blocked"),
     ({"message": "Forbidden"}, "blocked"),
     ({"detail": "Unauthorized", "request_id": "x"}, "blocked"),
     ([{"message": "Unauthorized"}, {"message": "Unauthorized"}], "blocked"),

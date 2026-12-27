@@ -28,8 +28,8 @@ from ..paths import get_har_dir
 from ..ui.terminal import ERROR_CTA
 from . import context
 from .engineering import run_engineer
+from .files import BATCH_RE, working
 from .naming import generate_run_id, get_timestamp
-from .ownership import BATCH_RE, outputs
 from .records import (
     client_paths,
     default_output,
@@ -124,53 +124,52 @@ def run_manual_capture(
         return {"error": "interrupted", "kept": False}
 
     run_id = generate_run_id()
-    timestamp = get_timestamp()
-    sdk = context.config_manager.get("sdk", "claude")
-    browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
-    if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
-        return {"error": "interrupted", "kept": False}
-    folder = get_har_dir(run_id, output_dir)
-    before = outputs(run_id, folder.parent.parent, [folder])
-    started = False
-    try:
-        har_path = browser.start(start_url=url)
-        started = True
-    finally:
-        if session is not None:
-            session.on_stop = None
-        # A browser that never launched writes no HAR and leaves no run; a capture that failed later keeps its run.
-        if started or browser.har_path.exists():
-            context.session_manager.add_run(
+    with working(run_id):
+        timestamp = get_timestamp()
+        sdk = context.config_manager.get("sdk", "claude")
+        browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
+        if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
+            return {"error": "interrupted", "kept": False}
+        folder = get_har_dir(run_id, output_dir)
+        started = False
+        try:
+            har_path = browser.start(start_url=url)
+            started = True
+        finally:
+            if session is not None:
+                session.on_stop = None
+            # A browser that never launched writes no HAR and leaves no run; a capture that failed later keeps its run.
+            if started or browser.har_path.exists():
+                context.session_manager.add_run(
+                    run_id=run_id,
+                    prompt=prompt,
+                    timestamp=timestamp,
+                    url=url,
+                    model=model,
+                    mode="manual",  # Track mode in history
+                    sdk=sdk,
+                    paths={"har_dir": str(folder)},
+                )
+
+        if browser.stopped or (session is not None and session.stopping):
+            # Stopped rather than finished, or stopped while it was being saved: the capture is saved, and /history can engineer it later.
+            return {"run_id": run_id, "error": "interrupted"}
+
+        if reverse_engineer:
+            # run_engineer records the run; its result tells the session whether it was stopped.
+            return run_engineer(
                 run_id=run_id,
+                har_path=har_path,
                 prompt=prompt,
-                timestamp=timestamp,
-                url=url,
                 model=model,
-                mode="manual",  # Track mode in history
-                sdk=sdk,
-                paths={"har_dir": str(folder)},
-                artifacts={key: value for key, value in outputs(run_id, folder.parent.parent, [folder]).items() if key not in before},
+                output_dir=output_dir,
+                max_cost=max_cost,
             )
-
-    if browser.stopped or (session is not None and session.stopping):
-        # Stopped rather than finished, or stopped while it was being saved: the capture is saved, and /history can engineer it later.
-        return {"run_id": run_id, "error": "interrupted"}
-
-    if reverse_engineer:
-        # run_engineer records the run; its result tells the session whether it was stopped.
-        return run_engineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            max_cost=max_cost,
-        )
-    else:
-        console.print(" [dim]>[/dim] [white]recording complete[/white]")
-        console.print(f" [dim]>[/dim] [white]run_id: {run_id}[/white]")
-        console.print(f" [dim]>[/dim] [dim]use 'reverse-api-engineer engineer {run_id}' to engineer later[/dim]\n")
-    return None
+        else:
+            console.print(" [dim]>[/dim] [white]recording complete[/white]")
+            console.print(f" [dim]>[/dim] [white]run_id: {run_id}[/white]")
+            console.print(f" [dim]>[/dim] [dim]use 'reverse-api-engineer engineer {run_id}' to engineer later[/dim]\n")
+        return None
 
 
 def run_agent_capture(
@@ -360,129 +359,125 @@ def run_auto_capture(
         model = default_model_for_configured_sdk(sdk)
 
     run_id = resume["run_id"] if resume else generate_run_id()
-    timestamp = get_timestamp()
+    with working(run_id):
+        timestamp = get_timestamp()
 
-    mode_label = agent_provider if agent_provider in ("chrome-mcp", "agent-browser") else "auto"
-    if not resume:
-        folder = get_har_dir(run_id, output_dir)
-        paths = {"har_dir": str(folder)}
-        client_dir = folder.parent.parent / "scripts" / run_id
-        new_client = not os.path.lexists(client_dir)
-        batch = Path(os.environ.get("RAE_BATCH_DIR", ""))
-        if batch.parent == folder.parent.parent / "batch" and BATCH_RE.fullmatch(batch.name):
-            paths["batch_dir"] = str(batch)
-        context.session_manager.add_run(
-            run_id=run_id,
-            prompt=prompt,
-            timestamp=timestamp,
-            url=url,
-            model=model,
-            mode=mode_label,
-            sdk=sdk,
-            paths=paths,
-            artifacts={},
-        )
-
-    try:
-        output_language = context.config_manager.get("output_language", "python")
-        from ..engines.base import configured_extras
-
-        # An empty --model leaves the choice to the settings.
-        options = spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume)
-        enable_sync = local_copy and context.config_manager.get("real_time_sync", False)
-        engineer = spec.agent_class()(
-            run_id=run_id,
-            prompt=prompt,
-            output_dir=output_dir,
-            agent_provider=agent_provider,
-            enable_sync=enable_sync,
-            sdk=sdk,
-            output_language=output_language,
-            extras=configured_extras(context.config_manager),
-            interactive=interactive,
-            headless=headless,
-            start_url=url,
-            **options,
-        )
-
-        if not resume and new_client and getattr(engineer, "scripts_dir", None) == client_dir and client_dir.is_dir():
-            context.session_manager.update_run(run_id, paths={"client_dir": str(client_dir)})
-        engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
-        # A resumed run keeps the language of its client, or takes the setting's when it has none.
-        if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
-            console.print(f" [red]error:[/red] {escape(refused['error'])}")
-            return refused
-        engineer.on_session = session_recorder(
-            run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed, local_copy=enable_sync, options=options
-        )
-        if resume:
-            engineer.resume_session, engineer.cost_before = resume_point(resume)
-            # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
-            # resumes of the run start in the same second.
-            engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
-
-        if json_event_sink is not None:
-            from ..output.stream import attach_json_stream_to_engineer
-
-            attach_json_stream_to_engineer(
-                engineer,
-                json_event_sink,
-                mode=mode_label,
-                url=url,
-                command="agent",
-            )
-
-        from ..engines.runner import run_engine
-
-        outcome = run_engine(engineer)
-        result = outcome.result
-        interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
-
-        # Update session with results; a resumed run that wrote no client keeps the one that works.
-        if result:
-            usage = result.get("usage", {})
-            context.session_manager.update_run(
+        mode_label = agent_provider if agent_provider in ("chrome-mcp", "agent-browser") else "auto"
+        if not resume:
+            folder = get_har_dir(run_id, output_dir)
+            paths = {"har_dir": str(folder)}
+            batch = Path(os.environ.get("RAE_BATCH_DIR", ""))
+            if batch.parent == folder.parent.parent / "batch" and BATCH_RE.fullmatch(batch.name):
+                paths["batch_dir"] = str(batch)
+            context.session_manager.add_run(
                 run_id=run_id,
-                usage=run_totals(resume.get("usage") or {}, usage) if resume else usage,
-                paths=client_paths(run_id, result, failed=bool(outcome.stopped or _missing_client_error(result))),
+                prompt=prompt,
+                timestamp=timestamp,
+                url=url,
+                model=model,
+                mode=mode_label,
+                sdk=sdk,
+                paths=paths,
             )
-            keep_session_cost(run_id, engineer.cost_before, usage)
-        elif outcome.usage:
-            context.session_manager.update_run(
-                run_id=run_id, usage=run_totals(resume.get("usage") or {}, outcome.usage) if resume else outcome.usage
+
+        try:
+            output_language = context.config_manager.get("output_language", "python")
+            from ..engines.base import configured_extras
+
+            # An empty --model leaves the choice to the settings.
+            options = spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume)
+            enable_sync = local_copy and context.config_manager.get("real_time_sync", False)
+            engineer = spec.agent_class()(
+                run_id=run_id,
+                prompt=prompt,
+                output_dir=output_dir,
+                agent_provider=agent_provider,
+                enable_sync=enable_sync,
+                sdk=sdk,
+                output_language=output_language,
+                extras=configured_extras(context.config_manager),
+                interactive=interactive,
+                headless=headless,
+                start_url=url,
+                **options,
             )
-            keep_session_cost(run_id, engineer.cost_before, outcome.usage)
 
-        return {
-            "run_id": run_id,
-            "mode": mode_label,
-            "script_path": (result or {}).get("script_path"),
-            "usage": (result or {}).get("usage") or outcome.usage,
-            **outcome.notes.fields(),
-            **(
-                {"error": "interrupted"}
-                if interrupted
-                else {"error": "Agent analysis cancelled."}
-                if cancelled
-                else outcome.failed() or {"error": "Agent analysis produced no result."}
-                if result is None
-                else {}
-            ),
-        }
+            engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
+            # A resumed run keeps the language of its client, or takes the setting's when it has none.
+            if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
+                console.print(f" [red]error:[/red] {escape(refused['error'])}")
+                return refused
+            engineer.on_session = session_recorder(
+                run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed, local_copy=enable_sync, options=options
+            )
+            if resume:
+                engineer.resume_session, engineer.cost_before = resume_point(resume)
+                # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
+                # resumes of the run start in the same second.
+                engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
 
-    except Exception as e:
-        message = str(e) or type(e).__name__
-        click.echo(f"error: {message}", err=True)
-        click.echo(ERROR_CTA, err=True)
-        if os.environ.get("RAE_DEBUG") == "1":
-            traceback.print_exc(file=sys.stderr)
-        else:
-            logging.getLogger(__name__).debug("Auto mode failed", exc_info=True)
-        return {
-            "run_id": run_id,
-            "mode": mode_label,
-            "script_path": None,
-            "usage": {},
-            "error": message,
-            "error_reported": True,
-        }
+            if json_event_sink is not None:
+                from ..output.stream import attach_json_stream_to_engineer
+
+                attach_json_stream_to_engineer(
+                    engineer,
+                    json_event_sink,
+                    mode=mode_label,
+                    url=url,
+                    command="agent",
+                )
+
+            from ..engines.runner import run_engine
+
+            outcome = run_engine(engineer)
+            result = outcome.result
+            interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
+
+            # Update session with results; a resumed run that wrote no client keeps the one that works.
+            if result:
+                usage = result.get("usage", {})
+                context.session_manager.update_run(
+                    run_id=run_id,
+                    usage=run_totals(resume.get("usage") or {}, usage) if resume else usage,
+                    paths=client_paths(run_id, result, failed=bool(outcome.stopped or _missing_client_error(result))),
+                )
+                keep_session_cost(run_id, engineer.cost_before, usage)
+            elif outcome.usage:
+                context.session_manager.update_run(
+                    run_id=run_id, usage=run_totals(resume.get("usage") or {}, outcome.usage) if resume else outcome.usage
+                )
+                keep_session_cost(run_id, engineer.cost_before, outcome.usage)
+
+            return {
+                "run_id": run_id,
+                "mode": mode_label,
+                "script_path": (result or {}).get("script_path"),
+                "usage": (result or {}).get("usage") or outcome.usage,
+                **outcome.notes.fields(),
+                **(
+                    {"error": "interrupted"}
+                    if interrupted
+                    else {"error": "Agent analysis cancelled."}
+                    if cancelled
+                    else outcome.failed() or {"error": "Agent analysis produced no result."}
+                    if result is None
+                    else {}
+                ),
+            }
+
+        except Exception as e:
+            message = str(e) or type(e).__name__
+            click.echo(f"error: {message}", err=True)
+            click.echo(ERROR_CTA, err=True)
+            if os.environ.get("RAE_DEBUG") == "1":
+                traceback.print_exc(file=sys.stderr)
+            else:
+                logging.getLogger(__name__).debug("Auto mode failed", exc_info=True)
+            return {
+                "run_id": run_id,
+                "mode": mode_label,
+                "script_path": None,
+                "usage": {},
+                "error": message,
+                "error_reported": True,
+            }

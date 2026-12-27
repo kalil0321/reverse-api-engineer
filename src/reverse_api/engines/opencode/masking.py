@@ -7,15 +7,16 @@ rae answers for the run in progress only. With no run, or no rae, the plugin wit
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import hashlib
 import json
 import os
 import re
 import secrets
 import socketserver
-import tempfile
+import stat
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,10 +46,19 @@ class _Question(socketserver.StreamRequestHandler):
         if run is None or not secrets.compare_digest(str(asked.get("key")), self.server.key):
             return  # no answer: withheld
         if asked.get("kept"):
-            self.server.kept.append(Path(asked["kept"]))
+            self.server.keep(run, Path(asked["kept"]), asked.get("identity"))
+            self.wfile.write(b'{"answer":true}')
             return
         shown = asyncio.run(masked_answer(run, "opencode", asked.get("input"), asked.get("answer")))
         self.wfile.write(json.dumps({"answer": shown}).encode())
+
+
+@dataclass
+class _Kept:
+    path: Path
+    run: RunPrivacy
+    original: os.stat_result | None
+    prefix: bytes
 
 
 class _Answers(socketserver.ThreadingTCPServer):
@@ -56,9 +66,9 @@ class _Answers(socketserver.ThreadingTCPServer):
 
     daemon_threads = True
     run: RunPrivacy | None = None
-    kept: list[Path]
+    kept: list[_Kept]
     """The files OpenCode keeps what the run's commands printed in."""
-    left: list[tuple[Path, RunPrivacy]]
+    left: list[_Kept]
     """Those of the runs before that could not be masked, each with what knows its values."""
 
     def __init__(self) -> None:
@@ -67,6 +77,21 @@ class _Answers(socketserver.ThreadingTCPServer):
         self.key = secrets.token_hex(16)
         threading.Thread(target=self.serve_forever, name="rae-opencode-masking", daemon=True).start()
 
+    def keep(self, run: RunPrivacy, path: Path, identity: Any) -> None:
+        if not _KEPT_RE.fullmatch(path.name):
+            return
+        original, prefix = None, b""
+        try:
+            info = path.lstat()
+            if _allowed(path, info) and identity == [str(info.st_dev), str(info.st_ino)]:
+                with path.open("rb") as file:
+                    if os.path.samestat(info, os.fstat(file.fileno())):
+                        prefix = hashlib.sha256(file.read(info.st_size)).digest()
+                        original = info
+        except OSError:
+            pass
+        self.kept.append(_Kept(path, run, original, prefix))
+
     def handle_error(self, request: Any, client_address: Any) -> None:
         """Nothing was answered, so the plugin withholds: a traceback here could show what was asked."""
 
@@ -74,27 +99,48 @@ class _Answers(socketserver.ThreadingTCPServer):
 _answers: _Answers | None = None
 
 
-def _mask_kept(file: Path, run: RunPrivacy) -> bool:
-    """Whether the file holds no credential of the run any more."""
-    staged: Path | None = None
+def _allowed(path: Path, info: os.stat_result) -> bool:
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    root = data / "opencode" / "shell"
+    return (
+        path.is_absolute() and path.parent.parent == root and not root.is_symlink()
+        and re.fullmatch("[0-9a-f]{40}", path.parent.name) is not None and path.parent.resolve() == root.resolve() / path.parent.name
+        and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_ino != 0 and info.st_size <= _LARGEST
+    )
+
+
+def _mask_kept(kept: _Kept) -> bool | None:
+    """Write through the checked handle. Only a file still in use (None) is worth trying again."""
+    path, run, original = kept.path, kept.run, kept.original
+    if original is None:
+        return False
     try:
-        if not _KEPT_RE.fullmatch(file.name) or file.is_symlink() or not file.is_file():
-            return True
-        if file.stat().st_size > _LARGEST:
-            file.unlink()  # too long to check
-            return True
-        text = file.read_bytes().decode("utf-8", "surrogateescape")
-        if (masked := run.masker.known(text)) != text:
-            handle, name = tempfile.mkstemp(prefix=".rae-", dir=file.parent)
-            staged = Path(name)
-            with os.fdopen(handle, "wb") as f:
-                f.write(masked.encode("utf-8", "surrogateescape"))
-            staged.replace(file)
+        current = path.lstat()
+        if not _allowed(path, current) or not os.path.samestat(original, current):
+            return False
+        if getattr(original, "st_birthtime", None) != getattr(current, "st_birthtime", None):
+            return False
+        with path.open("r+b") as file:
+            if not os.path.samestat(original, os.fstat(file.fileno())):
+                return False
+            raw = file.read(_LARGEST + 1)
+            # A command can append to its file after the plugin names it.
+            if len(raw) > _LARGEST or hashlib.sha256(raw[: original.st_size]).digest() != kept.prefix:
+                return False
+            run.vault.refresh()
+            text = raw.decode("utf-8", "surrogateescape")
+            masked = run.masker.known(text)
+            latest = path.lstat()
+            if not os.path.samestat(current, latest) or current.st_ctime_ns != latest.st_ctime_ns or latest.st_size != len(raw):
+                return False
+            if masked != text:
+                file.seek(0)
+                file.write(masked.encode("utf-8", "surrogateescape"))
+                file.truncate()
         return True
+    except PermissionError:
+        return None
     except Exception:
-        if staged:
-            with contextlib.suppress(OSError):
-                staged.unlink(missing_ok=True)
         return False
 
 
@@ -106,20 +152,26 @@ def answer_for(run: RunPrivacy | None) -> list[Path]:
         if run is None:
             return []
         _answers = _Answers()
-    answers, ended = _answers, _answers.run
+    answers = _answers
     answers.run = run
     kept, answers.kept = answers.kept, []
-    if ended:
-        answers.left += [(file, ended) for file in kept]
+    answers.left.extend(kept)
+    unchecked = []
 
     def masked() -> bool:
-        answers.left = [(file, its_run) for file, its_run in answers.left if not _mask_kept(file, its_run)]
+        pending, answers.left = answers.left, []
+        for item in pending:
+            result = _mask_kept(item)
+            if result is None:
+                answers.left.append(item)
+            elif not result:
+                unchecked.append(item.path)
         return not answers.left
 
     from ...privacy.run import done_in_time
 
     done_in_time(masked)
-    return [file for file, _ in answers.left]
+    return unchecked + [item.path for item in answers.left]
 
 
 def masking_env(env: dict[str, str]) -> dict[str, str]:

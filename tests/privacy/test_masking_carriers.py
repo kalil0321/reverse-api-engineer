@@ -265,3 +265,63 @@ def test_an_odd_text_takes_no_longer_than_an_ordinary_one(masker, run):
 def test_a_long_word_is_read_once_when_looking_for_cookies():
     words = _least(lambda: _COOKIE_PAIR_RE.sub("", "word " * 80_000))
     assert _least(lambda: _COOKIE_PAIR_RE.sub("", "a" * 400_000)) < 5 * words + 0.02
+
+
+@pytest.mark.parametrize(
+    "name, form", [("Set-Cookie", "version={}; Path=/"), ("Authorization", "Bearer {}"), ("X-Api-Key", "{}"), ("Cookie", "path={}")]
+)
+@pytest.mark.parametrize(
+    "written", [repr, json.dumps, lambda data: "const headers = " + json.dumps(data), lambda data: ": ".join(next(iter(data.items())))]
+)
+@pytest.mark.parametrize("letters", [True, False])
+def test_headers_keep_their_meaning_in_a_dictionary(masker, name, form, written, letters):
+    value = fake_secret("a7Q") * 2
+    if letters:
+        value = value.lower().translate(str.maketrans("0123456789", "ghijklmnop"))
+    text = written({name: form.format(value)})
+    shown = masker.known(text)
+    assert value not in shown and masker.vault.fill(shown) == text
+    for repeated in (json.dumps([value]), f"prefix{value}!"):
+        assert value not in masker.known(repeated) and value not in masker.text(repeated)
+
+
+@pytest.mark.parametrize("extra", [{"domain": "a.example"}, {}])
+def test_a_browser_cookie_needs_no_special_name(masker, extra):
+    value = fake_secret("").translate(str.maketrans("0123456789", "ghijklmnop"))
+    item = {"name": "other", **extra, "value": value}
+    data = {"cookies": [item]}
+    assert value not in str(masker.json(data))
+    assert value not in masker.known(json.dumps(data))
+    if extra:
+        assert value not in str(masker.json([item]))
+
+
+def test_cookie_names_can_be_attributes(masker):
+    first, second = fake_secret(), fake_secret()
+    cookie = f"version={first}; path={second}"
+    assert masker.header("Cookie", cookie).count("hidden_") == 2
+    assert masker.header("Set-Cookie", cookie).endswith(f"; path={second}")
+
+
+def test_set_cookie_attributes_are_not_cookies_in_command_output(masker):
+    value = fake_secret()
+    line = f"Set-Cookie: version={value}; Domain=shop.example; Path=/orders"
+    assert masker.known(line).endswith("; Domain=shop.example; Path=/orders")
+
+
+def test_a_cookie_list_read_by_a_script_needs_no_domain(masker):
+    value = fake_secret()
+    item = {"name": "other", "value": value}
+    assert value not in str(masker.json([item], cookies=True))
+
+
+@pytest.mark.parametrize("format_value", [lambda v: v + "\\", lambda v: "{" + v + "}!", lambda v: "[" + v + "]!"])
+def test_json_passwords_are_strings_even_with_brackets_and_backslashes(masker, format_value):
+    value = format_value(fake_secret("a7Q"))
+    body = json.dumps({"password": value, "country": "FR"})
+    shown = json.loads(masker.har({"log": {"entries": [{"request": {"postData": {"text": body}}}]}}))
+    text = shown["log"]["entries"][0]["request"]["postData"]["text"]
+    hold = json.loads(text)
+    assert hold["country"] == "FR" and STAND_IN_RE.fullmatch(hold["password"]) and masker.vault.fill(hold["password"]) == value
+    printed = format_value(fake_secret("a7Q")[:8])
+    assert STAND_IN_RE.fullmatch(json.loads(masker.known(json.dumps({"password": printed})))["password"])

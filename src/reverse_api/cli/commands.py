@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 from typing import Any
 
@@ -240,9 +241,10 @@ Exit codes:
 )
 @click.argument("run_ids", nargs=-1, metavar="[RUN_ID]...")
 @click.option("--all", "every", is_flag=True, help="Every run, with the logs of batches and what killed runs left.")
-@click.option("--older-than", "days", type=click.FloatRange(min=0), default=None, metavar="DAYS", help="Runs that have not changed for this long.")
+@click.option("--older-than", "days", type=click.FloatRange(min=0), default=None, metavar="DAYS",
+              help="Days since the last change anywhere in a run, including its client.")
 @click.option("--clients", is_flag=True, help=(
-    "Remove generated clients and their history too. For older runs in rae's own folder this includes the whole client folder. "
+    "Remove whole client folders too, including .env, your additions and check results. "
     "Copies synced into your projects stay."
 ))
 @click.option("--sign-ins", is_flag=True, help=(
@@ -258,8 +260,10 @@ def purge_runs(
 ) -> None:  # fmt: skip
     """Remove what rae recorded: the traffic of the runs and their conversations with the model.
 
-    The clients stay unless --clients is given. Nothing goes before you confirm. In a folder other than rae's own, only
-    files that rae can identify as its own go. The rest are shown and kept.
+    Confirming removes everything in each listed folder, including files you added. In rae's own folder, exact run and batch
+    names count even without history. Elsewhere, the history must tie the run or batch to that output folder.
+
+    Running jobs are skipped. Clients stay unless you pass --clients. A run stays in history while its client remains.
     """
     from . import purge
 
@@ -285,15 +289,15 @@ Status:
 \b
 Exit codes:
   0  ok
-  1  any other status, or an answer --accept could not keep
-  2  misuse: no such run, or, before any good answer, missing arguments or no JSON printed
+  1  any other failure or an unaccepted change
+  2  misuse or invalid configuration, including a missing run or no JSON printed
 """,
 )
 @click.argument("identifier")
 @click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
 @click.option("--file", "-f", "file_name", default=None, help="Script to check. Defaults to the client recorded for the run.")
 @click.option("--accept", is_flag=True, help="Take this answer as the good one from now on, unless it is an error or a refusal.")
-@click.option("--timeout", "seconds", type=click.FloatRange(min=1), default=600, show_default=True, help="Seconds before the client is stopped.")
+@click.option("--timeout", "seconds", type=click.FloatRange(min=1), default=600, show_default=True, help="Seconds to compile and run after setup.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
 def check_script(
     identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, seconds: float, as_json: bool,
@@ -305,6 +309,8 @@ def check_script(
     from ..isolation import policy as isolation
     from ..output.payload import _build_run_payload
 
+    if not math.isfinite(seconds):
+        raise click.BadParameter("enter a finite number of seconds", param_hint="--timeout")
     set_process_title()
     refuse_isolated(
         "check",

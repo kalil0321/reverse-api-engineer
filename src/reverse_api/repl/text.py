@@ -11,8 +11,9 @@ from rich.text import Text
 
 # Flag emoji are pairs of regional indicators; terminals draw them wider than they are counted,
 # which leaves stray characters behind on redraw. Variation selectors, joiners and skin tones
-# cause the same drift, so text gets their plain form.
-_DRIFT = re.compile("[\U0001f1e6-\U0001f1ff]{2}\\s?|[\ufe0f\u200d\U0001f3fb-\U0001f3ff]")
+# cause the same drift, so text gets their plain form. Drop a following separator space,
+# but preserve newlines, tabs and other structural whitespace.
+_DRIFT = re.compile("[\U0001f1e6-\U0001f1ff]{2} ?|[\ufe0f\u200d\U0001f3fb-\U0001f3ff]")
 
 
 def terminal_safe(text: str) -> str:

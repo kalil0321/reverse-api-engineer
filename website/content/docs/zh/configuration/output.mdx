@@ -1,5 +1,6 @@
 ---
 title: 输出与存储
+pageTitle: 生成 API 客户端、命令行工具和 MCP 服务器
 description: 查找 client、选择编程语言，或额外生成 CLI 或 MCP 服务器。
 ---
 
@@ -137,13 +138,17 @@ reverse-api-engineer purge abc123def456 --dry-run
 reverse-api-engineer purge --older-than 30 --dry-run
 ```
 
-指定一个或多个运行 ID，用 `--older-than DAYS` 选择指定天数内没有变动的运行，或用 `--all` 选择所有运行和批量日志。
-`-o` 或 `--output-dir` 可限定输出目录。在 rae 自己的目录之外，只会删除能与历史记录对应的文件。
+指定一个或多个运行 ID，或用 `--all` 一并清理批量任务。用 `-o` 限定输出目录。
+`--older-than DAYS` 从运行目录中最后一次修改开始计算天数，包括 client 中的修改。rae 会跳过正在运行的任务。
+
+确认后，rae 会删除列出的所有文件和整个目录，包括你自己添加的内容。
+在自己的数据目录下，rae 会识别完全符合命名规则的运行和批量任务，即使历史记录中没有对应条目。
+在其他目录下，rae 根据历史记录中的路径识别运行，并通过已记录的目录或结果中与历史记录匹配的运行 ID 识别批量任务。
 
 `purge` 会删除录制文件、消息日志，以及能找到的 Claude、Antigravity 和 rae 管理的 Codex 会话。
 其他 SDK、自定义 Codex 主目录、模型服务商和项目中的副本都会保留。
 
-- `--clients` 还会删除整个 client 目录（包括 `.env` 和你添加的文件）、检查基准和相应历史记录。
+- `--clients` 还会删除 client 目录、其中的 `.env` 文件和检查基准。只要 client 还在，对应的历史记录就会保留。
 - `--sign-ins` 会清除 rae 的整个 Chrome 用户配置，包括登录状态、历史记录、书签和设置。你平时使用的 Chrome 配置不受影响。
 - `-y` 或 `--yes` 跳过确认。`--json` 需要配合 `--dry-run` 或 `--yes` 使用。
 

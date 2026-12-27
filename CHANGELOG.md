@@ -8,10 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `check --timeout SECONDS` limits compilation and execution together to 600 seconds by default.
+- `check --timeout SECONDS` limits how long a client may compile and run: 600 seconds by default.
 - `check` follows nested fields and flags text that becomes identical across a list.
 - **Hidden credentials**: rae recognizes a site's cookies, tokens, keys and passwords by their name, place or form, and gives the model stand-ins for them, in agent mode (Playwright MCP and your own Chrome) and in engineer mode. It writes the real values in the client's `.env`. On by default; `--show-credentials` or `"hide_credentials": false` turns it off. It does not cover everything: the [browser guide](https://reverseapi.dev/docs/configuration/agent/#hidden-credentials) lists what still reaches the model.
-- **`purge` command**: removes recordings and conversations by run or age. Add `--clients` for generated clients or `--sign-ins` for rae's entire Chrome profile.
+- **`purge` command**: removes the recordings and conversations of the runs you name, of those older than `--older-than DAYS`, or of all. It lists their folders, asks, then removes them whole. Add `--clients` for the generated clients or `--sign-ins` for rae's own Chrome profile.
 - **`check` command**: runs a generated client again and says whether its site has changed since the last good check (missing items or fields, values of another kind), refuses the client or does not answer, with the new items. `--json` for scripts, `--accept` when the site is right.
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
 - `batch` keeps the full inputs, prompts, results and logs under `batch/` in the output folder. With `--headed`, Chrome MCP jobs share your own Chrome.

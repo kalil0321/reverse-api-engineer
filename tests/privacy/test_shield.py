@@ -291,3 +291,28 @@ def test_every_answer_of_a_batch_that_fails_is_refused(monkeypatch):
     monkeypatch.setattr(shield.masker, "json", lambda *_, **__: 1 / 0)
     refused = json.loads(shield.line(b'[{"id": 5, "result": {"content": []}}, {"id": 6, "result": {}}]'))
     assert [one["id"] for one in refused] == [5, 6] and all("error" in one for one in refused)
+
+
+def test_resource_and_link_addresses_are_masked_without_changing_the_protocol():
+    vault = Vault.create()
+    value = fake_secret("a7Q")
+    uri = f"https://a.example/?access_token={value}"
+    content = [{"type": "resource", "resource": {"uri": uri, "text": "ok"}}, {"type": "resource_link", "uri": uri, "name": value}]
+    message = {"id": value, "result": {"content": content, "resources": [{"uri": uri}], "nextCursor": value}}
+    shown = Shield(Masker(vault)).answered(message)
+    assert shown["id"] == shown["result"].pop("nextCursor") == value
+    assert value not in json.dumps(shown["result"]) and "https://a.example/" in json.dumps(shown["result"])
+
+
+@pytest.mark.parametrize("access", ['.getItem("access_token")', '["access_token"]', '.access_token'])
+@pytest.mark.parametrize("result", ["{}", "### Result\n{}\n### Ran code", "Script returned:\n```json\n{}\n```"])
+def test_nested_storage_results_are_hidden_in_tool_text(access, result):
+    vault = Vault.create()
+    shield = Shield(Masker(vault))
+    value = str(int(fake_secret("a"), 16)).ljust(18, "0")
+    args = {"function": f"() => localStorage{access}"}
+    shield.asked({"method": "tools/call", "id": 1, "params": {"name": "browser_evaluate", "arguments": args}})
+    body = json.dumps({"result": value})
+    message = {"id": 1, "result": {"content": [{"text": result.format(body)}]}}
+    text = shield.answered(message)["result"]["content"][0]["text"]
+    assert value not in text and vault.fill(text) == result.format(body)

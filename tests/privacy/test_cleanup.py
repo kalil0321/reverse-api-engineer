@@ -171,7 +171,7 @@ def test_a_vault_that_cannot_be_set_up_is_removed_or_named(tmp_path, app_dir, mo
 
     monkeypatch.setattr(shutil, "rmtree", rmtree)
     monkeypatch.setattr("reverse_api.privacy.run._PAUSE", 0.001)
-    monkeypatch.setattr(RunPrivacy, "_know_saved_values", _broken(error))
+    monkeypatch.setattr("reverse_api.privacy.vault.Vault.refresh", _broken(error))
     with pytest.raises(type(error) if isinstance(error, Exception) else error):
         RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "recording.har")
     left, said = list((app_dir / "vaults").iterdir()), capsys.readouterr().err

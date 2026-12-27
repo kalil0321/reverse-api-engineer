@@ -13,6 +13,7 @@ from reverse_api.privacy.capture import masked_file
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.vault import STAND_IN_RE, Vault
 from tests.clock import clock
+from tests.fake_secrets import fake_secret
 
 
 @pytest.fixture
@@ -274,3 +275,41 @@ def test_a_field_a_command_prints_is_hidden_like_in_an_answer(masker, kind, writ
 def test_what_a_program_or_a_form_says_of_a_credential_stays(masker, name, value):
     for text in (json.dumps({name: value}), repr({name: value}), f"const a = {{'{name}': \"{value}\"}}"):
         assert masker.known(text) == text
+
+
+@pytest.mark.parametrize("parallel", [True, False])
+def test_files_can_name_a_credential_after_another_file_repeats_it(masker, tmp_path, monkeypatch, parallel):
+    from reverse_api.privacy import capture
+
+    if parallel:
+        monkeypatch.setattr(capture, "_ALONE", 1)
+    source, copy = tmp_path / "source", tmp_path / "copy"
+    source.mkdir()
+    secret = fake_secret("a7Q")
+    (source / "a.txt").write_text(json.dumps([secret]))
+    (source / "a.css").write_text(f"a{{background:url(/{secret})}}")
+    (source / "recording.har").write_text(json.dumps(_har(comment=secret)))
+    (source / ("b.map" if parallel else "b.json")).write_text(json.dumps({"access_token": secret}))
+    capture.masked_copy(source, copy, masker)
+    for path in source.iterdir():
+        assert secret in path.read_text() and secret not in (copy / path.name).read_text()
+
+
+def test_the_first_recording_file_is_safe_as_soon_as_it_appears(masker, tmp_path, monkeypatch):
+    from reverse_api.privacy import capture
+
+    source, copy = tmp_path / "source", tmp_path / "copy"
+    source.mkdir()
+    value = fake_secret("a7Q")
+    (source / "a.txt").write_text(json.dumps([value]))
+    (source / "b.json").write_text(json.dumps({"access_token": value}))
+    mask = masker.text
+
+    def inspect(text):
+        if (first := copy / "a.txt").exists():
+            assert value not in first.read_text()
+        return mask(text)
+
+    monkeypatch.setattr(masker, "text", inspect)
+    capture.masked_copy(source, copy, masker)
+    assert value not in (copy / "a.txt").read_text()

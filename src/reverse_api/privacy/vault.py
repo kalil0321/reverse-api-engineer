@@ -23,7 +23,8 @@ from urllib.parse import quote, quote_plus
 from ..paths import get_app_dir
 from .env_lines import decoded, filled, readings, saved_pairs, writer_finished
 
-STAND_IN_RE = re.compile(r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?![0-9a-f])")
+STAND_IN = r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}"
+STAND_IN_RE = re.compile(STAND_IN + r"(?![0-9a-f])")
 _MAX_VALUES = 20_000
 NOT_KEPT = "[credential-not-kept]"
 """Stands for a value past the most a vault holds: nothing can put that one back."""
@@ -62,7 +63,8 @@ def is_distinctive(value: str) -> bool:
     if _PLAIN_RE.fullmatch(value) and sum(c.isdigit() for c in value) < 16:
         return False
     digit, lower, upper = any(c.isdigit() for c in value), any(c.islower() for c in value), any(c.isupper() for c in value)
-    return (len(value) >= 10 and digit and (lower or upper)) or (len(value) >= 16 and lower and upper) or (len(value) >= 20 and digit)
+    size = len(value)
+    return size > 20 or (size >= 10 and digit and (lower or upper)) or (size >= 16 and lower and upper) or (size == 20 and digit)
 
 
 def is_a_phrase(value: str) -> bool:
@@ -103,7 +105,7 @@ def spellings(value: str) -> set[str]:
     twice = json.dumps(escaped)[1:-1]
     written = {
         value, escaped, twice, json.dumps(twice)[1:-1],  # JSON in JSON, in a log
-        repr(value)[1:-1],
+        repr(value)[1:-1], value.replace("\\", "\\\\").replace("'", "\\'"),
         json.dumps(repr(value)[1:-1])[1:-1],
         value.replace("/", "\\/"),
         value.replace("/", "\\\\/"),
@@ -143,7 +145,7 @@ class Vault:
 
     def __init__(self, path: Path, key: bytes, env_file: Path | None = None, owner: BinaryIO | None = None) -> None:
         self.env_file = env_file
-        self._saved: bytes | None = None
+        self.saved: bytes | None = None
         self.path, self._hash_key, self.owner = path, key, owner
         self._stand_ins: dict[str, str] = {}
         self._values: dict[str, str] = {}
@@ -160,15 +162,18 @@ class Vault:
         self._lock = threading.RLock()
 
     @classmethod
-    def create(cls, env_file: Path | None = None, *, run_id: str | None = None, base: Path | None = None) -> Vault:
-        from ..runs.leftovers import writer
+    def create(cls, env_file: Path | None = None, *, run_id: str | None = None) -> Vault:
+        from ..paths import _validate_path_component
+        from ..runs.files import writer
 
-        folder = get_app_dir() / "vaults" / uuid.uuid4().hex
+        if run_id:
+            _validate_path_component(run_id)
+        folder = get_app_dir() / "vaults" / ((run_id + "-" if run_id else "") + uuid.uuid4().hex)
         folder.mkdir(parents=True, mode=0o700)
         path, key = folder / "values.jsonl", _key()
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(json.dumps({"key": key.hex(), "env": str(env_file.absolute()) if env_file else None}) + "\n")
-        return cls(path, key, env_file, writer(folder, path, run_id=run_id, base=base))
+        return cls(path, key, env_file, writer(folder))
 
     @classmethod
     def open(cls, path: Path) -> Vault:
@@ -178,7 +183,7 @@ class Vault:
 
     def refresh(self, raw: bytes | None = None) -> None:
         """Learn credentials written since the last poll, including in a shell subprocess."""
-        from .judging import is_saved_credential
+        from .masking import Masker
 
         if raw is None:
             if not self.env_file or self.env_file.is_symlink():
@@ -187,13 +192,18 @@ class Vault:
                 raw = self.env_file.read_bytes()
             except FileNotFoundError:
                 return
-        if self._saved == raw:
+        if self.saved == raw:
             return
-        for text in readings(raw):
+        masker, texts = Masker(self), readings(raw)
+        for text in texts:
             for name, value in saved_pairs(text):
-                if self.knows(value) or is_saved_credential(name, value) or value in self._spelled or value in self._phrases:
-                    self.hide(value, name, saved=True)
-        self._saved = raw
+                self.hide(value, name, saved=True)
+                if name.lower().endswith(("cookie", "cookies")) and "=" in value:
+                    masker.cookies(value)
+                elif name.lower().endswith(("auth", "authorization")) and " " in value:
+                    masker.header("authorization", value)
+        if not STAND_IN_RE.search(texts[0]):
+            self.saved = raw
 
     def destroy(self) -> None:
         if self.owner:
@@ -308,13 +318,13 @@ class Vault:
         """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
 
         ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path."""
-        from .judging import is_blank, is_saved_credential, is_saved_password, is_written_out, names_a_credential, names_a_password
+        from .judging import is_saved_credential, is_saved_password, is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
             return value
         with self._lock:
             self._catch_up()
-            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass") and not (saved and is_blank(value))
+            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")
             if saved:
                 phrase = phrase or (is_saved_password(label, value) and not _is_a_plain_word(value))
             else:
@@ -458,7 +468,7 @@ class EnvFiller:
                 return True
             self.vault.refresh(read)
             text = decoded(read)
-            full = filled(text, self.vault.fill)
+            full = filled(text, self.vault)
             if full != text:
                 written = full.encode("utf-8")
                 self.vault.refresh(written)

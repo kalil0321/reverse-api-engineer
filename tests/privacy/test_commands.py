@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -15,11 +16,11 @@ from tests.privacy.test_engines import build
 posix = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell")
 
 
-def _run(shell, command):
+def _run(shell, command, timeout=30):
     if not shutil.which(shell):
         pytest.skip(f"no {shell} here")
     # As Claude Code runs it.
-    return subprocess.run([shell, "-c", 'eval "$1" && true', "x", command], capture_output=True, text=True, timeout=30)
+    return subprocess.run([shell, "-c", 'eval "$1" && true', "x", command], capture_output=True, text=True, timeout=timeout)
 
 
 COMMANDS = [
@@ -89,7 +90,8 @@ def test_copilots_shell_command_is_changed_so_that_its_failure_is_masked(tmp_pat
     given = {"toolName": "bash", "toolArgs": {"command": "echo a; exit 3", "description": "try"}}
     seen = _before(tmp_path, given)
     changed = seen["done"]["modifiedArgs"]
-    assert changed["description"] == "try" and _run("bash", changed["command"]).stdout == "a\nExit code 3\n"
+    done = _run("bash", changed["command"])
+    assert changed["description"] == "try" and done.returncode == 0 and done.stdout == "a\nExit code 3\n"
     assert "rae_code" not in seen["shown"] and given["toolArgs"]["command"] == "echo a; exit 3"
 
 
@@ -114,17 +116,39 @@ def test_a_failed_shell_command_keeps_its_status_and_masks_both_streams(tmp_path
 
 
 @posix
-def test_copilot_runs_two_commands_in_the_same_session(tmp_path):
+@pytest.mark.parametrize("extra", ["", " && export QUERY='a&b'"])
+def test_copilot_runs_two_commands_in_the_same_session(tmp_path, extra):
     async def look(eng):
         before = eng._tool_hooks()["on_pre_tool_use"]
         commands = []
-        for line in ("cd tests && export CHECK_DIR=$PWD", 'test "$CHECK_DIR" = "$PWD" && pwd'):
+        for line in ("cd tests && export CHECK_DIR=$PWD" + extra, 'test "$CHECK_DIR" = "$PWD" && pwd'):
             changed = await before({"toolName": "bash", "toolArgs": {"command": line}}, {})
             commands.append(changed["modifiedArgs"]["command"])
         done = _run("bash", "\n".join(commands))
         assert done.returncode == 0 and done.stdout.strip() == str(tmp_path.cwd() / "tests")
 
     run_engine(build("copilot", tmp_path, look))
+
+
+@posix
+def test_copilot_masks_a_failed_command_before_display_and_logging(tmp_path):
+    secret = fake_secret("a7Q")
+
+    async def look(eng):
+        hooks = eng._tool_hooks()
+        after = hooks["on_post_tool_use"]
+        given = {"toolName": "bash", "toolArgs": {"command": 'echo "$VALUE"; exit 3'}}
+        args = (await hooks["on_pre_tool_use"](given, {}))["modifiedArgs"]
+        done = _run("bash", f"export VALUE={secret}\n{args['command']}")
+        assert done.returncode == 0 and done.stdout.endswith("Exit code 3\n")
+        result = {"resultType": "success", "textResultForLlm": done.stdout}
+        changed = await after({"toolName": "bash", "toolArgs": args, "toolResult": result}, {})
+        assert secret not in str(changed) + eng.message_store.messages_path.read_text()
+        assert "hidden_" in changed["modifiedResult"]["textResultForLlm"]
+        assert changed["modifiedResult"]["resultType"] == "failure"
+        assert "Exit code 3" in changed["modifiedResult"]["textResultForLlm"]
+
+    run_engine(build("copilot", tmp_path, look, secret=secret))
 
 
 def test_copilot_marks_an_explicit_exit_as_a_failure(tmp_path):
@@ -205,3 +229,36 @@ def test_what_a_failed_copilot_tool_said_is_masked_in_the_log(tmp_path):
 @pytest.mark.skipif(sys.platform != "win32", reason="Copilot runs PowerShell on Windows only")
 def test_copilot_on_windows_says_what_is_not_masked(tmp_path):
     assert build("copilot", tmp_path, None).masks_commands is False
+
+
+@posix
+@pytest.mark.parametrize("shell", ["bash", "sh", "zsh"])
+@pytest.mark.parametrize("line", ["wait", "sleep 0.1 & wait", "echo done; false"])
+def test_wait_only_waits_for_the_commands_own_jobs(tmp_path, shell, line):
+    def look(eng):
+        folder = eng.privacy.vault.path.parent
+        before = set(folder.iterdir())
+        done = _run(shell, eng.privacy.shell_command(line), timeout=5)
+        assert done.returncode == int("false" in line)
+        assert set(folder.iterdir()) == before
+
+    run_engine(build("claude", tmp_path, look))
+
+
+@posix
+@pytest.mark.parametrize("sdk", ["copilot", "claude"])
+def test_a_background_writer_can_outlive_its_command(tmp_path, sdk):
+    def look(eng):
+        line = f"cd {shlex.quote(str(tmp_path))}; (while [ ! -f go ]; do echo tick; sleep 0.1; done; echo ok && touch lived) & echo up"
+        try:
+            done = _run("bash", eng.privacy.shell_command(line, persistent=sdk == "copilot"), timeout=5)
+            assert done.returncode == 0 and "up" in done.stdout
+        finally:
+            (tmp_path / "go").touch()
+        for _ in range(100):
+            if (tmp_path / "lived").exists():
+                break
+            time.sleep(0.05)
+        assert (tmp_path / "lived").exists()
+
+    run_engine(build(sdk, tmp_path, look))

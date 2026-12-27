@@ -82,16 +82,6 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
 
     Engines raise a stop again with ``partial_result``; Ctrl-C is announced here, once.
     """
-    from ..runs import context
-    from ..runs.ownership import outputs, record_outputs
-
-    base = engineer.work_dir.parent
-    folders = [engineer.work_dir]
-    if hasattr(engineer, "scripts_dir"):
-        folders.extend([engineer.scripts_dir, base / "messages" / f"{engineer.run_id}.jsonl"])
-    if hasattr(engineer, "mcp_run_id"):
-        folders.append(base / "har" / engineer.mcp_run_id)
-    before = outputs(engineer.run_id, base, folders) if context.session_manager.get_run(engineer.run_id) else {}
     with contextlib.suppress(OSError):  # a run that cannot make it reports its own failure to write
         engineer.work_dir.mkdir(parents=True, exist_ok=True)
     try:
@@ -116,10 +106,7 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
                 outcome = replace(outcome, result=None, failure=failure, usage=outcome.result.get("usage") or outcome.usage)
         return outcome
     finally:
-        try:
-            _clean_up(engineer)
-        finally:
-            record_outputs(engineer.run_id, base, folders, before)
+        _clean_up(engineer)
 
 
 def _clean_up(engineer: BaseEngineer) -> None:

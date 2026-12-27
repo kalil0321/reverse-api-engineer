@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -62,3 +63,27 @@ def test_ctrl_c_reaches_a_setup_command_outside_the_session(monkeypatch, in_sess
     monkeypatch.setattr("reverse_api.repl.ledger._bridge", MagicMock(stopping=False) if in_session else None)
     done = run_setup([sys.executable, "-c", "import os; print(os.getpgid(0))"], timeout=30)
     assert (int(done.stdout) != os.getpgid(0)) is in_session
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("failure", [OSError(), subprocess.TimeoutExpired("ps", 10), 1, 0])
+def test_an_unavailable_process_list_leaves_only_the_group_to_stop(monkeypatch, failure):
+    from reverse_api.system import processes
+
+    def ps(*args, **kwargs):
+        if isinstance(failure, Exception):
+            raise failure
+        listing = f"{os.getpid()} 1 S now\n" if failure else "1 0 S now\n"
+        return subprocess.CompletedProcess(args, failure, listing)
+
+    monkeypatch.setattr(subprocess, "run", ps)
+    assert processes.running() is None
+    process = MagicMock(pid=42)
+    process.poll.return_value = None
+    group, single = MagicMock(), MagicMock()
+    monkeypatch.setattr(os, "killpg", group)
+    monkeypatch.setattr(os, "kill", single)
+    processes._kill_tree(process, {43: "then"}, None)
+    group.assert_called_once_with(process.pid, signal.SIGKILL)
+    process.kill.assert_called_once()
+    single.assert_not_called()

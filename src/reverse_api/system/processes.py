@@ -79,19 +79,24 @@ async def stop_process_tree(proc: asyncio.subprocess.Process) -> None:
     await stop_process(proc)
 
 
-def running() -> dict[int, tuple[int, str]]:
-    """Each process with its parent and its start time, which tells it from a later one given the same id. Empty without ``ps``."""
+def running() -> dict[int, tuple[int, str]] | None:
+    """Each process with its parent and start time, or None when ps cannot even see this process."""
     try:
-        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return {}
-    rows = [line.split(None, 3) for line in listed.splitlines()]
-    return {int(row[0]): (int(row[1]), row[3].strip()) for row in rows if len(row) == 4 and not row[2].startswith("Z")}
+        listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="], capture_output=True, text=True, timeout=10)
+        if listed.returncode:
+            return None
+        rows = (line.split(None, 3) for line in listed.stdout.splitlines())
+        live = {int(row[0]): (int(row[1]), row[3].strip()) for row in rows if len(row) == 4 and not row[2].startswith("Z")}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return live if os.getpid() in live else None
 
 
 def descendants(pid: int) -> dict[int, str]:
     """The processes started by ``pid``, and by those, with their start times: some are in groups of their own."""
     processes = running()
+    if processes is None:
+        return {}
     found: dict[int, str] = {}
     todo = [pid]
     while todo:
@@ -104,7 +109,8 @@ def descendants(pid: int) -> dict[int, str]:
 
 def still_running(processes: dict[int, str]) -> dict[int, str]:
     """Those of ``processes`` that did not end, one that only took the id of another left out."""
-    alive = running() if processes else {}
+    if not processes or (alive := running()) is None:
+        return {}  # only send signals to workers whose start time we can verify
     return {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
 
 

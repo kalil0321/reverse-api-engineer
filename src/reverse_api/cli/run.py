@@ -88,8 +88,6 @@ def _run_script_machine_payload(
 
     from ..system.processes import decode_process_output
 
-    deadline = time.monotonic() + seconds if seconds is not None else None
-
     run_id: str | None = None
     script: Path | None = None
     scripts: list[Path] = []
@@ -97,6 +95,10 @@ def _run_script_machine_payload(
     try:
         run = resolve_run(identifier, context.session_manager, interactive=False)
         run_id = run["run_id"]
+        if not list_scripts and (ctx := click.get_current_context(silent=True)):
+            from ..runs.files import working
+
+            ctx.with_resource(working(run_id))
         output_dir = context.config_manager.get("output_dir")
         scripts = discover_scripts(run_id, output_dir, run_metadata=run)
         emit_event("run_resolved", run_id=run_id, script_count=len(scripts))
@@ -170,6 +172,7 @@ def _run_script_machine_payload(
                         error=str(e),
                         error_kind_hint="config_invalid",
                     )
+            deadline = time.monotonic() + seconds if seconds is not None else None
             binary_result = None
             for cmd in steps:
                 emit_event("process_started", run_id=run_id, script_path=str(script))
@@ -200,6 +203,7 @@ def _run_script_machine_payload(
             venv.install("-r", str(requirements), step="requirements")
             emit_event("requirements_install_completed", run_id=run_id, path=str(requirements))
 
+        deadline = time.monotonic() + seconds if seconds is not None else None
         cmd = [str(venv.python), str(script), *script_args]
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
@@ -360,6 +364,10 @@ def run(
     # Resolve which run
     run = resolve_run(identifier, context.session_manager, interactive=not no_interactive)
     run_id = run["run_id"]
+    if not list_scripts:
+        from ..runs.files import working
+
+        ctx.with_resource(working(run_id))
     output_dir = context.config_manager.get("output_dir")
 
     # Discover scripts (prefer stored path from run metadata, fall back to output_dir)

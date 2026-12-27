@@ -8,7 +8,6 @@ import pytest
 
 from reverse_api.checks.health import shape_of
 from reverse_api.runs import context
-from reverse_api.runs.ownership import record_outputs
 from reverse_api.runs.records import session_recorder
 from reverse_api.runs.session import EARLIER_SESSIONS, SessionManager
 from tests.test_purge_command import A, B, age, claude, purge, record, write  # noqa: F401
@@ -21,7 +20,7 @@ def project(tmp_path):
     return tmp_path / "project"
 
 
-def test_folders_of_the_user_that_bear_the_id_of_a_run_stay(record, project):  # noqa: F811
+def test_only_the_generated_names_and_file_types_go(record, project):  # noqa: F811
     files = record(A, project)
     files[1].unlink()
     mine = [
@@ -35,19 +34,19 @@ def test_folders_of_the_user_that_bear_the_id_of_a_run_stay(record, project):  #
     ]
     age(project)
     said = purge("--all", "--clients", "--yes", "--json", "-o", str(project))
-    assert all(path.exists() for path in mine) and not files[0].exists() and not files[3].exists()
-    named = {project / "messages" / f"{A}.jsonl", project / "checks" / A, mine[3].parent, mine[4].parent, mine[5].parent, mine[6]}
-    assert {str(path) for path in named} == set(said["kept"]) and said["runs"] == [A]
+    assert all(mine[i].exists() for i in (0, 4, 6))
+    assert not any(p.exists() for p in [*files[::2], files[3], mine[1], mine[2], mine[3], mine[5]])
+    assert said["runs"] == [A] and not said["kept"]
 
 
-def test_of_a_mixed_folder_only_the_files_of_rae_go(record, project):  # noqa: F811
+def test_the_whole_checks_folder_goes(record, project):  # noqa: F811
     record(A, project)
     checks = project / "checks" / A
     check = json.dumps({"at": "2026-01-02T03:04:05", "shape": shape_of([])})
     kept, last = write(checks / "expected.json"), write(checks / "0123456789abcdef.json", check)
     age(project)
     said = purge(A, "--clients", "--yes", "--json", "-o", str(project))
-    assert kept.exists() and not last.exists() and said["kept"] == [str(checks)]
+    assert not kept.exists() and not last.exists() and not checks.exists() and not said["kept"]
 
 
 def test_the_checks_there_stay_with_the_client(record, project):  # noqa: F811
@@ -66,9 +65,11 @@ def test_a_link_there_is_not_removed(record, project, tmp_path):  # noqa: F811
     (project / "checks").mkdir()
     (project / "checks" / A).symlink_to(write(tmp_path / "answers" / "0123456789abcdef.json").parent, target_is_directory=True)
     age(project)
-    said = purge(A, "--clients", "--yes", "--json", "-o", str(project))
+    said = purge(A, "--clients", "--yes", "--json", "-o", str(project), code=1)
     assert said_in.is_symlink() and (tmp_path / "answers" / "0123456789abcdef.json").exists()
-    assert {str(said_in), str(project / "checks" / A)} <= set(said["kept"])
+    assert str(said_in) in str(said["not_removed"])
+    said_in.unlink()
+    assert str(project / "checks" / A) in str(purge(A, "--clients", "--yes", "--json", code=1)["not_removed"])
 
 
 @pytest.mark.parametrize("scope", [True, False])
@@ -82,20 +83,20 @@ def test_the_logs_of_a_batch_go_with_the_runs_it_ran_there(record, project, scop
     options = ["-o", str(project)] if scope else []
     said = purge("--all", "--clients", "--yes", "--json", *options)
     assert not folder.exists() and other.exists() and said["kept"] == [str(other.parent)]
-    assert set(said["other_files"]) == {str(path) for path in ours}
+    assert said["other_files"] == [str(folder)] and not any(p.exists() for p in ours)
 
 
-def test_a_note_in_a_batch_keeps_its_folder(record, project):  # noqa: F811
+def test_a_note_in_a_batch_goes_too(record, project):  # noqa: F811
     record(A, project)
     folder = project / "batch" / BATCH
     row = {"run_id": A, "index": 0, "log_path": str(folder / "0000.log")}
     ours, note = write(folder / "results.jsonl", json.dumps(row)), write(folder / "notes.md")
     age(project)
-    assert purge("--all", "--yes", "--json")["kept"] == [str(note.parent)] and note.exists() and not ours.exists()
+    assert purge("--all", "--yes", "--json")["other_files"] == [str(folder)] and not note.exists() and not ours.exists()
 
 
 @pytest.mark.parametrize("line", [{"index": 0}, {"index": 2025.0}, {"index": "2025"}, {"index": True}, {"index": -1}, {}])
-def test_of_a_batch_only_the_files_of_the_jobs_it_lists_go(record, project, line):  # noqa: F811
+def test_batch_indexes_do_not_decide_which_files_go(record, project, line):  # noqa: F811
     record(A, project)
     folder = project / "batch" / BATCH
     lines = [
@@ -106,10 +107,10 @@ def test_of_a_batch_only_the_files_of_the_jobs_it_lists_go(record, project, line
     mine = [write(folder / name) for name in ("2025.json", "2026.log", "00001.json", "0001.txt")]
     age(project)
     said = purge("--all", "--yes", "--json")
-    assert all(path.exists() for path in mine) and not any(path.exists() for path in listed) and said["kept"] == [str(folder)]
+    assert not any(path.exists() for path in mine + listed) and said["other_files"] == [str(folder)]
 
 
-def test_of_a_recording_folder_only_the_files_of_rae_go(record, project):  # noqa: F811
+def test_the_whole_recording_folder_goes(record, project):  # noqa: F811
     folder = record(A, project)[0]
     har = folder / "recording.har"
     ours = [har, write(folder / "metadata.json", json.dumps({"run_id": A, "har_file": str(har)}))]
@@ -119,8 +120,8 @@ def test_of_a_recording_folder_only_the_files_of_rae_go(record, project):  # noq
     mine = [write(folder / name) for name in ("my-notes.md", "page.html", f"{'0c' * 20}/a.json", "copy/recording.har")]
     age(project)
     said = purge("--all", "--clients", "--yes", "--json", "-o", str(project))
-    assert all(path.exists() for path in mine) and not any(path.exists() for path in ours)
-    assert (said["runs"], said["kept"]) == ([A], [str(folder)])
+    assert not any(path.exists() for path in mine + ours) and not folder.exists()
+    assert (said["runs"], said["kept"]) == ([A], [])
 
 
 def test_an_empty_recording_folder_goes(project):
@@ -134,14 +135,13 @@ def test_an_empty_recording_folder_goes(project):
 def test_the_question_says_that_the_whole_folder_of_a_client_goes(record, project):  # noqa: F811
     client = record(A, project)[3]
     note = write(client / "notes.md")
-    record_outputs(A, project, [client], {})
     mine = write(client / "personal.md")
     age(client)
     assert "the whole folders of the clients, with all you put in them" in " ".join(purge(A, "--clients", "--dry-run").split())
     assert "clients, with all" not in " ".join(purge(A, "--dry-run").split())
     purge(A, "--clients", "--yes")
     assert not note.exists()
-    assert mine.exists()
+    assert not mine.exists()
 
 
 @pytest.mark.parametrize("first", [A, B])
@@ -150,6 +150,7 @@ def test_a_run_that_keeps_its_conversation_frees_no_other(record, project, tmp_p
     session, other = str(uuid.uuid4()), tmp_path / "other"
     for run_id in (first, A if first == B else B):
         transcript = record(run_id, project, session=session)[2]
+    other.mkdir()
     context.session_manager.update_run(B, sdk_session={"id": session, "sdk": "claude", "output_dir": str(other)})
     look = purge("--all", "--dry-run", "--json", "-o", str(project))
     done = purge("--all", "--yes", "--json", "-o", str(project))
@@ -197,6 +198,7 @@ def test_an_earlier_conversation_of_another_folder_stays_and_is_still_known(reco
     first = record(A, project)[2]
     last = write(claude / "-a-project" / f"{uuid.uuid4()}.jsonl")
     age(last)
+    (tmp_path / "other").mkdir()
     engineer_again(A, "claude", last.stem, str(tmp_path / "other"))
     purge(A, "--clients", "--yes", "-o", str(tmp_path / "other"))
     run = context.session_manager.get_run(A)
@@ -219,7 +221,7 @@ def test_a_line_with_damaged_earlier_sessions_is_read(record, earlier):  # noqa:
     assert not transcript.exists()
 
 
-def test_files_beside_a_job_that_never_started_stay(record, project):  # noqa: F811
+def test_files_beside_a_job_that_never_started_go_with_the_batch(record, project):  # noqa: F811
     record(A, project)
     folder = project / "batch" / BATCH
     lines = [{"index": 0, "run_id": A, "log_path": "x"}, {"index": 1, "log_path": None}]
@@ -227,12 +229,83 @@ def test_files_beside_a_job_that_never_started_stay(record, project):  # noqa: F
     mine = [write(folder / name) for name in ("0001.json", "0001.log")]
     age(project)
     purge("--all", "--yes")
-    assert all(path.exists() for path in mine)
+    assert not any(path.exists() for path in mine) and not folder.exists()
 
 
 @pytest.mark.parametrize("text", ["x", "[]", '{"title": "mine"}'])
-def test_a_metadata_file_of_the_user_stays(record, project, text):  # noqa: F811
+def test_the_metadata_format_does_not_matter(record, project, text):  # noqa: F811
     mine = write(record(A, project)[0] / "metadata.json", text)
     age(project)
     purge("--all", "--yes")
-    assert mine.exists()
+    assert not mine.exists()
+
+
+@pytest.mark.parametrize("sdk", ["claude", "codex", "antigravity"])
+def test_only_exact_transcript_names_and_regular_files_go(record, app_dir, claude, sdk):  # noqa: F811
+    sid = str(uuid.uuid4())
+    record(A, session=sid, sdk=sdk)
+    filename = f"rollout-2026-01-02T03-04-05-{sid}.jsonl"
+    folder, name = {
+        "claude": (claude / "-a-project", f"{sid}.jsonl"),
+        "codex": (app_dir / "codex" / "sessions" / "2026" / "01" / "02", filename),
+        "antigravity": (app_dir / "antigravity_sessions", f"{sid}.pb"),
+    }[sdk]
+    transcript = write(folder / name)
+    mine = [write(folder / sid / "notes.txt"), write(folder / f"{sid}.notes" / "notes.txt"), write(folder / f"rollout-prefix{sid}.jsonl")]
+    mine.extend([write(folder / f"{sid}.txt"), write(folder / "unrelated" / name), write(folder / f"other-{name}")])
+    if sdk == "codex":
+        mine.extend(write(parent / name) for parent in (folder.parent, folder.parents[2]))
+        age(folder.parents[2])
+    age(folder)
+    purge(A, "--clients", "--yes")
+    assert not transcript.exists() and all(p.exists() for p in mine)
+
+
+def test_a_saved_path_with_parent_parts_does_not_break_another_run(record, tmp_path):  # noqa: F811
+    transcript = record(A)[2]
+    record(B)
+    store = tmp_path / "app" / ".." / "codex"
+    session_recorder(B, "agent", "codex", None, None, options={"codex_home": str(store)})(str(uuid.uuid4()))
+    session = context.session_manager.get_run(B)["sdk_session"]
+    assert session["store"] == str(tmp_path / "codex")
+    context.session_manager.update_run(B, sdk_session={**session, "store": str(store)})
+    purge(A, "--yes")
+    assert not transcript.exists() and context.session_manager.get_run(B)["sdk_session"]["id"]
+    assert str(tmp_path / "codex") in str(purge(B, "--yes", "--json")["conversation_copies"])
+
+
+def test_a_released_history_with_docs_and_no_saved_store(record, project):  # noqa: F811
+    har, messages, transcript = record(A, project, client=False, history=False)
+    docs = write(project / "docs" / A / "README.md")
+    entry = {
+        "run_id": A, "mode": "manual", "output_mode": "docs", "prompt": "jobs",
+        "paths": {"har_dir": str(har), "script_path": str(docs)},
+        "sdk_session": {"id": transcript.stem, "sdk": "claude", "output_dir": str(project)},
+    }
+    path = context.session_manager.history_path
+    path.write_text(json.dumps([entry]))
+    age(project)
+    purge(A, "--yes")
+    assert not any(p.exists() for p in (har, messages, transcript)) and docs.exists()
+    assert json.loads(path.read_text())[0]["paths"] == {"script_path": str(docs)}
+    purge(A, "--clients", "--yes")
+    assert not docs.parent.exists() and json.loads(path.read_text()) == []
+
+
+def test_a_batch_that_never_registered_a_run_is_only_known_at_home(app_dir, project):
+    own, foreign = (write(root / "batch" / BATCH / "results.jsonl", '{"status":"error"}') for root in (app_dir / "runs", project))
+    age(own.parent), age(project)
+    assert purge("--all", "--yes", "--json", "-o", str(project))["kept"] == [str(foreign.parent)]
+    assert purge("--all", "--yes", "--json")["other_files"] == [str(own.parent)]
+    assert foreign.exists() and not own.parent.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a right on Windows")
+def test_a_linked_batch_parent_keeps_the_history(record, project):  # noqa: F811
+    har = record(A, project)[0]
+    result = write(project / "batch" / BATCH / "results.jsonl")
+    context.session_manager.update_run(A, paths={"batch_dir": str(result.parent)})
+    moved = result.parents[1].rename(project / "elsewhere")
+    result.parents[1].symlink_to(moved, target_is_directory=True)
+    said = purge("--all", "--clients", "--yes", "--json", code=1)
+    assert str(result.parents[1]) in str(said["not_removed"]) and context.session_manager.get_run(A) and har.exists() and result.exists()

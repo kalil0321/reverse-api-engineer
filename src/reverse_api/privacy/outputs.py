@@ -102,7 +102,7 @@ class Outputs:
                 outputs.append(Output(path, path == asked, _stamp(path)))
         return outputs
 
-    def mask(self, outputs: list[Output], result: Any) -> list[str]:
+    def mask(self, outputs: list[Output], result: Any, stored: Callable[[str], str] | None = None) -> list[str]:
         """Masks what a call wrote, and gives the names of the files it left as they are. ``NotMasked`` when the agent
         is told of one as written, and it could not be masked. ``result`` is None for a call that failed."""
         said = "\n".join(_texts(result)) if result is not None and not result.get("isError") else None
@@ -123,8 +123,8 @@ class Outputs:
                 continue
             told = path in written or path.name in (said or "")
             try:
-                if not mask_in_place(path, self.masker) and told:
-                    left.append(str(path))
+                if not mask_in_place(path, self.masker, stored if told else None) and told:
+                    (failed if stored else left).append(str(path))
                 self._seen[path] = _stamp(path)
             except FileNotFoundError:
                 continue

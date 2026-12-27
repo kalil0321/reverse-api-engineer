@@ -1,21 +1,26 @@
 """What the filler writes in a client's .env is what the client reads, and nothing the agent wrote is lost."""
 
 import asyncio
+import errno
 import json
 import os
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 from functools import cache
+from types import SimpleNamespace
 from urllib.parse import quote as urlquote
 
 import pytest
 
 from reverse_api.checks.secrets import _parse_dotenv_line
 from reverse_api.engines.hiding import masked_answer
+from reverse_api.privacy import env_lines
 from reverse_api.privacy import vault as module
 from reverse_api.privacy.env_lines import statements
+from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.run import RunPrivacy
 from reverse_api.privacy.vault import MISREAD, NOT_KEPT, EnvFiller, Vault
 from tests.fake_secrets import fake_secret
@@ -313,3 +318,93 @@ def test_the_file_is_filled_for_good_once(vault, tmp_path):
     assert filler.stop() == []
     env.write_text(f"A={stand_in}\n")
     assert filler.stop() == [] and filler.fill() and env.read_text() == f"A={stand_in}\n"
+
+
+@pytest.mark.parametrize("refusal, finished", [(None, True), (errno.EAGAIN, False), (errno.EINVAL, True), (errno.EACCES, True)])
+def test_a_folder_without_leases_does_not_keep_the_env_file_from_being_filled(tmp_path, monkeypatch, refusal, finished):
+    def fcntl(file, command, argument):
+        if refusal and command == "lease":
+            raise OSError(refusal, "refused")
+
+    fake = SimpleNamespace(fcntl=fcntl, F_SETOWN="owner", F_SETLEASE="lease", F_RDLCK=0)
+    monkeypatch.setitem(sys.modules, "fcntl", fake)
+    monkeypatch.setattr(env_lines.sys, "platform", "linux")
+    env = tmp_path / ".env"
+    env.write_text("SITE=example\n", encoding="utf-8")
+
+    assert env_lines.writer_finished(env) is finished
+
+
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("assignment", ["ACME_AUTH=Bearer {}", "ACME_COOKIE=version={}; lang=en"])
+def test_composite_values_and_their_parts_are_known_at_once(tmp_path, before, assignment):
+    value = fake_secret("").translate(str.maketrans("0123456789", "ghijklmnop")) * 2
+    env, text = tmp_path / ".env", assignment.format(value)
+    if before:
+        env.write_text(text)
+    run = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "recording.har")
+    try:
+        if not before:
+            env.write_text(text)
+        shown = run.redact(f"{text}\n[{value}]")
+        assert value not in shown and run.vault.fill(shown) == f"{text}\n[{value}]"
+        assert run.vault.knows(text.partition("=")[2]) and run.vault.knows(value)
+    finally:
+        run.close()
+
+
+def test_quoted_names_and_escaped_apostrophes_are_read_whole(tmp_path, vault):
+    value = fake_secret("a7Q") + "'s " + fake_secret()
+    raw = value.replace("'", "\\'")
+    line = f"export 'ACME_PASSWORD'='{raw}' # mine"
+    assert _parse_dotenv_line(line) == ("ACME_PASSWORD", value)
+    vault.refresh(line.encode())
+    assert vault.knows(value)
+    for spelling in (value, raw):
+        assert value.split()[-1] not in Masker(vault).known(f"read {spelling}")
+
+
+def test_an_embedded_encoded_value_keeps_its_spelling(tmp_path):
+    raw = fake_secret("a7Q") + "+v"
+    original = f"ACME_TOKEN={raw}\nACME_LINK = https://a.example/?q={urlquote(raw)}&lang=en\n"
+    env = tmp_path / ".env"
+    env.write_text(original)
+    run = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "recording.har")
+    try:
+        shown = run.redact(original)
+        assert raw not in shown and urlquote(raw) not in shown
+        env.write_text(shown.replace("lang=en", "lang=fr"))
+    finally:
+        run.close()
+    assert env.read_text() == original.replace("lang=en", "lang=fr")
+
+
+@pytest.mark.xfail(strict=True, reason="a writer between the last comparison and replacement can still lose an assignment")
+def test_a_writer_immediately_before_replace_keeps_its_assignment(tmp_path, vault, monkeypatch):
+    env, value = tmp_path / ".env", fake_secret()
+    env.write_text(f"ACME_TOKEN={vault.hide(value, 'sid')}\n")
+    replace = os.replace
+
+    def competing(source, target):
+        if target == env:
+            with env.open("a") as writer:
+                writer.write("EXTRA=live\n")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", competing)
+    assert EnvFiller(vault, env).stop() == []
+    assert env.read_text() == f"ACME_TOKEN={value}\nEXTRA=live\n"
+
+
+@pytest.mark.parametrize("example", [".env.example", ".env.sample", ".env.template"])
+def test_only_active_files_with_embedded_stand_ins_fail(vault, tmp_path, example):
+    lost = "hidden_sid_" + fake_secret("")[:10]
+    env = tmp_path / ".env"
+    (tmp_path / example).write_text(f"TOKEN={lost}\n")
+    env.write_text("CITY=Paris\n")
+    assert EnvFiller(vault, env).stop() == []
+    env.write_text(f"TOKEN={lost}abc\n")
+    assert EnvFiller(vault, env).stop() == [(env, lost)]
+    known = vault.hide(fake_secret(), "sid")
+    env.write_text(f"TOKEN={known}abc\n")
+    assert EnvFiller(vault, env).stop() == [(env, known)]

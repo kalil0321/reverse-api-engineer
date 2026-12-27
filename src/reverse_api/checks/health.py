@@ -6,7 +6,8 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import suppress
 from functools import lru_cache
 from typing import Any
 
@@ -23,36 +24,29 @@ _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z_-]*\d?")
 def _json_in(output: str) -> Any:
     """The JSON a client printed, among its logs when there are any; a list when it printed a value a line. None without."""
     output = output.lstrip("\ufeff")
-    try:
+    with suppress(ValueError, RecursionError):
         return json.loads(output)
-    except (ValueError, RecursionError):
-        pass
-    try:
+    with suppress(ValueError, RecursionError):
         return [json.loads(line) for line in output.splitlines() if line.strip()] or None
-    except (ValueError, RecursionError):
-        pass  # other words are among them
-    found: list[tuple[int, Any]] = []
-    at, misses, decoder = 0, 0, json.JSONDecoder()
-    for start in re.finditer(r"(?m)^(?=[\[{])", output):
-        if start.end() < at or misses > 200:
+    # Logs can surround an answer. A broken record invalidates the whole stream.
+    found = []
+    line_end = re.compile(r"[ \t\r]*(?:\n|$)")
+    end, decoder = 0, json.JSONDecoder()
+    for start in re.finditer(r'(?m)^[ \t]*(?=\{|"|\[(?!\w+\][ \t]))', output):
+        if start.end() < end:
             continue
         try:
             value, end = decoder.raw_decode(output, start.end())
         except (ValueError, RecursionError):
-            misses += 1
-            continue
-        line_end = output.find("\n", end)
-        if not output[end : line_end if line_end >= 0 else len(output)].strip():  # a log may well start with "[1] "
-            found.append((end - start.end(), value))
-            at = end
-    if not found:
-        return None
-    if len(found) > 1 and all(isinstance(value, dict) for _, value in found):
-        names = Counter(name for _, value in found for name in value)
-        alike = max(names.values(), default=0) == len(found)
-        if alike or not any(_lists_in(value) for _, value in found):  # records, not a log and an answer
-            return [value for _, value in found]
-    return max(found, key=lambda pair: pair[0])[1]
+            return None
+        if not line_end.match(output, end):
+            return None
+        found.append((end - start.end(), value))
+    values = [value for _, value in found]
+    if len(values) > 1 and all(isinstance(value, dict) for value in values):
+        if set.intersection(*(set(value) for value in values)) or not any(map(_lists_in, values)):
+            return values
+    return max(found, key=lambda pair: pair[0])[1] if found else None
 
 
 def _lists_in(value: dict[str, Any], path: str = "", depth: int = 0) -> dict[str, list[Any]]:
@@ -64,51 +58,59 @@ def _lists_in(value: dict[str, Any], path: str = "", depth: int = 0) -> dict[str
             continue
         if isinstance(held, list):
             lists[f"{path}{_part(key)}"] = held
-        elif isinstance(held, dict) and depth < 3 and not reads_as_credential(key):
+        elif isinstance(held, dict) and depth < 3 and is_own(key) and not reads_as_credential(key):
             lists |= _lists_in(held, f"{path}{_part(key)}/", depth + 1)
-    if (records := _keyed(value)) is not None:
-        lists[f"{path}*"] = records
+    if len(value) >= 2 and all(isinstance(row, dict) and row for row in value.values()):
+        if len(set.intersection(*(set(row) for row in value.values()))) >= 2:
+            lists[f"{path}*"] = [{"key": key, **row} for key, row in value.items()]
     return lists
 
 
-def _keyed(value: dict[str, Any]) -> list[Any] | None:
-    """The records of an object that holds nothing else, each with its key as its id."""
-    if len(value) < 2 or not all(isinstance(held, dict) and held for held in value.values()):
-        return None
-    shared = set.intersection(*(set(held) for held in value.values()))
-    return [{"key": key, **held} for key, held in value.items()] if len(shared) >= 2 else None
-
-
-def _held_at(value: dict[str, Any], path: str) -> tuple[list[Any], str]:
-    """The list at a path, and that path as it is written now: the shapes of before version 3 left a key's own / as it is."""
-    path = "/".join(part if part == "*" else _part(_unescaped(part)) for part in path.split("/"))
+def _held_at(value: dict[str, Any], last: dict[str, Any], clean: Callable[[str], str]) -> tuple[list[Any], str]:
+    path: str = last["listed_in"]
+    if version_of(last) == 1:
+        literal = value.get(path)
+        return (literal if isinstance(literal, list) else []), _part(path)
     held: Any = value
     for part in path.split("/"):
-        if part == "*" and isinstance(held, dict):
-            held = [{"key": key, **record} for key, record in held.items() if isinstance(record, dict)]
-        else:
-            held = next((one for key, one in held.items() if _part(key) == part), None) if isinstance(held, dict) else None
+        if not isinstance(held, dict):
+            held = None
+            break
+        if part == "*":
+            return [{"key": key, **row} for key, row in held.items() if isinstance(row, dict)], path
+        wanted = _part(_unescaped(part), clean)
+        held = next((one for key, one in held.items() if _part(key, clean) == wanted), None)
     if isinstance(held, list):
         return held, path
     return next(((one, at) for at, one in _lists_in(value).items() if _unescaped(at) == path), ([], path))
 
 
-def _field_name(name: str) -> str:
+def _field_name(name: str, clean: Callable[[str], str] = str) -> str:
     """Only short field names belong in a baseline or a message. Other keys can be values."""
-    if re.fullmatch(r"field-[0-9a-f]{16}", name):
+    if re.fullmatch(r"field-[0-9a-f]{16}", name) and clean(name) == name:
         return name
     parts = name.split(".")
-    if all(re.fullmatch(r"[A-Za-z_][A-Za-z_/~*-]{0,14}\d?", part) for part in parts) and not any(map(reads_as_credential, parts[:-1])):
+    plain = all(re.fullmatch(r"[A-Za-z_][A-Za-z_/~*-]{0,14}\d?", part) for part in parts)
+    if plain and not any(map(reads_as_credential, parts[:-1])) and clean(name) == name:
         return name
     return f"field-{_digest(name)}"
 
 
-def _part(key: str) -> str:
-    return _field_name(key).replace("~", "~0").replace("/", "~1").replace("*", "~2")
+def _part(key: str, clean: Callable[[str], str] = str) -> str:
+    return _field_name(key, clean).replace("~", "~0").replace("/", "~1").replace("*", "~2")
 
 
 def _unescaped(path: str) -> str:
     return path.replace("~2", "*").replace("~1", "/").replace("~0", "~")
+
+
+def clean_names(shape: dict[str, Any], clean: Callable[[str], str]) -> None:
+    """Use the same names for the incoming answer and the saved comparison."""
+    for field in ("fields", "texts"):
+        shape[field] = {_field_name(name, clean): held for name, held in shape.get(field, {}).items()}
+    shape["around"] = [_field_name(name, clean) for name in shape.get("around", [])]
+    if path := shape["listed_in"]:
+        shape["listed_in"] = "/".join(part if part == "*" else _part(_unescaped(part), clean) for part in path.split("/"))
 
 
 def failure_in(output: str) -> Failure | None:
@@ -127,7 +129,9 @@ def holds_no_answer(output: str) -> bool:
     return isinstance(value, dict) and data_in(value, _lists_in(value)) is False
 
 
-def items_of(output: str, last: dict[str, Any] | None = None) -> tuple[list[Any] | None, str | None]:
+def items_of(
+    output: str, last: dict[str, Any] | None = None, clean: Callable[[str], str] = str,
+) -> tuple[list[Any] | None, str | None]:
     """The items a client printed, and the path of the list that holds them when it printed an object: a JSON list, one
     JSON value a line, or the object's longest list of records. They are looked for where the ``last`` shape had them.
     None when it is no JSON."""
@@ -137,7 +141,7 @@ def items_of(output: str, last: dict[str, Any] | None = None) -> tuple[list[Any]
     if last is not None:
         if last["listed_in"] is None:  # each object printed was an item
             return [value], None
-        return _held_at(value, last["listed_in"])
+        return _held_at(value, last, clean)
     lists = _lists_in(value)
     if not lists:
         return [value], None
@@ -270,7 +274,7 @@ def broken_since(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, 
     if not before["count"]:
         return []
     found = []
-    around = [_field_name(name) for name in before.get("around", [])]
+    around = before.get("around", [])
     lost = [name for name in around if name not in now["around"]]
     if len(lost) >= 2 and len(lost) * 2 > len(around):
         found.append(_finding("field_gone", f"{', '.join(lost)} are empty beside the list"))
@@ -281,33 +285,24 @@ def broken_since(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, 
         share = had / before["count"]
         if share < 0.5:
             continue
-        shown = _field_name(name)
-        held = now["fields"].get(shown) or {}
+        held = now["fields"].get(name) or {}
         still = sum(held.values()) / now["count"]
         usual = max(was, key=lambda kind: was[kind])
         steady = was[usual] >= 0.9 * had  # a field of mixed kinds is free to vary
-        if not still and (1 - share) ** now["count"] > 0.05:
-            continue  # so few items may well go without it
         if not still:
-            found.append(_finding("field_gone", f"{shown} is empty everywhere, {share:.0%} of the items had it"))
-        elif still < share / 2 and share * now["count"] - sum(held.values()) >= 3:
-            found.append(_finding("field_emptier", f"{shown} is filled for {still:.0%} of the items, {share:.0%} before"))
+            found.append(_finding("field_gone", f"{name} is empty everywhere, {share:.0%} of the items had it"))
+        elif still < share / 2:
+            found.append(_finding("field_emptier", f"{name} is filled for {still:.0%} of the items, {share:.0%} before"))
         elif steady and held.get(usual, 0) * 2 < sum(held.values()):
-            found.append(_finding("field_changed", f"{shown} mostly holds {max(held, key=lambda kind: held[kind])}, it held {usual}"))
-        elif now["count"] >= 5 and now["texts"].get(shown) == 1 and before.get("texts", {}).get(name, 0) >= max(5, 0.8 * had):
-            found.append(_finding("field_same", f"{shown} is the same in every item"))
+            found.append(_finding("field_changed", f"{name} mostly holds {max(held, key=lambda kind: held[kind])}, it held {usual}"))
+        elif now["count"] >= 5 and now["texts"].get(name) == 1 and before.get("texts", {}).get(name, 0) >= max(5, 0.8 * had):
+            found.append(_finding("field_same", f"{name} is the same in every item"))
     return found
 
 
 def says_nothing(shape: dict[str, Any]) -> bool:
     """Whether there are items, and not one of their fields holds anything."""
     return bool(shape["count"]) and not any(sum(held.values()) for held in shape["fields"].values())
-
-
-def _shown_item(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {name: "***" if isinstance(held, dict) and reads_as_credential(name) else _shown_item(held) for name, held in value.items()}
-    return [_shown_item(item) for item in value] if isinstance(value, list) else value
 
 
 def news_since(before: dict[str, Any], now: dict[str, Any], items: list[Any]) -> dict[str, Any]:
@@ -318,4 +313,4 @@ def news_since(before: dict[str, Any], now: dict[str, Any], items: list[Any]) ->
     known, seen = set(before["ids"]), set(now["ids"])
     new = {_digest(item[key]): item for item in reversed(items) if isinstance(item, dict) and item.get(key) not in (None, "")}
     fresh = [item for digest, item in reversed(new.items()) if digest not in known]
-    return {"added": len(fresh), "removed": len(known - seen), "new_items": [_shown_item(item) for item in fresh[:_MAX_NEW]]}
+    return {"added": len(fresh), "removed": len(known - seen), "new_items": fresh[:_MAX_NEW]}

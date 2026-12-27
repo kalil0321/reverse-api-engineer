@@ -18,13 +18,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any
 
 from .. import __version__
 from ..browser.address import normalize_url
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
 from ..privacy.unresolved import stand_in_error
-from ..runs.leftovers import created, writer
+from ..runs.files import writer
 from ..system.processes import NEW_PROCESS_GROUP, descendants, still_running, stop_process_tree
 
 # How long an interrupted run has to save what it did and print its result.
@@ -301,8 +301,6 @@ def _private_file(path: str, flags: int) -> int:
 
 
 class Batch:
-    owner: BinaryIO
-
     def __init__(self, jobs: list[Job], options: Options, folder: Path, emit: Callable[[dict[str, Any]], None], log: Callable[[str], None]) -> None:
         self.jobs = jobs
         self.options = options
@@ -380,7 +378,6 @@ class Batch:
         code: int | None = None
         try:
             with open(out, "xb", opener=_private_file) as stdout, open(log_path, "xb", opener=_private_file) as stderr:
-                created(self.owner, out, log_path)
                 proc = await asyncio.create_subprocess_exec(
                     *_command(job, self.options, share),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -464,9 +461,8 @@ def run_batch(
     folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.mkdir(mode=0o700)
     batch = Batch(jobs, options, folder, emit, log)
-    with writer(folder) as batch.owner:
+    with writer(folder):
         (folder / "results.jsonl").touch(mode=0o600, exist_ok=False)
-        created(batch.owner, folder / "results.jsonl")
         return _run_batch(batch, skipped)
 
 

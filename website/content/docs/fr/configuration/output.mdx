@@ -1,5 +1,6 @@
 ---
 title: Sortie et stockage
+pageTitle: Générer des clients API, des CLI et des serveurs MCP
 description: Retrouvez un client, choisissez son langage et ajoutez une CLI ou un serveur MCP.
 ---
 
@@ -137,14 +138,18 @@ reverse-api-engineer purge abc123def456 --dry-run
 reverse-api-engineer purge --older-than 30 --dry-run
 ```
 
-Indiquez un ou plusieurs identifiants, `--older-than DAYS` pour les exécutions inchangées depuis ce nombre de jours,
-ou `--all` pour tout inclure, même les logs des lots. `-o` ou `--output-dir` limite la recherche à un dossier.
-Hors de son dossier, rae ne supprime que les fichiers rattachés à une exécution de l’historique.
+Indiquez un ou plusieurs identifiants ou utilisez `--all` pour inclure les lots. `-o` limite la recherche à un dossier de sortie.
+`--older-than DAYS` compte les jours depuis la dernière modification, y compris dans le client. Les exécutions en cours sont ignorées.
+
+Après confirmation, rae supprime tous les fichiers et dossiers affichés, y compris ce que vous y avez ajouté.
+Dans son propre dossier, rae reconnaît les noms exacts des exécutions et des lots, même sans entrée dans l’historique.
+Ailleurs, rae utilise les chemins de l’historique et retrouve les lots par leur dossier enregistré ou les identifiants de leurs résultats.
 
 `purge` supprime les enregistrements, les messages et les sessions accessibles de Claude, d’Antigravity et du Codex géré par rae.
 Les autres SDK, les dossiers Codex personnalisés, les fournisseurs et vos projets conservent leurs copies.
 
-- `--clients` supprime aussi les dossiers clients entiers, y compris `.env` et vos ajouts, les références de `check` et les entrées de l’historique.
+- `--clients` inclut les dossiers clients, leurs fichiers `.env` et les références de `check`.
+  L’exécution reste dans l’historique tant que son client existe.
 - `--sign-ins` efface le profil Chrome de rae, historique, favoris et paramètres compris. Votre profil habituel reste intact.
 - `-y` ou `--yes` évite la confirmation. Avec `--json`, ajoutez `--dry-run` ou `--yes`.
 

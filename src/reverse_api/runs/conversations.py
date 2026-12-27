@@ -1,4 +1,4 @@
-"""Where a run's current and earlier conversations were stored."""
+"""Sessions named in history and the local copies the SDKs keep."""
 
 from __future__ import annotations
 
@@ -8,76 +8,78 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from ..paths import get_app_dir
-from .ownership import children, files_in, is_file, is_link
+from . import context
+from .files import absolute, app_dir, checked, children, is_file, real
 from .session import EARLIER_SESSIONS, run_sdk
 
-SESSION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-f]{32}")
+_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|[0-9a-f]{32}")
+_STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}"
 
 
 def store_for(sdk: str, codex_home: str | None = None) -> Path | None:
     if sdk == "claude":
-        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser().absolute()
+        return real(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     if sdk == "codex":
-        return Path(codex_home).expanduser().absolute() if codex_home else get_app_dir() / "codex"
+        return absolute(codex_home) if codex_home else app_dir() / "codex"
     if sdk == "antigravity":
-        return get_app_dir() / "antigravity_sessions"
+        return app_dir() / "antigravity_sessions"
     return None
 
 
-def sessions_of(run: dict[str, Any]) -> list[tuple[str, str, Path | None, Path | None]]:
-    last, earlier = run.get("sdk_session"), run.get(EARLIER_SESSIONS)
+def sessions(run: dict[str, Any]) -> list[dict[str, Any]]:
+    earlier = run.get(EARLIER_SESSIONS)
+    all_sessions = [run.get("sdk_session"), *(earlier if isinstance(earlier, list) else [])]
+    return [s for s in all_sessions if isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"]]
+
+
+def key(run: dict[str, Any], session: dict[str, Any]) -> tuple[str, str]:
+    sdk = session.get("sdk") or (run_sdk(run) if session is run.get("sdk_session") else None)
+    return str(sdk or "claude"), session["id"]
+
+
+def _rollouts(root: Path, sid: str, depth: int = 0) -> list[Path]:
     found = []
-    for n, session in enumerate([last, *(earlier if isinstance(earlier, list) else [])]):
-        if isinstance(session, dict) and isinstance(session.get("id"), str) and session["id"]:
-            sdk = str(session.get("sdk") or (None if n else run_sdk(run)) or "claude")
-            folder, store = session.get("output_dir"), session.get("store")
-            if store is not None and (not isinstance(store, str) or not Path(store).is_absolute() or ".." in Path(store).parts):
-                raise OSError(f"{run['run_id']}: invalid conversation store")
-            base = Path(folder) if isinstance(folder, str) and Path(folder).is_absolute() else None
-            found.append((session["id"], sdk, base, Path(store) if store else None))
+    for path in children(root):
+        if depth == 3 and re.fullmatch(f"rollout-{_STAMP}-{sid}[.]jsonl", path.name):
+            found.append(path)
+        elif depth < 3 and re.fullmatch("[0-9]{2}" if depth else "[0-9]{4}", path.name) and stat.S_ISDIR(checked(path).st_mode):
+            found.extend(_rollouts(path, sid, depth + 1))
     return found
 
 
-def conversations(sdk: str, home: Path) -> dict[str, list[Path]]:
-    found: dict[str, list[Path]] = {}
-
-    def add(sid: str, path: Path) -> None:
-        if SESSION_ID.fullmatch(sid):
-            if is_link(path):
-                raise OSError(f"{path}: linked conversation")
-            found.setdefault(sid, []).append(path)
-
-    if is_link(home):
-        raise OSError(f"{home}: linked conversation store")
+def conversation(sdk: str, sid: str, saved: Any, copies: set[str], threads: set[str]) -> list[Path]:
+    home = store_for(sdk, context.config_manager.get("codex_home"))
+    if home is None:
+        copies.add(sdk)
+        return []
+    if saved is not None:
+        if not isinstance(saved, str) or not Path(saved).is_absolute():
+            raise OSError(f"{sid}: invalid conversation store")
+        home = real(saved) if sdk == "claude" else absolute(saved)
+    if sdk in ("codex", "antigravity") and home != store_for(sdk):
+        copies.add(f"{sdk} in {home}")
+        return []
+    if not _ID.fullmatch(sid):
+        return []
+    if saved:
+        checked(home)
     if sdk == "claude":
-        projects = home / "projects"
-        if is_link(projects):
-            raise OSError(f"{projects}: linked conversation store")
-        for project in children(projects):
-            if is_link(project):
-                raise OSError(f"{project}: linked conversation project")
-            if stat.S_ISDIR(project.lstat().st_mode):
-                for path in children(project):
-                    if path.suffix == ".jsonl" and is_file(path):
-                        add(path.stem, path)
-                    elif stat.S_ISDIR(path.lstat().st_mode):
-                        add(path.name, path)
-                    elif SESSION_ID.fullmatch(path.stem):
-                        raise OSError(f"{path}: invalid conversation file")
+        paths = [p / f"{sid}.jsonl" for p in children(home / "projects") if stat.S_ISDIR(checked(p).st_mode)]
+        if not saved and not paths:
+            raise OSError(f"{home}/projects: cannot locate Claude session {sid}")
     elif sdk == "codex":
-        for tree in ("sessions", "archived_sessions"):
-            root = home / tree
-            if is_link(root):
-                raise OSError(f"{root}: linked conversation store")
-            for path in files_in(root):
-                if is_link(path):
-                    raise OSError(f"{path}: linked conversation path")
-                if path.name.startswith("rollout-") and path.suffix == ".jsonl":
-                    if not is_file(path):
-                        raise OSError(f"{path}: invalid rollout file")
-                    add(path.stem[-36:] if SESSION_ID.fullmatch(path.stem[-36:]) else path.stem[-32:], path)
-    elif sdk == "antigravity":
-        for path in children(home):
-            add(path.stem, path)
+        threads.add(sid)
+        paths = _rollouts(home / "sessions", sid) + _rollouts(home / "archived_sessions", sid, 3)
+    else:
+        checked(home)
+        paths = [home / f"{sid}.pb"]
+    found = []
+    for path in paths:
+        try:
+            if stat.S_ISREG(checked(path).st_mode):
+                if not is_file(path):
+                    raise OSError(f"{path}: linked conversation")
+                found.append(path)
+        except FileNotFoundError:
+            pass
     return found

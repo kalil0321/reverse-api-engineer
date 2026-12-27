@@ -1,4 +1,4 @@
-"""Purge needs evidence for each file and must keep enough history for a retry."""
+"""Purge removes whole run folders and keeps enough history for a retry."""
 
 import json
 import os
@@ -11,7 +11,6 @@ from unittest.mock import patch
 import pytest
 
 from reverse_api.runs import context
-from reverse_api.runs.ownership import outputs
 from reverse_api.runs.records import session_recorder
 from tests.fake_secrets import fake_secret
 from tests.test_purge_command import A, age, claude, purge, record, write  # noqa: F401
@@ -25,7 +24,7 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
 
 
-def test_a_manual_recording_does_not_own_its_neighbours(tmp_path):
+def test_a_manual_recording_includes_the_run_folders(tmp_path):
     har = write(tmp_path / "har" / A / "recording.har")
     context.session_manager.add_run(A, "", paths={"har_dir": str(har.parent)})
     mine = [
@@ -37,22 +36,22 @@ def test_a_manual_recording_does_not_own_its_neighbours(tmp_path):
     ]
     age(tmp_path)
     said = purge(A, "--clients", "--yes", "--json")
-    assert not har.exists() and all(path.exists() for path in mine)
-    assert all(str(path) in said["kept"] or str(path.parent) in said["kept"] for path in mine)
-    assert context.session_manager.get_run(A)
+    assert not any(p.exists() for p in [har, *mine]) and not said["kept"]
+    assert context.session_manager.get_run(A) is None
 
 
-def test_a_batch_row_cannot_claim_another_job(record, tmp_path):  # noqa: F811
+def test_a_batch_row_never_leads_outside_its_batch(record, tmp_path):  # noqa: F811
     record(A, tmp_path)
     folder = tmp_path / "batch" / BATCH
     log = write(folder / "0000.log")
-    rows = [{"index": 0, "run_id": A, "log_path": str(log)}, {"index": 1, "log_path": "x"}]
+    other = write(tmp_path / "0001.log")
+    rows = [{"index": 0, "run_id": A, "log_path": str(log)}, {"index": 1, "log_path": str(other)}]
     write(folder / "results.jsonl", "".join(json.dumps(row) + "\n" for row in rows))
     mine = [write(folder / name) for name in ("0001.log", "0001.json")]
     age(tmp_path)
     said = purge("--all", "--yes", "--json")
-    assert not log.exists() and all(path.exists() for path in mine)
-    assert str(folder) in said["kept"]
+    assert not any(p.exists() for p in [log, *mine]) and other.exists()
+    assert str(folder) in said["other_files"]
 
 
 @pytest.mark.parametrize("replace", ["directory", "parent", "file", "edit"])
@@ -68,43 +67,58 @@ def test_the_client_must_still_be_the_one_shown(record, replace):  # noqa: F811
         age(client)
 
     with at_the_prompt(swap):
+        if replace in ("file", "edit"):
+            purge(A, "--clients")
+            assert not har.exists() and not script.exists() and context.session_manager.get_run(A) is None
+            return
         assert "changed" in purge(A, "--clients", code=1)
     assert har.exists() and script.read_text() == "something else" and context.session_manager.get_run(A)
 
 
-def database(path, session, other=False):
+def database(path, session):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db:
-        if other:
-            db.execute("CREATE TABLE annotations (thread_id TEXT, note TEXT)")
-            db.execute("INSERT INTO annotations VALUES (?, 'mine')", (session,))
-        else:
-            db.execute("CREATE TABLE threads (id TEXT, title TEXT)")
-            db.execute("CREATE TABLE thread_items (thread_id TEXT, item TEXT)")
-            db.execute("INSERT INTO threads VALUES (?, 'title')", (session,))
-            db.execute("INSERT INTO thread_items VALUES (?, 'item')", (session,))
+        db.execute("CREATE TABLE threads (id TEXT, title TEXT)")
+        db.execute("CREATE TABLE thread_items (thread_id TEXT, item TEXT)")
+        db.execute("INSERT INTO threads VALUES (?, 'title')", (session,))
+        db.execute("INSERT INTO thread_items VALUES (?, 'item')", (session,))
         db.commit()
     return path
 
 
-@pytest.mark.parametrize("name", ["mine.sqlite", "history_1.sqlite", "link"])
-def test_unverified_databases_are_untouched_and_reported(record, app_dir, tmp_path, name):  # noqa: F811
+@pytest.mark.skipif(os.name == "nt", reason="links need a right on Windows")
+def test_a_linked_database_is_untouched_and_reported(record, app_dir, tmp_path):  # noqa: F811
     session = str(uuid.uuid4())
     record(A, session=session, sdk="codex")
     home = app_dir / "codex"
-    rollout = write(home / "sessions" / f"rollout-2026-01-02T03-04-05-{session}.jsonl")
-    age(rollout)
-    if name == "link":
-        if os.name == "nt":
-            pytest.skip("links need a right on Windows")
-        path = home / "history_1.sqlite"
-        path.symlink_to(database(tmp_path / "mine", session))
-    else:
-        path = database(home / name, session, other=True)
+    age(write(home / "sessions" / "2026" / "01" / "02" / f"rollout-2026-01-02T03-04-05-{session}.jsonl"))
+    path = home / "history_1.sqlite"
+    path.symlink_to(database(tmp_path / "mine", session))
     before = path.read_bytes()
     said = purge(A, "--clients", "--yes", "--json", code=1)
     assert path.read_bytes() == before and any(str(path) in error for error in said["not_removed"])
     assert context.session_manager.get_run(A)["sdk_session"]["id"] == session
+
+
+def test_the_rows_of_a_run_go_from_every_database_of_codex(record, app_dir):  # noqa: F811
+    session, other = str(uuid.uuid4()), str(uuid.uuid4())
+    record(A, session=session, sdk="codex")
+    home = app_dir / "codex"
+    database(home / "state_7.sqlite", session)
+    with closing(sqlite3.connect(home / "queue_1.sqlite")) as db:
+        db.execute("CREATE TABLE revisions (thread_id TEXT UNIQUE)")
+        db.execute("CREATE TABLE queued (thread_id TEXT, said TEXT)")
+        db.execute("CREATE TABLE edges (parent_thread_id TEXT, child_thread_id TEXT)")
+        db.execute("CREATE TABLE settings (name TEXT)")
+        db.execute("CREATE TRIGGER again AFTER DELETE ON queued BEGIN INSERT OR IGNORE INTO revisions VALUES (OLD.thread_id); END")
+        db.executemany("INSERT INTO queued VALUES (?, 'the jobs')", [(session,), (other,)])
+        db.executemany("INSERT INTO edges VALUES (?, ?)", [(session, other), (other, session), (other, other)])
+        db.commit()
+    assert purge(A, "--yes", "--json")["runs"] == [A]
+    assert not any(session.encode() in path.read_bytes() for path in home.glob("*.sqlite*"))
+    with closing(sqlite3.connect(home / "queue_1.sqlite")) as db:
+        assert db.execute("SELECT thread_id FROM queued").fetchall() == [(other,)]
+        assert db.execute("SELECT * FROM edges").fetchall() == [(other, other)]
 
 
 @pytest.mark.parametrize("archived", [True, False])
@@ -176,11 +190,13 @@ def test_sign_ins_changed_while_confirming_are_reported(chrome):  # noqa: F811
     assert new.exists() and "Profile 2" in output
 
 
-def test_a_stopped_capture_records_only_its_outputs(tmp_path, monkeypatch):
+def test_a_stopped_capture_keeps_its_folder_and_releases_the_lock(tmp_path, monkeypatch):
     from reverse_api.browser.manual import ManualBrowser
     from reverse_api.runs import capture
 
     def stop(browser, **kwargs):
+        assert purge(A, "-o", str(tmp_path), "--yes", "--json", code=1)["still_running"] == [A]
+        assert purge("--all", "--clients", "--yes", "--json")["still_running"] == [A]
         browser._ended_by_stop = True
         return write(browser.har_path)
 
@@ -189,14 +205,15 @@ def test_a_stopped_capture_records_only_its_outputs(tmp_path, monkeypatch):
     monkeypatch.setattr(ManualBrowser, "start", stop)
     capture.run_manual_capture(prompt="read", output_dir=str(tmp_path))
     har = tmp_path / "har" / A / "recording.har"
-    assert list(context.session_manager.get_run(A)["artifacts"]) == [str(har)]
+    run = context.session_manager.get_run(A)
+    assert run["paths"] == {"har_dir": str(har.parent)}
+    assert set(run) == {"run_id", "prompt", "timestamp", "url", "model", "mode", "sdk", "usage", "paths"}
     mine = write(tmp_path / "messages" / f"{A}.jsonl", json.dumps({"type": "prompt", "content": "read", "timestamp": "2026-01-02"}))
-    age(tmp_path)
-    assert str(mine) in purge(A, "--yes", "--json")["kept"]
-    assert mine.exists() and not har.exists()
+    assert purge(A, "--yes", "--json")["runs"] == [A]
+    assert not mine.exists() and not har.exists()
 
 
-def test_an_engine_and_check_record_each_output_and_preserve_replacements(tmp_path, monkeypatch):
+def test_an_engine_and_check_need_no_inventory_to_purge_edits(tmp_path, monkeypatch):
     from reverse_api.checks.health import shape_of
     from reverse_api.cli.check import Memory
     from reverse_api.engines.runner import run_engine
@@ -209,7 +226,7 @@ def test_an_engine_and_check_record_each_output_and_preserve_replacements(tmp_pa
 
     engine = build("claude", tmp_path, generate, mode="agent")
     before = write(engine.scripts_dir / "earlier.txt")
-    context.session_manager.add_run(RUN, "read", paths={"har_dir": str(engine.har_path.parent)}, artifacts={})
+    context.session_manager.add_run(RUN, "read", paths={"har_dir": str(engine.har_path.parent)})
     run_engine(engine)
     monkeypatch.setitem(context.config_manager.config, "output_dir", str(tmp_path))
     memory = Memory(RUN, "client.py", ())
@@ -217,23 +234,22 @@ def test_an_engine_and_check_record_each_output_and_preserve_replacements(tmp_pa
     client = engine.scripts_dir / "client.py"
     module = engine.scripts_dir / "lib" / "module.py"
     message = engine.message_store.messages_path
-    manifest = context.session_manager.get_run(RUN)["artifacts"]
-    assert set(manifest) == set(map(str, [client, module, message, memory.path]))
+    assert all(p.exists() for p in [client, module, message, memory.path])
     client.rename(client.with_suffix(".saved"))
     write(client)
     write(message, "personal")
     age(tmp_path)
     said = purge(RUN, "--clients", "--yes", "--json")
     assert not memory.path.exists() and not module.exists() and not module.parent.exists()
-    assert before.exists() and client.exists() and message.exists()
-    assert {str(client.parent), str(message)} <= set(said["kept"]) and context.session_manager.get_run(RUN)
+    assert not any(p.exists() for p in [before, client, message, client.parent])
+    assert not said["kept"] and context.session_manager.get_run(RUN) is None
 
 
 def test_a_vault_is_live_only_while_its_owner_holds_it(record, app_dir):  # noqa: F811
     from reverse_api.privacy.vault import Vault
 
     har = record(A)[0]
-    vault = Vault.create(run_id=A, base=app_dir / "runs")
+    vault = Vault.create(run_id=A)
     vault.hide(fake_secret(), "value")
     age(vault.path.parent)
     said = purge("--all", "--clients", "--yes", "--json")
@@ -245,7 +261,7 @@ def test_a_vault_is_live_only_while_its_owner_holds_it(record, app_dir):  # noqa
 
 
 def test_a_batch_lock_outlives_the_last_result(record, tmp_path):  # noqa: F811
-    from reverse_api.runs.leftovers import created, writer
+    from reverse_api.runs.files import writer
 
     har = record(A, tmp_path)[0]
     folder = tmp_path / "batch" / BATCH
@@ -253,7 +269,7 @@ def test_a_batch_lock_outlives_the_last_result(record, tmp_path):  # noqa: F811
     with writer(folder) as lock:
         log = write(folder / "0000.log")
         results = write(folder / "results.jsonl", json.dumps({"index": 0, "run_id": A, "log_path": str(log)}))
-        created(lock, results, log)
+        assert results.exists() and lock.tell() == 0
         age(tmp_path)
         said = purge("--all", "--clients", "--yes", "--json")
         assert A in said["still_running"] and har.exists() and log.exists() and str(folder) in said["kept"]
@@ -291,19 +307,6 @@ def test_a_new_conversation_copy_during_confirmation_keeps_the_id(record, app_di
     assert rollout.exists() and context.session_manager.get_run(A)["sdk_session"]["id"] == sid
 
 
-def test_an_unknown_codex_table_cannot_reach_another_table_through_a_trigger(record, app_dir):  # noqa: F811
-    sid = str(uuid.uuid4())
-    record(A, session=sid, sdk="codex")
-    path = database(app_dir / "codex" / "history_1.sqlite", sid)
-    with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE notes (text TEXT)")
-        db.execute("CREATE TRIGGER cleanup AFTER DELETE ON threads BEGIN DELETE FROM notes; END")
-        db.commit()
-    before = path.read_bytes()
-    purge(A, "--yes", code=1)
-    assert path.read_bytes() == before and context.session_manager.get_run(A)["sdk_session"]["id"] == sid
-
-
 def test_sign_ins_must_be_gone_before_reporting_success(chrome):  # noqa: F811
     from reverse_api.cli import purge as command
 
@@ -333,34 +336,37 @@ def test_a_replaced_database_is_not_the_one_confirmed(record, app_dir):  # noqa:
     assert sid.encode() in db.read_bytes() and context.session_manager.get_run(A)["sdk_session"]["id"] == sid
 
 
-def test_a_codex_store_and_an_earlier_claude_store_survive_configuration_changes(record, tmp_path, monkeypatch):  # noqa: F811
+def test_a_custom_codex_store_stays_and_an_earlier_claude_session_goes(record, tmp_path, monkeypatch):  # noqa: F811
     first = record(A)[2]
     session_recorder(A, "agent", "claude", None, None)(first.stem)
     sid, home = str(uuid.uuid4()), tmp_path / "codex-store"
     db = database(home / "history_1.sqlite", sid)
     session_recorder(A, "agent", "codex", None, None, options={"codex_home": str(home)})(sid)
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-    purge(A, "--yes")
-    assert not first.exists() and sid.encode() not in db.read_bytes()
+    rollout = write(home / "archived_sessions" / f"rollout-2026-01-02T03-04-05-{sid}.jsonl")
+    before = db.read_bytes()
+    assert str(home) in purge(A, "--dry-run")
+    said = purge(A, "--yes", "--json")
+    assert not first.exists() and db.read_bytes() == before and rollout.exists()
+    assert str(home) in str(said["conversation_copies"])
 
 
 def test_an_active_batch_is_known_before_the_first_result(tmp_path, monkeypatch):
     from reverse_api.engines.runner import RunOutcome
     from reverse_api.runs import capture
-    from reverse_api.runs.leftovers import writer
+    from reverse_api.runs.files import writer
 
     results = write(tmp_path / "batch" / BATCH / "results.jsonl", "")
     monkeypatch.setenv("RAE_BATCH_DIR", str(results.parent))
     monkeypatch.setattr(capture, "generate_run_id", lambda: A)
     monkeypatch.setattr("reverse_api.engines.runner.run_engine", lambda engine: RunOutcome(None))
     monkeypatch.setitem(context.config_manager.config, "sdk", "claude")
-    with writer(results.parent, results):
+    with writer(results.parent):
         capture.run_auto_capture("read", output_dir=str(tmp_path), agent_provider="auto", headless=True, interactive=False)
         har = write(tmp_path / "har" / A / "recording.har")
-        context.session_manager.update_run(A, artifacts=outputs(A, tmp_path, [har.parent]))
         assert context.session_manager.get_run(A)["paths"]["batch_dir"] == str(results.parent)
         client = tmp_path / "scripts" / A
-        assert client.is_dir() and context.session_manager.get_run(A)["paths"]["client_dir"] == str(client)
+        assert client.is_dir() and context.session_manager.get_run(A)["paths"]["har_dir"] == str(har.parent)
         age(tmp_path)
         said = purge("--all", "--clients", "--yes", "--json")
         assert A in said["still_running"] and results.exists() and har.exists() and context.session_manager.get_run(A)
@@ -369,7 +375,7 @@ def test_an_active_batch_is_known_before_the_first_result(tmp_path, monkeypatch)
     assert not client.exists()
 
 
-def test_a_legacy_batch_log_does_not_prove_the_json_is_ours(record, tmp_path):  # noqa: F811
+def test_the_complete_legacy_batch_goes(record, tmp_path):  # noqa: F811
     record(A, tmp_path)
     folder = tmp_path / "batch" / BATCH
     log = write(folder / "0000.log")
@@ -377,15 +383,15 @@ def test_a_legacy_batch_log_does_not_prove_the_json_is_ours(record, tmp_path):  
     write(folder / "results.jsonl", json.dumps({"run_id": A, "index": 0, "log_path": str(log)}))
     age(tmp_path)
     said = purge("--all", "--yes", "--json")
-    assert mine.exists() and not log.exists() and str(folder) in said["kept"]
+    assert not mine.exists() and not log.exists() and str(folder) in said["other_files"]
 
 
 def test_an_unavailable_legacy_conversation_does_not_lose_its_lookup(record, monkeypatch):  # noqa: F811
     transcript = record(A)[2]
     monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-    said = purge(A, "--clients", "--yes", "--json")
+    said = purge(A, "--clients", "--yes", "--json", code=1)
     assert transcript.exists() and context.session_manager.get_run(A)["sdk_session"]["id"] == transcript.stem
-    assert transcript.stem in str(said["kept"])
+    assert transcript.stem in str(said["not_removed"])
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a right on Windows")
@@ -396,19 +402,19 @@ def test_a_linked_chrome_profile_is_never_opened(app_dir, tmp_path):
     assert said["not_removed"] and list(mine.parent.iterdir()) == [mine]
 
 
-@pytest.mark.parametrize("field", ["run_id", "kind", "base"])
-def test_the_manifest_must_agree_with_the_run_and_location(tmp_path, field):
+@pytest.mark.parametrize("field", ["har_dir", "script_path", "client_dir"])
+def test_a_recorded_path_must_agree_with_the_id_and_location(tmp_path, field):
     folder = tmp_path / "har" / A
     har = write(folder / "recording.har")
-    manifest = outputs(A, tmp_path, [folder])
-    manifest[str(har)][field] = "elsewhere"
-    context.session_manager.add_run(A, "", paths={"har_dir": str(folder)}, artifacts=manifest)
+    other = tmp_path / "scripts" / "elsewhere"
+    recorded = other / "file" if field == "script_path" else other
+    context.session_manager.add_run(A, "", paths={field: str(recorded)})
     age(tmp_path)
-    said = purge(A, "--clients", "--yes", "--json")
+    said = purge("--all", "-o", str(tmp_path), "--clients", "--yes", "--json")
     assert har.exists() and str(folder) in said["kept"] and context.session_manager.get_run(A)
 
 
-def test_a_legacy_client_does_not_own_its_neighbours(tmp_path):
+def test_a_legacy_client_goes_with_its_neighbours(tmp_path):
     from reverse_api.checks.health import shape_of
 
     script = write(tmp_path / "scripts" / A / "api_client.py")
@@ -420,7 +426,7 @@ def test_a_legacy_client_does_not_own_its_neighbours(tmp_path):
     age(tmp_path)
     said = purge(A, "--clients", "--yes", "--json")
     assert not any(path.exists() for path in (script, messages, check))
-    assert mine.exists() and str(mine.parent) in said["kept"] and context.session_manager.get_run(A)
+    assert not mine.exists() and not said["kept"] and context.session_manager.get_run(A) is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need a right on Windows")
@@ -428,21 +434,8 @@ def test_a_linked_recordings_parent_keeps_the_history(record, app_dir, tmp_path)
     har = record(A)[0]
     har.parent.rename(tmp_path / "moved")
     har.parent.symlink_to(tmp_path / "moved", target_is_directory=True)
-    said = purge(A, "--clients", "--yes", "--json")
-    assert har.exists() and str(har.parent) in said["kept"] and context.session_manager.get_run(A)
-
-
-def test_a_database_with_unrecognized_conversation_tables_stays(record, app_dir):  # noqa: F811
-    sid = str(uuid.uuid4())
-    record(A, session=sid, sdk="codex")
-    path = database(app_dir / "codex" / "history_1.sqlite", sid)
-    with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE notes (thread_id TEXT)")
-        db.execute("INSERT INTO notes VALUES (?)", (sid,))
-        db.commit()
-    before = path.read_bytes()
-    purge(A, "--clients", "--yes", code=1)
-    assert path.read_bytes() == before and context.session_manager.get_run(A)
+    said = purge(A, "--clients", "--yes", "--json", code=1)
+    assert har.exists() and str(har.parent) in str(said["not_removed"]) and context.session_manager.get_run(A)
 
 
 def test_state_and_log_rows_are_removed_only_for_the_last_owner(record, app_dir):  # noqa: F811

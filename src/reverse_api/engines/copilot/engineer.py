@@ -229,6 +229,7 @@ class CopilotEngineer(BaseEngineer):
                 client,
                 model=self.copilot_model,
                 streaming=True,
+                **({"working_directory": str(self.scripts_dir)} if self.privacy else {}),
                 infinite_sessions={"enabled": True},
                 tools=[ask_user_tool],
                 **({"mcp_servers": servers} if servers else {}),

@@ -170,10 +170,12 @@ def test_a_product_is_one_record_whatever_the_number_of_its_pictures():
     assert [f["message"] for f in broken_since(shape_of(items), shape_of(empty))] == ["price is empty everywhere, 100% of the items had it"]
 
 
-def test_short_lists_can_lose_a_rare_field_but_not_most_of_the_items():
+def test_short_lists_report_item_and_field_losses():
     few = [{**job, "bonus": 5 if n else None} for n, job in enumerate(JOBS[:2])]
     assert [f["code"] for f in broken_since(shape_of(JOBS[:4]), shape_of(JOBS[:1]))] == ["fewer_items"]
-    assert broken_since(shape_of(few), shape_of(JOBS[5:7])) == []
+    assert [f["code"] for f in broken_since(shape_of(few), shape_of(JOBS[5:7]))] == ["field_gone"]
+    fewer = [{**job, "salary": 1 if n == 0 else None} for n, job in enumerate(JOBS[:3])]
+    assert [f["code"] for f in broken_since(shape_of(JOBS[:3]), shape_of(fewer))] == ["field_emptier"]
 
 
 def test_an_object_whose_keys_are_data_is_one_field():
@@ -206,6 +208,8 @@ def test_many_records_a_line_are_read_in_a_time_that_follows_their_number():
 
 @pytest.mark.parametrize("answer", [
     {"hits": [], "data": JOBS, "facets": JOBS * 2},
+    {"data": JOBS, "meta": {"items": JOBS * 2}},
+    {"jobs": JOBS, "metadata": {"items": JOBS * 2}},
     {"results": JOBS, "related": JOBS * 2, "data": []},
     {"items": [], "jobs": JOBS, "links": JOBS * 2},
     {"data": {"records": JOBS}, "hits": []},

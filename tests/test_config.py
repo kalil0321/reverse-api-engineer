@@ -118,6 +118,17 @@ class TestConfigMigration:
 class TestConfigManagerOperations:
     """Test get/set/update/save operations."""
 
+    @pytest.mark.parametrize("delete_file", [True, False])
+    def test_removed_settings_go_back_to_their_defaults(self, config_path, delete_file):
+        manager = ConfigManager(config_path)
+        manager.update({"hide_credentials": False, "sdk": "codex", "sandbox": True})
+        if delete_file:
+            config_path.unlink()
+        else:
+            config_path.write_text("{}")
+        manager.load()
+        assert manager.config == DEFAULT_CONFIG
+
     def test_get_existing_key(self, config_path):
         """Get returns value for existing key."""
         cm = ConfigManager(config_path)

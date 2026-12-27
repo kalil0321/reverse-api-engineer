@@ -1,5 +1,6 @@
 ---
 title: Output and storage
+pageTitle: Generate API Clients, CLIs and MCP Servers
 description: Find a client, choose its language and add a CLI or MCP server.
 ---
 
@@ -137,13 +138,17 @@ reverse-api-engineer purge abc123def456 --dry-run
 reverse-api-engineer purge --older-than 30 --dry-run
 ```
 
-Pass one or more run IDs, `--older-than DAYS` for runs unchanged that long, or `--all` to include every run and batch logs.
-`-o` or `--output-dir` limits the search to one root. Outside rae’s own folder, rae only removes files it can tie to runs in history.
+Pass one or more run IDs or use `--all` to include batches. `-o` limits the search to one output folder.
+`--older-than DAYS` counts from the last change anywhere in the run, including the client. Running jobs are skipped.
+
+Once you confirm, rae deletes every listed file and folder, including anything you added.
+In its own data folder, rae recognizes exact run and batch names even without a history entry.
+Elsewhere, it uses recorded run paths and finds batches by their recorded folder or the run IDs in their results.
 
 `purge` removes recordings, message logs and available Claude, Antigravity and rae-managed Codex sessions.
 Other SDK copies, custom Codex homes, provider records and copies in your projects stay.
 
-- `--clients` also removes entire client folders, including `.env` and your additions, check baselines and the runs’ history entries.
+- `--clients` includes client folders, their `.env` files and check baselines. A run stays in history while its client remains.
 - `--sign-ins` deletes rae’s whole Chrome profile, including history, bookmarks and settings. Your usual Chrome profile stays.
 - `-y` or `--yes` skips confirmation. Pair `--json` with `--dry-run` or `--yes`.
 

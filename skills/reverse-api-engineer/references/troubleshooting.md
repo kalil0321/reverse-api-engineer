@@ -22,7 +22,9 @@ Other cases:
 - **The run stalls right after the agent closes the browser**, and `<runs>/har/<run_id>/` only holds `recording.har.tmp`: the `auto` provider ran a `rae-playwright-mcp` older than 0.0.9, which hangs on Node 26. Run `npx -y rae-playwright-mcp@latest --version` to fetch the fixed release (it prints `Version 0.0.9` or later), then rerun.
 - **No browser on the machine**: add `--headless`.
 - **`node` or `npx` not found**: agent mode needs Node.js 20.19+; install it only with the user's approval.
-- **The client runs but returns empty or wrong data**: the capture probably missed the request. Rerun `agent` with a goal that exercises it (for example "scroll to load page 2"), or, when the run has a HAR, check `har_path` for the endpoint before re-engineering.
+- **The client runs but returns empty or wrong data.** Check `report.endpoints`, `report.sample` and `warnings`. If the endpoint is missing,
+  rerun `agent` with a goal that exercises it, such as loading page 2. If the endpoint is listed and the run has a recording, use `engineer` to
+  fix the client.
 - **Auth works once, then fails**: captured cookies or tokens expired. Make the client take fresh credentials instead of embedding them.
 - **`run` picks the wrong file or asks which script to run**: pass `--file` explicitly; `run <run_id> --ls` lists the files.
 

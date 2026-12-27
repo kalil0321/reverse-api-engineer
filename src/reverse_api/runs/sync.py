@@ -16,6 +16,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from .clients import skip_sync_path as _should_skip_path
+from .files import _is_link
 
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
@@ -366,11 +367,6 @@ class FileSyncWatcher:
 def has_files(source_dir: Path) -> bool:
     """Whether there is something to copy."""
     return any(item.is_file() and not item.is_symlink() and not _should_skip_path(item.relative_to(source_dir)) for item in source_dir.rglob("*"))
-
-
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
 def _is_real_dir(path: Path) -> bool:

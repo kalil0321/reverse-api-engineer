@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import sys
 from unittest.mock import MagicMock
 
 import httpx2 as httpx
@@ -40,13 +41,16 @@ console.log(JSON.stringify(shown))
 
 
 @pytest.fixture
-def run(tmp_path):
+def run(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr("reverse_api.privacy.run._PAUSE", 0.01)
     for folder in ("scripts", "work", "har"):
         (tmp_path / folder).mkdir()
     run = RunPrivacy(tmp_path / "scripts", tmp_path / "work", tmp_path / "har" / "recording.har")
     masking.answer_for(run)
     yield run
     masking.answer_for(None)
+    masking._answers.left.clear()
     run.close()
 
 
@@ -126,8 +130,8 @@ def test_commands_do_not_see_how_the_plugin_reaches_rae(run):
 
 
 def test_what_opencode_keeps_of_the_commands_is_masked_when_the_run_ends(run, tmp_path):
-    secret, folder = fake_secret("a7Q"), tmp_path / "shell"
-    folder.mkdir()
+    secret, folder = fake_secret("a7Q"), tmp_path / "opencode" / "shell" / ("ab" * 20)
+    folder.mkdir(parents=True)
     kept, other = folder / f"sh_{'2a' * 12}.out", folder / "notes.txt"
     for file in (kept, other):
         file.write_text(f"1\nSet-Cookie: sid={secret}\n2\n")
@@ -141,24 +145,27 @@ def test_what_opencode_keeps_of_the_commands_is_masked_when_the_run_ends(run, tm
 @pytest.fixture
 def kept(run, tmp_path, monkeypatch):
     monkeypatch.setattr("reverse_api.privacy.run._PAUSE", 0.01)
-    file = tmp_path / f"sh_{'2a' * 12}.out"
+    file = tmp_path / "opencode" / "shell" / ("ab" * 20) / f"sh_{'2a' * 12}.out"
+    file.parent.mkdir(parents=True)
     secret = fake_secret("a7Q")
     file.write_text(f"Set-Cookie: sid={secret}\n")
-    masking._answers.kept.append(file)
+    info = file.stat()
+    masking._answers.keep(run, file, [str(info.st_dev), str(info.st_ino)])
     yield file, secret
     masking._answers.left.clear()
 
 
 def _in_use(monkeypatch, times):
-    tries, replace = [], masking.Path.replace
+    tries, open_file = [], masking.Path.open
 
-    def refused(self, target):
-        tries.append(target)
-        if len(tries) <= times:
-            raise PermissionError("in use")
-        return replace(self, target)
+    def refused(self, mode="r", *args, **kwargs):
+        if mode == "r+b":
+            tries.append(self)
+            if len(tries) <= times:
+                raise PermissionError("in use")
+        return open_file(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(masking.Path, "replace", refused)
+    monkeypatch.setattr(masking.Path, "open", refused)
 
 
 def test_a_kept_file_in_use_is_tried_again(kept, monkeypatch):
@@ -240,3 +247,72 @@ async def test_a_run_goes_on_only_where_it_said_what_the_model_sees(tmp_path, mo
         assert result is None and "--show-credentials" in errors(eng)[0] and "POST /api/session" not in fake.paths()
     else:
         assert result and "own commands read" in eng.opencode_ui.compatibility_warning.call_args_list[0].args[0]
+
+
+@pytest.mark.parametrize("replace,large", [(True, False), (False, True), (True, True)])
+def test_an_uncheckable_output_is_reported_and_kept_intact(kept, monkeypatch, replace, large):
+    path, secret = kept
+    if replace:
+        other = path.with_suffix(".new")
+        other.write_text(f"mine\nSet-Cookie: sid={secret}\n")
+        other.replace(path)
+    if large:
+        monkeypatch.setattr(masking, "_LARGEST", 1)
+    before = path.read_bytes()
+    assert masking.answer_for(None) == [path]
+    assert path.read_bytes() == before
+
+
+def test_a_retry_does_not_write_a_replacement(kept, monkeypatch, run):
+    path, secret = kept
+    with monkeypatch.context() as during:
+        _in_use(during, 1_000)
+        assert masking.answer_for(None) == [path]
+    other = path.with_suffix(".new")
+    other.write_text(f"mine\nCookie: sid={secret}\n")
+    other.replace(path)
+    assert masking.answer_for(run) == [path] and secret in path.read_text()
+
+
+def test_a_new_env_value_is_hidden_in_the_kept_file(kept, run):
+    path, _ = kept
+    value = fake_secret("a7Q")
+    run.vault.env_file.write_text(f"ACME_TOKEN={value}\n")
+    with path.open("a") as stream:
+        stream.write(f"repeated {value}\n")
+    assert masking.answer_for(None) == []
+    assert value not in path.read_text() and value in run.vault.fill(path.read_text())
+
+
+def test_a_rewrite_is_not_a_command_appending_output(kept):
+    path, secret = kept
+    path.write_text(f"mine\nCookie: sid={secret}\n")
+    assert masking.answer_for(None) == [path] and secret in path.read_text()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows prevents replacing the open file")
+def test_a_new_file_during_masking_is_untouched(kept, run, monkeypatch):
+    path, secret = kept
+    mask = run.masker.known
+
+    def swap(text):
+        other = path.with_suffix(".new")
+        other.write_text(f"mine {secret}")
+        other.replace(path)
+        return mask(text)
+
+    monkeypatch.setattr(run.masker, "known", swap)
+    assert masking.answer_for(None) == [path] and path.read_text() == f"mine {secret}"
+
+
+@pytest.mark.parametrize("wrong", ["identity", "directory", "missing"])
+def test_rae_needs_the_plugins_file_in_the_shell_directory(run, tmp_path, wrong):
+    folder = tmp_path / "opencode" / ("shell" if wrong != "directory" else "other") / ("ab" * 20)
+    folder.mkdir(parents=True)
+    path = folder / f"sh_{'2a' * 12}.out"
+    value = fake_secret("a7Q")
+    path.write_text(f"Cookie: sid={value}")
+    info = path.stat()
+    identity = [str(info.st_dev), str(info.st_ino + (wrong == "identity"))]
+    masking._answers.keep(run, path, None if wrong == "missing" else identity)
+    assert masking.answer_for(None) == [path] and value in path.read_text()

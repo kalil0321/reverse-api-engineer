@@ -240,6 +240,42 @@ class TestLedgerUI:
         assert st.host == "jobs.ashbyhq.com" and st.client_name == "api_client.py"
         assert st.verb == "writing the client"
 
+    @pytest.mark.parametrize(
+        ("leading", "body", "trailing_newline", "hidden"),
+        [
+            (4, 2, False, 4),
+            (21, 2, False, 21),
+            (3, 10, False, 5),
+            (0, 2, False, 0),
+            (0, 8, False, 0),
+            (0, 8, True, 1),
+        ],
+    )
+    def test_written_code_reports_all_hidden_lines(self, session, leading, body, trailing_newline, hidden):
+        st, t, view, b = session
+        prefix = [f"leading_{i} = {i}" for i in range(leading)]
+        definition = ["def sample():", *(f"    body_{i} = {i}" for i in range(1, body))]
+        source = "\n".join(prefix + definition) + ("\n" if trailing_newline else "")
+        LedgerUI(b).tool_start("Write", {"file_path": "sample.py", "content": source})
+        inline = plain(t)
+        assert st.folded == bool(hidden)
+        assert ("⌃o expand" in "".join(text for _, text in view.bar.status())) == bool(hidden)
+        if hidden:
+            assert f"+{hidden} lines · ctrl+o full output" in inline
+        else:
+            assert "ctrl+o full output" not in inline
+        assert "def sample():" in inline
+        assert all(line not in inline for line in prefix)
+        assert all(line in inline for line in definition[:8])
+        assert all(line not in inline for line in definition[8:])
+
+        console = Console(file=io.StringIO(), width=120, color_system=None)
+        for item in t.full:
+            console.print(item)
+        full = console.file.getvalue()
+        assert all(line in full for line in prefix + definition)
+        assert "ctrl+o full output" not in full
+
     def test_agent_text_is_a_message_and_markup_is_literal(self, session):
         _st, t, view, b = session
         LedgerUI(b).thinking("The board uses /lst/<make>/<model> and [/x] in its URLs.")
@@ -611,6 +647,31 @@ class TestTerminalSafe:
         assert terminal_safe("ok ✔\ufe0f done 👍🏽") == "ok ✔ done 👍"
         assert terminal_safe("plain text, café") == "plain text, café"
 
+    @pytest.mark.parametrize("separator", ["\n", "\r\n", "\t", "\u2028"])
+    def test_flag_removal_keeps_structural_whitespace(self, separator):
+        assert terminal_safe(f"A🇳🇿{separator}B") == f"A{separator}B"
+
+    def test_flags_keep_multiline_session_text_on_separate_rows(self, session):
+        _st, transcript, view, bridge = session
+        view.user("country: NZ 🇳🇿\ncity: Auckland")
+        LedgerUI(bridge).thinking_note("Check country 🇳🇿\nCheck city")
+        view.flush_live()
+        lines = plain(transcript).splitlines()
+        assert any("country: NZ" in line and "city: Auckland" not in line for line in lines)
+        assert any("Check country" in line and "Check city" not in line for line in lines)
+        assert any("city: Auckland" in line for line in lines)
+        assert any("Check city" in line for line in lines)
+
+    def test_flags_keep_fenced_code_lines_separate(self):
+        from reverse_api.repl.opening import AgentMarkdown
+
+        markdown = AgentMarkdown('```python\n# country 🇳🇿\nprint("Auckland")\n```', links=False)
+        fence = next(token for token in markdown.parsed if token.type == "fence")
+        assert fence.content == '# country \nprint("Auckland")\n'
+        buf = io.StringIO()
+        Console(file=buf, width=60, color_system=None).print(markdown)
+        assert not any("# country" in line and 'print("Auckland")' in line for line in buf.getvalue().splitlines())
+
     def test_agent_messages_and_receipts_are_cleaned(self, session):
         _st, t, view, b = session
         ui = LedgerUI(b)
@@ -872,6 +933,37 @@ class TestSettings:
         pick(session.st, "real_time_sync")
         assert config.get("real_time_sync") is False and "real-time sync  on → off" in plain(session.transcript)
         assert session.st.picker.title.startswith("settings")
+
+    @pytest.mark.parametrize("failure", ["lock", "replace"])
+    def test_hiding_stays_on_when_saving_fails(self, settings_session, capsys, failure):
+        from contextlib import nullcontext
+
+        from reverse_api.config import ConfigManager
+        from reverse_api.privacy import run as privacy
+
+        session, config = settings_session
+        config.set("hide_credentials", False)
+        session.run_command("/settings")
+        lock = patch("reverse_api.system.processes.held_lock", return_value=nullcontext(False))
+        replace = patch("reverse_api.config.os.replace", side_effect=PermissionError())
+        with lock if failure == "lock" else replace:
+            pick(session.st, "hide_credentials")
+        assert "Credential hiding is on for this session only" in capsys.readouterr().err
+        pick(session.st, "generate_cli")
+        assert privacy.wanted(config) and not privacy.wanted(ConfigManager(config.config_path))
+        assert ("hide_credentials", "hide credentials from the model", "on") in session.st.picker.items
+
+    def test_a_failed_save_cannot_turn_hiding_off(self, settings_session, capsys):
+        from contextlib import nullcontext
+
+        from reverse_api.privacy import run as privacy
+
+        session, config = settings_session
+        session.run_command("/settings")
+        with patch("reverse_api.system.processes.held_lock", return_value=nullcontext(False)):
+            pick(session.st, "hide_credentials")
+        assert "hide_credentials" in capsys.readouterr().err
+        assert privacy.wanted(config)
 
     def test_hiding_the_credentials_turns_off_and_on(self, settings_session):
         session, config = settings_session

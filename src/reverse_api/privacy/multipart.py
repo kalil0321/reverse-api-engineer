@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
 from email import policy
 from email.parser import HeaderParser
 
 from .judging import names_a_credential, signs_in
-from .vault import in_every_text
 
 WITHHELD = "[multipart body withheld]"
 _START = re.compile(r"(?im)^--([^\r\n]{1,70})\r?\n(?=content-disposition:\s*form-data\b)")
+_STREAM_FIELD = re.compile(r"(?im)^content-disposition:\s*form-data\b")
 _DISPOSITION = re.compile(r'(?im)(?:^|\\n|")content-disposition:\s*form-data\s*;')
 _HEADERS_END = re.compile(r"\r?\n\r?\n")
+
+
+def unfinished(text: str) -> re.Pattern[str] | None:
+    """The closing line to wait for when a stream has only given the start of a form."""
+    if "form-data" not in text.lower():
+        return None
+    at = 0
+    while field := _STREAM_FIELD.search(text, at):
+        first = _START.search(text, at, field.end())
+        boundary = re.escape(first[1]) if first else r"[^\r\n]{1,70}"
+        closing = re.compile(rf"(?m)^--{boundary}--[ \t]*(?:\r?\n|\Z)")
+        if not (end := closing.search(text, field.end())):
+            return closing
+        at = end.end()
+    return None
 
 
 def masked_form(text: str, hide: Callable[[str, str], str], mime: str = "") -> str:
@@ -22,9 +36,6 @@ def masked_form(text: str, hide: Callable[[str, str], str], mime: str = "") -> s
     if not mime and ("form-data" not in text.lower() or not _DISPOSITION.search(text) or ("\n" not in text and r"\n" not in text)):
         return text
     try:
-        if not mime and r"\n" in text and text.lstrip().startswith(("{", "[", '"')):
-            data = in_every_text(json.loads(text), lambda value: masked_form(value, hide))
-            return json.dumps(data, ensure_ascii=text.isascii())
         parser = HeaderParser(policy=policy.default)
         if mime:
             content = parser.parsestr(f"Content-Type: {mime}\n\n")

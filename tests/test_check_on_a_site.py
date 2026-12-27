@@ -98,7 +98,7 @@ def site():
 
 
 @pytest.fixture
-def check(tmp_path, site):
+def check(tmp_path, request):
     """Runs `check` on a client made from a template, against the site or another address."""
     history = SessionManager(tmp_path / "history.json")
     folder = tmp_path / "scripts" / RUN
@@ -110,7 +110,9 @@ def check(tmp_path, site):
         for old in folder.iterdir():
             old.unlink()
         history.update_run(RUN, paths={"script_path": str(folder / name)})
-        (folder / name).write_text(template.format(url=url or site.url, timeout=timeout))
+        if url is None and "{url" in template:
+            url = request.getfixturevalue("site").url
+        (folder / name).write_text(template.format(url=url, timeout=timeout))
         result = CliRunner().invoke(main, ["check", RUN, *(["--json"] if as_json else []), *args])
         assert result.exception is None or isinstance(result.exception, SystemExit), result.output
         return (result.exit_code, json.loads(result.stdout)) if as_json else (result.exit_code, result.stdout)
@@ -239,7 +241,7 @@ def test_logs_beside_the_answer_are_no_trouble(check):
     logs = "print('[INFO] page 1')\nprint('[1] of 2')\nprint({answer})\nprint('done in 2 s')\n"
     assert check(logs.replace("{answer}", repr(json.dumps(JOBS, indent=1)).replace("{", "{{").replace("}", "}}")))[1]["count"] == 12
     code, result = check("print('[INFO] page 1')\nprint('[1] of 2')\n")
-    assert (code, result["error_kind"]) == (1, "engine_failure")
+    assert (code, result["error_kind"]) == (2, "misuse")
 
 
 def test_a_very_long_answer_is_read(check):

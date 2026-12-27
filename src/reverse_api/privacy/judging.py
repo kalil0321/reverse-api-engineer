@@ -21,7 +21,6 @@ _PLAIN_KEYS = frozenset({"key", "keys", "pass", "sig", "signature", "translation
 # Names that say little alone, but hold what signs a user in when an address or a form carries them.
 _SIGN_IN_PARAMETERS = frozenset({"code", "state", "ticket", "assertion", "code_verifier", "samlresponse", "samlrequest", "samlart"})
 _SIGNING_PARAMETERS = frozenset({"key", "sig", "signature"})
-_COOKIE_ATTRIBUTES = frozenset({"path", "domain", "expires", "max-age", "samesite", "priority", "version", "comment"})
 _NOT_PASSWORDS = frozenset({"true", "false", "null", "none", "undefined", "password", "text", "off", "on", "required", "invalid"})
 _LONGEST_MESSAGE = 200
 # What a site says of a password in the field that bears its name: a mistake in a form, a label. Whole sentences only,
@@ -60,8 +59,8 @@ _ITS_WORDS_RE = re.compile(
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_$][\w$]*(?:(?:[.:/-]|::|->)[A-Za-z_$][\w$]*)*[!?:*]?")
 # A template, a call, a selector, a pattern.
 _CODE_RE = re.compile(
-    r"^[$%^<]|[$#{]\{|\w\(.*\)|\(\?|^\{.*\}$|\[[\w-]+[*^$~|]?=.*\]|\w\[[\w-]*\]|^\[[\w-]+\]$"
-    r"|^[#.][A-Za-z][\w-]*(?:[\s.#>:].*)?$|=>|%s|\\|^(?:process|import\.meta)\.env\b|^(?:input|textarea|form)[#.][A-Za-z]|^(?:min|max)_?length\b"
+    r"^[$%^<]|[$#{]\{|\w\(.*\)|\(\?|^\{.*\}$|\[[\w-]+[*^$~|]?=.*\]|\w\[[\w-]*\]|^\[[\w -]+\]$"
+    r"|^[#.][A-Za-z][\w-]*(?:[\s.#>:].*)?$|=>|%s|^(?:process|import\.meta)\.env\b|^(?:input|textarea|form)[#.][A-Za-z]|^(?:min|max)_?length\b"
 )
 # [Lake] View 59, and neither a list nor [object Object].
 _BRACKETED_RE = re.compile(r"\[[A-Za-z]\w*\][^\[\],]*[^\s\[\],]$")
@@ -106,9 +105,9 @@ def is_literal(value: str) -> bool:
     return sum(c.isdigit() for c in value) >= 2 or is_generated(value)
 
 
-def holds_value(name: str, value: str) -> bool:
+def holds_value(name: str, value: str, *, decoded: bool = False) -> bool:
     """Whether a field named like a credential holds one, and not a word, a number of seconds or a sentence."""
-    if STAND_IN_RE.search(value) or (value[:1] in ("{", "[") and not _BRACKETED_RE.match(value)):
+    if STAND_IN_RE.search(value) or (not decoded and value[:1] in ("{", "[") and not _BRACKETED_RE.match(value)):
         return False  # its own fields are looked at one by one
     if _PASSWORD_RE.search(name):
         return value.lower() not in _NOT_PASSWORDS and not (len(value) <= _LONGEST_MESSAGE and _SAID_OF_ONE_RE.search(value))
@@ -119,7 +118,9 @@ def holds_value(name: str, value: str) -> bool:
 
 def is_written_out(name: str, value: str) -> bool:
     """Whether a quoted field in what a command prints holds a credential, and not what a program, a schema or a form says of it."""
-    if not holds_value(name, value) or _ABOUT_RE.search(name) or _is_placeholder(value) or _CODE_RE.search(value) or _DATE_RE.match(value):
+    if not holds_value(name, value, decoded=True) or _ABOUT_RE.search(name):
+        return False
+    if _is_placeholder(value) or _CODE_RE.search(value) or _DATE_RE.match(value):
         return False
     if not _PASSWORD_RE.search(name):
         return is_literal(value) and not _WORDS_AND_NUMBERS_RE.fullmatch(value)
@@ -187,10 +188,6 @@ def is_told(value: str, *, spoken: bool) -> bool:
 def is_code(name: str, value: str) -> bool:
     """Whether a number is a password or a one-time code, by its name."""
     return bool(_PASSWORD_RE.search(name)) and 4 <= len(value) <= 64
-
-
-def is_cookie_attribute(name: str) -> bool:
-    return name.strip().lower() in _COOKIE_ATTRIBUTES
 
 
 def signs_in(name: str, value: str) -> bool:

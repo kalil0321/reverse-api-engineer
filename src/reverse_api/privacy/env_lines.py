@@ -9,18 +9,27 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from .vault import Vault
+
+_NAME = r"""(?P<quoted>['"]?)(?P<key>[A-Za-z_][\w.-]{0,255})(?P=quoted)"""
+_ASSIGN = rf"\s{{0,64}}(?:export\s{{1,16}})?{_NAME}\s{{0,16}}="
+ASSIGN_RE = re.compile(_ASSIGN)
+SINGLE = r"(?:[^'\\]|\\[\s\S]){0,65536}"
 _LINE_RE = re.compile(
-    r"""(?P<lead>\s{0,64}(?:export\s{1,16})?[A-Za-z_][\w.-]{0,255}\s{0,16}=[ \t]{0,64})"""
-    r"""(?:"(?P<double>(?:[^"\\]|\\[\s\S]){0,65536})"|'(?P<single>[^']{0,65536})'|(?P<bare>(?!["']).{0,65536}?))(?P<rest>\s{0,64}(?(bare)(?:(?<=\s)\#.*)?|(?:\#.*)?))"""
+    rf"(?P<lead>{_ASSIGN}[ \t]{{0,64}})"
+    rf"""(?:"(?P<double>(?:[^"\\]|\\[\s\S]){{0,65536}})"|'(?P<single>{SINGLE})'|"""
+    r"""(?P<bare>(?!["']).{0,65536}?))(?P<rest>\s{0,64}(?(bare)(?:(?<=\s)\#.*)?|(?:\#.*)?))"""
 )
 _ESCAPED_RE = re.compile(r"""\\([\\'"abfnrtv])""")
 _LETTERS = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
 LINE_END_RE = re.compile(r"\r\n|\n|\r")
 # A quoted value may go on over several lines; anything else ends with its line.
 _STATEMENT_RE = re.compile(
-    r"""[ \t]{0,64}(?:export[ \t]{1,16})?[A-Za-z_][\w.-]{0,255}[ \t]{0,16}=[ \t]{0,64}"""
-    r"""(?:"(?:[^"\\]|\\.){0,65536}"|'[^']{0,65536}')[ \t]{0,64}(?:\#[^\r\n]*)?(?=[\r\n]|\Z)|[^\r\n]+""",
+    rf"""[ \t]{{0,64}}(?:export[ \t]{{1,16}})?{_NAME}[ \t]{{0,16}}=[ \t]{{0,64}}"""
+    r"""(?:"(?:[^"\\]|\\.){0,65536}"|'""" + SINGLE + r"""')[ \t]{0,64}(?:\#[^\r\n]*)?(?=[\r\n]|\Z)|[^\r\n]+""",
     re.S,
 )
 
@@ -56,14 +65,16 @@ def readable(raw: bytes) -> str:
         return raw.decode("cp1252", "replace")
 
 
-def unescaped(value: str) -> str:
-    """What stands between double quotes, as python-dotenv reads it."""
+def unescaped(value: str, quote: str = '"') -> str:
+    """What stands between quotes, as python-dotenv reads it."""
+    if quote == "'":
+        return re.sub(r"\\([\\'])", r"\1", value)
     return _ESCAPED_RE.sub(lambda m: _LETTERS.get(m[1], m[1]), value)
 
 
 def statements(text: str) -> list[str]:
     """The file's assignments, comments and other lines, without what ends them."""
-    return _STATEMENT_RE.findall(text)
+    return [m[0] for m in _STATEMENT_RE.finditer(text)]
 
 
 def _within(quote: str, value: str) -> str | None:
@@ -105,9 +116,13 @@ def each_statement(text: str, change: Callable[[str], str]) -> str:
     return _STATEMENT_RE.sub(lambda m: change(m[0]), text)
 
 
-def filled(text: str, fill: Callable[[str], str]) -> str:
-    """The file with the stand-ins in it filled."""
-    return each_statement(text, lambda line: filled_line(line, fill))
+def filled(text: str, vault: Vault) -> str:
+    """Keep the spelling of existing values before filling new ones."""
+    from .edited import put_back
+
+    if vault.saved and "hidden_" in text:
+        text = put_back(vault, vault.without_known, ".env", readable(vault.saved), text)
+    return each_statement(text, lambda line: filled_line(line, vault.fill))
 
 
 def filled_line(line: str, fill: Callable[[str], str]) -> str:
@@ -117,7 +132,7 @@ def filled_line(line: str, fill: Callable[[str], str]) -> str:
         return line if LINE_END_RE.search(changed := fill(line)) else changed
     quote = "" if match["bare"] is not None else '"' if match["double"] is not None else "'"
     raw = match["bare"] or match["double"] or match["single"] or ""
-    plain = unescaped(raw) if quote == '"' else raw
+    plain = unescaped(raw, quote) if quote else raw
     value = fill(plain)
     if value == plain:
         return line
@@ -132,7 +147,7 @@ _IN_BACKTICKS_RE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ 
 def saved_pairs(text: str) -> list[tuple[str, str]]:
     """The names and values of a ``.env`` that are long enough to be hidden."""
     from ..checks.secrets import _parse_dotenv_line
-    from .judging import is_saved_credential
+    from .judging import is_blank, is_saved_credential
 
     pairs = []
     for line in statements(text):
@@ -146,23 +161,29 @@ def saved_pairs(text: str) -> list[tuple[str, str]]:
             if len(short) >= 6 and is_saved_credential(name, short):
                 pairs.append((name, short))
     pairs += _IN_BACKTICKS_RE.findall(text)
-    return [(name, value) for name, value in pairs if len(value) >= 6]
+    return [(name, value) for name, value in pairs if len(value) >= 6 and not is_blank(value) and not value.startswith("${")]
 
 
 def writer_finished(path: Path) -> bool:
     """A paused writer can keep writing to the old inode after a rename on POSIX."""
     if sys.platform == "win32":
         return True  # replacement itself fails while the file is open
-    if sys.platform == "linux":
+    elif sys.platform == "linux":
         import fcntl
 
         # A read lease is refused while any writer has the file open.
         with path.open("rb") as file:
-            fcntl.fcntl(file, fcntl.F_SETOWN, 0)
-            fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            try:
+                fcntl.fcntl(file, fcntl.F_SETOWN, 0)
+                fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except BlockingIOError:
+                return False
+            except OSError:
+                pass  # network and shared folders have no leases: the file is still to be filled
         return True
-    try:
-        check = subprocess.run(["/usr/sbin/lsof", "-nP", "-Fa", "--", str(path)], capture_output=True, timeout=3)
-    except subprocess.TimeoutExpired:
-        return False
-    return check.returncode in (0, 1) and not {b"aw", b"au"}.intersection(check.stdout.splitlines())
+    else:
+        try:
+            check = subprocess.run(["/usr/sbin/lsof", "-nP", "-Fa", "--", str(path)], capture_output=True, timeout=3)
+        except subprocess.TimeoutExpired:
+            return False
+        return check.returncode in (0, 1) and not {b"aw", b"au"}.intersection(check.stdout.splitlines())

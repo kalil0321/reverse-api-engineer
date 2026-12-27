@@ -1,5 +1,6 @@
 ---
 title: 浏览器选项
+pageTitle: 选择浏览器配置并记录网络请求
 description: 选择浏览器的用户配置，决定是否保存网络请求以便以后复用。
 ---
 
@@ -23,7 +24,7 @@ reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "
 HAR 和 client 的 `.env` 仍保存真实值，请妥善保管。
 如果完成的 client 里还留有占位符，运行会失败。
 
-不要在 prompt 或起始网址中填写凭据。模型仍能看到截图、页面内容和之前的消息。
+不要在 prompt 或起始网址中填写凭据。模型仍能看到截图、页面内容、邮箱地址、用户名和之前的消息。
 较短的密码、常用词和工具报错中的凭据可能仍然可见。`agent-browser` 和远程 OpenCode 服务器不受保护。
 使用 agy、Antigravity、Hermes、外部 OpenCode 服务器，或在 Windows 上使用 Codex、Copilot、Cursor 时，模型也可能看到命令的原始输出。
 Cursor 的输出目录位于 `/tmp` 下时也一样。

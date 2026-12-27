@@ -18,7 +18,7 @@ _ABOUT = frozenset(
     " ".join((*ERRORS, *_SAID, *_STATUS)).split()
     + "code http success ok hint request trace correlation timestamp time date path method type instance retry after".split()
     + "count total offset limit page pages per size next previous prev cursor has more".split()
-    + "meta links help docs documentation support warnings related suggested suggestions recommended facets filters".split()
+    + "meta metadata links help docs documentation support warnings related suggested suggestions recommended facets filters".split()
 )
 _NOTHING = ("", "null", "none", "undefined", "nan", "[object object]")
 
@@ -65,6 +65,9 @@ def _words(said: Any) -> str:
     if isinstance(said, list):
         return "; ".join(_words(one) for one in said[:3])
     if isinstance(said, dict):
+        for name, value in said.items():
+            if _bare(name) in (*_STATUS, "code") and re.fullmatch(r"[45]\d\d", str(value)):
+                return f"HTTP {value}"
         return str(next((said[name] for name in (*_SAID, "title") if filled(said.get(name))), None) or json.dumps(said))
     return str(said)
 
@@ -85,10 +88,13 @@ def failure_of(value: Any, lists: dict[str, list[Any]], depth: int = 0) -> Failu
     said = next((_words(held) for name, held in full.items() if _bare(name) in _SAID or (name == "title" and _refuses(str(held)))), "")
     states = [held for name, held in full.items() if _bare(name) in _STATUS]
     number, code = (next((held for held in some if re.fullmatch(r"[45]\d\d", str(held))), None) for some in (states, [value.get("code")]))
-    failing = value.get("success") is False or value.get("ok") is False or any(str(state).lower() in _FAILED for state in states)
-    explicit = False
+    negative = value.get("success") is False or value.get("ok") is False
+    failing = negative or any(str(state).lower() in _FAILED for state in states)
+    explicit = negative and not own and _refuses(said)
     if error := next((full[name] for name in ERRORS if full.get(name)), None):
-        words = said or "an error" if error is True else _words(error)
+        words = (said or "an error") if error is True else _words(error)
+        if number or code:
+            words = f"HTTP {number or code}"
         explicit = value.keys() <= set(ERRORS) or _refuses(words)
     elif number:
         words = f"status {number}{f': {said}' if said else ''}"
@@ -100,6 +106,8 @@ def failure_of(value: Any, lists: dict[str, list[Any]], depth: int = 0) -> Failu
     data = data_in(value, lists)
     if data:
         return None
+    if data is False and (error or failing or number or code):
+        return Failure(words, True)
     if data is None and any(found and all(map(is_own, path.split("/"))) for path, found in lists.items()):  # it may be the answer
         return Failure(words, False) if _refuses(words if error or number else said) else None
     return Failure(words, explicit) if explicit or own < (2 if error else 1) else None

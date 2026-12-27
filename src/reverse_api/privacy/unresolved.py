@@ -7,9 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from .env_lines import is_misread, readable, statements
-from .vault import MISREAD, NOT_KEPT, STAND_IN_RE, Vault
+from .vault import MISREAD, NOT_KEPT, STAND_IN, Vault
 
-_LEFT_RE = re.compile(f"{STAND_IN_RE.pattern}|{re.escape(NOT_KEPT)}")
+_LEFT_RE = re.compile(f"{STAND_IN}|{re.escape(NOT_KEPT)}")
 
 
 def _code(path: Path, text: str) -> str:
@@ -34,6 +34,8 @@ def remaining(env: Path, vault: Vault) -> list[tuple[Path, str]]:
         except _Unscannable:
             continue
         if _is_dotenv_style(path.name):
+            if path.name.lower().endswith((".example", ".sample", ".template")):
+                continue
             values = [pair[1] for line in statements(text) if (pair := _parse_dotenv_line(line))]
             if path == env and any(is_misread(value) and vault.in_part(value) for value in values):
                 found[path, MISREAD] = None

@@ -196,11 +196,11 @@ def test_a_cookie_in_an_error_is_not_shown(client):
     assert secret not in json.dumps(client("", code=1, stderr=f"HTTP 403 Cookie: sessionid={secret}")[1])
 
 
-def test_an_address_in_an_error_loses_its_query(client):
+def test_an_address_in_an_error_keeps_only_its_origin(client):
     _, result = client("", code=1, stderr=f"HTTP 403 for https://a.example/jobs?token={fake_secret()}")
-    assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
+    assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example"
     _, result = client({"error": f"HTTP 403 for https://a.example/jobs?token={fake_secret()}"})
-    assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
+    assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example"
 
 
 @pytest.mark.parametrize(
@@ -238,10 +238,10 @@ def test_items_that_hold_nothing_are_no_good_answer(client):
     assert client(JOBS)[1]["compared_with"] is None
 
 
-def test_a_past_that_cannot_be_written_stops_nothing(client, tmp_path):
+def test_a_past_that_cannot_be_written_fails_the_check(client, tmp_path):
     (tmp_path / "checks").write_text("")
     code, result = client(JOBS)
-    assert (code, result["status"], result["count"]) == (0, "ok", 10) and "could not be kept" in result["error"]
+    assert (code, result["status"], result["count"]) == (1, "failed", 10) and "could not be kept" in result["error"]
     code, result = client(JOBS, "--accept")
     assert (code, result["status"], result["error_kind"]) == (1, "failed", "permission_denied")
     assert "kept as the answer" not in CliRunner().invoke(main, ["check", RUN]).output

@@ -371,7 +371,7 @@ class ClaudeEngineer(BaseEngineer):
             if self._sandbox
             else {
                 "permission_mode": self.permission_mode,
-                "cwd": str(self.scripts_dir.parent.parent),
+                "cwd": str(self.scripts_dir if self.privacy else self.scripts_dir.parent.parent),
                 "env": build_sdk_env(),
                 **build_sdk_settings(),
             }

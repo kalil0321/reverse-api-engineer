@@ -213,3 +213,27 @@ def test_what_the_server_puts_in_its_temporary_folder_is_masked_there(call, tmp_
         path.parent.mkdir(parents=True)
     answer = call("lighthouse_audit", {}, lambda: [path.write_text(call.held) for path in (report, profile)], f"- {report}")
     assert json.dumps(str(report))[1:-1] in _said(answer) and call.secret not in report.read_text() and profile.read_text() == call.held
+
+
+@pytest.mark.parametrize("tool,key", [("browser_evaluate", "filename"), ("evaluate_script", "filePath")])
+@pytest.mark.parametrize("saved", [True, False])
+def test_a_storage_key_applies_to_files_and_structured_answers(call, tmp_path, tool, key, saved):
+    number = str(int(fake_secret("a"), 16)).ljust(18, "0")
+    given = {"function": '() => localStorage.getItem("access_token")'}
+    path = tmp_path / "value.json"
+    if saved:
+        given[key] = str(path)
+        answer = call(tool, given, lambda: path.write_text(json.dumps(number)), f"saved to {path}")
+        shown = json.loads(path.read_text())
+    else:
+        answer = call(tool, given, structuredContent={"data": {"result": number}})
+        shown = answer["result"]["structuredContent"]["data"]["result"]
+    assert "error" not in answer and number not in shown and call.shield.masker.vault.fill(shown) == number
+
+
+def test_an_uncheckable_storage_file_is_preserved_and_the_answer_refused(call, tmp_path, monkeypatch):
+    path = tmp_path / "value.json"
+    given = {"function": '() => sessionStorage.getItem("access_token")', "filename": str(path)}
+    monkeypatch.setattr(capture, "_LARGEST", 1)
+    answer = call("browser_evaluate", given, lambda: path.write_text(call.held), f"saved to {path}")
+    assert "error" in answer and "result" not in answer and path.read_text() == call.held

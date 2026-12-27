@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any
 
 from .capture import masked_copy, masked_file
-from .env_lines import readings, saved_pairs
 from .masking import Masker
 from .printed import mask_for, options_for
 from .vault import EnvFiller, Vault, in_every_text
@@ -48,6 +47,17 @@ _ENDS_SESSION_RE = re.compile(r"(?:^|[;&|\n])\s*(?:exit|exec|trap)\b")
 def ends_session(command: str) -> bool:
     """Whether Copilot needs a separate shell so it can run the next command."""
     return _ENDS_SESSION_RE.search(command) is not None
+
+
+def _background(command: str) -> bool:
+    if "&" not in command:
+        return False
+    words = shlex.shlex(command, posix=True, punctuation_chars="&|<>")
+    words.whitespace_split = True
+    try:
+        return "&" in words
+    except ValueError:
+        return False
 
 
 def ending_well(command: str, *, apart: bool = False) -> str:
@@ -90,27 +100,17 @@ class RunPrivacy:
         self.copy = work_dir / "capture"
         self.logs = work_dir / "earlier-runs"
         self.browser_files = work_dir / "browser"
-        self.vault = Vault.create(scripts_dir / ".env", run_id=scripts_dir.name, base=scripts_dir.parent.parent)
+        self.vault = Vault.create(scripts_dir / ".env", run_id=scripts_dir.name)
         self.masker = Masker(self.vault)
         self.filler = EnvFiller(self.vault, scripts_dir / ".env")
         try:
-            self._know_saved_values(scripts_dir / ".env")
+            self.vault.refresh()
         except BaseException:
             if self.vault.owner:
                 self.vault.owner.close()
             if not remove_folder(folder := self.vault.path.parent):
                 print(f"could not be removed, delete it yourself: {folder}", file=sys.stderr)
             raise
-
-    def _know_saved_values(self, env_file: Path) -> None:
-        """A client made before has its values on the disk: they stay hidden when a command shows them."""
-        try:
-            raw = env_file.read_bytes()
-        except OSError:
-            return
-        for text in readings(raw):
-            for name, value in saved_pairs(text):
-                self.vault.hide(value, name, saved=True)
 
     @property
     def shown_har(self) -> Path:
@@ -155,16 +155,25 @@ class RunPrivacy:
         if sys.platform == "win32":
             return ending_well(command)
         pipe = self.vault.path.with_name(uuid.uuid4().hex)
+        done = pipe.with_suffix(".done")
         os.mkfifo(pipe, 0o600)
-        path = shlex.quote(str(pipe))
-        reader = shlex.join([*shell_command(self.vault.path), *options_for(command), "--", "/bin/cat"])
+        try:
+            os.mkfifo(done, 0o600)
+        except OSError:
+            pipe.unlink(missing_ok=True)
+            raise
+        path, ack = shlex.quote(str(pipe)), shlex.quote(str(done))
+        reader = shlex.join([*shell_command(self.vault.path), *options_for(command), "--pipe", str(pipe)])
         run = f"eval {shlex.quote(command)}"
-        if ends_session(command):
+        # Bash background groups inherit even the descriptors saved to restore the shell's output.
+        if ends_session(command) or _background(command):
             run = f"( {run} )"
+        # A subshell owns the reader so a bare wait cannot wait for it. Background writers need not close the pipe.
         return (
-            f"{reader} < {path} &\nrae_reader=$!\n"
-            f"{run} > {path} 2>&1\nrae_status=$?\n"
-            'wait "$rae_reader" && (exit "$rae_status")'
+            f'( {{ {reader} < {path}; echo $? > {ack}; }} & )\n'
+            f"{run} > {path} 2>&1\nrae_status=$?\n/bin/rm -f {path}\n"
+            f"read -r rae_reader < {ack}\n/bin/rm -f {ack}\n"
+            '[ "$rae_reader" = 0 ] && (exit "$rae_status")'
         )
 
     async def after_tool(self, given: Any, _tool_use_id: str | None, _context: Any) -> Any:
