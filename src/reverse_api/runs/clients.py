@@ -30,6 +30,29 @@ OUTPUT_LANGUAGE_EXTENSIONS = {
 SCRIPT_EXTENSIONS = frozenset(OUTPUT_LANGUAGE_EXTENSIONS.values())
 
 
+def preferred_client(folder: Path, run: dict[str, Any] | None) -> tuple[str, Path] | None:
+    """The recorded client in this folder, otherwise its most recently written client."""
+    paths = (run or {}).get("paths")
+    recorded = paths.get("script_path") if isinstance(paths, dict) else None
+    candidates = {name: folder / f"api_client{extension}" for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items()}
+    files = {name: path for name, path in candidates.items() if path.is_file()}
+    if isinstance(recorded, str):
+        for name, path in files.items():
+            if path == Path(recorded):
+                return name, path
+    return max(files.items(), key=lambda item: item[1].stat().st_mtime_ns, default=None)
+
+
+def client_language(run_id: str, output_dir: str | None) -> str | None:
+    from ..paths import _validate_path_component
+    from . import context
+
+    _validate_path_component(run_id)
+    folder = get_base_output_dir(output_dir) / "scripts" / run_id
+    client = preferred_client(folder, context.session_manager.get_run(run_id))
+    return client[0] if client else None
+
+
 def skip_sync_path(relative_path: Path) -> bool:
     """Files and folders left out of the project copy."""
     name = relative_path.name

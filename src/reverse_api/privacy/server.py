@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..system.processes import descendants, still_running
+from ..system.processes import descendants, resolve_windows_command, still_running
 
 PATIENCE = 10.0
 """Seconds the server has to end by itself: it saves its recording then."""
@@ -35,7 +35,7 @@ class Server:
         self._over, self._heard, self._told_to_stop = threading.Event(), threading.Event(), False
         self._family: dict[int, str] = {}
         env = {**os.environ, **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(temporary))} if temporary else None
-        self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        self._process = subprocess.Popen(resolve_windows_command(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 
     def serve(self) -> int:
         for name in ("SIGTERM", "SIGINT", "SIGHUP"):

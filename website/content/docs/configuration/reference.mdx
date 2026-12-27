@@ -24,6 +24,8 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 
 Look in `would_run` for `agent_provider`, `sdk`, `model` and `output_dir`. With the example above, `agent_provider` is `auto`.
 
+Before a run, rae checks the settings it will use, the URL and the output folder.
+
 ## Browser and runs
 
 | Key | Default | What it does |
@@ -116,8 +118,6 @@ Set these in the shell that starts rae. A nonempty address, package or notes ove
 | `OPENCODE_DEBUG` | `1` enables OpenCode event diagnostics. |
 
 For both auto-start overrides, `0`, `false`, `no` and `off` disable startup. Any other supplied value enables it. Switches ignore case and surrounding whitespace.
-
-If a silence override is invalid, rae uses the saved number or the built-in limit.
 
 ### Model services and tools
 

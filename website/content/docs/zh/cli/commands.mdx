@@ -87,6 +87,8 @@ reverse-api-engineer batch --help
 | [`check`](/docs/cli/check) | `-f` `--file`、`--accept`、`--timeout`、`--json` |
 | [`purge`](/docs/configuration/output) | `--all`、`--older-than`、`--clients`、`--sign-ins`、`-o` `--output-dir`、`--dry-run`、`-y` `--yes`、`--json` |
 
+如果参数值与该命令的某个选项同名，请用 `=` 连接，例如 `--output-dir=--json`。
+
 ## 更多细节
 
 在终端里交互式使用 `agent` 和 `engineer` 时，也会打开会话。后续同一模式下的任务会沿用输出目录和浏览器选项。会话会在后台检查 PyPI 上有没有新版本。

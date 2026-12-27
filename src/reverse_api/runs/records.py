@@ -8,14 +8,30 @@ from typing import Any
 
 from ..config import DEFAULT_OPENCODE_PROVIDER
 from ..engines.claude.options import build_sdk_effort, predates_effort
+from ..engines.registry import sdk_for
 from ..output.payload import _secret_in_output_error
-from ..paths import get_base_output_dir
+from ..paths import _validate_path_component, get_base_output_dir, get_har_dir
 from . import context
 from .session import run_output_dir, with_session
 
 
 def output_for_run(run: dict[str, Any] | None, output_dir: str | None) -> str | None:
     return output_dir or run_output_dir(run) or context.config_manager.get("output_dir")
+
+
+def capture_path(run_id: str, run: dict[str, Any] | None, output_dir: str | None) -> Path:
+    """A recorded HAR stays put when the client destination changes."""
+    if run is not None:
+        paths = run.get("paths")
+        folder = paths.get("har_dir") if isinstance(paths, dict) else None
+        if isinstance(folder, str) and folder:
+            _validate_path_component(run_id)
+            return Path(folder) / "recording.har"
+    for folder in (None, output_dir) if run is not None else (output_dir, None):
+        path = get_har_dir(run_id, folder, create=False) / "recording.har"
+        if path.is_file():
+            return path
+    return get_har_dir(run_id, output_dir, create=False) / "recording.har"
 
 
 def default_output(output_dir: str | None) -> bool:
@@ -46,7 +62,7 @@ def session_sdk(resume: dict[str, Any] | None) -> str | None:
     """The SDK a resumed run's session belongs to; sessions saved before the SDK was recorded were Claude's."""
     if not resume:
         return None
-    return str(resume["sdk_session"].get("sdk") or "claude")
+    return sdk_for(str(resume["sdk_session"].get("sdk") or "claude")).name
 
 
 def wants_local_copy(resume: dict[str, Any] | None, local_copy: bool | None) -> bool:

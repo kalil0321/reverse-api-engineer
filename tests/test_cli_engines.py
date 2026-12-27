@@ -132,6 +132,7 @@ def observe(mode: str, sdk: str, how: str, tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = MagicMock()
     engine.return_value.analyze_and_generate = AsyncMock(return_value=None)
+    engine.return_value.work_dir = tmp_path / "work"
     monkeypatch.setattr(ENGINES[(mode, sdk)], engine)
 
     model = "chosen-model" if how == "chosen" else None
@@ -196,6 +197,7 @@ def run_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sdk: str, engine
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = MagicMock()
     engine.return_value.analyze_and_generate = AsyncMock(return_value=None)
+    engine.return_value.work_dir = tmp_path / "work"
     monkeypatch.setattr(engine_path, engine)
     return engine
 
@@ -223,10 +225,11 @@ def test_an_empty_model_setting_falls_back_to_the_chosen_model(tmp_path, monkeyp
     assert engine.call_args.kwargs[key] == expected
 
 
-def test_an_sdk_name_in_another_case_runs_on_claude(tmp_path, monkeypatch):
-    engine = run_engine(tmp_path, monkeypatch, "Codex", ENGINES[("engineer", "claude")])
-    cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
-    assert engine.call_args.kwargs["sdk"] == "Codex" and engine.call_args.kwargs["model"] == "claude-opus-5-5"
+@pytest.mark.parametrize("name", ["codx", "Codex"])
+def test_an_sdk_rae_does_not_know_never_runs_on_claude(tmp_path, monkeypatch, name):
+    engine = run_engine(tmp_path, monkeypatch, name, ENGINES[("engineer", "claude")])
+    result = cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
+    assert engine.call_args is None and result["error_kind"] == "config_invalid"
 
 
 def test_hermes_refuses_agent_mode_before_recording_a_run(tmp_path, monkeypatch):
@@ -243,3 +246,14 @@ def test_an_empty_agent_model_leaves_the_choice_to_the_settings(tmp_path, monkey
     engine = run_engine(tmp_path, monkeypatch, sdk, ENGINES[("agent", sdk)])
     capture.run_auto_capture(prompt="p", model="", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
     assert engine.call_args.kwargs[key] == expected
+
+
+@pytest.mark.parametrize("mode", ["agent", "engineer"])
+def test_a_mixed_case_sdk_in_history_reopens_the_claude_session(tmp_path, monkeypatch, mode):
+    engine = run_engine(tmp_path, monkeypatch, "codex", ENGINES[(mode, "claude")])
+    session = {"id": "s1", "sdk": "Codex", "mode": mode, "model": "claude-opus-5-5", "output_dir": str(tmp_path)}
+    context.session_manager.add_run("run1", "p", mode="auto", paths={"har_dir": str(har(tmp_path).parent)})
+    context.session_manager.update_run("run1", sdk_session=session)
+    cli_runs.resume_run("run1")
+    assert engine.call_args.kwargs["sdk"] == "claude" and engine.call_args.kwargs["model"] == "claude-opus-5-5"
+    assert engine.return_value.resume_session == "s1"

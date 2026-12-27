@@ -95,7 +95,7 @@ def test_a_file_edited_beside_the_output_is_never_touched(call, tmp_path):
     for path in beside:
         path.parent.mkdir(exist_ok=True)
         path.write_text("older")
-    call.shield.asked({"id": 7, "result": {"roots": [{"uri": (tmp_path / "root").as_uri()}]}})
+    call.shield.asked({"id": 7, "result": {"roots": [{"uri": (tmp_path / "root").as_uri().replace("file://", "file://LOCALHOST")}]}})
     edited = [path for path in beside if path.parent.name != "own"]
     given = {"filePath": "a.txt"}
     call("evaluate_script", given, lambda: [p.write_text(call.held) for p in [*edited, tmp_path / "a.json"]], f"saved to {tmp_path}/a.json.")

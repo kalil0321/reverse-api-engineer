@@ -6,12 +6,15 @@ import codecs
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
+from ..system.files import names_another
 from .masking import Masker
 from .vault import Vault
 
@@ -70,10 +73,36 @@ def masked_file(source: Path, destination: Path, masker: Masker, mask: Callable[
     destination.write_bytes(masked.encode(encoding, "surrogatepass"))
 
 
+def _file_in_use(error: OSError) -> bool:
+    return sys.platform == "win32" and getattr(error, "winerror", None) in (32, 33)
+
+
+def _prepare_copy(folder: Path) -> None:
+    try:
+        original = folder.lstat()
+    except FileNotFoundError:
+        folder.mkdir(parents=True, mode=0o700)
+        return
+    if names_another(original) or not stat.S_ISDIR(original.st_mode):
+        raise OSError(f"Choose a folder for the recording that is not a link or junction: {folder}")
+    for attempt in range(3):
+        try:
+            shutil.rmtree(folder)
+        except OSError as error:
+            if attempt == 2 or not _file_in_use(error):
+                raise
+            time.sleep(0.1)
+            current = folder.lstat()
+            if names_another(current) or not os.path.samestat(original, current):
+                raise OSError(f"The recording folder changed. Check {folder} and try again.") from error
+        else:
+            folder.mkdir(mode=0o700)
+            return
+
+
 def masked_copy(source: Path, destination: Path, masker: Masker) -> None:
     """A masked copy of a recording's folder. Any file may name a credential that another repeats, so none is shown before all are read."""
-    shutil.rmtree(destination, ignore_errors=True)
-    destination.mkdir(parents=True, mode=0o700)
+    _prepare_copy(destination)
     paths = [p for p in sorted(source.rglob("*")) if not p.is_symlink() and p.is_file()]
     staging = Path(tempfile.mkdtemp(dir=masker.vault.path.parent))
     try:

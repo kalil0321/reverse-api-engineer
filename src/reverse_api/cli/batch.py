@@ -22,6 +22,7 @@ from typing import Any
 
 from .. import __version__
 from ..browser.address import normalize_url
+from ..inputs import address_problem
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
 from ..privacy.unresolved import stand_in_error
 from ..runs.files import writer
@@ -65,7 +66,7 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
             except ValueError as e:
                 raise ValueError(f"line {number} is not valid JSON") from e
         url, own = item.get("url"), item.get("prompt")
-        if not isinstance(url, str) or not url.strip() or any(c.isspace() for c in url.strip()):
+        if not isinstance(url, str) or not url.strip():
             raise ValueError(f"line {number} has no usable url")
         if own is not None and not isinstance(own, str):
             raise ValueError(f"the prompt of line {number} is not a string")
@@ -75,6 +76,8 @@ def read_jobs(text: str, prompt: str | None) -> list[Job]:
         if not goal:
             raise ValueError(f"line {number} has no prompt: give one with --prompt, or in the line")
         address = normalize_url(url.strip())
+        if problem := address_problem(address):
+            raise ValueError(f"line {number} has no usable url: {problem}")
         jobs.append(Job(address, goal.replace("{url}", address), item))
     if not jobs:
         raise ValueError("the file lists no site")
@@ -384,7 +387,7 @@ class Batch:
                     stdout=stdout,
                     stderr=stderr,
                     env=env,
-                    **NEW_PROCESS_GROUP,  # type: ignore[arg-type]
+                    **NEW_PROCESS_GROUP,
                 )
                 self._running.add(proc)
                 try:

@@ -11,7 +11,7 @@ from .. import __version__
 from . import start
 from .agent import agent
 from .engineer import engineer
-from .options import Count, LazyModelChoice, Usd
+from .options import Amount, Command, Count, Folder, LazyModelChoice, Usd
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -60,6 +60,7 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
         start.open_session()
 
 
+main.command_class = Command
 main.add_command(agent)
 
 
@@ -106,7 +107,7 @@ Exit codes:
     help="Results of an earlier batch of this file and prompt: the sites it succeeded on are skipped.",
 )
 @click.option("--model", "-m", type=LazyModelChoice(), default=None)
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option("--headless/--headed", default=True, show_default=True, help="Headed runs with chrome-mcp all drive your own Chrome.")
 def batch(
     file: Any,
@@ -123,6 +124,7 @@ def batch(
     headless: bool,
 ) -> None:
     """Run the agent on a list of sites, several at a time."""
+    from .. import inputs
     from ..engines.models import default_model_for_configured_sdk
     from ..engines.registry import budget_refusal
     from ..engines.sandbox import agent_refusal
@@ -150,7 +152,11 @@ def batch(
         click.echo(f"error: {refused}", err=True)
         sys.exit(2)
     choose_sandbox(sandbox, isolated=False)
-    if refusal := agent_refusal(context.config_manager, headless=headless):
+    config = context.config_manager
+    if refusal := inputs.refusal(
+        config, config.get("sdk", "claude"), output_dir=output_dir, language=config.get("output_language"), browser=config.get("agent_provider"),
+        model=model,
+    ) or agent_refusal(config, headless=headless):  # fmt: skip
         click.echo(f"error: {refusal['error']}", err=True)
         sys.exit(2)
 
@@ -185,7 +191,7 @@ Examples:
   reverse-api-engineer list
   reverse-api-engineer list --mode auto --search jobs --json | jq
 
-JSON output (--json) is always a flat array (possibly empty []).
+JSON output (--json) is a flat array (possibly empty []). An argument that is refused gives an object with "error".
 """,
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
@@ -241,7 +247,7 @@ Exit codes:
 )
 @click.argument("run_ids", nargs=-1, metavar="[RUN_ID]...")
 @click.option("--all", "every", is_flag=True, help="Every run, with the logs of batches and what killed runs left.")
-@click.option("--older-than", "days", type=click.FloatRange(min=0), default=None, metavar="DAYS",
+@click.option("--older-than", "days", type=Amount(min=0), default=None, metavar="DAYS",
               help="Days since the last change anywhere in a run, including its client.")
 @click.option("--clients", is_flag=True, help=(
     "Remove whole client folders too, including .env, your additions and check results. "
@@ -297,7 +303,7 @@ Exit codes:
 @click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
 @click.option("--file", "-f", "file_name", default=None, help="Script to check. Defaults to the client recorded for the run.")
 @click.option("--accept", is_flag=True, help="Take this answer as the good one from now on, unless it is an error or a refusal.")
-@click.option("--timeout", "seconds", type=click.FloatRange(min=1), default=600, show_default=True, help="Seconds to compile and run after setup.")
+@click.option("--timeout", "seconds", type=Amount(min=1), default=600, show_default=True, help="Seconds to compile and run after setup.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
 def check_script(
     identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, seconds: float, as_json: bool,

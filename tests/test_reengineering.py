@@ -140,7 +140,8 @@ def test_an_agent_resume_uses_the_recorded_root_without_project_sync(recorded, m
 
 
 @pytest.mark.parametrize("sync", [True, False])
-def test_reengineering_uses_the_recorded_root_without_copying_private_files(recorded, monkeypatch, sync):
+@pytest.mark.parametrize("fresh", [True, False])
+def test_reengineering_uses_the_recorded_root_without_copying_private_files(recorded, monkeypatch, sync, fresh):
     context.config_manager.config["real_time_sync"] = sync
     (recorded.parent / ".env").write_text(fake_secret())
     monkeypatch.setattr(engineering, "generate_folder_name", lambda *args, **kwargs: "jobs")
@@ -154,7 +155,7 @@ def test_reengineering_uses_the_recorded_root_without_copying_private_files(reco
         return {"script_path": str(client)}
 
     monkeypatch.setattr(ClaudeEngineer, "analyze_and_generate", edit)
-    result = CliRunner().invoke(cli.engineer, ["r1", "--no-interactive"])
+    result = CliRunner().invoke(cli.engineer, ["r1", "--no-interactive", *(["--fresh"] if fresh else [])])
     assert result.exit_code == 0, result.output
     assert recorded.read_text() == "updated"
     assert context.session_manager.get_run("r1")["sdk_session"]["output_dir"] == str(recorded.parents[2])
@@ -196,3 +197,64 @@ def test_engineer_and_dry_run_agree_on_the_output_root(recorded, tmp_path, monke
         assert context.session_manager.get_run("r1")["paths"]["script_path"] == json.loads(result.stdout)["script_path"]
     dry = CliRunner().invoke(cli.engineer, [*args, "--dry-run"])
     assert dry.exit_code == 0 and json.loads(dry.stdout)["would_run"]["output_dir"] == str(root)
+
+
+@pytest.mark.parametrize("name", ["../other", "C:/other", r"\\server\share\other"])
+def test_a_path_as_a_run_id_never_triggers_a_lookup(name, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("looked up an invalid run")
+
+    monkeypatch.setattr(context.session_manager, "get_run", unexpected)
+    monkeypatch.setattr(engineering, "client_language", unexpected)
+    for mode in ("--dry-run", "--json"):
+        result = CliRunner().invoke(cli.engineer, [name, mode])
+        assert result.exit_code == (1 if mode == "--dry-run" else 2)
+        assert json.loads(result.stdout)["error_kind"] == "misuse"
+
+
+def test_an_output_override_keeps_a_legacy_capture(app_dir, tmp_path, monkeypatch):
+    har = app_dir / "runs" / "har" / "r1" / "recording.har"
+    har.parent.mkdir(parents=True)
+    har.write_text("{}")
+    context.session_manager.add_run("r1", "jobs")
+    assert engineering.latest_capture()["run_id"] == "r1"
+    args = ["r1", "-o", str(tmp_path)]
+    assert CliRunner().invoke(cli.engineer, [*args, "--dry-run"]).exit_code == 0
+    other = tmp_path / "har" / "r1"
+    other.mkdir(parents=True)
+    (other / "recording.har").write_text("wrong capture")
+
+    async def write(self):
+        assert self.har_path == har
+        client = self.scripts_dir / "api_client.py"
+        client.write_text("1")
+        return {"script_path": str(client)}
+
+    monkeypatch.setattr(ClaudeEngineer, "analyze_and_generate", write)
+    result = CliRunner().invoke(cli.engineer, [*args, "--json"])
+    assert result.exit_code == 0 and Path(json.loads(result.stdout)["script_path"]) == tmp_path / "scripts" / "r1" / "api_client.py"
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_a_loose_capture_cannot_redirect_the_lookup_outside_the_output_folder(tmp_path, monkeypatch, isolated):
+    output = tmp_path / "out"
+    (output / "har").mkdir(parents=True)
+    (tmp_path / "recording.har").write_text("{}")
+    try:
+        (output / "har" / "r1").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating symlinks needs a privilege here")
+    monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", lambda **kwargs: pytest.fail("started an engine"))
+    monkeypatch.setattr("reverse_api.isolation.engineer._client", lambda *_: pytest.fail("contacted a model"))
+    args = ["r1", "-o", str(output), *(["--isolated"] if isolated else [])]
+    for mode in ("--dry-run", "--json"):
+        result = CliRunner().invoke(cli.engineer, [*args, mode])
+        assert result.exit_code == (1 if mode == "--dry-run" else 2)
+        assert "Path traversal" in json.loads(result.stdout)["error"]
+
+
+def test_resuming_checks_the_output_folder_before_looking_for_clients(monkeypatch):
+    monkeypatch.setattr(capture, "client_language", lambda *_: pytest.fail("looked inside an invalid folder"))
+    resume = {"run_id": "r1", "sdk_session": {"id": "s1", "sdk": "claude", "output_dir": "bad\0path"}}
+    result = capture.run_auto_capture(prompt="jobs", agent_provider="auto", headless=True, resume=resume)
+    assert result["error_kind"] == "config_invalid" and "output_dir" in result["error"]

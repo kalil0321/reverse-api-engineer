@@ -8,6 +8,7 @@ Covers:
 import json
 import os
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -52,7 +53,7 @@ class TestTtyDetectionAtReplEntry:
     def test_no_tty_no_subcommand_exits_2(self, encoding):
         """A pipe is non-interactive on all OSes; Windows NUL can report isatty()."""
         result = subprocess.run(
-            ["uv", "run", "reverse-api-engineer"],
+            [sys.executable, "-m", "reverse_api.cli"],
             input="",
             env={**os.environ, "PYTHONIOENCODING": encoding},
             capture_output=True,
@@ -69,7 +70,7 @@ class TestTtyDetectionAtReplEntry:
     def test_no_tty_with_subcommand_does_not_trip(self):
         """Subcommands work fine without a TTY (this is the whole point of agent --json)."""
         result = subprocess.run(
-            ["uv", "run", "reverse-api-engineer", "list", "--json"],
+            [sys.executable, "-m", "reverse_api.cli", "list", "--json"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -412,7 +413,7 @@ class TestAgentDryRun:
         assert "node" in check_names
         assert "output_dir" in check_names
 
-    def test_an_unknown_provider_is_checked_as_the_one_a_run_takes(self, tmp_path):
+    def test_an_unknown_provider_is_an_error(self, tmp_path):
         from reverse_api.cli.dryrun import build_dry_run_payload
 
         saved = {"agent_provider": "old-one", "sdk": "claude", "output_dir": str(tmp_path)}
@@ -460,6 +461,20 @@ class TestAgentDryRun:
         payload = json.loads(result.stdout.strip())
         assert payload["error_kind"] == "misuse"
         assert any(c["name"] == "url" and c["status"] == "error" for c in payload["checks"])
+
+    @pytest.mark.parametrize(("sdk", "status"), [("codex", "error"), ("claude", "ok")])
+    def test_dry_run_says_whether_the_sdk_can_hold_to_a_budget(self, tmp_path, sdk, status):
+        from reverse_api.cli.dryrun import build_dry_run_payload, build_engineer_dry_run_payload
+
+        with patch("reverse_api.runs.context.config_manager") as cm:
+            cm.get.side_effect = lambda key, default=None: {"sdk": sdk, "output_dir": str(tmp_path)}.get(key, default)
+            payloads = [
+                build_dry_run_payload(prompt="x", url=None, model=None, output_dir=None, headless=True, max_cost=0.5),
+                build_engineer_dry_run_payload(run_id=None, model=None, output_dir=None, max_cost=0.5),
+            ]
+            unlimited = build_dry_run_payload(prompt="x", url=None, model=None, output_dir=None, headless=True)
+        assert [next(c["status"] for c in payload["checks"] if c["name"] == "max_cost") for payload in payloads] == [status, status]
+        assert not any(c["name"] == "max_cost" for c in unlimited["checks"])
 
     def test_dry_run_bare_host_gets_https_scheme(self, tmp_path):
         """A bare host passes the url check, as it does on a real run."""

@@ -14,7 +14,7 @@ def normalize_url(url: str) -> str:
     """Prepend https:// when the user typed a bare host (e.g.
     ``jobs.example.com/x``); Playwright's goto rejects scheme-less URLs."""
     url = url.strip()
-    return url if not url or has_scheme(url) else "https://" + url
+    return url if not url or has_scheme(url) else "https://" + url.removeprefix("//")
 
 
 def typed_address(text: str) -> str:

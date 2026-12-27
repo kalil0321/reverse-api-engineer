@@ -10,15 +10,18 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
+from .. import inputs
 from ..engines import sandbox
 from ..engines.registry import budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import _missing_client_error
-from ..paths import get_har_dir
+from ..paths import is_run_id
 from . import context
+from .clients import client_language
 from .files import working
 from .naming import _slugify, generate_folder_name, safe_folder_name
 from .records import (
+    capture_path,
     client_paths,
     default_output,
     keep_session_cost,
@@ -45,10 +48,10 @@ NO_CAPTURE = "no run has a HAR to engineer yet · manual mode records one, as do
 def has_capture(run: dict[str, Any]) -> bool:
     """Whether engineer can work on a run: its HAR is still on disk."""
     try:
-        har_dir = Path((run.get("paths") or {}).get("har_dir") or get_har_dir(str(run["run_id"]), output_for_run(run, None)))
+        har = capture_path(str(run["run_id"]), run, output_for_run(run, None))
     except (KeyError, TypeError, ValueError):
         return False
-    return (har_dir / "recording.har").exists()
+    return har.is_file()
 
 
 def latest_capture() -> dict[str, Any] | None:
@@ -92,13 +95,21 @@ def run_engineer(
 ) -> dict[str, Any] | None:
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session;
     ``local_copy`` also leaves the client under ./scripts."""
+    policy = isolation.require("engineer")
+    if not is_run_id(run_id):
+        message = "RUN_ID is not a run id"
+        console.print(f" [red]error:[/red] {message}")
+        return {"error": message, "error_kind": "misuse", "error_reported": True}
+    config = context.config_manager
     with working(run_id):
-        policy = isolation.require("engineer")
         if policy.enabled:
             from ..isolation.engineer import run as run_isolated
 
             if resume:
                 isolation.require("resume")
+            if refused := inputs.refusal(config, None, output_dir=output_dir, language=config.get("output_language")):
+                console.print(f" [red]error:[/red] {escape(refused['error'])}")
+                return refused
             return run_isolated(
                 run_id,
                 policy,
@@ -107,21 +118,33 @@ def run_engineer(
                 prompt=prompt,
                 additional_instructions=additional_instructions,
                 model=model,
-                output_dir=output_dir,
+                output_dir=output_dir or context.config_manager.get("output_dir"),
             )
         from ..engines.runner import run_reverse_engineering
 
         run_data = resume or context.session_manager.get_run(run_id)
+        sdk = session_sdk(resume) or config.get("sdk", "claude")
+        spec = sdk_for(sdk)
+        session_model = spec.model_for_engineer(config, model, resume)
+        given = output_dir
+        output_dir = output_for_run(run_data, given)
+        refused = inputs.refusal(config, sdk, output_dir=output_dir, saved_folder=not given, model=session_model, resume=resume)
+        if not refused and (is_fresh or not client_language(run_id, output_dir)):
+            refused = inputs.language_refusal(config.get("output_language"))
+        if refused:
+            console.print(f" [red]error:[/red] {escape(refused['error'])}")
+            return refused
         local_copy = wants_local_copy(resume, local_copy)
-        if not output_dir or resume:
-            output_dir = output_for_run(run_data, output_dir)
+        if not given or resume:
             local_copy = local_copy and default_output(output_dir)
         if not har_path or not prompt:
+            try:
+                har_path = capture_path(run_id, run_data, output_dir)
+            except ValueError as error:
+                console.print(f" [red]error:[/red] {escape(str(error))}")
+                return {"error": str(error), "error_kind": "misuse", "error_reported": True}
             if not run_data:
-                # Fallback to file search if not in history
-                har_dir = get_har_dir(run_id, output_dir)
-                har_path = har_dir / "recording.har"
-                if not har_path.exists():
+                if not har_path.is_file():
                     console.print(f" [red]not found:[/red] {escape(run_id)}")
                     return None
                 if not prompt:
@@ -129,12 +152,7 @@ def run_engineer(
             else:
                 if not prompt:
                     prompt = run_data.get("prompt") or "Reverse engineer captured APIs"
-                # Detect where it was saved
-                paths = run_data.get("paths")
-                paths = paths if isinstance(paths, dict) else {}
-                har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, output_dir))
-                har_path = har_dir / "recording.har"
-                if not har_path.exists() and not resume:
+                if not har_path.is_file() and not resume:
                     if run_data.get("mode") == "chrome-mcp":
                         message = (
                             f"run {run_id} was captured with chrome-mcp, which saves no HAR, so engineer cannot "
@@ -145,7 +163,6 @@ def run_engineer(
                     console.print(f" [red]error:[/red] {escape(message)}")
                     return {"error": message, "error_kind": "misuse", "error_reported": True}
 
-        sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
         sandboxed = sandbox.wanted(context.config_manager, resume)
         if refusal := budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
             console.print(f" [red]error:[/red] {escape(refusal['error'])}")
@@ -159,8 +176,6 @@ def run_engineer(
         # The run keeps what it spent before, its capture included: a re-engineer adds to it.
         recorded_usage = (run_data or {}).get("usage")
         spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
-        spec = sdk_for(sdk)
-        session_model = spec.model_for_engineer(context.config_manager, model, resume)
         options = spec.options(context.config_manager, session_model, resume)
         on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, sandboxed=sandboxed, local_copy=local_copy, options=options)
         result = run_reverse_engineering(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import stat
 import sys
@@ -12,15 +13,29 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
-from ..checks.secrets import _is_link
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _classify_error, _normalize_usage
 from ..paths import get_base_output_dir, get_messages_path
 from ..runs import context
 from ..runs.clients import skip_sync_path
 from ..runs.session import run_output_dir, run_sdk
 from ..runs.usage import recorded_cost
+from ..system.files import names_another
 
 console = Console()
+
+
+def _print_table(table: object) -> None:
+    stream = sys.stdout
+    if not isinstance(stream, io.TextIOWrapper) or stream.errors != "strict":
+        console.print(table)
+        return
+    try:
+        stream.reconfigure(errors="backslashreplace")
+        console.print(table)
+    finally:
+        stream.reconfigure(errors="strict")
+
+
 LocalCopies = dict[frozenset[tuple[str, bytes]], Path | None]
 
 
@@ -39,7 +54,7 @@ def _copy_key(folder: Path) -> frozenset[tuple[str, bytes]]:
             if skip_sync_path(relative):
                 continue
             info = path.lstat()
-            if _is_link(info):
+            if names_another(info):
                 return frozenset()
             if stat.S_ISDIR(info.st_mode):
                 pending.append(path)
@@ -63,7 +78,7 @@ def _local_copies() -> LocalCopies:
             return copies
         for subdir in local_scripts.iterdir():
             try:
-                if subdir.is_dir() and not _is_link(subdir.lstat()) and (key := _copy_key(subdir)):
+                if subdir.is_dir() and not names_another(subdir.lstat()) and (key := _copy_key(subdir)):
                     copies[key] = None if key in copies else subdir
             except OSError:
                 click.echo(f"warning: could not read local scripts folder {subdir}", err=True)
@@ -216,7 +231,7 @@ def list_runs(
             prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
             table.add_row(*map(Text, (r["run_id"], prompt, r["timestamp"] or "", r["script_dir"])))
 
-    console.print(table)
+    _print_table(table)
 
 
 def show_run(
@@ -345,4 +360,4 @@ def show_run(
         table.add_row(key, val if isinstance(val, Text) else Text(str(val)))
 
     console.print(f"\nRun {rid}")
-    console.print(table)
+    _print_table(table)

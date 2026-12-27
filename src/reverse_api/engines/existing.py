@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from ..output.payload import client_error
 from ..paths import get_history_path
+from ..runs.clients import preferred_client
 from ..runs.session import SessionManager
 
 if TYPE_CHECKING:
@@ -40,62 +41,15 @@ class ExistingClient:
         path = self.engineer.scripts_dir / self.engineer._get_client_filename()
         return client_error(f"the agent finished without rewriting {path}", (notes or self.engineer.run_notes()).report)
 
-    def candidates(self) -> dict[str, Path]:
-        """Return existing API client files keyed by language."""
-        candidates: dict[str, Path] = {}
-        for language, extension in self.engineer._OUTPUT_LANGUAGE_EXTENSIONS.items():
-            client_path = self.engineer.scripts_dir / f"api_client{extension}"
-            if client_path.exists():
-                candidates[language] = client_path
-        return candidates
-
-    def recorded_path(self, existing_clients: dict[str, Path] | None = None) -> Path | None:
-        """Return the last generated client path recorded in session history."""
-        if self.engineer.is_fresh:
-            return None
-
-        try:
-            session_manager = SessionManager(get_history_path())
-            run_data = session_manager.get_run(self.engineer.run_id)
-        except Exception:
-            return None
-
-        if not run_data:
-            return None
-
-        script_path = run_data.get("paths", {}).get("script_path")
-        if not script_path:
-            return None
-
-        resolved_path = Path(script_path)
-        if not resolved_path.exists():
-            return None
-
-        candidates = existing_clients or self.candidates()
-        if resolved_path not in candidates.values():
-            return None
-
-        return resolved_path
-
     def preferred(self) -> tuple[str, Path] | None:
         """Return the existing client that iterative edits should continue from."""
         if self.engineer.is_fresh:
             return None
-
-        existing_clients = self.candidates()
-        if not existing_clients:
-            return None
-
-        recorded_client_path = self.recorded_path(existing_clients)
-        if recorded_client_path:
-            for language, client_path in existing_clients.items():
-                if client_path == recorded_client_path:
-                    return language, client_path
-
-        return max(
-            existing_clients.items(),
-            key=lambda item: item[1].stat().st_mtime_ns,
-        )
+        try:
+            run = SessionManager(get_history_path()).get_run(self.engineer.run_id)
+        except Exception:
+            run = None
+        return preferred_client(self.engineer.scripts_dir, run)
 
     def output_language(self, requested_language: str) -> str:
         """Keep iterative edits in the same language as the existing client."""

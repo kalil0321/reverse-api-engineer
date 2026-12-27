@@ -24,6 +24,8 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 
 在 `would_run` 里查看 `agent_provider`、`sdk`、`model` 和 `output_dir`。用上面的配置时，`agent_provider` 的值是 `auto`。
 
+运行前，rae 会检查本次使用的设置、网址和输出目录。
+
 ## 浏览器和运行设置
 
 | 键 | 默认值 | 作用 |
@@ -116,8 +118,6 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 | `OPENCODE_DEBUG` | 设为 `1` 时，启用 OpenCode 事件诊断。 |
 
 两个控制自动启动的环境变量都可以用 `0`、`false`、`no` 或 `off` 禁用自动启动。设置为其他任何值都会启用。开关值忽略大小写和首尾空白。
-
-如果环境变量指定的无响应时限无效，rae 会用已保存的数值或内置上限。
 
 ### 模型服务和工具
 

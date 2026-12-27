@@ -12,6 +12,7 @@ from threading import Lock
 from typing import BinaryIO
 
 from ..paths import _validate_path_component, get_app_dir
+from ..system.files import names_another
 from ..system.processes import try_lock
 
 GENERATED = re.compile(r"[0-9a-f]{12}|crx-[0-9a-f]{8}")
@@ -38,14 +39,9 @@ def app_dir() -> Path:
     return real(get_app_dir())
 
 
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
-
-
 def is_link(path: Path) -> bool:
     try:
-        return _is_link(path.lstat())
+        return names_another(path.lstat())
     except FileNotFoundError:
         return False
 
@@ -53,7 +49,7 @@ def is_link(path: Path) -> bool:
 def checked(path: Path, identities: list[tuple[int, int]] | None = None) -> os.stat_result:
     for part in (*reversed(path.parents), path):
         info = part.lstat()
-        if _is_link(info):
+        if names_another(info):
             raise OSError(f"{part}: linked path")
         if identities is not None:
             identities.append((info.st_dev, info.st_ino))
@@ -73,7 +69,7 @@ def is_file(path: Path) -> bool:
         info = path.lstat()
     except FileNotFoundError:
         return False
-    return stat.S_ISREG(info.st_mode) and not _is_link(info) and info.st_nlink == 1
+    return stat.S_ISREG(info.st_mode) and not names_another(info) and info.st_nlink == 1
 
 
 def run_lock(run_id: str) -> Path:

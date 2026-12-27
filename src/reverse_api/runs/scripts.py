@@ -212,6 +212,8 @@ def client_env() -> dict[str, str]:
     (comma separated). The client reads its own credentials from the ``.env`` beside it.
     """
     passed = {name.strip() for name in os.environ.get(PASS_ENV, "").split(",") if name.strip()}
+    if sys.platform == "win32":  # os.environ gives every name in capitals there
+        passed = {name.upper() for name in passed}
     env = {
         name: value
         for name, value in os.environ.items()

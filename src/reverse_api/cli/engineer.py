@@ -8,7 +8,7 @@ import sys
 import click
 
 from . import runs, start
-from .options import LazyModelChoice, Usd
+from .options import Command, Folder, LazyModelChoice, Usd
 from .start import (
     choose_credentials,
     choose_effort,
@@ -18,11 +18,11 @@ from .start import (
     isolation_policy,
     refuse_isolated,
     set_process_title,
-    swallowed,
 )
 
 
 @click.command(
+    cls=Command,
     epilog="""\b
 Examples:
   reverse-api-engineer engineer abc123def456
@@ -82,7 +82,7 @@ Exit codes:
     type=LazyModelChoice(),
     default=None,
 )
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option(
     "--no-interactive",
     is_flag=True,
@@ -142,15 +142,15 @@ def engineer(
         _write_json_line,
         _write_json_stdout,
     )
-    from .dryrun import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
+    from ..paths import is_run_id
+    from .dryrun import build_engineer_dry_run_payload, build_isolated_dry_run_payload
 
     set_process_title()
     choose_credentials(show_credentials)
-    isolated = isolated or swallowed(run_id, prompt, model, output_dir, effort)
     policy = isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
-    shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
+    shown_id = (run_id or "") if policy is None or (run_id and is_run_id(run_id)) else ""
     if refused := choose_effort(effort, model, isolated=policy is not None) or choose_sandbox(sandbox, isolated=policy is not None):
         end_as_misuse(
             refused,

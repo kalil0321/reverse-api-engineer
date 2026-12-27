@@ -26,13 +26,15 @@ from rich.console import Console
 from rich.markup import escape
 
 from .. import prompts
-from ..checks.secrets import _is_link, format_findings, reads_as_credential, scan_output_dir
+from ..checks.secrets import format_findings, reads_as_credential, scan_output_dir
 from ..engines.ollama.retry import attempts_suffix, request_with_retry, retry_suffix
 from ..engines.ollama.runtime import ollama_base_url
 from ..engines.opencode.client import HTTP_RETRY_ATTEMPTS, is_transient_http_status, retry_backoff_delay
-from ..paths import _validate_path_component, get_base_output_dir
+from ..paths import get_base_output_dir, is_run_id
 from ..runs import context
 from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
+from ..runs.records import capture_path
+from ..system.files import names_another
 from . import traffic
 from .policy import IsolationError, Policy, is_cloud_model, local_endpoint
 
@@ -167,23 +169,18 @@ def _check_model(client: httpx.Client, model: str) -> int | None:
 
 
 def _har(run_id: str, har_path: Path | None, output_dir: str | None) -> Path:
-    """The run's HAR, found as the ordinary engineer finds it: from its history entry, else under ``output_dir``."""
+    if not is_run_id(run_id):
+        raise Refused("RUN_ID is not a run id", "misuse")
     if har_path is not None:
         path = Path(har_path)
     else:
-        try:
-            _validate_path_component(run_id)
-        except ValueError as e:
-            raise Refused("RUN_ID is not a run id", "misuse") from e
         run = context.session_manager.get_run(run_id)
-        if run is None:
-            path = get_base_output_dir(output_dir) / "har" / run_id / "recording.har"
-            if not path.is_file():
-                raise Refused(f"no run {run_id}", "engine_failure")
-        else:
-            paths = run.get("paths") if isinstance(run, dict) else None
-            har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-            path = (Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id) / "recording.har"
+        try:
+            path = capture_path(run_id, run, output_dir)
+        except ValueError as error:
+            raise Refused(str(error), "misuse") from error
+        if run is None and not path.is_file():
+            raise Refused(f"no run {run_id}", "engine_failure")
     if not path.is_file():
         raise Refused(f"run {run_id} has no HAR to engineer", "misuse")
     if path.stat().st_size > MAX_HAR_BYTES:
@@ -335,12 +332,12 @@ def _marker(folder: Path) -> Path:
 def _previous_marker(destination: Path) -> Path | None:
     """Refuse links and unrecognized folders both before asking the model and before the swap."""
     for path in (destination.parent.parent, destination.parent, destination):
-        if os.path.lexists(path) and _is_link(path.lstat()):
+        if os.path.lexists(path) and names_another(path.lstat()):
             raise Refused(f"{path} is a link, so rae does not write through it", "permission_denied")
     if not destination.exists():
         return None
     marker = _marker(destination)
-    if not destination.is_dir() or not marker.is_file() or _is_link(marker.lstat()):
+    if not destination.is_dir() or not marker.is_file() or names_another(marker.lstat()):
         raise Refused(f"rae cannot confirm it wrote {destination}, so it will not replace it", "permission_denied")
     return marker
 

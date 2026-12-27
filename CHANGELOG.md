@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
 - If another manual capture is using rae's Chrome profile, the next one gets a temporary profile without saved sign-ins.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
+- Before a run, rae checks the selected SDK, browser, model settings, output language, URL and output folder.
+- Saved output languages such as `Python` work in any case. SDK and browser names must match exactly.
+- Values may start with a dash. To pass a command option as a value, use `=` as in `--output-dir=--json`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
 ### Removed
@@ -84,6 +87,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
 - The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
 - The agent is told to stop only the programs it started, by their id, never by name.
+- Missing option values produce a JSON error on stdout with `--json`.
+- An unusable saved output folder is reported as a configuration error.
+- OpenCode checks the Ollama address only when the selected model needs it on this machine.
+- `engineer --dry-run` uses the same client language as the run, even when several clients exist.
+- Changing the output folder leaves older recordings available to `engineer`.
+- Manual capture checks that the SDK can enforce the budget before opening a browser.
+- `batch` accepts spaces in URL paths just as `agent` does.
+- Credential masking stops if it cannot clear an old copy of the recording.
+- On Windows, rae reads UTF-16 settings and explains how to write paths in JSON.
+- On Windows, rae retries saving settings and history when another program has the file open.
+- Clients stored in OneDrive are checked for secrets and can be copied like other files.
+- On Windows, `list` and `show` escape characters the terminal cannot display.
+- On Windows, Ctrl+C leaves managed OpenCode and Ollama servers running.
+- On Windows, generated client commands use forward slashes so Git Bash keeps drive paths intact.
 - Python clients list their packages in a `requirements.txt`, with the versions they were tested with, which `run` installs.
 - The agent waits for its client's last run to end before it reports, or says that it checked only a part.
 - `batch` no longer calls a complete list `partial` because the browser did not open.

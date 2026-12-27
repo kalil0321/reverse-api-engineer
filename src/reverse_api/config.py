@@ -1,5 +1,6 @@
 """Configuration management for reverse-api."""
 
+import codecs
 import copy
 import json
 import math
@@ -10,7 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import inputs
 from .engines import effort
+from .system.files import move_over
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 DEFAULT_OPENCODE_PROVIDER = "opencode"
@@ -196,6 +199,17 @@ def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
+def _read(path: Path) -> Any:
+    """What the settings file holds. PowerShell 5 writes UTF-16 with ``>``."""
+    raw = path.read_bytes()
+    try:
+        return json.loads(raw.decode("utf-16" if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig"), object_pairs_hook=_object)
+    except json.JSONDecodeError as e:
+        if "escape" in e.msg:
+            raise ValueError(f"{e}: write a Windows path with / or with two backslashes, as in C:/Users or C:\\\\Users") from e
+        raise
+
+
 class ConfigManager:
     """Handles user settings and persistence."""
 
@@ -215,7 +229,7 @@ class ConfigManager:
         path = self.config_path
         if path.exists() or path.is_symlink():
             try:
-                user_config = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
+                user_config = _read(path)
             except (OSError, ValueError, UnicodeError, RecursionError) as e:
                 self._unreadable(f"could not read {path} ({e})")
                 return
@@ -245,7 +259,7 @@ class ConfigManager:
                     )
                     del user_config[key]
 
-            self.config.update({k: v for k, v in user_config.items() if k in self.config and k not in self._session_only})
+            self.config.update({k: inputs.tidy(k, v) for k, v in user_config.items() if k in self.config and k not in self._session_only})
 
     def _unreadable(self, why: str) -> None:
         # Fall back to defaults, but say so: otherwise the user's settings vanish without a trace.
@@ -294,7 +308,7 @@ class ConfigManager:
         current: dict[str, Any] = {}
         if path.exists() or path.is_symlink():
             try:
-                found = json.loads(path.read_bytes().decode("utf-8-sig"), object_pairs_hook=_object)
+                found = _read(path)
             except (OSError, ValueError, UnicodeError, RecursionError) as e:
                 self._unsaved(changed, f"{path} cannot be read ({e})")
                 return
@@ -317,7 +331,7 @@ class ConfigManager:
             ) as file:
                 temporary = Path(file.name)
                 json.dump(current, file, indent=4)
-            os.replace(temporary, path)
+            move_over(temporary, path)
             self._session_only.difference_update(changed)
         finally:
             if temporary is not None:

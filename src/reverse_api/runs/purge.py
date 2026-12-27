@@ -18,12 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from ..engines.codex.transcripts import databases
+from ..system.files import names_another
 from . import context
 from .conversations import conversation, key, sessions
 from .files import (
     BATCH_RE,
     GENERATED,
-    _is_link,
     absolute,
     app_dir,
     available,
@@ -53,7 +53,7 @@ def identity(path: Path) -> Identity:
 
 def measure(path: Path) -> tuple[int, float]:
     info = path.lstat()
-    if _is_link(info):
+    if names_another(info):
         return 0, 0.0
     if not stat.S_ISDIR(info.st_mode):
         return info.st_size, info.st_mtime
@@ -336,7 +336,7 @@ def remove(paths: dict[Path, Identity]) -> list[str]:
                 # Keep the result ids until every log is gone, so a failed batch removal can be retried.
                 for child in sorted(children(path), key=lambda p: p.name == "results.jsonl"):
                     target = child
-                    if _is_link(child.lstat()) or not stat.S_ISDIR(child.lstat().st_mode):
+                    if names_another(child.lstat()) or not stat.S_ISDIR(child.lstat().st_mode):
                         child.unlink()
                     else:
                         shutil.rmtree(child)

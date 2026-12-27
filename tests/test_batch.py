@@ -316,7 +316,7 @@ def test_a_spent_budget_starts_nothing_more(tmp_path, child):
 
 
 def test_the_child_command_keeps_awkward_values_whole():
-    command = batch._command(Job("https://a.example", "--json then $(x)"), Options("m", "/out dir", True, 1, None, None), 0.5)
+    command = batch._command.__wrapped__(Job("https://a.example", "--json then $(x)"), Options("m", "/out dir", True, 1, None, None), 0.5)
     assert "--prompt=--json then $(x)" in command and "--output-dir=/out dir" in command and "--max-cost=0.5" in command
     assert command[1:4] == ["-P", "-m", "reverse_api.cli"]
 
@@ -450,3 +450,26 @@ async def test_a_run_asked_to_stop_can_still_answer():
     await asyncio.sleep(0.5)
     await batch._stop(proc)
     assert (await proc.stdout.read()).split() == [b"answered"]
+
+
+def test_the_tests_themselves_start_no_agent(tmp_path):
+    said = CliRunner().invoke(main, ["batch", "-", "-p", "p", "-o", str(tmp_path / "runs")], input="https://a.example")
+    assert said.exit_code == 1 and not list(tmp_path.glob("runs/messages/*"))
+
+
+def test_a_production_child_reaches_the_agent_with_json_and_no_model(tmp_path):
+    secret = fake_secret()
+    job = Job("https://a.example", secret)
+    command = batch._command.__wrapped__(job, Options(None, str(tmp_path), True, 1, None, None), None)
+    env = {**os.environ, "RAE_ISOLATED": "1", "RAE_HOME": str(tmp_path)}
+    done = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    payload = json.loads(done.stdout)
+    assert done.returncode == 1 and payload["error_kind"] == "config_invalid" and "in isolation yet" in payload["error"]
+    assert payload["prompt"] is None and secret not in done.stdout + done.stderr
+
+
+def test_batch_allows_spaces_in_the_same_parts_of_a_url_as_agent():
+    url = "https://example.org/a b?q=c d"
+    assert read_jobs(url, "jobs")[0].url == url
+    with pytest.raises(ValueError, match="line 1"):
+        read_jobs("https://bad host/a b", "jobs")

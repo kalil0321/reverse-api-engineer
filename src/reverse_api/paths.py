@@ -61,7 +61,15 @@ def _validate_path_component(value: str, label: str = "run_id") -> None:
         raise ValueError(f"{label} too long: {len(value)} characters (max 64)")
 
 
-def get_har_dir(run_id: str, output_dir: str | None = None) -> Path:
+def is_run_id(value: str) -> bool:
+    try:
+        _validate_path_component(value)
+    except ValueError:
+        return False
+    return True
+
+
+def get_har_dir(run_id: str, output_dir: str | None = None, *, create: bool = True) -> Path:
     """Get the HAR directory for a specific run.
 
     Args:
@@ -88,7 +96,8 @@ def get_har_dir(run_id: str, output_dir: str | None = None) -> Path:
     except (OSError, RuntimeError) as e:
         raise ValueError(f"Invalid path for run_id {run_id}: {e}") from e
 
-    har_dir.mkdir(parents=True, exist_ok=True)
+    if create:
+        har_dir.mkdir(parents=True, exist_ok=True)
     return har_dir
 
 

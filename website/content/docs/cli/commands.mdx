@@ -87,6 +87,8 @@ Put the options below after the command. Each short flag stands for the long fla
 | [`check`](/docs/cli/check) | `-f` `--file`, `--accept`, `--timeout`, `--json` |
 | [`purge`](/docs/configuration/output) | `--all`, `--older-than`, `--clients`, `--sign-ins`, `-o` `--output-dir`, `--dry-run`, `-y` `--yes`, `--json` |
 
+If a value matches a command option, use `=`, as in `--output-dir=--json`.
+
 ## Details
 
 In a terminal, `agent` and `engineer` also open a session when you use them interactively. Output directory and browser options carry over to later tasks in the same mode. The session checks PyPI for updates in the background.

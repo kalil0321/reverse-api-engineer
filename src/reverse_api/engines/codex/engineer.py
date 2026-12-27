@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
+import json
 import logging
 import os
 import secrets
@@ -78,7 +79,8 @@ def codex_home(configured: str | None = None) -> Path:
             staged.unlink(missing_ok=True)
             raise CodexSetupError(
                 f"could not link {link} to your Codex sign-in at {auth}: {exc} · "
-                f'set "codex_home" to "{user_codex_home()}" in ~/.reverse-api/config.json to run in your own Codex home'
+                f'set "codex_home" to {json.dumps(str(user_codex_home()), ensure_ascii=False)} in ~/.reverse-api/config.json '
+                'to run in your own Codex home'
             ) from exc
     return home
 

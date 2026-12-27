@@ -18,15 +18,17 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
+from .. import inputs
 from ..browser.address import normalize_url
 from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
 from ..engines.registry import SDKS, budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import _missing_client_error
-from ..paths import get_har_dir
+from ..paths import get_har_dir, is_run_id
 from ..ui.terminal import ERROR_CTA
 from . import context
+from .clients import client_language
 from .engineering import run_engineer
 from .files import BATCH_RE, working
 from .naming import generate_run_id, get_timestamp
@@ -96,6 +98,21 @@ def _require_browser(own_chrome: bool) -> None:
             ) from exc
 
 
+def _refused_inputs(
+    sdk: str | None, url: str | None, output_dir: str | None, *, writes: bool = True, resume: dict[str, Any] | None = None, **options: Any
+) -> dict[str, Any] | None:
+    config = context.config_manager
+    refused = inputs.refusal(
+        config, sdk, url=normalize_url(url) if url and not resume else None, output_dir=output_dir,
+        language=config.get("output_language") if writes and not resume else None, resume=resume, **options,
+    )  # fmt: skip
+    if not refused and resume and not client_language(str(resume["run_id"]), output_dir):
+        refused = inputs.language_refusal(config.get("output_language"))
+    if refused:
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+    return refused
+
+
 def run_manual_capture(
     prompt: str | None = None,
     url: str | None = None,
@@ -106,7 +123,6 @@ def run_manual_capture(
 ) -> dict[str, Any] | None:
     """Shared logic for manual capture; ``max_cost`` is for the engineering that follows."""
     isolation.require("manual")
-    output_dir = output_dir or context.config_manager.get("output_dir")
 
     if not prompt:
         raise click.UsageError("a prompt is required")
@@ -114,6 +130,14 @@ def run_manual_capture(
     from ..browser.manual import ManualBrowser
     from ..repl.ledger import active
 
+    sdk = context.config_manager.get("sdk", "claude")
+    if reverse_engineer and (refused := budget_refusal(sdk, max_cost)):
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+        return refused
+    chosen = sdk_for(sdk).model_for_engineer(context.config_manager, model, None) if reverse_engineer else None
+    if refused := _refused_inputs(sdk if reverse_engineer else None, url, output_dir, writes=reverse_engineer, model=chosen):
+        return refused
+    output_dir = output_dir or context.config_manager.get("output_dir")
     session = active()
     try:
         own_chrome = _manual_browser(session) == "mine"
@@ -126,7 +150,6 @@ def run_manual_capture(
     run_id = generate_run_id()
     with working(run_id):
         timestamp = get_timestamp()
-        sdk = context.config_manager.get("sdk", "claude")
         browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
         if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
             return {"error": "interrupted", "kept": False}
@@ -157,18 +180,10 @@ def run_manual_capture(
 
         if reverse_engineer:
             # run_engineer records the run; its result tells the session whether it was stopped.
-            return run_engineer(
-                run_id=run_id,
-                har_path=har_path,
-                prompt=prompt,
-                model=model,
-                output_dir=output_dir,
-                max_cost=max_cost,
-            )
-        else:
-            console.print(" [dim]>[/dim] [white]recording complete[/white]")
-            console.print(f" [dim]>[/dim] [white]run_id: {run_id}[/white]")
-            console.print(f" [dim]>[/dim] [dim]use 'reverse-api-engineer engineer {run_id}' to engineer later[/dim]\n")
+            return run_engineer(run_id=run_id, har_path=har_path, prompt=prompt, model=model, output_dir=output_dir, max_cost=max_cost)
+        console.print(" [dim]>[/dim] [white]recording complete[/white]")
+        console.print(f" [dim]>[/dim] [white]run_id: {run_id}[/white]")
+        console.print(f" [dim]>[/dim] [dim]use 'reverse-api-engineer engineer {run_id}' to engineer later[/dim]\n")
         return None
 
 
@@ -184,11 +199,6 @@ def run_agent_capture(
     local_copy: bool = True,
 ) -> dict[str, Any] | None:
     """Shared logic for agent capture mode."""
-    isolation.require("agent")
-    output_dir = output_dir or context.config_manager.get("output_dir")
-    if not prompt:
-        raise click.UsageError("a prompt is required")
-
     agent_provider = context.config_manager.get("agent_provider", "chrome-mcp")
     return run_auto_capture(
         prompt=prompt,
@@ -274,13 +284,18 @@ def run_auto_capture(
     ``max_cost`` stops the run once it has spent that many USD; ``local_copy`` also leaves the client under ./scripts.
     """
     isolation.require("agent")
-    output_dir = output_for_run(resume, output_dir)
-    local_copy = wants_local_copy(resume, local_copy) and (not resume or default_output(output_dir))
+    if resume and not is_run_id(str(resume.get("run_id", ""))):
+        return {"error": "RUN_ID is not a run id", "error_kind": "misuse"}
+    given = output_dir
+    output_dir = output_for_run(resume, given)
     if not prompt:
         raise click.UsageError("a prompt is required")
 
     # Read once: /settings may change the SDK while the browser is being prepared.
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(sdk, url, output_dir, browser=agent_provider, model=model, resume=resume, saved_folder=not given):
+        return refused
+    local_copy = wants_local_copy(resume, local_copy) and (not resume or default_output(output_dir))
     spec = sdk_for(sdk)
     if spec.agent is None:
         # Say it before any browser setup: this backend never drives one. A resumed run keeps
@@ -419,13 +434,7 @@ def run_auto_capture(
             if json_event_sink is not None:
                 from ..output.stream import attach_json_stream_to_engineer
 
-                attach_json_stream_to_engineer(
-                    engineer,
-                    json_event_sink,
-                    mode=mode_label,
-                    url=url,
-                    command="agent",
-                )
+                attach_json_stream_to_engineer(engineer, json_event_sink, mode=mode_label, url=url, command="agent")
 
             from ..engines.runner import run_engine
 

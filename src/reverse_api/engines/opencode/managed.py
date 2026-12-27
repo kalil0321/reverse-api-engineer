@@ -11,7 +11,7 @@ import threading
 from collections.abc import Mapping
 from urllib.parse import urlparse
 
-from ...system.processes import resolve_windows_command, stop_started_tree
+from ...system.processes import NEW_PROCESS_GROUP, resolve_windows_command, stop_started_tree
 from .settings import OpenCodeSetupError, opencode_npx_package
 from .urls import LOOPBACK_HOSTS, display_url
 
@@ -105,7 +105,7 @@ def _start_managed_server(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=child_env,
-                start_new_session=True,
+                **NEW_PROCESS_GROUP,
             )
         except OSError as e:
             raise OpenCodeSetupError(f"Could not start `{package}` through npx: {e}") from e

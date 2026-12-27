@@ -5,10 +5,10 @@ from __future__ import annotations
 from typing import Any
 
 from ..engines import registry
+from ..inputs import LANGUAGES
 from . import opening
 from .state import model_label
 
-LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")
 SDKS = tuple((sdk.name, sdk.label) for sdk in registry.SDKS.values())
 PROVIDERS = (
     ("chrome-mcp", "your own Chrome, through Chrome DevTools MCP"),

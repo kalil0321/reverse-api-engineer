@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from ...paths import get_app_dir
-from ...system.processes import resolve_windows_command, try_lock
+from ...system.processes import decode_process_output, resolve_windows_command, try_lock
 from . import program
 
 # The browser MCP server of an agent run, in agy's configuration as rae-browser-<run id>-<token>. rae removes only the
@@ -29,14 +29,14 @@ def agy_mcp(*args: str) -> subprocess.CompletedProcess[str] | None:
     try:
         # Its own group: a Ctrl-C meant for rae must not cut agy off halfway through changing its configuration.
         windows = sys.platform == "win32"
-        return subprocess.run(
+        done = subprocess.run(
             resolve_windows_command([binary, "mcp", *args]),
             capture_output=True,
-            text=True,
             timeout=60,
             start_new_session=not windows,
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0,
         )
+        return subprocess.CompletedProcess(done.args, done.returncode, decode_process_output(done.stdout), decode_process_output(done.stderr))
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
 
@@ -53,7 +53,7 @@ def _tool_cache() -> Path:
 def _listed() -> dict[str, str] | None:
     """agy's MCP servers by name, with their command line; None when agy does not list them."""
     out = agy_mcp("list")
-    if out is None or out.returncode != 0:
+    if out is None or out.returncode != 0 or "\ufffd" in out.stdout:
         return None
     servers = {}
     for line in out.stdout.splitlines():

@@ -1023,6 +1023,18 @@ class TestSettings:
         session.menus.choose()
         assert config.get("copilot_model") == "gpt-4.1-mini" and session.buf.text == ""
 
+    def test_a_file_cannot_replace_the_saved_output_folder(self, settings_session, tmp_path):
+        session, config = settings_session
+        config.set("output_dir", str(tmp_path))
+        file = tmp_path / "file"
+        file.touch()
+        session.run_command("/settings")
+        pick(session.st, "output_dir")
+        session.buf.text = str(file)
+        session.menus.choose()
+        assert config.get("output_dir") == str(tmp_path)
+        assert "not saved" in plain(session.transcript)
+
     def test_the_default_output_directory_is_none(self, settings_session):
         session, config = settings_session
         config.set("output_dir", "/data/rae")
@@ -2079,6 +2091,23 @@ class TestRunLifecycle:
         _st, t, _view, b = session
         LedgerUI(b).tool_start("Read", {"file_path": "api_client.py"})
         assert "read" in plain(t) and "api_client.py" in plain(t)
+
+    def test_windows_file_links_become_drive_and_unc_paths(self, monkeypatch, tmp_path):
+        import nturl2path
+
+        from reverse_api.repl import opening
+
+        monkeypatch.setattr(opening.sys, "platform", "win32")
+        monkeypatch.setattr(opening, "url2pathname", nturl2path.url2pathname)
+        assert opening.file_path("file:///C:/Users/test/api_client.py") == "C:\\Users\\test\\api_client.py"
+        assert opening.file_path("file://server/share/api_client.py") == "\\\\server\\share\\api_client.py"
+        opened: list[str] = []
+        monkeypatch.setattr(opening, "installed_editors", lambda: [])
+        monkeypatch.setattr(opening.os, "startfile", opened.append, raising=False)
+        readme = tmp_path / "README.md"
+        readme.touch()
+        assert opening.open_target(str(readme))
+        assert opened == [str(readme.resolve())]
 
 
 class TestResume:

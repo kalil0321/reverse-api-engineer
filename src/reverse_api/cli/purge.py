@@ -16,6 +16,7 @@ from rich.filesize import decimal
 from rich.markup import escape
 
 from ..engines.codex.transcripts import forget
+from ..inputs import folder_problem
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 from ..runs import context
 from ..runs.files import open_lock, real, run_lock
@@ -132,8 +133,8 @@ def purge(
         _misuse("give run ids or --all, not both", as_json)
     if as_json and not (yes or dry_run):
         _misuse("--json asks nothing: add --yes to remove, or --dry-run to look", as_json)
-    if output_dir is not None and not output_dir.strip():
-        _misuse("--output-dir is empty: name the folder, or leave the option out for every folder rae knows", as_json)
+    if output_dir is not None and (problem := folder_problem(output_dir)):
+        _misuse(f"--output-dir cannot be used: {problem}", as_json)
     select = bool(run_ids or every or days is not None)
     if not (select or profile):
         _misuse("say what to remove: run ids, --older-than DAYS, --all or --sign-ins", as_json)

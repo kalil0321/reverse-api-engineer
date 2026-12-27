@@ -8,7 +8,7 @@ import sys
 import click
 
 from . import runs, start
-from .options import LazyModelChoice, Usd
+from .options import Command, Folder, LazyModelChoice, Usd
 from .start import (
     break_as_ctrl_c,
     choose_credentials,
@@ -19,11 +19,11 @@ from .start import (
     isolation_policy,
     refuse_isolated,
     set_process_title,
-    swallowed,
 )
 
 
 @click.command(
+    cls=Command,
     epilog="""\b
 Examples:
   reverse-api-engineer agent
@@ -74,7 +74,7 @@ Exit codes:
     type=LazyModelChoice(),
     default=None,
 )
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option(
     "--no-interactive",
     is_flag=True,
@@ -151,7 +151,6 @@ def agent(
 
     set_process_title()
     choose_credentials(show_credentials)
-    isolated = isolated or swallowed(prompt, url, model, output_dir, effort)
     if url:
         url = normalize_url(url)
 

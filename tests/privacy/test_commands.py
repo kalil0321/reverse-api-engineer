@@ -75,6 +75,53 @@ def test_a_shell_that_stays_open_is_still_there_after_a_command(shell):
     assert _run(shell, script).stdout == "a\nExit code 3\nExit code 1\nstill here\n"
 
 
+@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
+def test_a_failed_powershell_command_keeps_its_status_and_both_streams_are_masked(shell, tmp_path):
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell} here")
+    secret = fake_secret("a7Q")
+    commands = [
+        ("Get-Item ./nothing-of-that-name", 1),
+        ("Write-Error $env:VALUE", 1),
+        ("throw $env:VALUE", 1),
+        ("Write-Output $env:VALUE; exit 3", 3),
+        ("Write-Output $env:VALUE", 0),
+        ("& $env:PYTHON -c 'import sys; print(1); sys.exit(4)'", 1),
+    ]
+
+    async def look(eng):
+        for command, status in commands:
+            script = "[Console]::Error.WriteLine($env:VALUE); Write-Output $env:VALUE; " + command
+            done = subprocess.run(
+                [shell, "-NoProfile", "-NonInteractive", "-Command", script], cwd=tmp_path,
+                env={**os.environ, "VALUE": secret, "PYTHON": sys.executable}, capture_output=True, text=True, timeout=30,
+            )
+            assert done.returncode == status and secret in done.stdout and secret in done.stderr
+            given = {"tool_name": "PowerShell", "tool_input": {"command": script}, "tool_response": {"stdout": done.stdout, "stderr": done.stderr}}
+            masked = (await eng._mask_answer(given, None, None))["hookSpecificOutput"]["updatedToolOutput"]
+            assert secret not in str(masked) and all("hidden_" in masked[key] for key in ("stdout", "stderr"))
+
+    assert run_engine(build("claude", tmp_path, look, secret=secret)).failure is None
+
+
+def test_claude_only_rewrites_bash(tmp_path, monkeypatch):
+    from reverse_api.engines.claude import engineer
+
+    hooks = {}
+
+    def capture(*, options):
+        hooks.update(options.hooks)
+        raise KeyboardInterrupt
+
+    async def look(eng):
+        await engineer.ClaudeEngineer.analyze_and_generate(eng)
+
+    monkeypatch.setattr(engineer, "ClaudeSDKClient", capture)
+    run_engine(build("claude", tmp_path, look))
+    assert [hook.matcher for hook in hooks["PreToolUse"]] == ["Bash"]
+    assert hooks["PostToolUse"][0].matcher is None
+
+
 def _before(tmp_path, given, secret=None):
     seen = {}
 
