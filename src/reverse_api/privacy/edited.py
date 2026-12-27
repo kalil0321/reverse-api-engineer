@@ -14,7 +14,8 @@ from .vault import STAND_IN_RE, Vault, spellings
 # With its quotes: a number in JSON gets them with its stand-in.
 _PLACE_RE = re.compile(rf"""(?P<q>\\{{0,7}}["'])(?P<quoted>{STAND_IN_RE.pattern})(?P=q)|(?P<bare>{STAND_IN_RE.pattern})""")
 _AROUND = 200
-_IN_AN_ADDRESS_RE = re.compile(r"""(?:://|(?<![\w/])/|[?&])[^\s"'<>]{0,8192}\Z""")
+_IN_AN_ADDRESS_RE = re.compile(r"""(?:://|[?&])[^\s"'<>]{0,8192}\Z""")
+_IN_A_PATH_RE = re.compile(r"""/[^\s"'<>]{0,8192}\Z""")
 
 
 @dataclass
@@ -58,6 +59,13 @@ def _alike(one: str, other: str) -> int:
     return len(os.path.commonprefix([one, other]))
 
 
+def _needs_escapes(text: str, end: int, value: str) -> bool:
+    """Whether an address writes the value that stands there with escapes. A path takes most as they are, and it may be a file's."""
+    if _IN_AN_ADDRESS_RE.search(text, 0, end):
+        return True
+    return any(sign in value for sign in "/?#%") and _IN_A_PATH_RE.search(text, 0, end) is not None
+
+
 def _filler(vault: Vault, held: str, shown: str) -> Callable[..., str]:
     """What replaces the stand-ins of a text by what stood at the place most like theirs.
 
@@ -74,12 +82,12 @@ def _filler(vault: Vault, held: str, shown: str) -> Callable[..., str]:
             return _alike(before, shown[max(start - _AROUND, 0) : start][::-1]) + _alike(after, shown[end : end + _AROUND])
 
         place = max(places.get(stand_in, []), key=likeness, default=None)
-        is_new = earlier is not None and stand_in not in earlier and not _IN_AN_ADDRESS_RE.search(text, 0, match.start())
-        if place and is_new and not likeness(place):
-            return quote + vault.fill(stand_in) + quote
+        value = vault.fill(stand_in)
+        if place and earlier is not None and stand_in not in earlier and not likeness(place) and not _needs_escapes(text, match.start(), value):
+            return quote + value + quote
         if place:
             return place.held if place.alone else quote + place.held + quote
-        value, ways = vault.fill(stand_in), [way for way in _ways(vault, stand_in) if len(way) > 3]  # a shorter one is anywhere
+        ways = [way for way in _ways(vault, stand_in) if len(way) > 3]  # a shorter one is anywhere
         return quote + next(way for way in [value, *ways, stand_in] if way in held or way == stand_in) + quote
 
     return lambda text, earlier=None: _PLACE_RE.sub(lambda match: written(match, earlier), text)
