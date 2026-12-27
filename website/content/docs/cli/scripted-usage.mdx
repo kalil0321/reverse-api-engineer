@@ -1,176 +1,162 @@
 ---
 title: Scripted usage
-description: Drive the CLI from another agent or a wrapper script with --no-interactive and --json.
+pageTitle: Run the CLI from Scripts and Read JSON Results
+description: Find runs, stream progress and use JSON results in a script.
 ---
 
-The CLI can be driven by another agent, a CI job, or a wrapper script. Use
-`agent --json` or `engineer --json` for a single machine-readable result,
-`list --json` and `show --json` for history inspection, and `run --json` to
-execute generated scripts without contaminating stdout. For coding agents, the
-[agent skill](/docs/cli/coding-agents) wraps this contract.
-
-When `--json` is set:
-
-- **stdout** contains exactly one JSON document (the final result).
-- **stderr** receives Rich logs and progress updates.
-- The process exits with a **stable exit code**.
-
-When `--json-stream` is set (on `agent`, `engineer`, and `run`):
-
-- **stdout** receives **NDJSON**: one JSON object per line while the run progresses, then a final `{"event":"result",...}` line with the same fields as `--json`.
-- **stderr** receives Rich logs (same as `--json`).
-- Implies **non-interactive** mode. Engineer runs answer `AskUserQuestion`
-  with a fixed non-interactive message; agent runs do not prompt on stdin and
-  skip human answers; script runs never open the run/script picker or install
-  confirm prompt.
-
-## Examples
-
-### Run an autonomous capture and read the result as JSON
+Use `--json` when a script needs to read a result. For example, find the five most recent runs whose prompts mention jobs.
 
 ```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --json | jq
+reverse-api-engineer list --search jobs --limit 5 --json
 ```
 
-### Stream progress as NDJSON (wrapper agents)
+You get an array, newest first. If nothing matches, rae prints `[]`.
+
+## Find a client
 
 ```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --json-stream
+reverse-api-engineer show --json
 ```
 
-Common event types for `agent` and `engineer`: `run_started` (includes `run_id`, `sdk`; agent runs also include `mode`, `url`, `command`), `tool_start`, `tool_end`, `thinking`, `ask_user_skipped`, `client_executed`, `result`.
+`show` prints the latest history entry. Pass an exact ID, as in `reverse-api-engineer show abc123def456 --json`, to look up a particular run. Use your own ID in the examples below.
 
-`client_executed` (`{"event": "client_executed", "script_path": "..."}`) fires
-when the agent calls the dedicated `report_client_verified` tool after reporting
-that it ran the generated client live and confirmed it works. The tool emits
-the event at most once per SDK session; it records the agent's verification
-report rather than running the client itself. Wrapper scripts can use this
-early signal to react before the run otherwise ends, since a long session can
-continue with unrelated cleanup or documentation work. Emitted by the Claude
-and Codex backends; not by the OpenCode, Copilot, Cursor, or Hermes backends.
+| Option for `list` | What it does |
+| --- | --- |
+| `--full` | Expand the terminal table. |
+| `-s`, `--search` | Match part of the prompt, ignoring case. |
+| `--model` | Match part of the model name, ignoring case. |
+| `-m`, `--mode` | Match the stored mode exactly, such as `manual`, `auto`, `chrome-mcp` or `agent-browser`. Here `-m` means mode. |
+| `-n`, `--limit` | Keep up to this many entries after filtering. Use a positive integer. |
 
-### Validate an agent run without launching a browser
+`list --json` returns `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`,
+`script_dir`, `files`, `file_count` and `local_path` for each run.
+Look at `script_dir` and `files` for the original output. `list` and `show` report `local_path` only for a single matching project copy.
+If names or contents differ, or rae cannot identify the copy, the value is `null`.
+
+On success, `show --json` adds these fields.
+
+| Fields | Meaning |
+| --- | --- |
+| `url` | Starting address when recorded. |
+| `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` | Saved usage. Missing counts appear as zero. |
+| `har_dir`, `har_entries`, `messages_path` | Recording directory, request count when readable and message log path. |
+| `har_dir_exists`, `messages_path_exists`, `script_dir_exists` | Whether each path exists. |
+| `schema_version`, `status`, `error`, `error_kind` | Format and result of the lookup. |
+
+## Plan a run
 
 ```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --dry-run | jq
+reverse-api-engineer agent --headless -u https://example.com/jobs -p "List open roles" --dry-run
 ```
 
-`--dry-run` implies `--json`, validates prompt/URL/config/environment, returns
-`would_run` plus `checks`, and exits `0` when all checks pass or `1` when any
-check has `status: "error"`.
+Both `agent` and `engineer` print a single JSON plan with `--dry-run`. Read `would_run` for the selected settings, then `checks` for each check's `name`, `status` and `message`. A `warn` still allows success, while an `error` fails the plan.
 
-### Many sites, and a budget
+- `agent` checks the prompt, URL, provider, SDK and browser tools, then tries a temporary write.
+- `engineer` checks the saved capture and SDK. [Isolation](/docs/configuration/isolated-runs) changes the checks.
+
+## Choose a format
+
+Use your own address for a live run. This starts an agent and may incur charges.
 
 ```bash
-reverse-api-engineer batch sites.txt \
-  --prompt "list every open job of {url}: title, town, link" \
-  --parallel 4 --max-cost 0.50 --max-total-cost 10 > results.ndjson
+reverse-api-engineer agent --headless -u https://example.com/jobs -p "List open roles" --json
 ```
 
-- `sites.txt` holds a URL a line, or a JSON object with `url`, its own `prompt`
-  if needed, and anything else you want back in its result. Use `-` for stdin.
-- Each finished run is one NDJSON line, the fields of `agent --json` plus
-  `index`, `input`, `outcome` (`ok`, `partial`, `unverified`
-  (nothing shows the list to be complete), `empty`, `not_found`, `blocked`,
-  `unreachable` (it did not answer or is down: try again later), `budget`, `error`), `reason`, `cost_usd`, `duration_s`, `model`, `rae_version`,
-  `output_dir` and `log_path`. The last line is a summary, where a run that ended
-  `blocked`, `unreachable`, `not_found` or `empty` counts as failed even when it left a client.
-- `--resume results.ndjson` skips the sites an earlier batch succeeded on.
-- `--max-cost` stops a run once it has spent that many USD, and also works on
-  `agent` and `engineer`. It can go slightly over, by the call in progress. Only
-  the `claude` and `opencode` SDKs report their cost during a run; the others
-  refuse the option.
-- `--max-total-cost` is shared between the runs. Sites left when it is spent get
-  a line with `error_kind: "budget_exceeded"`.
+For `agent`, `engineer` and `run`, choose how to receive results.
 
-### List and inspect runs
+| Option | What to read |
+| --- | --- |
+| `--no-interactive` | Plain terminal output without CLI questions. |
+| `--json` | One result on standard output. Logs go to standard error. |
+| `--json-stream` | Newline-delimited JSON (NDJSON) with progress events and a final result. |
+
+Both JSON options imply `--no-interactive`. External sign-in dialogs still need you. Read the exit code too, since an option error can stop rae before it prints JSON.
+
+## Follow a run as it happens
 
 ```bash
-# empty history returns []
-reverse-api-engineer list --json
-
-# inspect a run
-reverse-api-engineer show <run_id> --json
+reverse-api-engineer engineer abc123def456 -p "Include the application deadline" --json-stream
 ```
 
-### Run a generated script from another agent
+Read one JSON object per line. The line with `event: "result"` carries the final result, even if you've already seen `success` or `client_executed`.
+
+| Events you might see | What they tell you |
+| --- | --- |
+| `run_started` | The run ID (`run_id`) and SDK (`sdk`). |
+| `header`, `progress`, `tool_start`, `tool_end`, `thinking`, `thinking_block` | Progress and tool activity. Events can include tool inputs. |
+| `ask_user_skipped` | The agent skipped a question. |
+| `client_executed` | A Claude or Codex agent reported a live test. The event includes `script_path`. |
+| `success`, `error` | A progress update before the final result. |
+
+### Read the generation result
+
+These fields appear in the final result for both `agent` and `engineer`.
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `status` | Format number and `ok` or `error`. Success can include warnings. |
+| `run_id`, `prompt` | Run ID and command prompt when available. For `engineer` this is the supplied instruction, which may be null. |
+| `script_path` | Intended client path. A missing file at that path can trigger `engine_failure`. |
+| `report`, `warnings` | [Report and quality checks](/docs/cli/report). |
+| `usage` | Available `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` and `total_cost_usd`. `raw` holds the original usage object when supplied. Missing usage gives `{}`. |
+| `error`, `error_kind` | Message and category, normally null on success. |
+
+`engineer` also returns `fresh`. `agent` adds `url`, `mode` (the browser provider), `har_path` (null without a recording) and `browser`.
+
+The `browser` summary can be null, including with `agent-browser`. When present, it includes `calls`, `error` and `status`.
+
+| Browser status | Meaning |
+| --- | --- |
+| `ok` | At least one call succeeded. |
+| `failed` | No call succeeded and rae recorded an error. |
+| `unused` | No call succeeded and rae recorded no error. |
+
+## Run a client
 
 ```bash
-reverse-api-engineer run <run_id> --file api_client.py \
-  --json --auto-install -- --org acme
+reverse-api-engineer run abc123def456 --ls --json
+reverse-api-engineer run abc123def456 --file api_client.py --json
 ```
 
-- `--json`: captures the generated script's stdout/stderr into the result
-  payload and implies `--no-interactive`.
-- `--json-stream`: emits NDJSON events such as `run_resolved`,
-  `script_selected`, `process_started`, and final `result`.
-- `--no-interactive`: never open the run picker, script picker, or install
-  confirm.
-- `--auto-install`: install missing deps on retry without asking.
-- Everything after `--` is forwarded to the underlying script.
+1. Use an exact ID in scripts. Both `run` and [check](/docs/cli/check) try that first, then search prompts, recorded folder names and IDs.
+2. Use `--ls` to list candidates without running them. If several match, supply the exact filename with `-f` or `--file`.
+3. Put client arguments after `--`. See the [language exceptions](/docs/configuration/output) for Java and PowerShell.
 
-## `agent --json` output schema
+<Callout type="warn" title="Before you run a client">
+Review the code, dependencies and local settings. The runner starts in the file's directory outside the generation sandbox. For Python, it prepares a shared environment and installs `requirements.txt` when present, even without `--auto-install`.
+</Callout>
 
-| Field            | Type                | Notes                                                                  |
-|------------------|---------------------|------------------------------------------------------------------------|
-| `schema_version` | `int`               | Currently `1`. Bumped on breaking changes.                             |
-| `status`         | `"ok" \| "error"`   | Top-level result.                                                      |
-| `run_id`         | `string \| null`    | Stable id for follow-up `show` / `engineer` / `run` calls.             |
-| `prompt`         | `string`            | The prompt passed in.                                                  |
-| `url`            | `string \| null`    | Optional starting URL.                                                 |
-| `mode`           | `string \| null`    | Provider (`"auto"`, `"chrome-mcp"`, `"agent-browser"`).                |
-| `har_path`       | `string \| null`    | Absolute path to the captured HAR (`recording.har`).                   |
-| `script_path`    | `string \| null`    | Absolute path to the generated client. It exists whenever `status` is `"ok"`; a run that ends without writing it reports `engine_failure`. |
-| `report`         | `object` \| `null`  | What the agent found: see below. `null` when it wrote none; see `warnings`. |
-| `browser`        | `object` \| `null`  | `{status, calls, error}`, status `"ok"`, `"failed"` (no call ever worked) or `"unused"`. `null` with `agent-browser`. |
-| `warnings`       | `array`             | `{code, message}` each: `browser_failed`, `report_missing`, `report_unreadable`, `secret_in_report`, `html_in_values`, `no_items`, `incomplete_items`, `completeness_unverified`, `sample_missing`, `wrong_values`, `mostly_empty_fields`. A run can be `"ok"` with warnings. |
-| `usage`          | `object`            | Normalized token plus cost usage (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `total_cost_usd`) plus raw SDK usage under `raw`. |
-| `error`          | `string \| null`    | Human-readable error message when `status == "error"`.                 |
-| `error_kind`     | `string \| null`    | Machine-readable error category such as `misuse`, `network`, or `engine_failure`. |
+`--auto-install` also lets rae install a recognized missing module and retry. It skips the file picker. Use `--no-interactive` to skip the run picker too.
 
-`report` always has the same keys; one that does not apply (a task that returns no list has no `items`), or that the agent could not answer, is `null` or empty:
-
-| Field | Holds |
-|---|---|
-| `outcome`, `reason` | `ok`, `partial`, `empty`, `not_found` (the site does not have what was asked) or `blocked`, and why |
-| `blocked_by`, `to_unblock` | When `blocked`: `dns`, `timeout`, `refused`, `challenge` (a check meant for a person, such as a captcha), `login`, `site_down` (down for everyone, worth another try later) or `other`; and what could get through, such as a run without `--headless` in your own Chrome |
-| `endpoints` | `{method, url, body, purpose}` of each call the client makes, as an example that worked |
-| `platform` | `{vendor, tenant, url}`: the product behind the site and the site's id on it |
-| `auth`, `access` | What the client needs; `access.needs` is `http`, `browser_tls`, `session` or `browser` |
-| `pagination` | `{type, param, page_size}` |
-| `items` | `{count, repeated, limited, listed, lists, site_total, total_source, complete, check}`: what the client returned against what the site has; `limited` when the check fetched only part on purpose, `listed` then being how many items the list's pages gave without opening each: the size of the list, `count` being only the part opened. `lists` is `{found, read}` when the task covers several, such as one per country. `complete` is `true` when the site's total or `check` (`{method, source, count}`: the page after the last one, the site's own end marker, the text after a single page's last item, or a second source) shows it, `false` when the client cannot return every item, and `null` when nothing settles it |
-| `item`, `detail` | `{id_field, url_template}` of an item, and `{source, request}` for its full content |
-| `fields`, `sample` | For each field, how many items have a value (`filled`) and how many of those are not what its name says (`wrong`); and the first 3 items as returned |
-| `other_sources` | `{type, url}` of other places with the same data: sitemap, JSON-LD, RSS |
-| `robots` | `{status, crawl_delay, disallowed, blocked_agents, terms_url}`; `status` is `read`, `none`, `unreadable`, or `null` when it was not requested |
-| `notes` | Limits and caveats |
-
-`engineer --json` uses the same top-level contract, minus agent-only fields
-(`url`, `mode`, `har_path`) and plus `fresh`. `run --json` uses the same
-`schema_version`, `status`, `error`, and `error_kind` fields, plus
-`identifier`, `run_id`, `script_path`, `script_args`, `returncode`, `stdout`,
-`stderr`, and `scripts`. `show --json` includes `schema_version`, `status`,
-`error`, and `error_kind` in addition to the run details.
+| Output | Fields and events |
+| --- | --- |
+| `run --json` | `schema_version`, `status`, `error`, `error_kind`, `identifier`, `run_id`, `script_path`, `script_args`, `returncode`, `stdout`, `stderr` and `scripts`. |
+| Each entry in `scripts` | `name`, `path`, `size` and `modified`. |
+| `run --json-stream` | Look for `run_resolved`, `script_selected`, setup and installation events, `process_started` and `process_retried`. |
 
 ## Exit codes
 
-| Code | Meaning                                                                  |
-|------|--------------------------------------------------------------------------|
-| `0`  | Success.                                                                 |
-| `1`  | Runtime error (capture or engineering failed; details in `error`).       |
-| `2`  | Misuse: required arg missing under `--no-interactive` / `--json`.        |
+| Command | Codes |
+| --- | --- |
+| `agent`, `engineer` in scripts | `0` success, `1` run failure, `2` misuse such as a missing prompt or ID. A known run without a HAR gives `2` for ordinary engineering. An unknown run with no recording gives `1`. |
+| `--dry-run` | `0` for a passing plan, `1` for a failed check, including a missing input. Invalid options or incompatible effort can give `2` before the checks. |
+| `list`, `show` | `0` for normal output. A missing run or empty history gives `1` with `show --json` and `0` with plain `show`. |
+| `run` | `0` for success or listing, usually `1` for selection and setup failures, `2` for invalid syntax. A client can return its own nonzero exit code. |
 
-For `run`, the exit code is the underlying script's return code when a script
-executes, or `1` if no script was found, no exact script was selected, or
-`--no-interactive` would otherwise have to prompt. Under `--json`, the
-generated script's stdout and stderr are captured into JSON fields instead of
-being written directly to stdout.
+See the separate rules for [batch](/docs/cli/batch) and [check](/docs/cli/check).
+
+## Details
+
+```bash
+reverse-api-engineer --json-schema-version
+```
+
+This prints `1`. rae generates IDs with 12 hexadecimal characters. For a recording you place yourself, use up to 64 ASCII letters, digits, hyphens or underscores.
+
+### Error categories
+
+`error_kind` identifies `misuse`, `config_invalid`, `permission_denied`, `network`, `engine_failure`, `budget_exceeded`, `secret_in_output`, `interrupted` or `unknown`. A failed scan or suspected secret in generated files can turn an otherwise successful JSON result into an error.
+
+### Client environment
+
+The runner filters variables with credential-like names and known cloud or SDK prefixes. Use [`RAE_RUN_PASS_ENV`](/docs/configuration/reference) to pass specific names through.

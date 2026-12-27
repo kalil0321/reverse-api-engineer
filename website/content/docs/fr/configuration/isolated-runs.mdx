@@ -1,0 +1,104 @@
+---
+title: Exécutions isolées
+pageTitle: Générer des clients API en local (mode isolé)
+description: Créez un client à partir d’un HAR avec Ollama en local, sans outils d’agent.
+---
+
+Utilisez le mode engineer isolé pour travailler sur un enregistrement local sans exécuter le code généré. Simulez l’exécution avec votre identifiant et votre modèle local.
+
+```bash
+reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --dry-run
+```
+
+La simulation vérifie qu’un HAR est disponible, que les paramètres de sécurité sont valides, que l’adresse est locale et que le nom du modèle est accepté. Le plan ne contient ni le prompt ni l’URL de départ. La simulation ne lit pas le contenu du HAR, ne contacte pas Ollama et ne vérifie pas quels modèles sont installés.
+
+## Générer un client
+
+<Steps>
+  <Step>
+    ### Préparez Ollama
+
+    Installez votre modèle dans Ollama et démarrez vous-même le service. Dans un shell POSIX, vous pouvez le lancer en désactivant les fonctions cloud.
+
+    ```bash
+    OLLAMA_NO_CLOUD=1 ollama serve
+    ```
+
+    L’adresse par défaut est `http://127.0.0.1:11434`. Utilisez HTTP ou HTTPS avec `localhost` ou une adresse IP de bouclage. rae refuse les adresses distantes, les noms de modèles cloud et les modèles qu’Ollama signale comme distants. Il n’utilise aucun service hébergé en cas d’échec.
+  </Step>
+  <Step>
+    ### Choisissez le trafic à inclure
+
+    Pour activer l’isolation par défaut et vous limiter à votre catalogue et à son API, ajoutez ces paramètres à [config.json](/docs/configuration/reference).
+
+    ```json
+    {
+      "isolated": true,
+      "isolated_model": "qwen3-coder:30b",
+      "allowed_origins": ["https://example.com", "https://api.example.com"]
+    }
+    ```
+
+    Utilisez les origines présentes dans votre enregistrement. Indiquez le protocole, l’hôte et éventuellement le port. Omettez les identifiants de connexion, les chemins, les paramètres de requête et les fragments. Une liste vide inclut toutes les origines du HAR.
+
+    Si vous appliquez un filtre, rae conserve le trafic correspondant et donne des exemples d’origines écartées.
+  </Step>
+  <Step>
+    ### Générez le client
+
+    ```bash
+    reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --json
+    ```
+
+    Chaque exécution repart de l’enregistrement. L’option `--model` prime sur `isolated_model` et [`--fresh`](/docs/modes/engineer) remplace la demande d’origine par votre nouveau prompt au lieu de le lui ajouter.
+  </Step>
+</Steps>
+
+## Retrouver le résultat
+
+Utilisez `script_path` pour ouvrir le client isolé. En cas de succès, rae remplace tout le dossier `scripts/<run_id>/isolated/` sous la [racine du dossier de sortie](/docs/configuration/output). Sauvegardez donc d’abord vos modifications ailleurs.
+
+Le client classique, le HAR d’origine et l’historique restent en place. rae ne teste pas le client sur le site et ne le copie pas dans le projet. La [commande d’exécution](/docs/cli/scripted-usage) cherche dans le dossier parent, où elle risque de trouver un client classique à la place.
+
+## Ce qui reste en local
+
+rae envoie à votre instance locale d’Ollama l’objectif, les éventuelles consignes supplémentaires et un résumé des requêtes. Il n’utilise aucun outil d’agent.
+
+<Callout type="warn" title="Ce que voit le modèle">
+rae transmet vos instructions telles quelles. Un nom d’utilisateur dans une route ou un nom de personne utilisé comme clé JSON peut subsister dans le résumé. Évitez les informations personnelles dans votre prompt. L’isolation n’annule pas les partages antérieurs.
+</Callout>
+
+## Quelles commandes fonctionnent ?
+
+Activez l’isolation avec `--isolated`, `RAE_ISOLATED=1` ou `"isolated": true`. Désactiver l’un de ces réglages laisse les autres en vigueur. Si rae ne peut pas lire le fichier de configuration, il s’arrête faute de pouvoir déterminer les règles à appliquer.
+
+| Tâche | Comportement en mode isolé |
+| --- | --- |
+| Générer un client | Seule la commande `engineer` fonctionne. Vous ne pouvez pas passer explicitement `--sandbox` ou `--effort` dans ce mode. La génération locale ignore `--max-cost` et ne génère ni la CLI ni le serveur MCP facultatifs. |
+| Examiner le travail enregistré | Utilisez `list`, `show` ou `run --ls`. |
+| Lancer ou reprendre une autre tâche | rae refuse la session interactive, les captures manuelles et en mode agent, les traitements par lot, la reprise, [check](/docs/cli/check) et l’exécution de clients. La commande `agent --isolated` accepte l’option et signale que la capture est indisponible. |
+
+## Précisions
+
+### Comment rae résume l’enregistrement
+
+rae ignore les ressources statiques et les échanges WebSocket, regroupe les appels similaires et remplace les valeurs par leur type ou par une valeur de substitution. Il conserve les méthodes, les routes et les noms des en-têtes, des cookies et des champs. Il compare ces noms aux identifiants de connexion trouvés ailleurs dans l’enregistrement.
+
+| Limite | Maximum |
+| --- | --- |
+| Taille du HAR | 256 Mio |
+| Combinaisons distinctes de méthode, d’origine, de route et de statut de réponse | 2 000 |
+| Segments de chemin par route | 24 |
+| Groupes d’observations envoyés à Ollama | 200, les plus fréquents d’abord, dans la limite de 400 000 caractères au total |
+| Tokens réservés à la réponse | 12 000 |
+| Caractères par fichier accepté | 200 000 |
+
+S’il manque une opération, réduisez la liste des origines ou enregistrez une tâche plus courte. Quand la taille du contexte du modèle est connue, rae s’arrête si les besoins estimés la dépassent. Il envoie une seule tâche de génération et réessaie si nécessaire en cas d’erreur temporaire.
+
+### Quels fichiers rae enregistre-t-il ?
+
+Avant de remplacer le dossier, rae recherche les secrets et exige un client et un `README.md` non vides.
+Si le client lit des identifiants dans l’environnement et que rae le détecte, il faut aussi un `.env.example` non vide.
+Le modèle peut fournir un fichier de dépendances. Les versions indiquées ne sont pas testées.
+
+Les clients Java, C# et PowerShell peuvent nécessiter des fichiers supplémentaires que la génération isolée ne fournit pas.

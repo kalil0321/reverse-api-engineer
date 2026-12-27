@@ -1,0 +1,104 @@
+---
+title: 隔离运行
+pageTitle: 在本地生成 API 客户端（隔离模式）
+description: 用本地 Ollama 从已保存的 HAR 生成 client，不使用任何 agent 工具。
+---
+
+如果你想在本机处理已保存的录制文件，又不想执行生成的代码，可以在隔离模式下使用 engineer。用你的运行 ID 和本地模型预览计划。
+
+```bash
+reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --dry-run
+```
+
+计划会检查 HAR 是否存在、策略设置是否有效、地址是否指向本机，以及模型名称是否符合要求。计划里不会显示 prompt 和起始 URL。检查时不会读取 HAR 内容、连接 Ollama，也不会检查你安装了哪些模型。
+
+## 生成 client
+
+<Steps>
+  <Step>
+    ### 准备 Ollama
+
+    在 Ollama 里安装你要用的模型，然后自行启动服务。如果用的是 POSIX shell，可以在启动时禁用云端功能。
+
+    ```bash
+    OLLAMA_NO_CLOUD=1 ollama serve
+    ```
+
+    默认地址为 `http://127.0.0.1:11434`。请使用 HTTP 或 HTTPS，主机填 `localhost` 或回环 IP。rae 不接受远程地址、云端模型名称和 Ollama 标记为远程的模型，也不会自动切换到托管服务。
+  </Step>
+  <Step>
+    ### 选择要保留的网络请求
+
+    如果想默认启用隔离模式，并且只关注商品目录和对应的 API，把下面的设置加到 [config.json](/docs/configuration/reference) 里。
+
+    ```json
+    {
+      "isolated": true,
+      "isolated_model": "qwen3-coder:30b",
+      "allowed_origins": ["https://example.com", "https://api.example.com"]
+    }
+    ```
+
+    请填写录制文件里出现的源（origin）。每个源要包含协议和主机，端口可选。不要包含凭据、路径、查询参数或片段。列表为空时包含 HAR 里的所有源。
+
+    设置筛选条件后，rae 会保留匹配的请求，并列举几个被排除的源。
+  </Step>
+  <Step>
+    ### 编写 client
+
+    ```bash
+    reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --json
+    ```
+
+    每次运行都会从录制文件开始。`--model` 会覆盖 `isolated_model`，[`--fresh`](/docs/modes/engineer) 会用新传入的 prompt 替换原来的需求，而不是追加指令。
+  </Step>
+</Steps>
+
+## 查找结果
+
+用 `script_path` 打开隔离模式生成的 client。成功后，rae 会替换[输出根目录](/docs/configuration/output)下的整个 `scripts/<run_id>/isolated/` 文件夹。如果你改过里面的文件，请先把改动另存到别处。
+
+普通模式生成的 client、原始 HAR 和历史记录都会保留。rae 会跳过实际测试，也不会把文件复制到项目里。[运行器](/docs/cli/scripted-usage)会搜索上级目录，因此可能找到普通模式生成的 client。
+
+## 哪些内容留在本地
+
+rae 会把任务目标、补充指令和请求摘要发送给本地 Ollama，全程不使用 agent 工具。
+
+<Callout type="warn" title="模型能看到什么">
+rae 会原样传入你的指令。路由里的用户名、用作 JSON 键的人名也可能保留在摘要里。请别在 prompt 里写个人信息。启用隔离模式也无法撤回之前分享过的信息。
+</Callout>
+
+## 哪些命令可用？
+
+用 `--isolated`、`RAE_ISOLATED=1` 或 `"isolated": true` 都能启用隔离模式。关闭其中一项，其他开关仍然生效。如果读不到设置文件，rae 无法判断该用哪种策略，就会停止运行。
+
+| 任务 | 隔离模式下的行为 |
+| --- | --- |
+| 生成 client | 只能运行 `engineer`。不能显式指定 `--sandbox` 或 `--effort`。本地生成会忽略 `--max-cost`，也不会额外生成 CLI 或 MCP 服务器。 |
+| 查看已保存的内容 | 使用 `list`、`show` 或 `run --ls`。 |
+| 开始或恢复其他任务 | rae 不允许启动交互式会话、手动录制、用 agent 录制、批量运行、恢复会话、执行 [check](/docs/cli/check) 或运行 client。`agent --isolated` 接受这个选项，但会提示无法录制。 |
+
+## 更多细节
+
+### rae 如何生成录制摘要
+
+rae 会跳过静态资源和 WebSocket 通信，把相似的调用归组，用类型或占位符替换具体的值。它会保留请求方法、路由、请求头和响应头名称、Cookie 名称和字段名，并把这些名称与录制文件中其他位置发现的凭据逐一比对。
+
+| 限制项 | 上限 |
+| --- | --- |
+| HAR 大小 | 256 MiB |
+| 方法、源、路由和响应状态的不同组合数 | 2,000 |
+| 每条路由的路径段数 | 24 |
+| 发给 Ollama 的请求分组数 | 200 组，按出现频率从高到低排列，合计最多 400,000 个字符 |
+| 为回答预留的 token 数 | 12,000 |
+| 单个文件允许的字符数 | 200,000 |
+
+如果缺少某个操作，试着减少要保留的源，或录制一个短一点的任务。如果预计所需的上下文超过模型已知的上限，rae 会停止。rae 只发送一个生成任务，遇到临时性错误时会按需重试。
+
+### rae 会保存哪些文件
+
+替换文件夹前，rae 会扫描敏感信息，并检查 client 文件和 `README.md` 是否存在且非空。
+如果检测到 client 从环境变量读取凭据，还必须有非空的 `.env.example`。
+模型也可以提供依赖文件，其中的版本未经测试。
+
+Java、C# 和 PowerShell 的 client 可能还需要其他文件，隔离模式不会生成这些文件。

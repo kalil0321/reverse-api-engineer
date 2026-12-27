@@ -1,0 +1,66 @@
+---
+title: Mode manuel
+pageTitle: Enregistrer les requêtes du navigateur en mode manuel
+description: Parcourez vous-même le site. rae écrit le client à partir de ce qu’il observe.
+---
+
+En mode manuel, vous montrez à rae ce que vous voulez en le faisant vous-même. Choisissez ce mode si le site vous demande de vous connecter ou si vous savez exactement où cliquer.
+
+<Steps>
+  <Step>
+    ### Décrivez ce que vous voulez
+
+    Lancez `reverse-api-engineer`, appuyez une fois sur `Shift+Tab` pour passer en mode **manual**, puis saisissez votre demande.
+  </Step>
+  <Step>
+    ### Choisissez le site
+
+    Le navigateur s’ouvre sur une page qui reprend votre demande et vous invite à choisir un site. Saisissez une adresse ou des mots-clés. Vous pouvez aussi utiliser la barre d’adresse.
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="La page où vous choisissez le site pour lequel créer une API"
+      caption="La page que rae ouvre dans Chrome."
+    />
+  </Step>
+  <Step>
+    ### Montrez le parcours une fois
+
+    Effectuez chaque action que le client devra savoir faire : lancez une recherche, passez à la page suivante, ouvrez une fiche. Attendez que les résultats s’affichent avant de continuer.
+  </Step>
+  <Step>
+    ### Fermez la fenêtre
+
+    rae écrit alors le client. Si vous voulez seulement conserver l’enregistrement, appuyez plutôt sur `Esc` dans le terminal. Vous pourrez générer le client plus tard depuis `/history`.
+  </Step>
+</Steps>
+
+## Quel navigateur choisir ?
+
+rae vous pose la question la première fois. Vous pouvez ensuite changer de navigateur dans `/settings`, sous **manual mode browser**.
+
+| Choix | Ce qui s’ouvre | Quand le choisir |
+| --- | --- | --- |
+| `rae` | Le Chrome installé sur votre machine, avec un profil dédié qui conserve vos sessions. | Dans la plupart des cas. |
+| `mine` | Une nouvelle fenêtre du Chrome que vous utilisez déjà. Il faut [régler quelques paramètres](/docs/configuration/agent). | Si vous y êtes déjà connecté. |
+
+Avec `mine`, rae enregistre la nouvelle fenêtre et les pop-ups qu’elle ouvre. Les autres fenêtres ne sont pas enregistrées.
+
+## Améliorer le client
+
+- **Montrez la deuxième page.** Une seule page ne suffit pas pour comprendre comment le site demande la suivante.
+- **Utilisez les filtres dont vous avez besoin.** Le client sait faire ce que vous lui montrez.
+- **Allez à l’essentiel.** Un enregistrement court se lit plus vite et coûte moins cher.
+
+<Callout type="warn" title="L’enregistrement contient vos données de session">
+Le fichier conserve cookies et mots de passe. rae [masque les valeurs reconnues](/docs/configuration/agent) pour le modèle.
+Utilisez un compte de test. Pour rester en local, consultez les [exécutions isolées](/docs/configuration/isolated-runs).
+</Callout>
+
+## Précisions
+
+- Les enregistrements se trouvent dans `~/.reverse-api/runs/har/<run_id>/recording.har`. Consultez la page [Sortie et stockage](/docs/configuration/output).
+- Avec le profil `rae`, tous les onglets et pop-ups du navigateur dédié sont enregistrés. Si une autre capture utilise déjà le profil, la nouvelle capture utilise un profil vierge.
+- Avec `mine`, acceptez la demande de connexion de Chrome dans les 90 secondes. Si vous déplacez un onglet vers une autre fenêtre, rae cesse de l’enregistrer.
+- Sans Chrome, rae peut utiliser [le Chromium fourni par Playwright](/docs/installation).
+- Le mode manuel demande votre intervention. Il est donc réservé aux sessions interactives.

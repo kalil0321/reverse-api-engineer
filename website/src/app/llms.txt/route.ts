@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDocTree, flattenTree } from '@/lib/docs';
+import { docsRoot, languageCodes, languages } from '@/lib/languages';
 import { appName, appTagline, siteUrl, githubUrl, pypiUrl } from '@/lib/shared';
 
 export const dynamic = 'force-static';
@@ -7,17 +8,23 @@ export const dynamic = 'force-static';
 export function GET() {
   const pages = flattenTree(getDocTree());
 
+  const editions = languageCodes
+    .map((code) => `[${languages[code].name}](${new URL(docsRoot(code) + '/', siteUrl)})`)
+    .join(' · ');
+
   const docLines = pages
-    .map((p) => `- [${p.title}](${new URL(p.url, siteUrl).toString()})`)
+    .map((p) => `- [${p.title}](${new URL(p.url + '/', siteUrl)})`)
     .join('\n');
 
   const body = `# ${appName}
 
 > ${appTagline}
 
-${appName} is an open-source CLI that captures browser traffic — in the default agent mode via a browser MCP server (Playwright or Chrome DevTools) or the Vercel agent-browser CLI, or in manual mode via a local Playwright browser (optional \`[manual]\` extra) — and uses your configured AI SDK to generate a typed API client from the captured requests. Output languages: Python, JavaScript, TypeScript, Go, Java, C#, PHP, Ruby, C, and PowerShell.
+${appName} is an open-source CLI that turns a website into an API client. You browse the site in manual mode, or an agent browses it in agent mode. The agent you choose then reads the captured requests, writes a client and tries it on the site. Output languages: Python, JavaScript, TypeScript, Go, Java, C#, PHP, Ruby, C, and PowerShell.
 
 ## Documentation
+
+${editions}
 
 ${docLines}
 

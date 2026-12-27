@@ -305,7 +305,7 @@ def nothing_starts(monkeypatch):
         "reverse_api.browser.chrome.check_auto_connect",
         "reverse_api.browser.chrome.check_browser_url",
         "reverse_api.repl.updates.check_for_updates",
-        "reverse_api.repl.app.Session",
+        "reverse_api.repl.entry.Session",
         "reverse_api.cli.run.run",
         "subprocess.run",
     ):
@@ -363,14 +363,27 @@ class TestRefusedRuns:
 
     def test_a_missing_argument_cannot_take_the_isolated_flag(self):
         for command, args in [(cli.agent, ["-p", "the jobs", "-u"]), (cli.engineer, ["abc123", "-p"])]:
-            result = invoke(command, *args, "--isolated", "--json")
-            assert result.exit_code == 2 and "--isolated" in result.stderr
+            secret = fake_secret()
+            result = invoke(command, "-p", secret, *args, "--isolated", "--json")
+            payload = json.loads(result.stdout)
+            assert result.exit_code == 2 and payload["status"] == "error" and payload["error_kind"] == "misuse"
+            assert "requires an argument" in payload["error"] and payload["prompt"] is None
+            assert "--isolated" not in result.output and secret not in result.output
 
     def test_settings_that_leave_the_policy_unknown_refuse_an_ordinary_run(self):
         write_config(b'{"sdk": "claude",')
         result = invoke(cli.agent, "-p", "the jobs", "--json")
         assert result.exit_code == 1
         assert "cannot tell whether runs must be isolated" in json.loads(result.stdout)["error"]
+
+    def test_a_check_is_refused_before_looking_up_the_client(self, monkeypatch, nothing_starts):
+        monkeypatch.setenv("RAE_ISOLATED", "1")
+        searched = fake_secret()
+        result = invoke(cli.main, "check", searched, "--json")
+        assert result.exit_code == 1 and searched not in result.output
+        payload = json.loads(result.stdout)
+        assert (payload["status"], payload["error_kind"], payload["identifier"]) == ("error", "config_invalid", "")
+        assert "in isolation yet" in payload["error"] and nothing_starts.method_calls == []
 
     def test_a_generated_client_is_not_run_but_can_be_listed(self, monkeypatch):
         configure(isolated=True)
@@ -402,11 +415,11 @@ class TestRefusedRuns:
         assert result.exit_code == 1 and "no run abc123" in result.output + result.stderr
 
     def test_the_session_entry_itself_refuses(self, monkeypatch):
-        from reverse_api.repl import app
+        from reverse_api.repl import entry
 
         monkeypatch.setenv("RAE_ISOLATED", "1")
         with pytest.raises(IsolationError, match="interactive session"):
-            app.run_session()
+            entry.run_session()
 
     def test_runs_started_another_way_are_refused_before_they_read_the_history(self, nothing_starts):
         configure(isolated=True)

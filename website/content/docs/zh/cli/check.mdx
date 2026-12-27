@@ -1,0 +1,104 @@
+---
+title: 检查 client
+pageTitle: 检查 API 响应中缺失的数据
+description: 检查已保存的 client 返回的 JSON，找出缺失的记录、空字段和其他变化。
+---
+
+用 `check` 可以检查已保存的 client 是否还能正常工作。比如招聘网站上经常会有新职位，但如果所有职位的名称都没了，就值得查一查。
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py
+```
+
+把示例 ID 换成[历史记录](/docs/cli/scripted-usage)里的 ID。第一次成功返回的非空结果会成为比较基准。之后再运行同一条命令，就能对比结果。
+
+<Callout type="warn" title="请选择只读操作">
+`check` 会在生成代码时使用的 sandbox 之外运行 client。它可以访问网站，也可以安装声明的 Python 依赖。它使用非交互式运行器，遇到缺失的包不会重试。
+</Callout>
+
+启用[隔离模式](/docs/configuration/isolated-runs)后，rae 会拒绝执行 `check`。
+
+用 `--timeout 30` 把编译和运行的总时限设为 30 秒（默认 600 秒，最少 1 秒）。安装依赖后才开始计时。
+超时后，rae 会停止 client 和能追踪到的子进程，但在被发现前就脱离的进程仍可能继续运行。
+
+## 选择要比较的内容
+
+```bash
+reverse-api-engineer run abc123def456 --ls
+```
+
+输入完整的运行 ID 或能唯一匹配某次运行的搜索词。`check` 默认使用该次运行记录的 client。
+用 `-f` 或 `--file` 指定其他文件。把 client 支持的参数放在 `--` 后面。
+
+请使用相同的文件名，并保持参数顺序一致。改动参数会开始一组新的比较，这样你就能分别跟踪两次不同的搜索。
+
+client 应该只向标准输出写入 JSON。rae 支持数组、每行一个 JSON 值的多行输出，或单个对象。
+
+## 查看结果
+
+| 状态 | 含义 |
+| --- | --- |
+| `ok` | rae 保存了首次结果、比较通过，或你接受了变化。最新结果会成为新的基准。 |
+| `changed` | rae 发现了值得检查的差异，保留了原来的基准。 |
+| `blocked` | client 运行失败，最后的输出表明访问可能遭到拒绝。 |
+| `unreachable` | client 运行失败，最后的输出表明可能有连接、超时或服务器问题。 |
+| `failed` | 准备工作失败、首次结果为空、输出无法使用，或发生了其他错误。 |
+
+如果只是列表换了一批记录，不会触发 `changed`。在脚本中，加上 `--json` 并查看 `findings`，就能知道触发变化的原因。
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py --json
+```
+
+| JSON 字段 | 内容 |
+| --- | --- |
+| `schema_version`、`status`、`run_id`、`script_path` | 结果格式、状态和 client 标识。 |
+| `checked_at`、`compared_with` | 本次检查的时间和使用的基准（如有）。 |
+| `count`、`previous_count` | 当前记录数和用于比较的基准记录数（如有）。 |
+| `added`、`removed`、`new_items` | 按标识符统计的增删数量，以及最多 20 条新增记录。凭据字段会被隐藏。 |
+| `findings`、`error`、`error_kind` | 每条检查提示都包含 `code` 和 `message`。错误字段说明失败原因。 |
+
+rae 会在输出和保存的基准中隐藏客户端 `.env` 文件中的凭据。错误消息中的网址只保留协议、主机和端口。
+如果无法读取该文件，rae 会隐藏客户端的错误文本。
+
+## 接受预期内的变化
+
+如果招聘季已经结束，网站返回空列表符合预期，就把它保存为新基准。
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py --accept --json
+```
+
+`--accept` 可以保存确实为空的列表。请求被拒绝、只返回错误或出错后返回空列表时，检查仍会失败。
+即使状态为 `ok`，仍能看到检查发现的问题。
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | `ok` |
+| `1` | 变化未被接受、无法保存基准或出现其他失败。 |
+| `2` | 用法有误或比较时出现配置错误，比如 ID 不存在或输出不是 JSON。 |
+
+## 更多细节
+
+如果对象只包含错误信息，即使 client 的退出码为 0，检查也会失败。
+rae 忽略元数据中的列表，优先选择 `data`、`hits` 等非空数据列表，其次是包含记录的列表，再选最长的列表。
+如果对象里没有列表，整个对象算一条记录。后续检查会查找同一个键。
+
+### 什么情况会触发提示？
+
+rae 会检查基准结果中至少有一半记录填了值的字段。null、空字符串、空列表和空对象都算空值。
+
+| 代码 | 触发条件 |
+| --- | --- |
+| `no_items` | 原本非空的列表变空了。 |
+| `fewer_items` | 列表仍有记录，但数量比基准值减少了至少一半。 |
+| `field_gone` | 这个字段在所有记录里都没有值了。 |
+| `field_emptier` | 有值的记录占比降到原来的一半以下。 |
+| `field_changed` | 某种类型在非空值中的占比原先至少为 90%，现在不到一半。 |
+| `field_same` | 原本不同的文本在至少五条记录中变得完全相同。 |
+
+### rae 如何匹配记录
+
+rae 依次尝试 `id`、`url`、`link`、`href`、`slug`、`key` 和 `sku`。如果至少 98% 的记录在某个字段上有互不重复的非空字符串或整数值，rae 就选用第一个满足条件的字段。只有两次结果选中了同一个字段，`added` 和 `removed` 才有值，否则都为 null。
+
+[输出根目录](/docs/configuration/output)下的 `checks/<run_id>/<hash>.json` 会保存时间、列表的键、各项计数、字段名、值类型和标识符的哈希值。文件名里的哈希值由 client 文件名和按顺序排列的参数计算得出。

@@ -1,75 +1,47 @@
 ---
 title: Engineer mode
-description: Re-run AI generation on an existing capture without re-browsing.
+pageTitle: Generate API Clients from Saved Recordings
+description: Change a client, or write it again, without going back to the site to browse.
 ---
 
-Engineer mode skips the capture step. It takes an existing run (HAR plus
-metadata) and re-runs the AI generation pass. Useful when you want to try a
-different model, prompt, or output language without re-doing the browser
-work.
-
-It needs the run's HAR, so it works on runs from the `auto` and
-`agent-browser` providers and from manual mode. Runs from the default
-`chrome-mcp` provider save no HAR; `engineer` stops right away for them
-(`error_kind: misuse`, exit code 2), and you run `agent` again instead.
-
-## When to use it
-
-- The first generation missed something. Try Opus 4.6, or tweak the prompt.
-- You want the same capture exported to a different language (Python to TS).
-- You want to iterate on the generated client without paying the cost of
-  re-capturing the site.
-
-## How to run it
-
-Interactive:
+Engineer mode starts from a recording you already have. Use it to add something to a client, or to get the same client in another language.
 
 ```bash
-reverse-api-engineer
-# switch to engineer mode with Shift+Tab
+reverse-api-engineer engineer abc123def456 -p "Add a filter by country"
 ```
 
-Engineer mode works on your latest run with a HAR. The line above the input
-names it, with its id and prompt. Type what should change, such as
-`add pagination`, and rae regenerates that run's client with it. `/engineer`
-lists the runs that have a HAR to pick another one, and a run id typed on its
-own regenerates that run as it was.
+`/history` or `reverse-api-engineer list` gives the ID of each run.
 
-The run's cost in `/history` includes every re-engineer of it, and the client
-card shows what the last one cost.
+## In the session
 
-Direct:
+Press `Shift+Tab` until the bar says **engineer**, then type the change you want. rae works on your latest recording. `/engineer` picks another one.
 
-```bash
-reverse-api-engineer engineer <run_id>
-```
+## Change it, or start again
 
-From another agent or CI wrapper:
+| You want | Do this |
+| --- | --- |
+| A change in the client | `engineer <id> -p "what to change"` |
+| Another try from the same recording | `engineer <id> --fresh` |
+| Another language | Change **output language** in `/settings`, then `engineer <id> --fresh` |
+| The result somewhere else | Add `--output-dir <folder>` |
 
-```bash
-reverse-api-engineer engineer <run_id> \
-  --prompt "add pagination support" \
-  --json-stream
-```
+A change keeps the client's language and files. `--fresh` writes a new client in the same folder, so copy the old one first if you want to compare.
 
-Use `--json` when you only need the final result. Both JSON modes suppress
-follow-up prompts and keep machine-readable output on stdout.
+## Which runs have a recording
 
-Find the `run_id` of a previous run with:
+| Run | Recording |
+| --- | --- |
+| Manual mode | Yes |
+| Agent mode with `auto` | Yes |
+| Agent mode with `agent-browser` | When the agent made one |
+| Agent mode with `chrome-mcp`, the default | No |
 
-```bash
-reverse-api-engineer list
-```
+For a run without a recording, go on with its conversation instead: `/resume` in the [session](/docs/cli/commands).
 
-Or `--json` for a machine-parseable list:
+## Details
 
-```bash
-reverse-api-engineer list --json | jq
-```
-
-## What gets regenerated
-
-Everything the AI emits gets rebuilt: `api_client.*`, `example_usage.*`,
-`README.md`. The HAR itself is unchanged. Engineer mode writes back to the
-same run's scripts directory, so use version control or copy the output first
-if you want to compare iterations side by side.
+- `--dry-run` says whether the run can be worked on, without calling a model.
+- rae [hides recognized credentials](/docs/configuration/agent) by default. `--show-credentials` lets the model see them.
+- For a recording rae has no history of, put it in `<folder>/har/<id>/recording.har` and pass `--output-dir <folder>`.
+- The cost of each change adds up in the run's history.
+- To work on a recording with a local model only, see [isolated runs](/docs/configuration/isolated-runs).

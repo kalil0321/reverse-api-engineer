@@ -1,5 +1,6 @@
 import type { MDXComponents } from 'mdx/types';
 import type { ComponentProps, ReactNode } from 'react';
+import { inLanguage, type Language } from '@/lib/languages';
 import Link from 'next/link';
 import { Callout } from './mdx/callout';
 import { Tabs, Tab } from './mdx/tabs';
@@ -47,7 +48,7 @@ function InlineCode({ children }: { children: ReactNode }) {
    with flex-col parents AND regular block flow because margin-collapsing
    picks the larger value naturally). */
 
-export function getDocsMdxComponents(extra?: MDXComponents): MDXComponents {
+export function getDocsMdxComponents(language: Language = 'en'): MDXComponents {
   return {
     /* Headings — `mt-*` only. The next element's own `mt-*` provides the
        gap below the heading. Keeps spacing predictable under flex-col. */
@@ -74,7 +75,7 @@ export function getDocsMdxComponents(extra?: MDXComponents): MDXComponents {
     p: (props) => <p className="mt-5 leading-relaxed text-ink/85" {...props} />,
     strong: (props) => <strong className="font-semibold text-ink" {...props} />,
     em: (props) => <em className="italic" {...props} />,
-    a: AnchorLink,
+    a: ({ href, ...props }) => <AnchorLink {...props} href={href && inLanguage(href, language)} />,
 
     /* Lists — list-style + bullet color handled in global.css `.mdx ul/ol`
        because Tailwind v4 doesn't reliably compile `list-disc` / `marker:*`. */
@@ -124,10 +125,8 @@ export function getDocsMdxComponents(extra?: MDXComponents): MDXComponents {
     Folder,
     File,
     Cards,
-    Card,
+    Card: ({ href, ...props }) => <Card {...props} href={href && inLanguage(href, language)} />,
     Demo,
-
-    ...extra,
   } satisfies MDXComponents;
 }
 

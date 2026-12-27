@@ -279,8 +279,7 @@ class AntigravityEngineer(BaseEngineer):
         last_result: dict[str, Any] | None = None
         interrupted: BaseException | None = None
         client_path = self.scripts_dir / self._get_client_filename()
-        # A fresh run must write its own client: one left by an earlier run does not count.
-        stale = client_path.stat().st_mtime_ns if self.is_fresh and client_path.exists() else None
+        self.existing.remember()
 
         def partial() -> dict[str, Any] | None:
             return {**last_result, "usage": dict(self.usage_metadata)} if last_result else None
@@ -304,9 +303,8 @@ class AntigravityEngineer(BaseEngineer):
                             lost = busy or (connection_error is not None and isinstance(exc, connection_error))
                         if failure is None and not client_path.exists():
                             failure = f"the agent finished without writing {client_path.name} in {self.scripts_dir}"
-                        elif failure is None and last_result is None and stale is not None:
-                            if client_path.stat().st_mtime_ns == stale:
-                                failure = f"the agent finished without rewriting {client_path.name}; the one there is from an earlier run"
+                        elif failure is None and last_result is None:
+                            failure = self.existing.rewrite_error()
                         if failure is not None:
                             self.ui.error(failure)
                             self.message_store.save_error(failure)

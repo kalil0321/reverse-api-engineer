@@ -1,0 +1,107 @@
+---
+title: 批量运行
+pageTitle: 批量并行运行任务
+description: 并行运行一组任务，共用一笔预算，中断后还能接着跑。
+---
+
+用 `batch` 可以从多个招聘网站获取相同的字段。你给 rae 一组网址，每完成一个任务，就会收到一条 JSON 结果。
+
+```bash
+printf '%s\n' https://example.com/jobs https://example.com/internships |
+  reverse-api-engineer batch - -p "List job titles and locations at {url}"
+```
+
+这里的 `-` 表示从标准输入读取数据。`batch` 会实际启动 agent，默认同时启动两个。由于 `batch` 不支持 dry run，建议先用 [agent](/docs/modes/agent) 预览一个任务。
+
+## 给某个网站单独设置目标
+
+把招聘网站的网址存到 `sites.txt`，每行写一个网址或 JSON 对象。下面的例子为实习岗位页面单独指定了 prompt 和 ID，方便你按 ID 匹配结果。
+
+```text
+https://example.com/jobs
+{"url":"example.com/internships","prompt":"List openings and start dates at {url}","id":"internships"}
+```
+
+```bash
+reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}" > results.ndjson
+```
+
+- 使用 UTF-8 编码。rae 会跳过空行和以 `#` 开头的行。
+- 每个对象都要有非空的 `url`，里面不能有空格。如果只写了主机名，rae 会补上 `https://`，再用完整地址替换 prompt 里的每个 `{url}`。
+- 每个任务都要有目标。非空的 `prompt` 会覆盖 `-p` 或 `--prompt`。只包含空格的 prompt 无效。
+
+## 设置任务的运行方式
+
+| 选项 | 作用 |
+| --- | --- |
+| `-j`、`--parallel` | 同时运行 1 到 16 个进程，默认为 2 个。 |
+| `--headless`、`--headed` | 浏览器默认以 headless 模式启动。搭配使用 `--headed` 和 `chrome-mcp` 时，各个任务会共用你正在运行的 Chrome。用 `-j 1` 可以让任务在这份用户配置下逐个运行。 |
+| `-m`、`--model`、`--effort` | 为每个 agent 设置[模型和推理强度](/docs/configuration/models)。 |
+| `--sandbox` | 对每个任务应用 [sandbox 规则](/docs/configuration/sandbox)。 |
+| `--show-credentials` | 允许模型查看本批次每个网站的凭据。 |
+| `-o`、`--output-dir` | 指定存放 client 和日志的根目录。未指定时，rae 会沿用你的[输出设置](/docs/configuration/output)。 |
+
+### 共用预算
+
+使用 Claude 或 OpenCode 时，你可以限制单个任务的费用，也可以限制整批任务的总费用，或者同时设置这两个上限。上限以美元计，必须大于零。
+
+```bash
+reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}" \
+  --max-cost 0.50 --max-total-cost 1 > results.ndjson
+```
+
+rae 会把可用预算平分给等待中的任务。如果平均每个任务不足 1 美分，就按输入顺序每次分配 1 美分。`--max-cost` 可以进一步限制每份额度。所有运行中的任务结束后，如果余额不足 1 美分，等待中的任务会收到 `budget_exceeded`。
+
+没用完的金额会退回共享预算。如果任务没有上报费用，rae 在安排后续任务时会把预留额度全部算作已用预算。在收到用量数据前，正在进行的调用可能已经超出限额。
+
+## 查看结果
+
+进度写入标准错误，网址只显示主机名。标准输出按任务完成顺序每行输出一条 `result`，最后输出一条 `summary`。
+请妥善保管结果。标准输出和 `results.jsonl` 都会保留完整输入、含查询参数的网址和替换后的 prompt。
+
+除了 [agent 返回的字段](/docs/cli/scripted-usage)，每条结果还包含以下字段。
+
+| 字段 | 内容 |
+| --- | --- |
+| `index`、`input` | 跳过空行和注释行后从 0 开始计数的位置，以及包含额外键的原始对象。纯网址会转成含 `url` 的对象。 |
+| `outcome`、`reason` | rae 对任务结果的判断和理由，包括[警告](/docs/cli/report)提供的依据。 |
+| `cost_usd`、`duration_s`、`model`、`rae_version` | 上报的费用（如有）、耗时（秒）、所选模型和 rae 版本。 |
+| `output_dir`、`log_path` | client 的上级目录和进程日志路径（如有）。 |
+
+### 哪些任务算成功？
+
+当 `status` 为 `ok` 且警告中没有 `no_items` 时，rae 会把 `ok`、`partial` 和 `unverified` 都算作成功。恢复运行时，rae 会跳过这些任务。
+
+| 结果 | 含义 |
+| --- | --- |
+| `ok` | 任务已完成，未报告遗漏或失败。 |
+| `partial` | client 可能漏掉了部分列表项。 |
+| `unverified` | 报告里的信息不足以证明列表完整。 |
+| `empty`、`not_found`、`blocked` | 即使写出了文件，任务也算失败。 |
+| `unreachable` | 报告显示 DNS 解析失败、请求超时或网站宕机。 |
+| `budget`、`error` | 任务因达到费用上限而停止，或发生了其他错误。 |
+
+## 中断后继续运行
+
+按 `Ctrl+C` 请求停止。用 `--resume` 指定之前的结果文件，把这次的输出重定向到另一个文件，以免 shell 覆盖原文件。
+
+```bash
+reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}" \
+  --resume results.ndjson --max-cost 0.50 --max-total-cost 1 > retry.ndjson
+```
+
+之前每成功一次，就跳过一个匹配的任务。rae 会匹配规范化后的 URL、展开后的 prompt 和完整的输入对象，所以改动 `id` 就会创建新任务。每次调用都从一笔新的预算开始。
+
+## 更多细节
+
+在输出根目录下，`batch/<timestamp>-<suffix>/results.jsonl` 逐行保存结果。已启动的任务还会有带编号的文件，比如 `0000.json` 和 `0000.log`。
+在 macOS 和 Linux 上，rae 创建的批次目录权限为 `0700`，文件权限为 `0600`。
+
+| 汇总字段 | 含义 |
+| --- | --- |
+| `schema_version`、`status`、`interrupted` | 格式、整体结果和整批任务是否提前停止。即使成功，也要检查 `interrupted`。 |
+| `total`、`skipped`、`ok`、`failed`、`not_run` | `total` 不含跳过的任务。因预算不足而未启动但有结果的任务算失败。`not_run` 统计没有结果的任务。 |
+| `outcomes`、`with_warnings` | 各类结果的数量，以及带有警告的结果数量。 |
+| `total_cost_usd`、`results_path` | 已上报的费用总和（若有任务上报的费用为 `null`，总和也为 `null`），以及保存结果的文件路径。 |
+
+如果生成了汇总，剩余任务全部成功时，rae 的退出码为 `0`，否则为 `1`。输入或选项无效时返回 `2`。如果策略拒绝执行，命令可能在输出汇总前就停止。

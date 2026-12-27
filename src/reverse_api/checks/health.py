@@ -6,17 +6,17 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import suppress
 from functools import lru_cache
 from typing import Any
 
 from .envelope import ERRORS, Failure, data_in, failure_of, failure_of_each, filled, is_data_list, is_own
+from .secrets import reads_as_credential
 
 _ID_KEYS = ("id", "url", "link", "href", "slug", "key", "sku")
 _MAX_NEW = 20
 SHAPE_VERSION = 3
-_MANY_GONE = 5
-"""A list may lose fewer items than this at any time, however short it is."""
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z_-]*\d?")
 
 
@@ -24,36 +24,29 @@ _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z_-]*\d?")
 def _json_in(output: str) -> Any:
     """The JSON a client printed, among its logs when there are any; a list when it printed a value a line. None without."""
     output = output.lstrip("\ufeff")
-    try:
+    with suppress(ValueError, RecursionError):
         return json.loads(output)
-    except (ValueError, RecursionError):
-        pass
-    try:
+    with suppress(ValueError, RecursionError):
         return [json.loads(line) for line in output.splitlines() if line.strip()] or None
-    except (ValueError, RecursionError):
-        pass  # other words are among them
-    found: list[tuple[int, Any]] = []
-    at, misses, decoder = 0, 0, json.JSONDecoder()
-    for start in re.finditer(r"(?m)^(?=[\[{])", output):
-        if start.end() < at or misses > 200:
+    # Logs can surround an answer. A broken record invalidates the whole stream.
+    found = []
+    line_end = re.compile(r"[ \t\r]*(?:\n|$)")
+    end, decoder = 0, json.JSONDecoder()
+    for start in re.finditer(r'(?m)^[ \t]*(?=\{|"|\[(?!\w+\][ \t]))', output):
+        if start.end() < end:
             continue
         try:
             value, end = decoder.raw_decode(output, start.end())
         except (ValueError, RecursionError):
-            misses += 1
-            continue
-        line_end = output.find("\n", end)
-        if not output[end : line_end if line_end >= 0 else len(output)].strip():  # a log may well start with "[1] "
-            found.append((end - start.end(), value))
-            at = end
-    if not found:
-        return None
-    if len(found) > 1 and all(isinstance(value, dict) for _, value in found):
-        names = Counter(name for _, value in found for name in value)
-        alike = max(names.values(), default=0) == len(found)
-        if alike or not any(_lists_in(value) for _, value in found):  # records, not a log and an answer
-            return [value for _, value in found]
-    return max(found, key=lambda pair: pair[0])[1]
+            return None
+        if not line_end.match(output, end):
+            return None
+        found.append((end - start.end(), value))
+    values = [value for _, value in found]
+    if len(values) > 1 and all(isinstance(value, dict) for value in values):
+        if set.intersection(*(set(value) for value in values)) or not any(map(_lists_in, values)):
+            return values
+    return max(found, key=lambda pair: pair[0])[1] if found else None
 
 
 def _lists_in(value: dict[str, Any], path: str = "", depth: int = 0) -> dict[str, list[Any]]:
@@ -65,46 +58,69 @@ def _lists_in(value: dict[str, Any], path: str = "", depth: int = 0) -> dict[str
             continue
         if isinstance(held, list):
             lists[f"{path}{_part(key)}"] = held
-        elif isinstance(held, dict) and depth < 3:
+        elif isinstance(held, dict) and depth < 3 and is_own(key) and not reads_as_credential(key):
             lists |= _lists_in(held, f"{path}{_part(key)}/", depth + 1)
-    if (records := _keyed(value)) is not None:
-        lists[f"{path}*"] = records
+    if len(value) >= 2 and all(isinstance(row, dict) and row for row in value.values()):
+        if len(set.intersection(*(set(row) for row in value.values()))) >= 2:
+            lists[f"{path}*"] = [{"key": key, **row} for key, row in value.items()]
     return lists
 
 
-def _keyed(value: dict[str, Any]) -> list[Any] | None:
-    """The records of an object that holds nothing else, each with its key as its id."""
-    if len(value) < 2 or not all(isinstance(held, dict) and held for held in value.values()):
-        return None
-    shared = set.intersection(*(set(held) for held in value.values()))
-    return [{"key": key, **held} for key, held in value.items()] if len(shared) >= 2 else None
-
-
-def _held_at(value: dict[str, Any], path: str) -> tuple[list[Any], str]:
-    """The list at a path, and that path as it is written now: the shapes of before version 3 left a key's own / as it is."""
+def _held_at(value: dict[str, Any], last: dict[str, Any], clean: Callable[[str], str]) -> tuple[list[Any], str]:
+    path: str = last["listed_in"]
+    if version_of(last) == 1:
+        literal = value.get(path)
+        return (literal if isinstance(literal, list) else []), _part(path)
     held: Any = value
     for part in path.split("/"):
-        if part == "*" and isinstance(held, dict):
-            held = [{"key": key, **record} for key, record in held.items() if isinstance(record, dict)]
-        else:
-            held = next((one for key, one in held.items() if _part(key) == part), None) if isinstance(held, dict) else None
+        if not isinstance(held, dict):
+            held = None
+            break
+        if part == "*":
+            return [{"key": key, **row} for key, row in held.items() if isinstance(row, dict)], path
+        wanted = _part(_unescaped(part), clean)
+        held = next((one for key, one in held.items() if _part(key, clean) == wanted), None)
     if isinstance(held, list):
         return held, path
     return next(((one, at) for at, one in _lists_in(value).items() if _unescaped(at) == path), ([], path))
 
 
-def _part(key: str) -> str:
-    return key.replace("~", "~0").replace("/", "~1").replace("*", "~2")
+def _field_name(name: str, clean: Callable[[str], str] = str) -> str:
+    """Only short field names belong in a baseline or a message. Other keys can be values."""
+    if re.fullmatch(r"field-[0-9a-f]{16}", name) and clean(name) == name:
+        return name
+    parts = name.split(".")
+    plain = all(re.fullmatch(r"[A-Za-z_][A-Za-z_/~*-]{0,14}\d?", part) for part in parts)
+    if plain and not any(map(reads_as_credential, parts[:-1])) and clean(name) == name:
+        return name
+    return f"field-{_digest(name)}"
+
+
+def _part(key: str, clean: Callable[[str], str] = str) -> str:
+    return _field_name(key, clean).replace("~", "~0").replace("/", "~1").replace("*", "~2")
 
 
 def _unescaped(path: str) -> str:
     return path.replace("~2", "*").replace("~1", "/").replace("~0", "~")
 
 
+def clean_names(shape: dict[str, Any], clean: Callable[[str], str]) -> None:
+    """Use the same names for the incoming answer and the saved comparison."""
+    for field in ("fields", "texts"):
+        shape[field] = {_field_name(name, clean): held for name, held in shape.get(field, {}).items()}
+    shape["around"] = [_field_name(name, clean) for name in shape.get("around", [])]
+    if path := shape["listed_in"]:
+        shape["listed_in"] = "/".join(part if part == "*" else _part(_unescaped(part), clean) for part in path.split("/"))
+
+
 def failure_in(output: str) -> Failure | None:
     """The failure a client printed as its whole answer, in JSON: one object, or nothing but such objects."""
     value = _json_in(output)
-    return failure_of_each(value) if isinstance(value, list) else failure_of(value, _lists_in(value)) if isinstance(value, dict) else None
+    if isinstance(value, list):
+        return failure_of_each(value)
+    if not isinstance(value, dict) or (filled(value.get("id")) and value.keys() <= {"id", *ERRORS}):
+        return None
+    return failure_of(value, _lists_in(value))
 
 
 def holds_no_answer(output: str) -> bool:
@@ -113,7 +129,9 @@ def holds_no_answer(output: str) -> bool:
     return isinstance(value, dict) and data_in(value, _lists_in(value)) is False
 
 
-def items_of(output: str, last: dict[str, Any] | None = None) -> tuple[list[Any] | None, str | None]:
+def items_of(
+    output: str, last: dict[str, Any] | None = None, clean: Callable[[str], str] = str,
+) -> tuple[list[Any] | None, str | None]:
     """The items a client printed, and the path of the list that holds them when it printed an object: a JSON list, one
     JSON value a line, or the object's longest list of records. They are looked for where the ``last`` shape had them.
     None when it is no JSON."""
@@ -123,16 +141,18 @@ def items_of(output: str, last: dict[str, Any] | None = None) -> tuple[list[Any]
     if last is not None:
         if last["listed_in"] is None:  # each object printed was an item
             return [value], None
-        return _held_at(value, last["listed_in"])
+        return _held_at(value, last, clean)
     lists = _lists_in(value)
     if not lists:
         return [value], None
-    path = max(lists, key=lambda p: (any(isinstance(item, dict) for item in lists[p]), len(lists[p]), -p.count("/")))
+    data = [path for path in lists if is_data_list(path)]
+    candidates = [path for path in data if lists[path]]
+    if data and not candidates and "id" not in value:
+        candidates = [path for path in lists if lists[path] and all(map(is_own, path.split("/")))] or data
+    path = max(candidates or lists, key=lambda p: (any(isinstance(item, dict) for item in lists[p]), len(lists[p]), -p.count("/")))
     plain, fields = path.endswith("*") or not any(isinstance(item, dict) for item in lists[path]), _plain_fields(value)
     if plain and (filled(value.get("id")) or (len(fields) >= 3 and any(map(is_own, fields)))):  # a record, with its tags or pictures
         return [value], None
-    if "id" not in value:  # links or facets are no answer when the list of the answer is there and empty
-        path = next((other for other in lists if is_data_list(other) and not lists[other]), path)
     return lists[path], path
 
 
@@ -143,7 +163,7 @@ def fields_around(output: str) -> list[str]:
 
 
 def _plain_fields(value: dict[str, Any]) -> list[str]:
-    return [str(name) for name, held in value.items() if not isinstance(held, (list, dict)) and filled(held)]
+    return [_field_name(name) for name, held in value.items() if not isinstance(held, (list, dict)) and filled(held)]
 
 
 def _fields_of(row: dict[str, Any], version: int, path: str = "", depth: int = 0) -> Iterator[tuple[str, Any]]:
@@ -152,7 +172,7 @@ def _fields_of(row: dict[str, Any], version: int, path: str = "", depth: int = 0
         if version > 2:  # a dot of the name's own is no step of the path
             name = name.replace("\\", "\\\\").replace(".", "\\.")
         named = isinstance(value, dict) and 0 < len(value) <= 40 and all(_NAME_RE.fullmatch(str(key)) for key in value)
-        if named and depth < 3:
+        if named and depth < 3 and not reads_as_credential(name):
             yield from _fields_of(value, version, f"{path}{name}.", depth + 1)
         else:
             yield f"{path}{name}", value
@@ -188,6 +208,7 @@ def shape_of(items: list[Any], listed_in: str | None = None, around: Iterable[st
     texts: dict[str, set[str]] = {}
     for row in rows:
         for name, value in _fields_of(row, version) if version > 1 else row.items():
+            name = _field_name(name)
             held = kinds.setdefault(name, Counter())
             if filled(value) if version > 1 else value not in (None, "", [], {}):
                 held[_kind(value)] += 1
@@ -223,14 +244,21 @@ def is_shape(value: Any) -> bool:
         and 1 <= value.get("version", 1) <= SHAPE_VERSION
         and _is_count(value["count"])
         and isinstance(value.get("texts", {}), dict)
-        and all(_is_count(n) for n in value.get("texts", {}).values())
+        and all(_is_count(n) and n <= value["count"] for n in value.get("texts", {}).values())
         and isinstance(value.get("around", []), list)
         and all(isinstance(name, str) for name in value.get("around", []))
         and all(isinstance(value[key], (str, type(None))) for key in ("listed_in", "id_field"))
         and isinstance(value["ids"], list)
+        and len(value["ids"]) <= value["count"]
         and all(isinstance(digest, str) for digest in value["ids"])
         and isinstance(value["fields"], dict)
-        and all(isinstance(held, dict) and all(_is_count(n) for n in held.values()) for held in value["fields"].values())
+        and (value["count"] > 0 or not value["fields"])
+        and all(
+            isinstance(name, str)
+            and isinstance(held, dict)
+            and all(isinstance(kind, str) and _is_count(n) for kind, n in held.items())
+            for name, held in value["fields"].items()
+        )
         and all(sum(held.values()) <= value["count"] for held in value["fields"].values())
     )
 
@@ -243,12 +271,14 @@ def broken_since(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, 
     """What shows that the site no longer answers as it did. New and gone items are the site's life, not a break."""
     if not now["count"]:
         return [_finding("no_items", f"no item came back, {before['count']} did before")] if before["count"] else []
+    if not before["count"]:
+        return []
     found = []
     around = before.get("around", [])
     lost = [name for name in around if name not in now["around"]]
     if len(lost) >= 2 and len(lost) * 2 > len(around):
         found.append(_finding("field_gone", f"{', '.join(lost)} are empty beside the list"))
-    if now["count"] * 2 < before["count"] and before["count"] - now["count"] >= _MANY_GONE:
+    if now["count"] * 2 <= before["count"]:
         found.append(_finding("fewer_items", f"{now['count']} items came back, {before['count']} did before"))
     for name, was in before["fields"].items():
         had = sum(was.values())
@@ -259,11 +289,9 @@ def broken_since(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, 
         still = sum(held.values()) / now["count"]
         usual = max(was, key=lambda kind: was[kind])
         steady = was[usual] >= 0.9 * had  # a field of mixed kinds is free to vary
-        if not still and (1 - share) ** now["count"] > 0.05:
-            continue  # so few items may well go without it
         if not still:
             found.append(_finding("field_gone", f"{name} is empty everywhere, {share:.0%} of the items had it"))
-        elif still < share / 2 and share * now["count"] - sum(held.values()) >= 3:
+        elif still < share / 2:
             found.append(_finding("field_emptier", f"{name} is filled for {still:.0%} of the items, {share:.0%} before"))
         elif steady and held.get(usual, 0) * 2 < sum(held.values()):
             found.append(_finding("field_changed", f"{name} mostly holds {max(held, key=lambda kind: held[kind])}, it held {usual}"))

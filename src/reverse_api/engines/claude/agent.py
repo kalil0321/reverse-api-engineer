@@ -52,7 +52,7 @@ class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():
             self.ui.console.print("\n[yellow]Screenshot too large (exceeds 1MB limit)[/yellow]")
-            self.ui.console.print("[dim]Tip: The AI should take element-specific screenshots instead of full-page screenshots.[/dim]")
+            self.ui.console.print("[dim]Tip: The agent should take element-specific screenshots instead of full-page screenshots.[/dim]")
             self.ui.console.print(
                 "[dim]Consider using browser_snapshot() for accessibility tree information when screenshots aren't needed.[/dim]"
             )

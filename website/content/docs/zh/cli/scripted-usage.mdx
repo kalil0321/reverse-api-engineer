@@ -1,0 +1,160 @@
+---
+title: 在脚本中使用
+pageTitle: 在脚本中调用 CLI 并读取 JSON 结果
+description: 在脚本里查找运行记录、实时跟踪进度并处理 JSON 结果。
+---
+
+脚本需要读取结果时，用 `--json`。比如，查找 prompt 里提到 jobs 的最近 5 次运行。
+
+```bash
+reverse-api-engineer list --search jobs --limit 5 --json
+```
+
+返回的是一个数组，最新的记录排在最前面。如果没有匹配项，rae 会打印 `[]`。
+
+## 查找 client
+
+```bash
+reverse-api-engineer show --json
+```
+
+`show` 打印最新一条历史记录。要查某次运行，传入完整 ID，比如 `reverse-api-engineer show abc123def456 --json`。下面的示例请换成你自己的 ID。
+
+| `list` 选项 | 作用 |
+| --- | --- |
+| `--full` | 展开终端里的表格。 |
+| `-s`、`--search` | 按 prompt 片段匹配，忽略大小写。 |
+| `--model` | 匹配模型名称的一部分，忽略大小写。 |
+| `-m`、`--mode` | 精确匹配记录中的模式，比如 `manual`、`auto`、`chrome-mcp` 或 `agent-browser`。这里的 `-m` 指模式。 |
+| `-n`、`--limit` | 限制筛选后保留的记录数。请使用正整数。 |
+
+`list --json` 的每条记录都包含 `run_id`、`prompt`、`timestamp`、`model`、`mode`、`sdk`、`cost`、`script_dir`、`files`、`file_count` 和 `local_path`。
+查看 `script_dir` 和 `files` 就能找到原始输出。只有一个项目副本的文件名和内容都匹配时，`list` 和 `show` 才会给出 `local_path`，否则为 `null`。
+
+查询成功时，`show --json` 还会返回以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `url` | 起始地址（如果有记录）。 |
+| `input_tokens`、`output_tokens`、`cache_creation_input_tokens`、`cache_read_input_tokens` | 保存的用量。缺失的计数显示为零。 |
+| `har_dir`、`har_entries`、`messages_path` | 录制目录、请求数量（能读取时）和消息日志路径。 |
+| `har_dir_exists`、`messages_path_exists`、`script_dir_exists` | 各个路径是否存在。 |
+| `schema_version`、`status`、`error`、`error_kind` | 查询结果的格式和状态。 |
+
+## 预览运行计划
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs -p "List open roles" --dry-run
+```
+
+`agent` 和 `engineer` 加上 `--dry-run` 都会打印一份 JSON 格式的运行计划。先看 `would_run` 里的设置，再看 `checks` 里每项检查的 `name`、`status` 和 `message`。有 `warn` 仍可通过检查，出现 `error` 则检查失败。
+
+- `agent` 会检查 prompt、URL、浏览器提供方、SDK 和浏览器工具，然后尝试写入临时文件。
+- `engineer` 会检查已保存的录制文件和 SDK。启用[隔离模式](/docs/configuration/isolated-runs)后，检查项目会有所不同。
+
+## 选择输出格式
+
+实际运行时，请换成你自己的网址。下面的命令会启动 agent，可能产生费用。
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs -p "List open roles" --json
+```
+
+使用 `agent`、`engineer` 和 `run` 时，可以选择接收结果的方式。
+
+| 选项 | 输出内容 |
+| --- | --- |
+| `--no-interactive` | 终端纯文本输出，CLI 不会提问。 |
+| `--json` | 标准输出只写一条结果，日志写入标准错误。 |
+| `--json-stream` | 按行分隔的 JSON（NDJSON），包含进度事件和最终结果。 |
+
+两个 JSON 选项都会自动启用 `--no-interactive`。外部登录弹窗仍需你操作。记得同时检查退出码，因为选项有误时，rae 可能在打印 JSON 前就退出。
+
+## 实时跟踪运行进度
+
+```bash
+reverse-api-engineer engineer abc123def456 -p "Include the application deadline" --json-stream
+```
+
+每行读取一个 JSON 对象。即使已经看到 `success` 或 `client_executed`，也要继续读。最终结果在包含 `event: "result"` 的那一行。
+
+| 可能出现的事件 | 含义 |
+| --- | --- |
+| `run_started` | 运行 ID（`run_id`）和 SDK（`sdk`）。 |
+| `header`、`progress`、`tool_start`、`tool_end`、`thinking`、`thinking_block` | 运行进度和工具调用情况。事件中可能包含工具的输入。 |
+| `ask_user_skipped` | agent 跳过了一个问题。 |
+| `client_executed` | Claude 或 Codex 的 agent 报告已做过实际测试。事件中包含 `script_path`。 |
+| `success`、`error` | 最终结果出来之前的进度更新。 |
+
+### 解读生成结果
+
+`agent` 和 `engineer` 的最终结果都包含以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `schema_version`、`status` | 格式版本号，以及 `ok` 或 `error`。成功时也可能有警告。 |
+| `run_id`、`prompt` | 运行 ID 和命令中的 prompt（如有）。对 `engineer` 来说，prompt 是你传入的指令，可以为 null。 |
+| `script_path` | 预期的 client 路径。该路径下缺少文件可能触发 `engine_failure`。 |
+| `report`、`warnings` | [报告和质量检查](/docs/cli/report)。 |
+| `usage` | 可用的用量数据，包括 `input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens` 和 `total_cost_usd`。如果提供了原始用量对象，`raw` 会保留它。没有用量数据时返回 `{}`。 |
+| `error`、`error_kind` | 错误消息和类别，成功时通常为 null。 |
+
+`engineer` 还会返回 `fresh`。`agent` 则会增加 `url`、`mode`（浏览器提供方）、`har_path`（没有录制文件时为 null）和 `browser`。
+
+`browser` 摘要可能为 null，使用 `agent-browser` 时也一样。如果有摘要，其中会包含 `calls`、`error` 和 `status`。
+
+| 浏览器状态 | 含义 |
+| --- | --- |
+| `ok` | 至少有一次调用成功。 |
+| `failed` | 没有一次调用成功，且 rae 记录了错误。 |
+| `unused` | 没有一次调用成功，rae 也没有记录到错误。 |
+
+## 运行 client
+
+```bash
+reverse-api-engineer run abc123def456 --ls --json
+reverse-api-engineer run abc123def456 --file api_client.py --json
+```
+
+1. 在脚本里使用完整 ID。`run` 和 [check](/docs/cli/check) 都会先尝试精确匹配 ID，再搜索 prompt、记录里的文件夹名和 ID。
+2. 用 `--ls` 只列出候选文件，不执行。如果有多个匹配项，用 `-f` 或 `--file` 指定完整文件名。
+3. 把 client 参数放在 `--` 后面。Java 和 PowerShell 的例外情况见[各语言的运行方式](/docs/configuration/output)。
+
+<Callout type="warn" title="运行 client 前">
+先检查代码、依赖和本地设置。运行器会在文件所在目录启动，不受生成代码时的 sandbox 限制。对于 Python，即使没加 `--auto-install`，运行器也会准备共享环境，并在有 `requirements.txt` 时安装其中的依赖。
+</Callout>
+
+加上 `--auto-install` 后，rae 还可以安装能识别出的缺失模块并重试，同时跳过文件选择。要一并跳过运行记录选择，请使用 `--no-interactive`。
+
+| 输出 | 字段和事件 |
+| --- | --- |
+| `run --json` | `schema_version`、`status`、`error`、`error_kind`、`identifier`、`run_id`、`script_path`、`script_args`、`returncode`、`stdout`、`stderr` 和 `scripts`。 |
+| `scripts` 中的每一项 | `name`、`path`、`size` 和 `modified`。 |
+| `run --json-stream` | 留意 `run_resolved`、`script_selected`、环境准备和安装事件，以及 `process_started` 和 `process_retried`。 |
+
+## 退出码
+
+| 命令 | 退出码 |
+| --- | --- |
+| 脚本中的 `agent`、`engineer` | `0` 表示成功，`1` 表示运行失败，`2` 表示用法有误，比如缺少 prompt 或 ID。在普通的 engineer 模式下，已有运行记录但没有 HAR 时返回 `2`，找不到运行记录也没有录制文件时返回 `1`。 |
+| `--dry-run` | 计划检查通过返回 `0`，检查失败（包括缺少输入）返回 `1`。选项无效或推理强度不兼容时，可能在检查前就返回 `2`。 |
+| `list`、`show` | 正常输出时返回 `0`。找不到运行记录或历史记录为空时，`show --json` 返回 `1`，普通的 `show` 返回 `0`。 |
+| `run` | 运行成功或列出文件时返回 `0`，选择文件或准备环境失败时通常返回 `1`，语法无效时返回 `2`。client 也可以返回自己的非零退出码。 |
+
+[batch](/docs/cli/batch) 和 [check](/docs/cli/check) 各有自己的退出码规则。
+
+## 更多细节
+
+```bash
+reverse-api-engineer --json-schema-version
+```
+
+这条命令会打印 `1`。rae 生成的 ID 由 12 个十六进制字符组成。如果录制文件是你自己放进去的，ID 最多可用 64 个 ASCII 字母、数字、连字符或下划线。
+
+### 错误类别
+
+`error_kind` 的取值有 `misuse`、`config_invalid`、`permission_denied`、`network`、`engine_failure`、`budget_exceeded`、`secret_in_output`、`interrupted` 和 `unknown`。如果扫描失败，或生成的文件中疑似含有敏感信息，原本成功的 JSON 结果也可能变成错误。
+
+### client 的运行环境
+
+运行器会过滤名称看起来像凭据的环境变量，以及带有已知云服务或 SDK 前缀的变量。用 [`RAE_RUN_PASS_ENV`](/docs/configuration/reference) 可以指定要传给 client 的变量名。

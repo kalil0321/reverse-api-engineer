@@ -12,12 +12,12 @@ from __future__ import annotations
 import codecs
 import contextlib
 import os
-import queue
+import re
+import select
 import shlex
 import signal
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -35,8 +35,6 @@ _SPACES = " \t\r\n\f\v"
 _LINE_SHOWN = 20_000
 """How much of an unfinished line that is shown already tells what its rest is."""
 _NEAR_LINES = 3
-_LINGERS, _LINGERS_AT_MOST = 0.3, 5.0
-"""Seconds left to what the command started and still writes, once the command itself has ended."""
 _TICK = 0.05
 
 
@@ -85,6 +83,7 @@ class _Output:
         self._mask, self._whole = mask, whole
         self._decoder = codecs.getincrementaldecoder("utf-8")("surrogateescape")
         self._held, self._before = "", ""
+        self._closing: re.Pattern[str] | None = None
         self._line = ""  # what is shown of a line whose rest is to come
         self._since = self._last = 0.0
         self._enough = _LARGE
@@ -121,8 +120,22 @@ class _Output:
         self._show_to(len(self._held))
 
     def _show_to(self, end: int) -> None:
+        from . import multipart
+
         ready, self._held = self._held[:end], self._held[end:]
         if not ready or self._gone:
+            return
+        if self._closing:
+            closing = self._closing.search(self._line + ready)
+            if not closing:
+                self._line = (self._line + ready)[-_LINE_SHOWN:].rpartition("\n")[2]
+                return
+            ready = ready[closing.end() - len(self._line) :]
+            self._closing, self._line = None, ""
+        self._closing = multipart.unfinished(self._before + ready)
+        if self._closing:
+            self._before = self._line = ""
+            self._write(multipart.WITHHELD + "\n")
             return
         try:
             shown = self._rest_of_line(ready) if self._line else self._lines(ready)
@@ -152,38 +165,28 @@ class _Output:
             self._gone = True
 
 
-def _read(source: int, chunks: queue.Queue[bytes]) -> None:
-    data = b"-"
-    while data:
-        try:
-            data = os.read(source, _READ)
-        except OSError:
-            data = b""
-        chunks.put(data)
+def _show(source: int, output: _Output, running: Callable[[], bool]) -> None:
+    """Drain the bytes already written when the command ends. Its background jobs may keep writing."""
+    import array
+    import fcntl
+    import termios
 
-
-def _show_until_it_ends(process: subprocess.Popen[bytes], chunks: queue.Queue[bytes], output: _Output) -> bool:
-    """Whether something the command left behind can still write."""
-    ended = 0.0
-    silent = 0
-    while True:
-        if not ended and process.poll() is not None:
-            ended = time.monotonic()
-        try:
-            data = chunks.get(timeout=_TICK)
-        except queue.Empty:
-            output.show_what_is_due()
-            silent += 1
-            if ended and silent * _TICK > _LINGERS:
-                return True
-            continue
-        if not data:
-            return False
-        silent = 0
-        output.add(data)
+    while running():
+        if select.select([source], [], [], _TICK)[0]:
+            if not (data := os.read(source, _READ)):
+                output.show_all()
+                return
+            output.add(data)
         output.show_what_is_due()
-        if ended and time.monotonic() - ended > _LINGERS_AT_MOST and chunks.empty():
-            return True
+    pending = array.array("i", [0])
+    fcntl.ioctl(source, termios.FIONREAD, pending)
+    left = pending[0]
+    while left and (data := os.read(source, min(left, _READ))):
+        output.add(data)
+        left -= len(data)
+    output.show_all()
+    with contextlib.suppress(OSError):
+        subprocess.Popen(["/bin/cat"], stdin=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def run(program: list[str], mask: Callable[[str], str], whole: Callable[[str, int], int]) -> int:
@@ -195,19 +198,13 @@ def run(program: list[str], mask: Callable[[str], str], whole: Callable[[str, in
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), lambda number, _frame: process.send_signal(number))
     signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl+C in a terminal reaches the command by itself
-    chunks: queue.Queue[bytes] = queue.Queue(maxsize=64)
-    threading.Thread(target=_read, args=(source, chunks), daemon=True).start()
-    output = _Output(mask, whole)
-    if _show_until_it_ends(process, chunks, output):
-        with contextlib.suppress(OSError):  # a server left in the background would stop at its next line without a reader
-            subprocess.Popen(["cat"], stdin=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    output.show_all()
+    _show(source, _Output(mask, whole), lambda: process.poll() is None)
     code = process.wait()
     return code if code >= 0 else 128 - code
 
 
 def main(args: list[str]) -> int:
-    split = args.index("--")
+    split = args.index("--") if "--" in args else len(args)
     options, program = args[:split], args[split + 1 :]
     try:
         from .masking import Masker
@@ -215,10 +212,18 @@ def main(args: list[str]) -> int:
         from .vault import Vault
 
         masker = Masker(Vault.open(Path(options[options.index("--vault") + 1])))
-        mask = mask_for(masker, [*options, *options_for(program[-1])])
+        hide = mask_for(masker, [*options, *options_for(program[-1] if program else "")])
+
+        def mask(text: str) -> str:
+            masker.vault.refresh()
+            return hide(text)
     except Exception as error:
         print(f"{_NOT_RUN} ({type(error).__name__})", file=sys.stderr)
         return 1
+    if "--pipe" in options:
+        pipe = Path(options[options.index("--pipe") + 1])
+        _show(sys.stdin.fileno(), _Output(mask, masker.vault.whole), pipe.exists)
+        return 0
     try:
         return run(program, mask, masker.vault.whole)
     except OSError as error:

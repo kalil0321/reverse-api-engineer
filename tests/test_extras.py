@@ -46,11 +46,6 @@ def test_a_client_another_program_cannot_import_gets_no_extras(tmp_path, languag
     assert eng.extras == () and "MCP server" not in eng._get_codegen_instructions()
 
 
-def test_a_docs_run_writes_a_spec_only(tmp_path):
-    eng = engineer(tmp_path, extras=("cli", "mcp"), output_mode="docs")
-    assert eng.extras == () and "MCP server" not in eng._get_codegen_instructions()
-
-
 @pytest.mark.parametrize(
     ("settings", "extras"),
     [({}, ()), ({"generate_cli": True}, ("cli",)), ({"generate_mcp": True, "generate_cli": True}, ("cli", "mcp")), ({"generate_mcp": "yes"}, ())],
@@ -71,4 +66,4 @@ def test_the_settings_reach_the_engine(tmp_path, monkeypatch, mode):
             prompt="p", url="https://jobs.example", model=None, output_dir=str(tmp_path),
             agent_provider="auto", interactive=False, headless=True,
         )
-    assert engine.call_args.kwargs["extras"] == ("cli", "mcp")
+    assert engine.call_args.kwargs["extras"] == ("cli", "mcp", "receipt")

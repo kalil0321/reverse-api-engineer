@@ -1,5 +1,6 @@
 // Loaded by the OpenCode server rae starts: what a tool answers goes through rae, which hides the site's credentials,
 // before OpenCode keeps it or shows it to the model. An answer rae could not check is withheld.
+import { lstatSync } from 'node:fs'
 import { connect } from 'node:net'
 
 const WITHHELD = 'rae could not check this answer for credentials, so it is not shown. Try again, or write less at once.'
@@ -77,7 +78,16 @@ function backgroundResults(rae) {
 /** OpenCode keeps what each command printed in a file: rae masks these when the run ends. */
 async function tellOfFiles(rae, context) {
   for await (const event of context.event.subscribe({ types: ['shell.created'] })) {
-    await ask(rae, { kept: event.data?.info?.file }).catch(() => {})
+    const kept = event.data?.info?.file
+    if (!kept) continue
+    let identity
+    try {
+      const file = lstatSync(kept, { bigint: true })
+      if (file.isFile()) identity = [String(file.dev), String(file.ino)]
+    } catch {
+      // Report a file we cannot identify too.
+    }
+    await ask(rae, { kept, identity }).catch(() => console.warn('rae could not register the command output for masking:', kept))
   }
 }
 
@@ -91,6 +101,6 @@ export default {
     await context.shell.hook('create.before', (event) => {
       for (const name of Object.keys(event.env)) if (name.startsWith('OPENCODE_CONFIG')) delete event.env[name]
     })
-    tellOfFiles(rae, context).catch(() => {})
+    tellOfFiles(rae, context).catch(() => console.warn('rae could not track command output files'))
   },
 }

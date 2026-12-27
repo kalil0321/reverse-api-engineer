@@ -1,140 +1,53 @@
 ---
 title: Introduction
-description: Capture browser traffic and turn it into a production-ready typed API client.
+pageTitle: Generate API Clients from Browser Traffic
+description: Turn a website that has no API into an API client you can run.
 ---
 
-**Reverse API Engineer** is a CLI tool that captures browser traffic and uses
-your configured AI SDK to generate production-ready API clients in Python,
-JavaScript, TypeScript, Go, Java, C#, PHP, Ruby, C, or PowerShell. No more manual reverse
-engineering: browse, capture, and get clean API code.
+Many sites have no public API, but their pages get their data from a server like any app does. **rae** watches those requests while someone browses, then writes a program that makes them directly. Most of the time, no browser is needed after that.
 
 <Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif"
-  alt="Agent mode turning Steam's charts page into an API client"
-  caption="Agent mode: the AI browses, captures, and writes the client end-to-end."
+  src="/demo/steam.mp4"
+  alt="rae turns Steam's charts page into an API client"
+  caption="One sentence in, a client out: the 100 most played games on Steam."
 />
 
+## How it works
+
+<Steps>
+  <Step>
+    ### Say what you want
+
+    "All the open jobs, with title, team and location." One sentence is enough.
+  </Step>
+  <Step>
+    ### Someone browses the site
+
+    You do it in [manual mode](/docs/modes/manual), or an agent does it for you in [agent mode](/docs/modes/agent). rae follows the requests the pages make.
+  </Step>
+  <Step>
+    ### rae writes the client
+
+    The agent finds the requests that matter, writes the code in [your language](/docs/configuration/output) and tries it on the site. You get a folder with the client and a README.
+  </Step>
+</Steps>
+
+## What people build with it
+
+- **Job boards**: every opening of a company, with its filters and pages.
+- **Shops**: products, prices and stock, as data instead of screens.
+- **Schedules**: departures, matches, opening hours.
+- **Your own tools**: the internal dashboard nobody wrote an API for.
+
+rae runs on your machine with the agents you already use: Claude, Codex, Cursor, Copilot, OpenCode and [others](/docs/configuration/sdks). They can also [use rae themselves](/docs/cli/coding-agents).
+
 <Cards>
-  <Card title="Install" href="/docs/installation" description="Get the CLI running in under a minute." />
-  <Card title="Quick start" href="/docs/quick-start" description="From install to a working API client." />
-  <Card title="Usage modes" href="/docs/modes/manual" description="Agent, Manual, Engineer." />
-  <Card title="Configuration" href="/docs/configuration/models" description="Models, providers, SDKs, output." />
+  <Card title="Quick start" href="/docs/quick-start" description="Your first client, step by step." />
+  <Card title="Installation" href="/docs/installation" description="One command, then your agent and your browser." />
+  <Card title="Many sites at once" href="/docs/cli/batch" description="A list of addresses in, a line of JSON per site out." />
+  <Card title="Keep a client working" href="/docs/cli/check" description="Find out when a site changes." />
 </Cards>
 
-## What you can do with it
-
-### Reverse-engineer any HTTP-based API
-
-Job boards, e-commerce, SaaS dashboards, social platforms, internal admin
-tools: if it's a website that talks to a backend, **Reverse API Engineer**
-can map that backend for you. The generated client wraps the same endpoints
-your browser called, with auth, pagination, and error handling already wired
-up.
-
-### Where it fits
-
-Use it when the browser already knows the workflow, but the API is undocumented
-or too time-consuming to map by hand:
-
-- **Job boards**: capture search, filters, pagination, and detail endpoints.
-- **E-commerce sites**: turn listing and product requests into reusable client
-  methods.
-- **Authenticated dashboards**: use manual capture or Chrome DevTools MCP when
-  cookies and existing sessions matter.
-- **Internal tools**: document backend calls before replacing brittle UI
-  automation.
-- **Agent workflows**: run captures from another agent and consume the JSON
-  result programmatically.
-
-### Drive captures from another agent
-
-Scripted commands are available for agent workflows. `agent`, `engineer`, and
-`run` support JSON output plus non-interactive execution, `agent`, `engineer`,
-and `run` can stream NDJSON progress with `--json-stream`, and `list` plus
-`show` support JSON history inspection. Easy to wrap in a CI job, a
-[Claude Agent SDK][agent-sdk] loop, or a cron task.
-
-[agent-sdk]: https://code.claude.com/docs/en/agent-sdk/
-
-## Feature deep-dive
-
-### Browser automation with stealth
-
-Manual mode drives a local **Playwright** browser (optional `[manual]` extra)
-with anti-detection patches and viewport randomisation, recording every request
-as a HAR file — headers, cookies, request bodies, response bodies, timing. Agent
-mode captures the same detail autonomously (see below); the Playwright MCP and
-`agent-browser` providers also produce a HAR, while Chrome DevTools MCP reads
-network traffic directly through its MCP tools.
-
-### Autonomous agent loop
-
-Plug an agent into the loop and it browses on your behalf. Three providers
-ship today:
-
-- **Chrome DevTools MCP** *(default)*: drives your **real Chrome** with existing
-  sessions, cookies, and auth. Headed runs need Chrome 146+ with remote
-  debugging enabled at `chrome://inspect/#remote-debugging`; `--headless`
-  starts a separate headless Chrome.
-- **Playwright MCP** (`auto`): self-contained browser automation that records a
-  HAR; add `--headless` for CI or machines without a display.
-- **agent-browser**: delegates browsing to the Vercel `agent-browser` CLI
-  after resolving a PATH/global/npm/npx shell invocation.
-
-The agent reverse-engineers the API in real time while it browses, so by the
-time the run ends, the client is already generated.
-
-### AI-powered codegen
-
-The HAR is fed to your configured SDK model (Claude by default) along with a
-tuned system prompt. Output:
-
-- Typed clients with language-appropriate documentation.
-- Authentication handling: cookies, bearers, CSRF tokens.
-- Pagination helpers, error types, retry-safe operations.
-- A runnable `example_usage.*` and a generated `README.md`.
-
-### Multi-SDK: Claude, OpenCode, Codex, Copilot, or Cursor
-
-Use **Anthropic's API directly** (default) or route through **OpenCode**
-running locally. Codex, Copilot and Cursor SDK backends are also available when
-their optional dependencies and credentials are configured.
-
-### Full-screen interactive CLI
-
-The agent's steps, messages and reasoning stream into one conversation, with
-the input bar always at the bottom. Press **`Shift+Tab`** to cycle between
-modes; slash commands (`/model`, `/effort`, `/history`, `/resume`,
-`/settings`) keep configuration, past runs and their conversations one
-keystroke away. See [Slash commands](/docs/cli/commands).
-
-### Session history & cost tracking
-
-Every run is saved to `~/.reverse-api/runs/`. View past captures, generated
-scripts, and full message logs. Token usage and cost are tracked per run with
-cache-hit awareness, useful when iterating with engineer mode on the same
-HAR.
-
-### Production-ready output
-
-Generated scripts include type hints, structured error handling, and inline
-documentation. They're not "demo" snippets; they're meant to be checked into
-your codebase and called from production.
-
-### Output in ten languages
-
-Switch between Python, JavaScript, TypeScript, Go, Java, C#, PHP, Ruby, C, and
-PowerShell in `/settings`. Same capture, different code. Useful when you want
-the same API client surfaced to multiple stacks.
-
-## Limitations
-
-<Callout type="warn" title="Heads up">
-This tool can run AI-generated code locally through your configured SDK. Always
-review output before running it in production environments. Some sites also use
-advanced bot-detection that may limit capture or force manual interaction.
+<Callout type="info">
+Use rae on sites you are allowed to use this way, and read the code it writes before you put it to work.
 </Callout>
-
-## License
-
-MIT. See [LICENSE](https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE).

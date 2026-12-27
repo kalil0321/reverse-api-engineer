@@ -53,6 +53,10 @@ def test_the_secret_scan_reads_a_client_kept_in_onedrive(tmp_path, monkeypatch):
 
     monkeypatch.setattr("reverse_api.checks.secrets.os.lstat", in_onedrive)
     assert scan_output_dir(client) == []
+    value = fake_secret() * 2
+    client.write_text('headers = {"Authorization": "Bearer ' + value + '"}', encoding="utf-8")
+    findings = scan_output_dir(client)
+    assert any(f.line == 1 and f.path == client for f in findings) and value not in str(findings)
 
 
 def test_the_shield_starts_npx_by_a_path_windows_can_run(windows, monkeypatch):
@@ -67,6 +71,7 @@ def test_the_shield_starts_npx_by_a_path_windows_can_run(windows, monkeypatch):
     ("path", "written"),
     [
         (r"C:\Users\me\pom.xml", "C:/Users/me/pom.xml"),
+        (r"C:\work+one\api_client", "C:/work+one/api_client"),
         (r"C:\Users\Zoé\api_client", "C:/Users/Zoé/api_client"),
         (r"C:\Users\Zoé O'Neil & co\pom.xml", '"C:/Users/Zoé O\'Neil & co/pom.xml"'),
         (r"\\server\share\pom.xml", "//server/share/pom.xml"),
@@ -92,16 +97,19 @@ def test_the_paths_in_shell_lines_of_the_prompts_are_quoted():
     assert rf'agent-browser network har stop "{folder}\recording.har"' in browsing
 
 
-def test_agys_servers_are_listed_with_their_accents(tmp_path, monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])
+def test_agys_servers_are_listed_with_their_accents(tmp_path, monkeypatch, encoding):
     from reverse_api.engines.agy import servers
 
     line = r"rae-browser-1 stdio ok node C:\Users\Zoé\server.js 中"
+    if encoding == "cp1252":
+        line = line.removesuffix(" 中")
     child = tmp_path / "agy.py"
-    child.write_text(f"import sys\nsys.stdout.buffer.write({line!r}.encode('utf-8'))\n", encoding="utf-8")
-    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
+    child.write_text(f"import sys\nsys.stdout.buffer.write({line!r}.encode({encoding!r}))\n", encoding="utf-8")
+    monkeypatch.setattr("locale.getencoding", lambda: "cp1252")
     monkeypatch.setattr(servers.program, "agy_binary", lambda: sys.executable)
     monkeypatch.setattr(servers, "resolve_windows_command", lambda argv: [argv[0], str(child)])
-    assert servers._listed() == {"rae-browser-1": r"node C:\Users\Zoé\server.js 中"}
+    assert servers._listed() == {"rae-browser-1": line.split(maxsplit=3)[3]}
 
 
 @pytest.mark.parametrize(
@@ -219,21 +227,28 @@ def test_an_open_file_does_not_allow_a_link_inside_the_copy(recording, busy):
 
 
 @pytest.mark.parametrize("stays_open", [True, False])
-def test_a_capture_retries_an_open_file_then_reuses_only_a_real_folder(recording, busy, stays_open):
+def test_a_capture_retries_an_open_file_and_never_reuses_a_stale_copy(recording, busy, stays_open):
     _, copy, _ = recording
     old = copy / "extra"
     old.touch()
-    remove = shutil.rmtree
+    remove, tries = shutil.rmtree, []
 
     def clear(path, **kwargs):
-        if stays_open or cleanup.call_count == 1:
-            raise busy
-        remove(path)
+        if path == copy:
+            tries.append(path)
+            if stays_open or len(tries) == 1:
+                raise busy
+        remove(path, **kwargs)
 
-    with patch.object(shutil, "rmtree", side_effect=clear) as cleanup, patch("time.sleep"):
+    with patch.object(shutil, "rmtree", clear), patch("time.sleep"):
+        if stays_open:
+            with pytest.raises(PermissionError):
+                capture.masked_copy(*recording)
+            assert len(tries) == 3 and old.exists() and (copy / "page.txt").read_text() == "old"
+            return
         capture.masked_copy(*recording)
-    assert cleanup.call_count >= 2
-    assert old.exists() is stays_open
+    assert len(tries) == 2
+    assert not old.exists()
     assert (copy / "page.txt").read_text() == "hello"
 
 
@@ -284,7 +299,9 @@ def test_a_run_is_shown_in_a_legacy_code_page(tmp_path):
     for command in (["show", "run-1"], ["list"]):
         shown = subprocess.run([sys.executable, "-m", "reverse_api.cli", *command], capture_output=True, env=env, timeout=60)
         assert shown.returncode == 0, shown.stderr.decode("utf-8", "replace")
-        assert b"run-1" in shown.stdout
+        assert b"run-1" in shown.stdout and b"\\u4e2d" in shown.stdout
+        machine = subprocess.run([sys.executable, "-m", "reverse_api.cli", *command, "--json"], capture_output=True, env=env, timeout=60)
+        assert machine.returncode == 0 and run["prompt"] in str(json.loads(machine.stdout))
 
 
 def test_the_setting_a_codex_error_gives_can_be_pasted_in_the_config(tmp_path, monkeypatch):
@@ -345,16 +362,19 @@ def test_windows_own_denial_is_a_permission_error():
 
 
 @pytest.mark.parametrize("name", ["api_client.py", "api_client.js", "api_client.rb"])
-def test_opening_a_client_does_not_run_it(windows, monkeypatch, name):
-    from reverse_api.repl import words
+def test_opening_a_client_does_not_run_it(windows, monkeypatch, name, tmp_path):
+    from reverse_api.repl import opening
 
     opened: list[str] = []
-    monkeypatch.setattr(words.os, "startfile", opened.append, raising=False)
-    monkeypatch.setattr(words, "url2pathname", nturl2path.url2pathname)
-    words.open_target(f"file:///C:/runs/{name}")
-    words.open_target("file:///C:/runs/README.md")
-    words.open_target("https://example.com/api_client.py")
-    assert opened == [r"C:\runs", r"C:\runs\README.md", "https://example.com/api_client.py"]
+    monkeypatch.setattr(opening, "installed_editors", lambda: [])
+    monkeypatch.setattr(opening.os, "startfile", opened.append, raising=False)
+    readme = tmp_path / "README.md"
+    readme.touch()
+    (tmp_path / name).touch()
+    opening.open_target((tmp_path / name).as_uri())
+    opening.open_target(readme.as_uri())
+    opening.open_target("https://example.com/api_client.py")
+    assert opened == [str(tmp_path.resolve()) + "\\", str(readme.resolve()), "https://example.com/api_client.py"]
 
 
 def _config(path, capsys):
@@ -399,3 +419,52 @@ def test_the_settings_are_saved_once_their_reader_is_done(tmp_path, capsys, monk
     monkeypatch.setattr(Path, "replace", held)
     config.set("sdk", "codex")
     assert len(tries) == 3 and json.loads((tmp_path / "config.json").read_text())["sdk"] == "codex"
+
+
+@pytest.mark.parametrize("folder", [r"\\aux.example.org\share\Zoé Martin\runs", r"\\server\aux\runs", r"\\?\C:\runs.", "\\\\?\\C:\\runs "])
+def test_windows_anchors_and_extended_paths_are_not_ordinary_filenames(tmp_path, monkeypatch, folder):
+    from reverse_api import inputs
+
+    monkeypatch.setattr(inputs, "Path", lambda _: tmp_path)
+    assert inputs.folder_problem(folder, windows=True) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix names")
+def test_a_unix_directory_can_hold_whitespace(tmp_path):
+    from reverse_api.inputs import folder_problem
+
+    path = tmp_path / "runs\tand\nclients"
+    path.mkdir()
+    assert folder_problem(str(path)) is None
+
+
+def test_an_unreadable_server_listing_keeps_the_record(monkeypatch):
+    from reverse_api.engines.agy import servers
+
+    listing = subprocess.CompletedProcess([], 0, "rae-browser-1 stdio ok node Zo\ufffd/server.js")
+    monkeypatch.setattr(servers, "agy_mcp", lambda *_: listing)
+    assert not servers._unregister("rae-browser-1", ["node", "Zoé/server.js"])
+
+
+@pytest.mark.parametrize("shell", ["bash", "pwsh", "cmd"])
+def test_a_generated_command_passes_the_path_to_the_program(tmp_path, monkeypatch, shell):
+    from reverse_api.engines.running import RunCommand
+
+    binary = shutil.which(shell)
+    if not binary or (shell == "cmd" and os.name != "nt"):
+        pytest.skip(f"no {shell} here")
+    folder = tmp_path / "work+one"
+    folder.mkdir()
+    engine = SimpleNamespace(scripts_dir=folder, output_language="php", _get_client_filename=lambda: "api_client.php")
+    with monkeypatch.context() as m:
+        m.setattr(sys, "platform", "win32")
+        command = RunCommand(engine).command()
+    if shell == "bash":
+        args = ["-c", 'php() { printf "%s" "$1"; }\n' + command]
+    elif shell == "pwsh":
+        args = ["-NoProfile", "-NonInteractive", "-Command", "function php { $args[0] }\n" + command]
+    else:
+        (tmp_path / "php.cmd").write_text("@echo %~1")
+        args = ["/d", "/c", command]
+    done = subprocess.run([binary, *args], cwd=tmp_path, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and done.stdout.strip() == (folder.resolve() / "api_client.php").as_posix()

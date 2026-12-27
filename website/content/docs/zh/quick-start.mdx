@@ -1,0 +1,88 @@
+---
+title: 快速上手
+pageTitle: 几分钟内把网站变成 API
+description: 从打开终端到运行你的第一个 client。
+---
+
+你需要先[安装 rae](/docs/installation)，准备好 Google Chrome 和一个可用的 agent。rae 默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
+
+<Steps>
+  <Step>
+    ### 打开 rae
+
+    ```bash
+    reverse-api-engineer
+    ```
+
+    上面是对话，下面是输入栏。输入 `/` 查看命令。
+  </Step>
+  <Step>
+    ### 说说你的需求
+
+    按一次 `Shift+Tab`，从 agent 切换到 **manual** 模式，由你自己浏览网站。然后输入你的需求：
+
+    ```text
+    列出所有在招职位，包括职位名称、团队和工作地点
+    ```
+
+    首次使用时，rae 会问你用哪个浏览器。选择 `rae`，就会打开一个独立的 Chrome，登录状态也会单独保存。
+  </Step>
+  <Step>
+    ### 像平时一样浏览
+
+    Chrome 打开后，页面会问你想访问哪个网站。
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="起始页询问你想为哪个网站生成 API"
+      caption="rae 在 Chrome 中打开的页面。"
+    />
+
+    输入网址，然后像平时一样搜索、翻到下一页、查看某个职位的详情。rae 会记录每一步背后的请求。
+
+    完成后关掉窗口。
+  </Step>
+  <Step>
+    ### 拿到 client
+
+    rae 会读取录制内容，编写并测试 client。回复末尾会给出 client 所在的文件夹。以默认的 Python 为例，目录结构如下：
+
+    <Files>
+      <Folder name="scripts/open_jobs" defaultOpen>
+        <File name="api_client.py" />
+        <File name="README.md" />
+      </Folder>
+    </Files>
+
+    还缺什么？在当前对话里接着说就行，比如“加上薪资”或“只要巴黎的职位”。
+  </Step>
+  <Step>
+    ### 运行 client
+
+    用 `/history` 查看每次运行的 ID。有了 ID，你就能在任意目录下运行 client：
+
+    ```bash
+    reverse-api-engineer run abc123def456
+    ```
+
+    代码归你，想导入、提交或修改都可以。
+  </Step>
+</Steps>
+
+## 让 agent 代你浏览
+
+在 **agent** 模式下，rae 会帮你浏览网站。如果不需要浏览器窗口，装好 Node.js 就能用：
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "All the open jobs, with title, team and location"
+```
+
+## 下一步
+
+<Cards>
+  <Card title="agent 模式" href="/docs/modes/agent" description="用一句话说清需求，拿到想要的结果。" />
+  <Card title="手动模式" href="/docs/modes/manual" description="适合需要登录或按特定步骤操作的网站。" />
+  <Card title="选择 agent" href="/docs/configuration/sdks" description="Claude、Codex、Cursor、OpenCode 等。" />
+  <Card title="在脚本中使用" href="/docs/cli/scripted-usage" description="用 JSON 输入和输出。" />
+</Cards>

@@ -17,13 +17,14 @@ import uuid
 from bisect import bisect_right
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import quote, quote_plus
 
 from ..paths import get_app_dir
-from .env_lines import decoded, filled, is_misread, readings, statements
+from .env_lines import decoded, filled, readings, saved_pairs, writer_finished
 
-STAND_IN_RE = re.compile(r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}(?![0-9a-f])")
+STAND_IN = r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}"
+STAND_IN_RE = re.compile(STAND_IN + r"(?![0-9a-f])")
 _MAX_VALUES = 20_000
 NOT_KEPT = "[credential-not-kept]"
 """Stands for a value past the most a vault holds: nothing can put that one back."""
@@ -62,7 +63,8 @@ def is_distinctive(value: str) -> bool:
     if _PLAIN_RE.fullmatch(value) and sum(c.isdigit() for c in value) < 16:
         return False
     digit, lower, upper = any(c.isdigit() for c in value), any(c.islower() for c in value), any(c.isupper() for c in value)
-    return (len(value) >= 10 and digit and (lower or upper)) or (len(value) >= 16 and lower and upper) or (len(value) >= 20 and digit)
+    size = len(value)
+    return size > 20 or (size >= 10 and digit and (lower or upper)) or (size >= 16 and lower and upper) or (size == 20 and digit)
 
 
 def is_a_phrase(value: str) -> bool:
@@ -102,11 +104,8 @@ def spellings(value: str) -> set[str]:
     escaped = json.dumps(value)[1:-1]
     twice = json.dumps(escaped)[1:-1]
     written = {
-        value,
-        escaped,
-        twice,
-        json.dumps(twice)[1:-1],  # JSON in JSON, in a log
-        repr(value)[1:-1],
+        value, escaped, twice, json.dumps(twice)[1:-1],  # JSON in JSON, in a log
+        repr(value)[1:-1], value.replace("\\", "\\\\").replace("'", "\\'"),
         json.dumps(repr(value)[1:-1])[1:-1],
         value.replace("/", "\\/"),
         value.replace("/", "\\\\/"),
@@ -144,8 +143,10 @@ def _key() -> bytes:
 class Vault:
     """Shared by rae and the browser's shield, each in its own process: values are only ever added, a line each."""
 
-    def __init__(self, path: Path, key: bytes) -> None:
-        self.path, self._hash_key = path, key
+    def __init__(self, path: Path, key: bytes, env_file: Path | None = None, owner: BinaryIO | None = None) -> None:
+        self.env_file = env_file
+        self.saved: bytes | None = None
+        self.path, self._hash_key, self.owner = path, key, owner
         self._stand_ins: dict[str, str] = {}
         self._values: dict[str, str] = {}
         self._read_to = 0
@@ -154,40 +155,79 @@ class Vault:
         self._alike: dict[str, str] = {}  # the last value that starts with each piece
         self._by_digest: dict[str, str] = {}
         self._phrases: dict[str, str] = {}  # the passwords hidden wherever they stand, in each spelling
+        self._numbers: dict[str, str] = {}
         self._plain: dict[str, str] = {}
         self._plain_starts: set[str] = set()
         self._plain_sizes: list[int] = []
         self._lock = threading.RLock()
 
     @classmethod
-    def create(cls) -> Vault:
-        folder = get_app_dir() / "vaults" / uuid.uuid4().hex
+    def create(cls, env_file: Path | None = None, *, run_id: str | None = None) -> Vault:
+        from ..paths import _validate_path_component
+        from ..runs.files import writer
+
+        if run_id:
+            _validate_path_component(run_id)
+        folder = get_app_dir() / "vaults" / ((run_id + "-" if run_id else "") + uuid.uuid4().hex)
         folder.mkdir(parents=True, mode=0o700)
         path, key = folder / "values.jsonl", _key()
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
-            f.write(json.dumps({"key": key.hex()}) + "\n")
-        return cls(path, key)
+            f.write(json.dumps({"key": key.hex(), "env": str(env_file.absolute()) if env_file else None}) + "\n")
+        return cls(path, key, env_file, writer(folder))
 
     @classmethod
     def open(cls, path: Path) -> Vault:
         with open(path, encoding="utf-8") as f:
-            return cls(path, bytes.fromhex(json.loads(f.readline())["key"]))
+            entry = json.loads(f.readline())
+        return cls(path, bytes.fromhex(entry["key"]), Path(entry["env"]) if entry.get("env") else None)
+
+    def refresh(self, raw: bytes | None = None) -> None:
+        """Learn credentials written since the last poll, including in a shell subprocess."""
+        from .masking import Masker
+
+        if raw is None:
+            if not self.env_file or self.env_file.is_symlink():
+                return
+            try:
+                raw = self.env_file.read_bytes()
+            except FileNotFoundError:
+                return
+        if self.saved == raw:
+            return
+        masker, texts = Masker(self), readings(raw)
+        for text in texts:
+            for name, value in saved_pairs(text):
+                self.hide(value, name, saved=True)
+                if name.lower().endswith(("cookie", "cookies")) and "=" in value:
+                    masker.cookies(value)
+                elif name.lower().endswith(("auth", "authorization")) and " " in value:
+                    masker.header("authorization", value)
+        if not STAND_IN_RE.search(texts[0]):
+            self.saved = raw
 
     def destroy(self) -> None:
+        if self.owner:
+            self.owner.close()
         shutil.rmtree(self.path.parent, ignore_errors=True)
 
     def _learn(self, stand_in: str, value: str, phrase: bool = False) -> None:
         self._values[stand_in] = value
         if phrase and value not in self._phrases:
             written = spellings(value)
-            self._phrases |= dict.fromkeys(written, stand_in)
+            self._phrases.update((word, self._stand_ins.get(word, stand_in)) for word in written)
             for spelling in written:
                 self._know(spelling, stand_in)
         if value in self._stand_ins:
             return
         self._stand_ins[value] = stand_in
         self._by_digest[stand_in[-10:]] = value
-        if is_distinctive(value):
+        # An exact value takes precedence over another credential's encoded spelling.
+        for index in (self._phrases, self._spelled, self._plain):
+            if value in index:
+                index[value] = stand_in
+        if value.isdigit() and 4 <= len(value) < _SHORTEST:
+            self._numbers[value] = stand_in
+        elif is_distinctive(value) or (value.isdigit() and len(value) >= _SHORTEST):
             for spelling in spellings(value):
                 self._know(spelling, stand_in)
         elif 4 <= len(value) <= _LONGEST_PLAIN:
@@ -243,7 +283,7 @@ class Vault:
         """Where to cut a text at the latest, up to ``end``: neither inside a known value nor after the start of one still to come."""
         with self._lock:
             self._catch_up()
-            known = sorted({*self._spelled, *self._plain})
+            known = sorted({*self._spelled, *self._plain, *self._numbers})
         longest, starts = max(map(len, known), default=0), {spelling[:3] for spelling in known}
         for start in range(max(len(text) - longest + 1, 0), len(text)):
             if start + 3 <= len(text) and text[start : start + 3] not in starts:
@@ -278,18 +318,21 @@ class Vault:
         """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
 
         ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path."""
-        from .judging import is_blank, is_saved_password, is_written_out, names_a_credential, names_a_password
+        from .judging import is_saved_credential, is_saved_password, is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
             return value
         with self._lock:
             self._catch_up()
-            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass") and not (saved and is_blank(value))
+            phrase = is_a_phrase(value) and (names_a_credential(label) or label.lower() == "pass")
             if saved:
                 phrase = phrase or (is_saved_password(label, value) and not _is_a_plain_word(value))
             else:
                 phrase = phrase or (names_a_password(label) and _is_a_particular_word(value) and is_written_out(label, value))
+            phrase = phrase and not value.isdigit()
             known = self._stand_ins.get(value)
+            if saved and value.isdigit() and not known and not is_saved_credential(label, value):
+                return value
             if known and (not phrase or value in self._phrases):
                 return known
             digest = hmac.new(self._hash_key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:10]
@@ -321,11 +364,14 @@ class Vault:
         """The text with every known value that cannot be anything else replaced, however it is encoded.
 
         ``up_to_date`` when what the other process added has just been read."""
-        if len(text) < _SHORTEST:
+        if len(text) < 4:
             return text
         with self._lock:
             if not up_to_date:
                 self._catch_up()
+            for number, stand_in in self._numbers.items():
+                if number in text:
+                    text = _without_number(text, number, stand_in)
             return self._without(text)
 
     def _without(self, text: str) -> str:
@@ -366,33 +412,6 @@ class Vault:
             return STAND_IN_RE.sub(lambda m: self._values.get(m[0]) or self._by_digest.get(m[0][-10:], m[0]), text)
 
 
-# Node takes backticks for quotes, python-dotenv does not.
-_IN_BACKTICKS_RE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*`([^`]*)`")
-
-
-def saved_pairs(text: str) -> list[tuple[str, str]]:
-    """The names and values of a ``.env`` that are long enough to be hidden."""
-    from ..checks.secrets import _parse_dotenv_line
-    from .judging import is_saved_credential
-
-    pairs = []
-    for line in statements(text):
-        if not (pair := _parse_dotenv_line(line)):
-            continue
-        pairs.append(pair)
-        name, value = pair
-        # Node ends a bare value at the first hash, even without a space.
-        if "#" in value and not line.partition("=")[2].lstrip().startswith(("'", '"', "`")):
-            short = value.partition("#")[0].rstrip()
-            if len(short) >= 6 and is_saved_credential(name, short):
-                pairs.append((name, short))
-    pairs += _IN_BACKTICKS_RE.findall(text)
-    return [(name, value) for name, value in pairs if len(value) >= 6]
-
-
-_LEFT_RE = re.compile(f"{STAND_IN_RE.pattern}|{re.escape(NOT_KEPT)}")
-
-
 class EnvFiller:
     """Puts the real values in the client's ``.env`` as soon as the agent has written it with stand-ins."""
 
@@ -400,7 +419,7 @@ class EnvFiller:
         self.vault, self.env_file = vault, env_file
         self._done = threading.Event()
         self._thread = threading.Thread(target=self._watch, name="rae-env-filler", daemon=True)
-        self._seen: tuple[int, int] | None = None
+        self._seen: bytes | None = None
         self._ended = False
         self.left_over: list[tuple[Path, str]] = []
 
@@ -428,54 +447,40 @@ class EnvFiller:
 
     def left(self) -> list[tuple[Path, str]]:
         """What is in the client's files now. A stand-in works only in ``.env``, and only when rae knows its value."""
-        from ..checks.secrets import _iter_scannable_files, _parse_dotenv_line, _read_text, _Unscannable
+        from .unresolved import remaining
 
-        found: dict[tuple[Path, str], None] = {}
-        for path in [self.env_file, *_iter_scannable_files(self.env_file.parent)]:
-            try:
-                text = _read_text(path)
-                lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-            except _Unscannable:
-                continue
-            found.update({(path, m[0]): None for line in lines for m in _LEFT_RE.finditer(line)})
-            if path == self.env_file:
-                pairs = filter(None, map(_parse_dotenv_line, statements(text)))
-                if any(is_misread(value) and self.vault.in_part(value) for _, value in pairs):
-                    found[path, MISREAD] = None
-        return list(found)
+        return remaining(self.env_file, self.vault)
 
     def _watch(self) -> None:
         while not self._done.wait(0.1):
             self.fill()
-
-    def _know_as_saved(self, raw: bytes) -> None:
-        """Before a command can print them: the values rae has put there, and the credentials the user has."""
-        from .judging import is_saved_credential
-
-        for text in readings(raw):
-            for name, value in saved_pairs(text):
-                if self.vault.knows(value) or is_saved_credential(name, value):
-                    self.vault.hide(value, name, saved=True)
 
     def fill(self) -> bool:
         """Whether the file holds its real values, or has none to get."""
         if self._ended:
             return True
         try:
-            stat = os.lstat(self.env_file)
-            if (stat.st_mtime_ns, stat.st_size) == self._seen or os.path.islink(self.env_file):
+            before = self.env_file.lstat()
+            if self.env_file.is_symlink() or not self.env_file.is_file():
                 return True
             read = self.env_file.read_bytes()
-            self._know_as_saved(read)
+            if read == self._seen:
+                return True
+            self.vault.refresh(read)
             text = decoded(read)
-            full = filled(text, self.vault.fill)
+            full = filled(text, self.vault)
             if full != text:
                 written = full.encode("utf-8")
-                self._know_as_saved(written)
+                self.vault.refresh(written)
+                if self._thread.ident is not None and not writer_finished(self.env_file):
+                    return False
+                current = self.env_file.lstat()
+                if not os.path.samestat(before, current) or before.st_ctime_ns != current.st_ctime_ns:
+                    return False
                 if self._ended or not _replace(self.env_file, read, written):
                     return False  # written again meanwhile
-                stat = os.lstat(self.env_file)
-            self._seen = (stat.st_mtime_ns, stat.st_size)
+                read = written
+            self._seen = read
             return True
         except FileNotFoundError:
             return True
@@ -489,7 +494,7 @@ def _replace(path: Path, read: bytes, written: bytes) -> bool:
     try:
         with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
             f.write(written)
-        if path.read_bytes() != read:
+        if path.is_symlink() or path.read_bytes() != read:
             return False
         os.replace(staged, path)
         return True

@@ -9,7 +9,6 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -27,6 +26,8 @@ class Exchange:
     page: str
     kind: str = "Other"
     request: dict[str, Any] = field(default_factory=dict)
+    posted_encoded: bool = False
+    """Whether the request's body is in base64, as Chrome gives one that is not text."""
     response: dict[str, Any] | None = None
     sent: list[tuple[str, str]] | None = None
     """The headers really sent and received, cookies included, which Chrome reports apart from the exchange."""
@@ -45,10 +46,12 @@ class Exchange:
     reported: bool = True
     """Whether Chrome reports its headers apart."""
     note: str = ""
+    unread: bool = False
     session: str = ""
     """The one its answer comes in."""
 
 
+_UNREAD = "rae could not read what this answer held"
 _UNSEEN = "loaded before the recording started: its method and headers are not known"
 
 
@@ -72,14 +75,17 @@ def _header(pairs: list[tuple[str, str]], wanted: str) -> str:
 
 
 def _cookies(pairs: list[tuple[str, str]], header: str) -> list[dict[str, str]]:
+    """The cookies of a Cookie or Set-Cookie header, their values as sent. http.cookies would drop them all for one it
+    cannot read, such as a JSON value, which browsers send."""
     found = []
     for name, value in pairs:
         if name.lower() != header:
             continue
-        try:
-            found += [{"name": key, "value": morsel.value} for key, morsel in SimpleCookie(value).items()]
-        except CookieError:
-            continue
+        parts = value.split(";")
+        for part in parts if header == "cookie" else parts[:1]:  # attributes follow the cookie in Set-Cookie
+            key, equals, held = part.partition("=")
+            if equals:
+                found.append({"name": key.strip(), "value": held.strip()})
     return found
 
 
@@ -248,11 +254,13 @@ class Recorder:
         task.add_done_callback(self._bodies.discard)
 
     async def _body(self, key: tuple[str, str], exchange: Exchange) -> None:
+        status = int((exchange.response or {}).get("status") or 0)
+        exchange.unread = exchange.size > 0 and status not in (204, 304) and exchange.request.get("method") != "HEAD"
         try:
             answer = await self.chrome.call("Network.getResponseBody", {"requestId": key[1]}, key[0])
         except DevToolsError:
             return  # no body, or its page is gone
-        exchange.body, exchange.encoded = answer.get("body"), bool(answer.get("base64Encoded"))
+        exchange.body, exchange.encoded, exchange.unread = answer.get("body"), bool(answer.get("base64Encoded")), False
 
     async def _body_so_far(self, key: tuple[str, str], exchange: Exchange) -> None:
         """What has come of an answer that is still coming, such as a stream."""
@@ -265,10 +273,15 @@ class Recorder:
 
     async def _post_data(self, key: tuple[str, str], exchange: Exchange) -> None:
         try:
-            whole = (await self.chrome.call("Network.getRequestPostData", {"requestId": key[1]}, key[0])).get("postData")
+            answer = await self.chrome.call("Network.getRequestPostData", {"requestId": key[1]}, key[0])
         except DevToolsError:
             return
-        exchange.request["postData"] = whole or exchange.request["postData"]
+        if whole := answer.get("postData"):
+            exchange.request["postData"], exchange.posted_encoded = whole, bool(answer.get("base64Encoded"))
+
+    def unread(self) -> int:
+        """How many answers a client could need came without what they held."""
+        return sum(exchange.unread and exchange.kind in ("Document", "Fetch", "XHR") for exchange in self.exchanges)
 
     async def settle(self, timeout: float = 5.0) -> None:
         """Reads what the answers still coming have so far, and waits for the bodies being read."""
@@ -297,8 +310,13 @@ class Recorder:
             handle.write(payload)
 
 
-def _size(body: str, encoded: bool) -> int:
-    return len(base64.b64decode(body)) if encoded else len(body.encode("utf-8", "surrogatepass"))
+def _size_and_encoding(body: str, encoded: bool) -> tuple[int, str | None]:
+    if encoded:
+        try:
+            return len(base64.b64decode(body, validate=True)), "base64"
+        except ValueError:
+            pass
+    return len(body.encode("utf-8", "surrogatepass")), None
 
 
 def _entry(exchange: Exchange) -> dict[str, Any]:
@@ -309,6 +327,8 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
     sent = exchange.sent or _pairs(request.get("headers") or {})
     received = exchange.received or _pairs(response.get("headers") or {})
     body = exchange.body if exchange.body is not None else "".join(text for _, text in exchange.streamed) or None
+    post_size, post_encoding = _size_and_encoding(str(request.get("postData") or ""), exchange.posted_encoded)
+    size, encoding = _size_and_encoding(body or "", exchange.encoded)
     total = max(0.0, ((exchange.ended or exchange.started) - exchange.started) * 1000) if exchange.started else 0.0
     waited = max(0.0, float((response.get("timing") or {}).get("receiveHeadersEnd") or 0.0))
     entry: dict[str, Any] = {
@@ -324,7 +344,7 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
             "cookies": _cookies(sent, "cookie"),
             "queryString": _named(parse_qsl(urlsplit(url).query, keep_blank_values=True)),
             "headersSize": -1,
-            "bodySize": len(str(request.get("postData") or "").encode()),
+            "bodySize": post_size,
         },
         "response": {
             "status": response.get("status", -1),
@@ -332,7 +352,7 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
             "httpVersion": version,
             "headers": _named(received),
             "cookies": _cookies(received, "set-cookie"),
-            "content": {"size": _size(body or "", exchange.encoded), "mimeType": response.get("mimeType") or "x-unknown"},
+            "content": {"size": size, "mimeType": response.get("mimeType") or "x-unknown"},
             "redirectURL": exchange.redirect,
             "headersSize": -1,
             "bodySize": -1,
@@ -343,14 +363,16 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
     }
     if request.get("postData") is not None:
         entry["request"]["postData"] = {"mimeType": _header(sent, "content-type"), "text": request["postData"], "params": []}
+        if post_encoding:
+            entry["request"]["postData"]["encoding"] = post_encoding
     if body is not None:
         entry["response"]["content"]["text"] = body
-        if exchange.encoded:
-            entry["response"]["content"]["encoding"] = "base64"
+        if encoding:
+            entry["response"]["content"]["encoding"] = encoding
     if address := response.get("remoteIPAddress"):
         entry["serverIPAddress"] = address
-    if exchange.note:
-        entry["comment"] = exchange.note
+    if notes := [note for note in (exchange.note, _UNREAD if exchange.unread else "") if note]:
+        entry["comment"] = "; ".join(notes)
     if exchange.failure:
         entry["response"]["_failureText"] = exchange.failure
     if exchange.messages:

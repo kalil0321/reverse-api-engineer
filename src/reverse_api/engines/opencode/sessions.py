@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2 as httpx
 
+from ..pricing import calculate_cost, get_model_pricing
+from .catalog import opencode_model_is_free
 from .client import is_transient_http_status, opencode_data, opencode_request
 from .events import _dict, _questions, _refused, content_text, debug_log, form_value, usage_of
 from .redact import redact_urls
@@ -40,6 +42,7 @@ class SessionTracker:
 
     def __init__(self, engineer: OpenCodeEngineer) -> None:
         self.engineer = engineer
+        self.model_info: dict[str, Any] = {}
         self._lineage: dict[str, bool] = {}  # other sessions seen: whether each descends from ours
         self._texts: dict[str, str] = {}  # "<message id>:<ordinal>" -> the text so far
         self._session_totals: dict[str, dict[str, float]] = {}  # each session's usage so far, OpenCode's own count
@@ -307,27 +310,35 @@ class SessionTracker:
         while none has reported any."""
         if not self._session_totals:
             return
-        totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write", "cost"), 0.0)
+        totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write"), 0.0)
+        model = self.engineer._model_ref()
+        provider, model_id = model["providerID"], model["id"]
+        free = provider == "ollama" or opencode_model_is_free(provider, model_id, self.model_info)
+        cost: float | None = 0.0
         for sid, usage in self._session_totals.items():
             before = self.engineer._baselines.get(sid, {})
-            for key in totals:
-                totals[key] += max(usage.get(key, 0.0) - before.get(key, 0.0), 0.0)
-
-        # A zero API cost is estimated only for a model with known prices: free models
-        # (opencode/big-pickle) and local Ollama ones really cost nothing.
-        from ..pricing import calculate_cost, get_model_pricing
-
-        model_id = self.engineer._model_ref()["id"]
-        cost = totals["cost"]
-        if cost == 0 and (totals["input"] or totals["output"]) and get_model_pricing(model_id) is not None:
-            cost = calculate_cost(
-                model_id=model_id,
-                input_tokens=int(totals["input"]),
-                output_tokens=int(totals["output"]),
-                cache_creation_tokens=int(totals["cache_write"]),
-                cache_read_tokens=int(totals["cache_read"]),
-                reasoning_tokens=int(totals["reasoning"]),
-            )
+            tokens = {key: max(usage.get(key, 0.0) - before.get(key, 0.0), 0.0) for key in totals}
+            for key, count in tokens.items():
+                totals[key] += count
+            if cost is None:
+                continue
+            # OpenCode also reports zero for models it cannot price.
+            paid = usage.get("cost", 0.0) - before.get("cost", 0.0)
+            if paid > 0 and (not before or "cost" in before):
+                cost += paid
+            elif free or (before and usage == before):
+                continue
+            elif get_model_pricing(model_id) is None or ("cost" not in usage and not any(tokens.values())):
+                cost = None
+            else:
+                cost += calculate_cost(
+                    model_id=model_id,
+                    input_tokens=int(tokens["input"]),
+                    output_tokens=int(tokens["output"]),
+                    cache_creation_tokens=int(tokens["cache_write"]),
+                    cache_read_tokens=int(tokens["cache_read"]),
+                    reasoning_tokens=int(tokens["reasoning"]),
+                )
         self.engineer.usage_metadata.update(
             {
                 "input_tokens": int(totals["input"]),
@@ -348,6 +359,7 @@ class SessionTracker:
                 self._session_totals[sid] = usage_of(_dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))))
             except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
                 debug_log(f"Usage of {sid} unknown: {e}")
+                self._session_totals.setdefault(sid, {})
         self.update_usage()
 
     async def answer_form(self, client: httpx.AsyncClient, form: dict[str, Any]) -> None:

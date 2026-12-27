@@ -338,8 +338,7 @@ class AgyEngineer(BaseEngineer):
         resume_session = self.resume_session
         last_result: dict[str, Any] | None = None
         client_path = self.scripts_dir / self._get_client_filename()
-        # A fresh run must write its own client: one left by an earlier run does not count.
-        stale = client_path.stat().st_mtime_ns if self.is_fresh and client_path.exists() else None
+        self.existing.remember()
 
         try:
             while True:
@@ -350,8 +349,8 @@ class AgyEngineer(BaseEngineer):
                 failure = str(res["error"]) if res.get("error") else None
                 if failure is None and not client_path.exists():
                     failure = f"agy finished without writing {client_path.name} in {self.scripts_dir}"
-                elif failure is None and last_result is None and stale is not None and client_path.stat().st_mtime_ns == stale:
-                    failure = f"agy finished without rewriting {client_path.name}; the one there is from an earlier run"
+                elif failure is None and last_result is None:
+                    failure = self.existing.rewrite_error()
                 if failure is not None:
                     self.ui.error(failure)
                     self.message_store.save_error(failure)

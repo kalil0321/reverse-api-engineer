@@ -1,0 +1,79 @@
+---
+title: Modèles, effort et coût
+pageTitle: Choisir un modèle d’IA et limiter les coûts
+description: Choisissez un modèle pour une tâche, réglez l’effort de raisonnement et fixez un plafond de dépenses.
+---
+
+Utilisez `--model` pour essayer un modèle sur une seule tâche sans modifier votre choix enregistré. Simulez une exécution avec le SDK par défaut, celui de Claude.
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "Liste les prix sur https://example.com/catalog" \
+  --model claude-sonnet-5-6 --effort high
+```
+
+Cherchez `"model": "claude-sonnet-5-6"` dans `would_run`. Les conditions d’accès et les tarifs dépendent de votre fournisseur.
+
+## Choisir un modèle
+
+Ouvrez `/model` pour Claude ou `/settings` pour les [autres SDK](/docs/configuration/sdks). Pour une nouvelle tâche `agent` ou `batch`, l’option `-m` ou `--model` transmet un identifiant de modèle au SDK déjà sélectionné.
+
+Pour `engineer`, utilisez le réglage qui correspond à votre SDK.
+
+| SDK | Comment changer de modèle |
+| --- | --- |
+| Claude, Codex, Cursor, Antigravity SDK | Passez l’option `--model`. |
+| Copilot, OpenCode | Définissez `copilot_model` ou `opencode_model`. Toute valeur non vide, y compris celle par défaut, prime sur `--model`. |
+| Hermes, agy | Utilisez `hermes_model` ou `agy_model`. Le mode engineer ignore `--model` pour ces deux backends. |
+| [Mode engineer isolé](/docs/configuration/isolated-runs) | `--model` prime sur `isolated_model`. |
+
+### Claude
+
+| Famille | Modèles proposés |
+| --- | --- |
+| Sonnet | `claude-sonnet-5-6` (par défaut), `claude-sonnet-5-5` |
+| Opus | `claude-opus-5-6`, `claude-opus-5-5`, `claude-opus-4-6` |
+| Haiku | `claude-haiku-5-5` |
+
+La CLI accepte aussi `claude-sonnet-4-6`, `claude-haiku-4-5` et les autres identifiants qui respectent le format des noms de modèles Claude.
+
+### Codex
+
+Gardez le modèle par défaut de votre compte ou choisissez-en un sous **codex model**. Si le nouveau modèle ne propose pas le niveau d’effort enregistré, ce réglage est réinitialisé.
+
+### OpenCode
+
+1. Connectez votre fournisseur, par exemple OpenRouter, dans OpenCode.
+2. Ouvrez **opencode provider / model** et choisissez un fournisseur connecté et un modèle capable d’appeler des outils. Le menu indique les modèles gratuits du catalogue.
+3. Lancez votre tâche. rae vérifie à nouveau cette combinaison avant de créer une session et peut vous suggérer d’autres choix.
+
+Avec le fournisseur par défaut `opencode`, le nom complet d’un modèle peut désigner un fournisseur connecté. Le préfixe `ollama/` a sa propre [configuration locale](/docs/configuration/sdks).
+
+## Régler l’effort de raisonnement
+
+Utilisez `/effort` pour Claude ou Codex. Sur les modèles Claude compatibles, `Ctrl+E` fait défiler les niveaux.
+
+Pour `agent`, `engineer` et `batch`, l’option `--effort` s’applique au processus en cours. rae refuse les niveaux inconnus et les SDK qui ne gèrent pas l’effort. Certains modèles proposent moins de choix.
+
+| SDK | Niveaux acceptés par la CLI |
+| --- | --- |
+| `claude` | `low`, `medium`, `high`, `xhigh`, `max`. Sonnet 4 et Opus 4.6 excluent `xhigh`. Opus 4.5 s’arrête à `high`. Haiku 4 n’accepte aucun réglage d’effort. |
+| `codex` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`. Utilisez `/effort` pour voir les choix proposés par le modèle. |
+| `antigravity` | `minimal`, `low`, `medium`, `high`, `xhigh`. La clé correspondante est `antigravity_thinking_level`. |
+
+## Limiter les dépenses
+
+Avec Claude ou OpenCode, utilisez `--max-cost` pour arrêter une exécution classique en mode `agent` ou `engineer` dès que l’estimation de coût reçue atteint votre plafond.
+
+```bash
+reverse-api-engineer engineer abc123def456 -p "Précise la devise de chaque prix" --max-cost 0.50 --json
+```
+
+Utilisez votre propre identifiant d’enregistrement et un montant fini en dollars strictement supérieur à zéro. Dans une session, le plafond s’applique séparément à chaque exécution que vous lancez ou reprenez. Dans un [lot](/docs/cli/batch), il s’applique à chaque tâche.
+
+<Callout type="warn" title="La consommation est connue après l’appel">
+Un appel en cours peut vous faire dépasser le plafond. Un résultat `budget_exceeded` peut inclure la consommation et le chemin d’un client inachevé. Si la consommation est absente ou le coût estimé nul, vous ne pouvez pas en déduire ce que le fournisseur facturera.
+</Callout>
+
+## Précisions
+
+Sans réglage explicite, le modèle utilise son niveau d’effort par défaut. Pour Claude, l’interface affiche par défaut `medium` pour Sonnet 5.6, Opus 5.6, Opus 5.5 et Haiku 5.5. Elle affiche `high` pour les autres modèles qui gèrent l’effort.

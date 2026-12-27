@@ -142,14 +142,15 @@ def engineer(
         _write_json_line,
         _write_json_stdout,
     )
-    from .dryrun import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
+    from ..paths import is_run_id
+    from .dryrun import build_engineer_dry_run_payload, build_isolated_dry_run_payload
 
     set_process_title()
     choose_credentials(show_credentials)
     policy = isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
-    shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
+    shown_id = (run_id or "") if policy is None or (run_id and is_run_id(run_id)) else ""
     if refused := choose_effort(effort, model, isolated=policy is not None) or choose_sandbox(sandbox, isolated=policy is not None):
         end_as_misuse(
             refused,

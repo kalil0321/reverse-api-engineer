@@ -1,0 +1,79 @@
+---
+title: 模型、推理强度和费用
+pageTitle: 选择 AI 模型并设置费用上限
+description: 为任务选择模型、调整推理强度、设置费用上限。
+---
+
+用 `--model` 可以为单次任务试用其他模型，不会改变已保存的选择。下面用默认的 Claude SDK 预览运行计划。
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "List prices at https://example.com/catalog" \
+  --model claude-sonnet-5-6 --effort high
+```
+
+在 `would_run` 里找 `"model": "claude-sonnet-5-6"`。能否使用模型以及如何收费，由服务商决定。
+
+## 选择模型
+
+使用 Claude 时打开 `/model`，使用[其他 SDK](/docs/configuration/sdks) 时打开 `/settings`。启动新的 `agent` 或 `batch` 任务时，用 `-m` 或 `--model` 把模型 ID 传给已选的 SDK。
+
+使用 `engineer` 时，按下表中对应 SDK 的方式指定模型。
+
+| SDK | 如何覆盖模型设置 |
+| --- | --- |
+| Claude、Codex、Cursor、Antigravity SDK | 传入 `--model`。 |
+| Copilot、OpenCode | 设置 `copilot_model` 或 `opencode_model`。只要设置非空（包括默认值），就优先于 `--model`。 |
+| Hermes、agy | 使用 `hermes_model` 或 `agy_model`。使用这些后端时，engineer 会忽略 `--model`。 |
+| [隔离模式下的 engineer](/docs/configuration/isolated-runs) | `--model` 会覆盖 `isolated_model`。 |
+
+### Claude
+
+| 系列 | 菜单里的模型 |
+| --- | --- |
+| Sonnet | `claude-sonnet-5-6`（默认）、`claude-sonnet-5-5` |
+| Opus | `claude-opus-5-6`、`claude-opus-5-5`、`claude-opus-4-6` |
+| Haiku | `claude-haiku-5-5` |
+
+CLI 也接受 `claude-sonnet-4-6`、`claude-haiku-4-5` 和其他符合 Claude 命名规则的 ID。
+
+### Codex
+
+你可以沿用账号的默认模型，也可以在 **codex model** 里选择模型。如果新模型不支持已保存的推理强度，菜单会清除这项设置。
+
+### OpenCode
+
+1. 在 OpenCode 里连接你的服务商，比如 OpenRouter。
+2. 打开 **opencode provider / model**，选择已连接的服务商和支持工具调用的模型。菜单会标出目录中的免费选项。
+3. 启动任务。rae 会在创建会话前再次验证服务商和模型是否匹配，也可能推荐其他选项。
+
+使用默认的 `opencode` 服务商时，带服务商前缀的完整模型名可以指定已连接的服务商。`ollama/` 前缀有单独的[本地配置方法](/docs/configuration/sdks)。
+
+## 设置推理强度
+
+使用 Claude 或 Codex 时，用 `/effort` 设置推理强度。在支持这项功能的 Claude 模型上，按 `Ctrl+E` 可以循环切换强度。
+
+对于 `agent`、`engineer` 和 `batch`，`--effort` 只对当前进程生效。如果指定的强度未知，或 SDK 不支持调节推理强度，rae 会拒绝运行。具体模型可选的档位可能更少。
+
+| SDK | CLI 接受的档位 |
+| --- | --- |
+| `claude` | `low`、`medium`、`high`、`xhigh`、`max`。Sonnet 4 和 Opus 4.6 不支持 `xhigh`。Opus 4.5 最高支持 `high`。Haiku 4 不支持设置推理强度。 |
+| `codex` | `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra`。用 `/effort` 查看当前模型实际支持的档位。 |
+| `antigravity` | `minimal`、`low`、`medium`、`high`、`xhigh`。对应的配置键为 `antigravity_thinking_level`。 |
+
+## 限制费用
+
+使用 Claude 或 OpenCode 时，可以用 `--max-cost` 设置上限。上报的预估费用达到上限后，rae 会停止普通的 `agent` 或 `engineer` 任务。
+
+```bash
+reverse-api-engineer engineer abc123def456 -p "Include the currency for each price" --max-cost 0.50 --json
+```
+
+请换成你自己的录制 ID，金额以美元计，必须是大于零的有限数值。在会话里，每次启动或重新打开任务都会单独计算限额。[批量运行](/docs/cli/batch)时，限额对每个任务分别生效。
+
+<Callout type="warn" title="调用结束后才会收到用量数据">
+正在进行的调用可能让费用超出上限。`budget_exceeded` 结果里可能包含用量和未完成的 client 路径。没有用量数据或预估费用为零，都不能说明服务商实际会收多少钱。
+</Callout>
+
+## 更多细节
+
+如果不指定推理强度，模型会使用自己的默认值。显示 Claude 的推理强度时，rae 假定 Sonnet 5.6、Opus 5.6、Opus 5.5 和 Haiku 5.5 为 `medium`，其他支持调节推理强度的模型则显示为 `high`。

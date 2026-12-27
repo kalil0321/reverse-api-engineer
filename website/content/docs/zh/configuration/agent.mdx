@@ -1,0 +1,117 @@
+---
+title: 浏览器选项
+pageTitle: 选择浏览器配置并记录网络请求
+description: 选择浏览器的用户配置，决定是否保存网络请求以便以后复用。
+---
+
+选浏览器时，先想好你是否需要用自己的 Chrome 用户配置，或是想保留录制文件供以后复用。下面以招聘网站为例，预览选择结果，无需启动浏览器。
+
+```bash
+reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "List open roles"
+```
+
+查看 `would_run.agent_provider`。你可以在 `/settings` 里修改 **agent provider**，也可以在 [config.json](/docs/configuration/reference) 里设置 `agent_provider`。[手动模式](/docs/modes/manual)有单独的浏览器设置。
+
+| 浏览器提供方 | 浏览器工具 | 是否保存网络记录（HAR） |
+| --- | --- | --- |
+| `chrome-mcp`（默认） | 通过模型上下文协议（MCP）使用 Chrome DevTools | 否 |
+| `auto` | 通过 MCP 使用 Playwright | 录制成功就会保存 |
+| `agent-browser` | Vercel 的命令行工具 | rae 会让 agent 录制 |
+
+## 隐藏凭据
+
+使用 `auto`、`chrome-mcp` 或 `engineer` 时，rae 默认会把识别出的 Cookie、令牌、密钥和密码替换为占位符，再交给模型。
+HAR 和 client 的 `.env` 仍保存真实值，请妥善保管。
+如果完成的 client 里还留有占位符，运行会失败。
+
+不要在 prompt 或起始网址中填写凭据。模型仍能看到截图、页面内容、邮箱地址、用户名和之前的消息。
+较短的密码、常用词和工具报错中的凭据可能仍然可见。`agent-browser` 和远程 OpenCode 服务器不受保护。
+使用 agy、Antigravity、Hermes、外部 OpenCode 服务器，或在 Windows 上使用 Codex、Copilot、Cursor 时，模型也可能看到命令的原始输出。
+Cursor 的输出目录位于 `/tmp` 下时也一样。
+
+`--show-credentials` 对本次命令及其打开的会话关闭隐藏功能，直到你在 `/settings` 中修改设置。
+要默认关闭，请设置 `"hide_credentials": false`。
+
+## 使用 Chrome
+
+`chrome-mcp` 需要 Node.js 20.19 或更高版本。加上 `--headless` 后，rae 会用全新的用户配置启动独立的 Chrome，跳过自动连接，也会忽略已配置的浏览器地址。
+
+<Callout type="warn" title="选好要共享的用户配置">
+使用带窗口的浏览器时，任务可以访问这份 Chrome 用户配置中已登录的账号。请使用专门的测试配置。调试地址能用来控制浏览器，请勿公开。
+</Callout>
+
+<Tabs items={['本机 Chrome', 'DevTools 地址']}>
+  <Tab value="本机 Chrome">
+    1. 打开 Chrome 146 或更高版本。在 `chrome://inspect/#remote-debugging` 开启远程调试，并保持 Chrome 运行。
+    2. 试一次不带 `--headless` 的 dry run。
+
+    ```bash
+    reverse-api-engineer agent --dry-run -p "List open roles at https://example.com/jobs"
+    ```
+
+    查看结果里有没有 `chrome-mcp:auto-connect`。rae 会查找 Chrome 的端口文件并测试连接。正式启动任务时，请在 Chrome 弹出提示时允许连接。
+  </Tab>
+  <Tab value="DevTools 地址">
+    如果用的是专门为任务准备的 Chrome，比如容器里的 Chrome，请在 `/settings` 里设置 **chrome browser url**，或把它的 DevTools 地址写入配置文件。
+
+    ```json
+    {
+      "chrome_browser_url": "http://127.0.0.1:9222"
+    }
+    ```
+
+    `RAE_CHROME_BROWSER_URL` 优先级更高。这个地址也适用于手动模式里的 `mine`。要恢复自动连接，请同时清除配置项和环境变量。
+  </Tab>
+</Tabs>
+
+## 用 Playwright 保存录制文件
+
+```json
+{
+  "agent_provider": "auto"
+}
+```
+
+选择 `auto`，就能在 [engineer 模式](/docs/modes/engineer)下复用录制的请求，无需设置 Chrome 自动连接。Playwright 的 Node.js 服务器可以独立运行，不依赖 Python 的 manual 可选依赖包。
+
+即使使用不同的 `RAE_HOME` 目录，Playwright 也会共用已保存的用户配置，headless 模式也一样。在 sandbox 里或已保存的配置不可用时，rae 会请求一份全新的配置。
+
+## 使用 Vercel 的 agent-browser
+
+```json
+{
+  "agent_provider": "agent-browser"
+}
+```
+
+这种方式通过 shell 命令操作浏览器，无需浏览器 MCP 服务器。装好命令行工具后，可以用下面的命令进行设置。
+
+| 命令 | 使用场景 |
+| --- | --- |
+| `agent-browser install` | 首次下载浏览器。 |
+| `agent-browser install --with-deps` | 在 Linux 上一并安装系统依赖。 |
+| `agent-browser doctor` | 排查浏览器或权限问题。 |
+| `agent-browser skills list` | 查看有哪些可用的指令。 |
+| `agent-browser skills get core --full` | 阅读核心指令。 |
+
+rae 会让 agent 阅读核心指令，使用以本次运行命名的会话，并负责开始和停止 HAR 录制。你可以用 `agent_browser_notes` 补充指令。查看结果里的 `har_path` 就能确认是否有录制文件。
+
+## 更多细节
+
+### 浏览器工具
+
+使用 MCP 需要 Node.js、npm 和 npx。在本机启动时，rae 会尝试把 `chrome-devtools-mcp@1.12.0` 和 `rae-playwright-mcp@0.0.9` 缓存到 `~/.reverse-api/node`。如果本地没有副本，就用 npx。
+
+### Chrome 检查
+
+自动连接检查只测试能否连通。它会跳过 Chrome 版本检查，也不强制要求最低 Node.js 版本。`chrome-mcp:browser-url` 检查会请求 `/json/version`，查找 `webSocketDebuggerUrl`。
+
+省略协议时，rae 默认使用 HTTP。对于 localhost 以外的 HTTP 主机名，rae 会尝试将其解析为 IPv4 地址。HTTPS 主机名保持不变。
+
+### rae 如何查找 agent-browser
+
+1. 实际运行时，rae 会调用 `PATH` 中该命令的帮助选项来测试命令是否可用。如果命令存在但帮助检查失败，准备过程可能会中止。
+2. 如果找不到命令，rae 会提示将通过 npm 全局安装 `agent_browser_npx_package` 指定的包。
+3. 如果安装失败，或 `PATH` 里还是找不到命令，rae 会尝试使用 npx。
+
+dry run 会跳过安装。如果 `PATH` 里有 `agent-browser`，浏览器检查就会把 Node.js 和 npx 视为可选项。你的 SDK 可能仍然需要它们。

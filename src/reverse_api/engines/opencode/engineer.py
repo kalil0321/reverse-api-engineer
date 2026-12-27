@@ -190,6 +190,7 @@ class OpenCodeEngineer(BaseEngineer):
                 self._location,
                 wait=MODEL_WAIT * (3 if server.started else 1),
                 aliases=self.MODEL_MAP,
+                model_info=self.sessions.model_info,
             )
             if self.opencode_provider == "ollama" and ollama_setup is None:
                 self.opencode_ui.compatibility_warning(
@@ -280,7 +281,7 @@ class OpenCodeEngineer(BaseEngineer):
 
     def _let_go(self) -> None:
         for file in answer_for(None):
-            why = "OpenCode's copy of what a command printed may hold credentials, delete it yourself:"
+            why = "rae could not check this OpenCode output, which may hold credentials:"
             self.ui.console.print(f"  [yellow]{why}[/yellow] {escape(str(file))}")
         if self._sandbox:
             stop_managed_opencode_server()
@@ -289,6 +290,8 @@ class OpenCodeEngineer(BaseEngineer):
     def _hold(self) -> None:
         """A sandboxed run gets a server of its own: one already running would do as its own settings say."""
         if not self.sandboxed:
+            if self.privacy and is_local_url(self.BASE_URL):
+                self._directory = str(self.scripts_dir)
             return
         self._get_opencode_mcp_config()  # names the browser server
         self._sandbox = OpenCodeSandbox(self.run_id, [self.scripts_dir], self.work_dir, self._capture_dirs(), self._start_url(), self.mcp_name)

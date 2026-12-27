@@ -30,12 +30,35 @@ OUTPUT_LANGUAGE_EXTENSIONS = {
 SCRIPT_EXTENSIONS = frozenset(OUTPUT_LANGUAGE_EXTENSIONS.values())
 
 
-def client_languages(run_id: str, output_dir: str | None) -> list[str]:
-    """The languages a run has a client in, the last written first. Creates no folder."""
+def preferred_client(folder: Path, run: dict[str, Any] | None) -> tuple[str, Path] | None:
+    """The recorded client in this folder, otherwise its most recently written client."""
+    paths = (run or {}).get("paths")
+    recorded = paths.get("script_path") if isinstance(paths, dict) else None
+    candidates = {name: folder / f"api_client{extension}" for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items()}
+    files = {name: path for name, path in candidates.items() if path.is_file()}
+    if isinstance(recorded, str):
+        for name, path in files.items():
+            if path == Path(recorded):
+                return name, path
+    return max(files.items(), key=lambda item: item[1].stat().st_mtime_ns, default=None)
+
+
+def client_language(run_id: str, output_dir: str | None) -> str | None:
+    from ..paths import _validate_path_component
+    from . import context
+
+    _validate_path_component(run_id)
     folder = get_base_output_dir(output_dir) / "scripts" / run_id
-    clients = {name: folder / f"api_client{extension}" for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items()}
-    there = {name: path.stat().st_mtime for name, path in clients.items() if path.exists()}
-    return sorted(there, key=lambda name: there[name], reverse=True)
+    client = preferred_client(folder, context.session_manager.get_run(run_id))
+    return client[0] if client else None
+
+
+def skip_sync_path(relative_path: Path) -> bool:
+    """Files and folders left out of the project copy."""
+    name = relative_path.name
+    if {"node_modules", "__pycache__", ".cc-writes"} & set(relative_path.parts):
+        return True
+    return name.endswith(".tmp") or ".tmp." in name or (name.startswith(".") and name.endswith(".swp")) or name.startswith("~")
 
 
 def resolve_run(identifier: str, session_manager: SessionManager, *, interactive: bool = True) -> dict:
@@ -120,7 +143,7 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
         base_dir = get_base_output_dir(output_dir)
         scripts_dir = base_dir / "scripts" / run_id
 
-    if not scripts_dir.exists():
+    if not scripts_dir.is_dir():
         return []
 
     # Support files, never the client. Folder names are not filtered: a parent may well be called target or bin.

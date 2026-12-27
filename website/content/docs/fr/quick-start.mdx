@@ -1,0 +1,88 @@
+---
+title: Démarrage rapide
+pageTitle: Transformer un site web en API en quelques minutes
+description: Ouvrez un terminal et créez votre premier client prêt à l’emploi.
+---
+
+Vous devez avoir [installé rae](/docs/installation) et Google Chrome, et disposer d’un agent pour faire le travail. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
+
+<Steps>
+  <Step>
+    ### Lancez rae
+
+    ```bash
+    reverse-api-engineer
+    ```
+
+    La conversation s’affiche en haut et la barre de saisie en bas. Tapez `/` pour voir les commandes.
+  </Step>
+  <Step>
+    ### Formulez votre demande
+
+    Appuyez une fois sur `Shift+Tab` pour passer du mode agent au mode **manual**. Vous naviguez alors vous-même. Saisissez votre demande :
+
+    ```text
+    toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu
+    ```
+
+    La première fois, rae vous demande quel navigateur utiliser. Choisissez `rae` pour ouvrir une instance distincte de Chrome qui conserve ses propres sessions.
+  </Step>
+  <Step>
+    ### Naviguez comme d’habitude
+
+    Chrome s’ouvre sur une page qui vous demande quel site visiter.
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="La page où vous choisissez le site pour lequel créer une API"
+      caption="La page que rae ouvre dans Chrome."
+    />
+
+    Saisissez l’adresse du site, puis faites comme d’habitude : lancez une recherche, passez à la page suivante, consultez une offre. rae enregistre les requêtes envoyées à chaque étape.
+
+    Fermez la fenêtre quand vous avez terminé.
+  </Step>
+  <Step>
+    ### Récupérez votre client
+
+    rae lit l’enregistrement, écrit le client et le teste. Le chemin du dossier figure à la fin de la réponse. Avec Python, le langage par défaut, voici ce que vous obtenez :
+
+    <Files>
+      <Folder name="scripts/open_jobs" defaultOpen>
+        <File name="api_client.py" />
+        <File name="README.md" />
+      </Folder>
+    </Files>
+
+    Il manque quelque chose ? Dites-le dans la même conversation : « ajoute le salaire », « uniquement les offres à Paris ».
+  </Step>
+  <Step>
+    ### Exécutez le client
+
+    La commande `/history` donne l’identifiant de chaque exécution. Utilisez cet identifiant depuis n’importe quel dossier :
+
+    ```bash
+    reverse-api-engineer run abc123def456
+    ```
+
+    Le code vous appartient : importez-le, ajoutez-le à votre dépôt, modifiez-le.
+  </Step>
+</Steps>
+
+## Laisser un agent naviguer à votre place
+
+En mode **agent**, rae navigue pour vous. Pour l’utiliser sans fenêtre, il suffit d’installer Node.js :
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "Toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu"
+```
+
+## Pour aller plus loin
+
+<Cards>
+  <Card title="Mode agent" href="/docs/modes/agent" description="Obtenez un bon résultat en une phrase." />
+  <Card title="Mode manuel" href="/docs/modes/manual" description="Pour les sites qui demandent une connexion ou un parcours précis." />
+  <Card title="Choisir votre agent" href="/docs/configuration/sdks" description="Claude, Codex, Cursor, OpenCode et bien d’autres." />
+  <Card title="Utiliser rae dans vos scripts" href="/docs/cli/scripted-usage" description="Du JSON en entrée et en sortie." />
+</Cards>

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..system.files import names_another
@@ -21,8 +22,6 @@ _LARGEST = 200 * 1024 * 1024
 _ALONE = 8 * 1024 * 1024
 """The most one process masks by itself: starting others takes longer than it saves."""
 _HELPERS = 4
-# Written by a build and the same for every visitor: only values known from elsewhere are looked for.
-_BUILT = frozenset({".css", ".map"})
 
 
 def _is_binary(raw: bytes) -> bool:
@@ -51,34 +50,27 @@ def _decoded(raw: bytes) -> tuple[str, str] | None:
     return None if _is_binary(raw) else (raw.decode("latin-1"), "utf-8")
 
 
-def masked_file(source: Path, destination: Path, masker: Masker) -> None:
-    """A masked copy of a text file; a binary one is copied as it is, and one too large to check is left out."""
-    if source.stat().st_size > _LARGEST:
+def masked_file(source: Path, destination: Path, masker: Masker, mask: Callable[[str], str] | None = None, *, again: bool = False) -> None:
+    """A masked copy of a text file; a binary one is copied as it is, and one too large to check is left out.
+
+    ``again`` for one masked before: only the values known since are looked for."""
+    if source.is_symlink() or source.stat().st_size > _LARGEST:
         return
     raw = source.read_bytes()
     if (decoded := _decoded(raw)) is None:
-        destination.write_bytes(raw)
+        if mask is None:
+            destination.write_bytes(raw)
         return
     text, encoding = decoded
     masked = None
-    if source.suffix == ".har":
+    if source.suffix == ".har" and mask is None:
         try:
-            masked = masker.har(json.loads(text))
+            masked = (masker.har_again if again else masker.har)(json.loads(text))
         except (ValueError, AttributeError, TypeError, RecursionError):
             pass  # cut short: read as any other text
     if masked is None:
-        masked = masker.vault.without_known(text) if source.suffix in _BUILT else masker.text(text)
+        masked = (mask or (masker.without_known if again else masker.text))(text)
     destination.write_bytes(masked.encode(encoding, "surrogatepass"))
-
-
-def _check_leftovers(folder: Path) -> None:
-    """An open file can stop cleanup before it reaches a link deeper in the copy."""
-    for path in folder.iterdir():
-        info = path.lstat()
-        if names_another(info) or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1):
-            raise OSError(f"Remove the link at {path} before copying the recording.")
-        if stat.S_ISDIR(info.st_mode):
-            _check_leftovers(path)
 
 
 def _file_in_use(error: OSError) -> bool:
@@ -93,11 +85,11 @@ def _prepare_copy(folder: Path) -> None:
         return
     if names_another(original) or not stat.S_ISDIR(original.st_mode):
         raise OSError(f"Choose a folder for the recording that is not a link or junction: {folder}")
-    for _ in range(3):
+    for attempt in range(3):
         try:
             shutil.rmtree(folder)
         except OSError as error:
-            if not _file_in_use(error):
+            if attempt == 2 or not _file_in_use(error):
                 raise
             time.sleep(0.1)
             current = folder.lstat()
@@ -106,23 +98,27 @@ def _prepare_copy(folder: Path) -> None:
         else:
             folder.mkdir(mode=0o700)
             return
-    _check_leftovers(folder)
 
 
 def masked_copy(source: Path, destination: Path, masker: Masker) -> None:
-    """A masked copy of a recording's folder. The HAR goes first: it says which values the other files may repeat."""
+    """A masked copy of a recording's folder. Any file may name a credential that another repeats, so none is shown before all are read."""
     _prepare_copy(destination)
-    pairs = [(p, destination / p.relative_to(source)) for p in sorted(source.rglob("*")) if p.is_file() and not p.is_symlink()]
-    for _, copy in pairs:
-        copy.parent.mkdir(parents=True, exist_ok=True)
-    recordings = [pair for pair in pairs if pair[0].suffix == ".har"]
-    _mask_all(recordings, masker)
-    others = [pair for pair in pairs if pair[0].suffix != ".har"]
-    # Several writers may not share a file on Windows.
-    if sys.platform == "win32" or sum(p.stat().st_size for p, _ in others) < _ALONE:
-        _mask_all(others, masker)
-    else:
-        _mask_together(others, masker)
+    paths = [p for p in sorted(source.rglob("*")) if not p.is_symlink() and p.is_file()]
+    staging = Path(tempfile.mkdtemp(dir=masker.vault.path.parent))
+    try:
+        pairs = [(path, staging / f"{at}{path.suffix}") for at, path in enumerate(paths)]
+        # Several writers may not share a file on Windows.
+        if sys.platform == "win32" or sum(p.stat().st_size for p in paths) < _ALONE:
+            _mask_all(pairs, masker)
+        else:
+            _mask_together(pairs, masker)
+        for path, staged in pairs:
+            if staged.exists():
+                copy = destination / path.relative_to(source)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                masked_file(staged, copy, masker, again=True)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _mask_all(pairs: list[tuple[Path, Path]], masker: Masker) -> None:
@@ -162,7 +158,7 @@ def _mask_together(pairs: list[tuple[Path, Path]], masker: Masker) -> None:
                 helper.wait()
 
 
-def mask_in_place(path: Path, masker: Masker) -> bool:
+def mask_in_place(path: Path, masker: Masker, mask: Callable[[str], str] | None = None) -> bool:
     """Masks a file a browser tool wrote for the agent. False when it was left as it is, too large or compressed."""
     if path.is_symlink():
         raise OSError(f"{path} is a link")
@@ -171,7 +167,7 @@ def mask_in_place(path: Path, masker: Masker) -> bool:
     staging = Path(tempfile.mkdtemp(prefix=".rae-", dir=path.parent))
     try:
         staged = staging / path.name
-        masked_file(path, staged, masker)
+        masked_file(path, staged, masker, mask)
         if not staged.exists():
             return False
         shutil.copymode(path, staged)

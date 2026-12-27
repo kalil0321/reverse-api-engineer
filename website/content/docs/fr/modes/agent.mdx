@@ -1,0 +1,59 @@
+---
+title: Mode agent
+pageTitle: Automatiser la rétro-ingénierie des API web
+description: Décrivez ce que vous voulez. Un agent parcourt le site et écrit le client.
+---
+
+En mode agent, une phrase suffit. Un agent ouvre le site, repère les requêtes qu’il envoie, écrit le client et le teste.
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "Toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu"
+```
+
+C’est aussi le mode qui s’ouvre quand vous lancez `reverse-api-engineer` sans argument.
+
+<Demo
+  src="/demo/espn.mp4"
+  alt="Un agent crée un client pour récupérer les résultats sportifs sur ESPN"
+  caption="Les résultats des matchs de NBA de la veille en une phrase."
+/>
+
+## Bien formuler votre demande
+
+| Précisez | Exemple |
+| --- | --- |
+| Les données à récupérer, champ par champ | « intitulé du poste, équipe, lieu et lien » |
+| La quantité | « toutes les pages » ou « les 20 premières offres » |
+| Les options nécessaires | « avec un filtre par pays » |
+| Le point de départ, avec `-u` | `-u https://example.com/jobs` |
+
+Sans `-u`, indiquez le site dans votre demande.
+
+## Choisir le navigateur
+
+Par défaut, l’agent utilise votre propre Chrome avec les comptes auxquels vous êtes connecté. Il faut [régler quelques paramètres](/docs/configuration/agent) dans Chrome. Ajoutez `--headless` pour lancer une instance distincte de Chrome avec un profil vierge, sans fenêtre ni configuration préalable.
+
+Le navigateur par défaut ne conserve aucun enregistrement. Pour [retravailler un client plus tard](/docs/modes/engineer) sans parcourir à nouveau le site, réglez **agent provider** sur `auto` dans `/settings`.
+
+## Poursuivre la conversation
+
+Pendant que l’agent travaille, appuyez sur `Esc` pour l’arrêter. Une fois la tâche terminée, précisez votre demande : « récupère aussi le salaire », « il manque la deuxième page ». rae continue dans la même conversation. Avec `/new`, vous repartez de zéro.
+
+## Vérifier la configuration avant de commencer
+
+L’option `--dry-run` indique ce qui manque sans ouvrir de navigateur ni appeler de modèle :
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "Toutes les offres d’emploi en cours"
+```
+
+<Callout type="info" title="Ce que l’agent est autorisé à faire">
+L’agent exécute des commandes sur votre machine pour tester son code. L’option `--sandbox` [limite son accès](/docs/configuration/sandbox) aux dossiers de l’exécution et aux sites publics.
+rae [masque les données reconnues](/docs/configuration/agent) par défaut. `--show-credentials` les révèle au modèle.
+</Callout>
+
+<Cards>
+  <Card title="Fixer un budget" href="/docs/configuration/models" description="Modèle, effort de raisonnement et coût maximal par exécution." />
+  <Card title="Plusieurs sites" href="/docs/cli/batch" description="Appliquez la même demande à toute une liste de sites." />
+</Cards>

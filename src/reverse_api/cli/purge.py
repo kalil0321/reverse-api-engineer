@@ -3,42 +3,28 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
-from collections.abc import Callable
-from contextlib import nullcontext
+import time
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import NoReturn
 
 import click
 from rich.console import Console
+from rich.filesize import decimal
 from rich.markup import escape
 
+from ..engines.codex.transcripts import forget
 from ..inputs import folder_problem
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
-from ..paths import get_app_dir
 from ..runs import context
-from ..runs.purge import Trace, batches, held_chrome, of_no_run, remove, remove_empty, sessions_of, sign_ins, size_of, traces
-from ..runs.session import EARLIER_SESSIONS, run_sdk
+from ..runs.files import open_lock, real, run_lock
+from ..runs.purge import Plan, Runs, discover, held_chrome, identity, measure, remove, sign_ins
+from ..system.processes import try_lock
 
 console = Console(highlight=False)
-_KEEP_THEIR_OWN = ("opencode", "copilot", "cursor", "hermes", "agy")
-_NAMED = 12
 _CHROME_OPEN = "a capture has rae's Chrome open: close it, then remove its sign-ins"
-
-
-def _size(count: int) -> str:
-    value = float(count)
-    for unit in ("B", "KB", "MB"):
-        if value < 1024:
-            return f"{value:.0f} {unit}"
-        value /= 1024
-    return f"{value:.1f} GB"
-
-
-def _count(number: int, one: str, more: str | None = None) -> str:
-    return f"{number} {one if number == 1 else more or one + 's'}"
 
 
 def _misuse(message: str, as_json: bool) -> NoReturn:
@@ -49,148 +35,94 @@ def _misuse(message: str, as_json: bool) -> NoReturn:
     sys.exit(2)
 
 
-def _chosen(found: dict[str, Trace], run_ids: tuple[str, ...], every: bool, days: float | None, client: bool, as_json: bool) -> list[Trace]:
-    for run_id in run_ids:
-        if run_id not in found:
-            _misuse(f"rae knows no run {run_id}; `reverse-api-engineer list` shows the runs", as_json)
-    named = [found[run_id] for run_id in dict.fromkeys(run_ids)] if run_ids else list(found.values()) if every or days is not None else []
-    return [trace for trace in named if days is None or trace.older_than(days, client)]
-
-
-def _forget(trace: Trace, client: bool) -> None:
-    """The history keeps a line of a run whose client stays; its conversation can no longer be reopened."""
-    history = context.session_manager
-    run = history.get_run(trace.run_id)
-    if run is None:
-        return
-    if client and trace.whole:
-        history.remove_run(trace.run_id)
-        return
-    changed: dict[str, Any] = {}
-    if (session := run.get("sdk_session")) and session.get("id") in trace.forgets:
-        # The rest still says where the client is and what wrote it.
-        changed["sdk_session"] = {key: value for key, value in session.items() if key != "id"}
-    if isinstance(earlier := run.get(EARLIER_SESSIONS), list) and earlier:
-        changed[EARLIER_SESSIONS] = [one for one in earlier if not isinstance(one, dict) or one.get("id") not in trace.forgets]
-    if changed:
-        history.update_run(trace.run_id, **changed)
-
-
 @dataclass
-class _Outcome:
-    """What a purge is about, then what came of it: the source of the words, the JSON and the exit code."""
-
-    runs: list[Trace]
-    others: list[Path]
-    client: bool
-    sign_ins: bool
-    dry_run: bool
-    named: bool
-    days: float | None
-    going: list[str]
-    kept: list[Path]
+class Result:
+    runs: list[str] = field(default_factory=list)
+    others: list[Path] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
     freed: int = 0
-    stayed: list[str] = field(default_factory=list)
-    missed: list[Trace] = field(default_factory=list)
     stopped: bool = False
 
-    def ending(self) -> tuple[int, str | None, str | None]:
-        """The exit code, the error and its kind."""
-        if self.stopped:
-            return 130, "stopped before the end", "interrupted"
-        if self.stayed:
-            return 1, "some files could not be removed", "permission_denied"
-        if self.going and self.named:
-            return 1, f"may still be going: {', '.join(self.going)}", "unknown"
-        return 0, None, None
+    def remove(self, plan: Plan, paths: set[Path]) -> bool:
+        left = remove({p: plan.saved[p] for p in sorted(paths)})
+        for path in paths:
+            size = plan.sizes[path]
+            try:
+                identity(path)
+                self.freed += max(0, size - measure(path)[0])
+                if not left:
+                    left.append(f"{path}: still present")
+            except FileNotFoundError:
+                self.freed += size
+        self.errors.extend(left)
+        return not left
 
-    def paths(self) -> set[Path]:
-        """All that is to go, each path once."""
-        return {path for trace in self.runs for path in trace.paths(self.client, self.runs)} | set(self.others)
-
-    def remove(self, still_loose: Callable[[], list[Path]]) -> None:
-        """Removes run by run, each forgotten once its files are gone. ``still_loose`` gives the other files once more."""
-        done: list[Trace] = []
-        with context.session_manager.one_save():
-            for n, trace in enumerate(self.runs):
-                try:
-                    if trace.went_on(self.days, self.client):
-                        self.going.append(trace.run_id)
-                        continue
-                    left = remove(trace.paths(self.client, done))
-                    remove_empty(folder for folder in trace.shells if self.client or folder.parent.name != "checks")
-                    if left:
-                        self.stayed += left
-                        continue
-                    _forget(trace, self.client)
-                    done.append(trace)
-                except KeyboardInterrupt:
-                    self.stopped, self.missed = True, self.runs[n:]
-                    break
-        self.runs = done
-        if self.stopped:
-            return
+    def apply(self, plan: Plan, now: Plan, history: Runs, named: bool) -> None:
+        for path, saved in plan.saved.items():
+            if identity(path) != saved:
+                raise OSError(f"{path}: changed meanwhile")
+        if plan.databases != now.databases:
+            raise OSError("Codex databases changed meanwhile")
+        blocked = set()
         try:
-            loose = set(still_loose())
-            self.others = [path for path in self.others if path in loose]
-            self.stayed += remove(self.others)
-            remove_empty({path.parent for path in self.others if path.parent.parent.name == "batch"})
+            for path, owners in plan.others.items():
+                if now.others.get(path) != owners or owners.intersection(plan.going):
+                    plan.kept.add(path)
+                    blocked.update(owners)
+                elif self.remove(plan, {path}):
+                    self.others.append(path)
+                else:
+                    blocked.update(owners)
+            for rid, trace in plan.runs.items():
+                if rid in blocked or not trace.shared.issubset(self.runs):
+                    self.errors.append(f"{rid}: related files remain")
+                    continue
+                if rid in plan.going or rid not in now.runs:
+                    plan.going.add(rid)
+                    if named:
+                        self.errors.append(f"{rid}: changed meanwhile")
+                    continue
+                if trace != now.runs[rid]:
+                    self.errors.append(f"{rid}: changed meanwhile")
+                    continue
+                for sid in trace.threads:
+                    forget(sid)
+                if self.remove(plan, trace.files):
+                    if trace.after is None:
+                        history.pop(rid, None)
+                    else:
+                        history[rid] = trace.after
+                    self.runs.append(rid)
         except KeyboardInterrupt:
             self.stopped = True
-
-    def payload(self) -> dict[str, Any]:
-        code, error, kind = self.ending()
-        left = [path for path in self.others if not self.dry_run and os.path.lexists(path)]
-        return {
-            "schema_version": AGENT_JSON_SCHEMA_VERSION,
-            "status": "error" if code else "ok",
-            "dry_run": self.dry_run,
-            "runs": [trace.run_id for trace in self.runs],
-            "folders": _folders(self.runs),
-            "other_files": [str(path) for path in self.others if path not in left],
-            "bytes": self.freed,
-            "clients": self.client,
-            "sign_ins": self.sign_ins,
-            "still_running": self.going,
-            "not_removed": [*self.stayed, *(trace.run_id for trace in self.missed), *(str(path) for path in left if self.stopped)],
-            "kept": [str(path) for path in self.kept],
-            "error": error,
-            "error_kind": kind,
-        }
-
-    def describe(self) -> None:
-        head = "would remove" if self.dry_run else "to remove"
-        what = (
-            "traffic, conversations and the whole folders of the clients, with all you put in them; copies synced into your projects stay"
-            if self.client
-            else "traffic and conversations; the clients stay, and so do the cookies and passwords in their .env files"
-        )
-        if self.runs:
-            size = _size(size_of(self.paths() - set(self.others)))
-            names = ", ".join(trace.run_id for trace in self.runs[:_NAMED]) + (" ..." if len(self.runs) > _NAMED else "")
-            console.print(f"{head}: {_count(len(self.runs), 'run')}, {size} ({what})")
-            console.print(f"  [dim]{names}[/dim]")
-            for folder in _folders(self.runs):
-                console.print(f"  [dim]in {escape(folder)}[/dim]", soft_wrap=True)
-        profile = [path for path in self.others if self.sign_ins and path.parent == get_app_dir() / "chrome"]
-        if self.sign_ins:
-            console.print(f"{head}: the whole saved profile of rae's own Chrome, {_size(size_of(profile))}")
-            console.print("  [dim]sign-ins, browsing history, bookmarks and settings; your usual Chrome is not touched[/dim]")
-        if loose := [path for path in self.others if path not in profile]:
-            files = _count(len(loose), "file or folder", "files or folders")
-            console.print(f"{head}: {files} of batches and stopped runs, {_size(size_of(loose))}")
-        if not self.runs and not self.others:
-            console.print("nothing to remove")
-        if self.going:
-            console.print(f"left alone, may still be going: {', '.join(self.going)}")
-        for path in self.kept[:_NAMED]:
-            console.print(f"kept, the history does not say it is all rae's: {escape(str(path))}", soft_wrap=True)
-        if len(self.kept) > _NAMED:
-            console.print(f"kept for the same reason: {len(self.kept) - _NAMED} more")
+            self.errors.extend(rid for rid in plan.runs if rid not in self.runs)
+            self.errors.extend(str(p) for p in plan.others if p not in self.others)
 
 
-def _folders(runs: list[Trace]) -> list[str]:
-    return sorted({str(base) for trace in runs for base in trace.bases})
+def _describe(plan: Plan, profiles: list[Path], clients: bool, dry_run: bool, copies: list[str]) -> None:
+    if plan.runs:
+        what = ("traffic, conversations and the whole folders of the clients, with all you put in them. Copies synced into your projects stay"
+                if clients else "traffic and conversations. Clients stay, including credentials in .env files")
+        count = len(plan.runs)
+        console.print(f"{'would remove' if dry_run else 'to remove'}: {count} {'run' if count == 1 else 'runs'} ({what})")
+        console.print(", ".join(plan.runs))
+        if kept := [rid for rid, trace in plan.runs.items() if trace.after]:
+            console.print(f"kept in history: {', '.join(kept)}")
+    if profiles:
+        console.print("Remove the whole saved profile of rae's own Chrome, including sign-ins, history, bookmarks and settings.")
+    if plan.runs or plan.others:
+        console.print(f"Everything in these files and folders goes ({decimal(sum(plan.sizes.values()))})")
+        for path in sorted(plan.saved):
+            console.print(f"  {escape(str(path))}", soft_wrap=True)
+    else:
+        console.print("nothing to remove")
+    for path in sorted(plan.kept):
+        console.print(f"kept, may still be in use or the history does not say it is all rae's: {escape(str(path))}", soft_wrap=True)
+    for sdk in copies:
+        if " in " in sdk:
+            console.print(f"a copy stays with {escape(sdk)}", soft_wrap=True)
+        else:
+            console.print(f"{escape(sdk)} may keep a copy of the conversation, which rae does not touch", soft_wrap=True)
 
 
 def purge(
@@ -201,77 +133,98 @@ def purge(
         _misuse("give run ids or --all, not both", as_json)
     if as_json and not (yes or dry_run):
         _misuse("--json asks nothing: add --yes to remove, or --dry-run to look", as_json)
-    if output_dir is not None and not output_dir.strip():
-        _misuse("--output-dir is empty: name the folder, or leave the option out for every folder rae knows", as_json)
     if output_dir is not None and (problem := folder_problem(output_dir)):
         _misuse(f"--output-dir cannot be used: {problem}", as_json)
-    history, only = context.session_manager, output_dir is not None
-    output_dir = output_dir or context.config_manager.get("output_dir")
-    found, runs = traces(history, output_dir, only=only), {run["run_id"]: run for run in history.history}
-    if not (run_ids or every or days is not None or profile):
-        recorded = [trace for trace in found.values() if trace.recorded]
-        held = f"{_count(len(recorded), 'run')} recorded, {_size(size_of({path for trace in recorded for path in trace.recorded}))}"
-        _misuse(f"say what to remove: run ids, --older-than DAYS, --all or --sign-ins ({held})", as_json)
-    asked = _chosen(found, run_ids, every, days, client, as_json)
-    general = not run_ids and (every or days is not None)
-    others = of_no_run(history, runs, output_dir, days, client, only=only) if general else []
-    profiles = sign_ins() if profile else []
-    if profiles:
-        with held_chrome() as ours:
-            if not ours:
-                _misuse(_CHROME_OPEN, as_json)
-    outcome = _Outcome(
-        runs=[trace for trace in asked if not trace.going() and trace.removable(client)],
-        others=[*others, *profiles],
-        client=client,
-        sign_ins=bool(profiles),
-        dry_run=dry_run,
-        named=bool(run_ids),
-        going=[trace.run_id for trace in asked if trace.going()],
-        days=days,
-        kept=[
-            *(path for trace in asked for path in trace.kept if client or path.parent.name not in ("scripts", "docs", "checks")),
-            *(batches(runs, output_dir, only=only)[1] if general else []),
-        ],
-    )
-    if not as_json:
-        outcome.describe()
-    if not dry_run and (outcome.runs or outcome.others):
-        if not yes:
-            if not (sys.stdin.isatty() and sys.stdout.isatty()):
-                _misuse("nobody can be asked here: add --yes to remove", as_json)
-            if not click.confirm("Remove them for good?", default=False):
-                console.print("nothing removed")
-                return
-        with held_chrome() if profiles else nullcontext(True) as ours:
-            if not ours:  # a capture began while the user was reading
-                _misuse(_CHROME_OPEN, as_json)
-            _carry_out(outcome, lambda: [*(of_no_run(history, runs, output_dir, days, client, only=only) if general else []), *profiles], as_json)
-    elif dry_run:
-        outcome.freed = size_of(outcome.paths())
-    if as_json:
-        click.echo(json.dumps(outcome.payload()))
-    if code := outcome.ending()[0]:
-        sys.exit(code)
+    select = bool(run_ids or every or days is not None)
+    if not (select or profile):
+        _misuse("say what to remove: run ids, --older-than DAYS, --all or --sign-ins", as_json)
+
+    history = context.session_manager
+    only = real(output_dir) if output_dir else None
+    cutoff = time.time() - days * 86400 if days is not None else None
+    plan, result = Plan(), Result()
+    profiles: list[Path] = []
+    copies: list[str] = []
+
+    def listing(runs: Runs) -> Plan:
+        return discover(runs, run_ids, only, client, cutoff) if select else Plan()
+
+    try:
+        shown = history.for_purge()
+        plan = listing(shown)
+        for rid in run_ids:
+            if rid not in plan.known:
+                _misuse(f"rae knows no run {rid}; `reverse-api-engineer list` shows the runs", as_json)
+        if profile:
+            with held_chrome() as free:
+                if not free:
+                    _misuse(_CHROME_OPEN, as_json)
+                profiles = sign_ins()
+                plan.others.update({p: set() for p in profiles})
+        plan.remember()
+        copies = sorted({sdk for t in plan.runs.values() for sdk in t.copies})
+        if not as_json:
+            _describe(plan, profiles, client, dry_run, copies)
+        if dry_run:
+            result = Result(list(plan.runs), list(plan.others), freed=sum(plan.sizes.values()))
+        elif plan.runs or plan.others:
+            if not yes:
+                if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                    _misuse("nobody can be asked here: add --yes to remove", as_json)
+                if not click.confirm("Remove them for good?", default=False):
+                    console.print("nothing removed")
+                    return
+            with ExitStack() as locks, history.purging(shown) as current, held_chrome() if profile else nullcontext(True) as free:
+                if not free:
+                    _misuse(_CHROME_OPEN, as_json)
+                if profile and (entries := sign_ins()) != profiles:
+                    raise OSError("profile changed meanwhile: " + ", ".join(map(str, sorted(set(entries + profiles)))))
+                now = listing(current)
+                now.others.update({p: set() for p in profiles})
+                now.remember()
+                waiting = plan.going.copy()
+                for rid in plan.runs:
+                    if rid in now.runs and not try_lock(locks.enter_context(open_lock(run_lock(rid)))):
+                        plan.going.add(rid)
+                result.apply(plan, now, current, bool(run_ids))
+                if profile:
+                    result.errors.extend(f"{p}: profile entry remains" for p in sign_ins())
+                if not as_json and (changed := plan.going - waiting):
+                    console.print(f"left alone, changed meanwhile: {', '.join(sorted(changed))}")
+            if not as_json and not result.errors and (result.runs or result.others):
+                console.print("removed the selected files")
+    except (OSError, ValueError, RecursionError) as error:
+        result.errors.append(str(error))
+
+    _report(plan, result, copies, bool(profiles), bool(run_ids), client, dry_run, as_json)
 
 
-def _carry_out(outcome: _Outcome, still_loose: Callable[[], list[Path]], as_json: bool) -> None:
-    get_run = context.session_manager.get_run
-    chosen = [run for trace in outcome.runs if (run := get_run(trace.run_id))]
-    engines = {sdk for run in chosen for sdk in (run_sdk(run), *(one[1] for one in sessions_of(run))) if sdk}
-    waiting, before = set(outcome.going), {path: size_of([path]) for path in outcome.paths()}
-    outcome.remove(still_loose)
-    outcome.freed = sum(max(0, size - size_of([path])) for path, size in before.items())
+def _report(plan: Plan, result: Result, copies: list[str], profile: bool, named: bool, client: bool, dry_run: bool, as_json: bool) -> None:
+    code, message, kind = 0, None, None
+    if result.stopped:
+        code, message, kind = 130, "stopped before the end", "interrupted"
+    elif result.errors:
+        code, message, kind = 1, "some files could not be removed", "permission_denied"
+    elif plan.going and named:
+        code, message, kind = 1, f"still running: {', '.join(sorted(plan.going))}", "unknown"
     if as_json:
-        return
-    if started := [run_id for run_id in outcome.going if run_id not in waiting]:
-        console.print(f"left alone, changed meanwhile: {', '.join(started)}")
-    if outcome.stopped:
-        left = f", {_count(len(outcome.missed), 'run')} not removed, the first maybe in part" if outcome.missed else ""
-        console.print(f"stopped{left}")
+        click.echo(json.dumps({
+            "schema_version": AGENT_JSON_SCHEMA_VERSION, "status": "error" if code else "ok", "dry_run": dry_run,
+            "runs": result.runs, "folders": sorted({str(root) for rid in result.runs for root in plan.runs[rid].roots}),
+            "other_files": list(map(str, result.others)), "bytes": result.freed, "clients": client,
+            "files": sorted(str(path) for rid in result.runs for path in plan.runs[rid].files),
+            "kept_history": [rid for rid in result.runs if plan.runs[rid].after],
+            "sign_ins": profile and not result.errors, "still_running": sorted(plan.going), "not_removed": result.errors,
+            "kept": sorted(map(str, plan.kept)), "conversation_copies": copies, "error": message, "error_kind": kind,
+        }))
     else:
-        console.print(f"removed{' most of it' if outcome.stayed else ''}")
-    for line in outcome.stayed:
-        console.print(f"  [red]still there[/red] {escape(line)}")
-    if keeping := sorted(engines & set(_KEEP_THEIR_OWN)):
-        console.print(f"[dim]{', '.join(keeping)} may keep a copy of the conversations, which rae does not touch[/dim]")
+        if plan.going:
+            console.print(f"left alone, still running: {', '.join(sorted(plan.going))}")
+        if result.stopped:
+            console.print("stopped")
+        for path in plan.kept.intersection(plan.others):
+            console.print(f"kept, changed meanwhile: {escape(str(path))}", soft_wrap=True)
+        for line in result.errors:
+            console.print(f"  [red]not removed[/red] {escape(line)}", soft_wrap=True)
+    if code:
+        sys.exit(code)

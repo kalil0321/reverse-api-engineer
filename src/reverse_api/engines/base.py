@@ -11,7 +11,7 @@ from typing import Any
 from rich.markup import escape
 
 from ..checks.report import REPORT_FILENAME, RunNotes, read_report, shown_error
-from ..paths import get_base_output_dir, get_docs_dir, get_scripts_dir
+from ..paths import get_base_output_dir, get_scripts_dir
 from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
 from ..ui.opencode import OpenCodeUI
 from ..ui.terminal import THEME_PRIMARY, ClaudeUI
@@ -26,13 +26,14 @@ DEBUG = os.environ.get("DEBUG", "0") == "1"
 
 # What a run can write beside its client, each named by its setting generate_<name>.
 EXTRAS = ("cli", "mcp")
+RECEIPT = "receipt"  # the README's section on permission and limits, in every language
 # The languages whose client can be imported by a second program: the others build one program from the client.
 EXTRAS_LANGUAGES = ("python", "javascript", "typescript")
 
 
 def configured_extras(config: Any) -> tuple[str, ...]:
-    """The extras the settings turn on."""
-    return tuple(name for name in EXTRAS if config.get(f"generate_{name}") is True)
+    """What the settings ask for beside the client."""
+    return tuple(name for name in (*EXTRAS, RECEIPT) if config.get(f"generate_{name}") is True)
 
 
 NON_INTERACTIVE_ASK_USER_MESSAGE = (
@@ -45,10 +46,7 @@ NON_INTERACTIVE_ASK_USER_MESSAGE = (
 # For the backends that have the report_client_verified tool: whether the client works is told by the agent, since a shell
 # command cannot say reliably that it ran the client.
 REPORT_CLIENT_VERIFIED_INSTRUCTION = (
-    "\n\nOnce you have confirmed the generated client actually works via a "
-    "real live execution against the target, call the `report_client_verified` "
-    "tool to report that. Call it only after a genuine successful "
-    "run you have actually observed — never before, and never speculatively. "
+    "\n\nCall `report_client_verified` only after you have seen the client succeed on a live read. "
     "If a run report was asked for, write it first: the tool reads it. When the tool "
     "answers that something is left to do, do it and call the tool again."
 )
@@ -135,7 +133,6 @@ class BaseEngineer(HidesCredentials, ABC):
         sdk: str = "claude",
         is_fresh: bool = False,
         output_language: str = "python",
-        output_mode: str = "client",
         interactive: bool = True,
         extras: tuple[str, ...] | list[str] = (),
     ) -> None:
@@ -148,15 +145,11 @@ class BaseEngineer(HidesCredentials, ABC):
         self.prompt = prompt
         self.model = model
         self.additional_instructions = additional_instructions
-        self.output_mode = output_mode
-        # What the run writes beside the client: a CLI, an MCP server. A docs run writes a spec only.
-        self._wanted_extras = tuple(e for e in EXTRAS if e in extras) if output_mode != "docs" else ()
+        self.receipt = RECEIPT in extras
+        # What the run writes beside the client: a CLI, an MCP server.
+        self._wanted_extras = tuple(e for e in EXTRAS if e in extras)
 
-        # Select output directory based on mode
-        if output_mode == "docs":
-            self.scripts_dir = get_docs_dir(run_id, output_dir)
-        else:
-            self.scripts_dir = get_scripts_dir(run_id, output_dir)
+        self.scripts_dir = get_scripts_dir(run_id, output_dir)
 
         from ..repl.ledger import active
 
@@ -199,18 +192,21 @@ class BaseEngineer(HidesCredentials, ABC):
 
     def _over_budget(self) -> bool:
         """Whether the run has spent its budget, from the cost reported so far."""
-        if self.max_cost is not None and float(self.usage_metadata.get("estimated_cost_usd") or 0) >= self.max_cost:
+        cost = self.usage_metadata.get("estimated_cost_usd", 0)
+        if self.max_cost is not None and (cost is None or float(cost) >= self.max_cost):
             self.budget_exceeded = True
         return self.budget_exceeded
 
     def _budget_error(self) -> str:
-        spent = float(self.usage_metadata.get("estimated_cost_usd") or 0)
-        return f"stopped at the run's budget of ${self.max_cost:g} (spent ${spent:.2f})"
+        spent = self.usage_metadata.get("estimated_cost_usd", 0)
+        if spent is None:
+            return "stopped because the model cost is unknown and --max-cost cannot be enforced"
+        return f"stopped at the run's budget of ${self.max_cost:g} (spent ${float(spent):.2f})"
 
     @property
     def _report_path(self) -> Path | None:
         """Where the agent writes its report on the run, which only a program reads; None when it is not asked for one."""
-        return self.work_dir / REPORT_FILENAME if self.output_mode == "client" and not self.interactive else None
+        return self.work_dir / REPORT_FILENAME if not self.interactive else None
 
     def _has_browser(self) -> bool:
         """Whether the agent can open the site itself; engineer mode only has the capture."""
@@ -351,24 +347,21 @@ class BaseEngineer(HidesCredentials, ABC):
         }.get(self.output_language, "Python")
 
     def _get_client_filename(self) -> str:
-        """Return the output filename based on mode."""
-        if self.output_mode == "docs":
-            return "openapi.json"
         return f"api_client{self._get_output_extension()}"
 
     def _get_codegen_instructions(self) -> str:
-        """What to write and how to run it, for the run's language or for docs. Common to every engine."""
+        """What to write and how to run it, for the run's language. Common to every engine."""
         from ..prompts import load
 
+        instructions = load("partials/_writes") + "\n"
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
         if self.sandboxed:
             work_dir += load("partials/_sandbox", scripts_dir=str(self.scripts_dir), work_dir=str(self.work_dir))
         if self.privacy:
             work_dir += load("partials/_hidden_credentials", scripts_dir=str(self.scripts_dir))
-        if self.output_mode == "docs":
-            return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + work_dir
+        receipt = load("partials/_receipt", scripts_dir=str(self.scripts_dir)) if self.receipt else ""
 
-        instructions = load(
+        instructions += load(
             f"partials/_language_{self.output_language}",
             scripts_dir=str(self.scripts_dir),
             client_filename=self._get_client_filename(),
@@ -378,7 +371,7 @@ class BaseEngineer(HidesCredentials, ABC):
         extension = Path(self._get_client_filename()).suffix
         for extra in self.extras:
             instructions += load(f"partials/_extra_{extra}", scripts_dir=str(self.scripts_dir), extension=extension)
-        instructions += load("partials/_check_values") + work_dir
+        instructions += receipt + load("partials/_check_values") + work_dir
         if self._report_path:
             instructions += load("partials/_report", report_path=str(self._report_path))
         return instructions
@@ -391,56 +384,12 @@ class BaseEngineer(HidesCredentials, ABC):
         """
         from ..prompts import load
 
-        is_docs = self.output_mode == "docs"
         language_name = self._get_language_name()
-
-        if is_docs:
-            mode_description = "generate an OpenAPI 3.0 specification documenting"
-            task_description = "OpenAPI documentation"
-        else:
-            mode_description = (
-                f"reverse engineer API calls and generate production-ready "
-                f"{language_name} code that replicates"
-            )
-            task_description = f"{language_name} API client"
-
-        attempt_log_section = (
-            ""
-            if is_docs
-            else (
-                "If your first attempt doesn't work, analyze what went wrong and try again. "
-                "Document each attempt and what you learned.\n\n"
-                "<attempt_log>\n"
-                "For each attempt (up to 5), document:\n"
-                "- Attempt number\n"
-                "- What approach you tried\n"
-                "- What error or issue occurred (if any)\n"
-                "- What you changed for the next attempt\n"
-                "</attempt_log>\n\n"
-            )
-        )
-
-        scratchpad_extra = (
-            ""
-            if is_docs
-            else "- Decide whether `requests` will be sufficient or if Playwright is needed"
-        )
-
         system_prompt = load(
             "engineer/system",
             ask_user=self.ask_user,
-            mode_description=mode_description,
-            task_description=task_description,
+            language_name=language_name,
             codegen_instructions=self._get_codegen_instructions(),
-            scratchpad_extra=scratchpad_extra,
-            attempt_log_section=attempt_log_section,
-            after_verb="documenting" if is_docs else "testing",
-            quality_check=(
-                "The completeness and accuracy of the OpenAPI spec"
-                if is_docs
-                else "Whether the implementation works"
-            ),
-            output_type="spec" if is_docs else "code",
         )
 
         additional_instructions = (
@@ -456,13 +405,10 @@ class BaseEngineer(HidesCredentials, ABC):
             scripts_dir=str(self.scripts_dir),
             existing_client_guidance=self.existing.guidance(),
             additional_instructions=additional_instructions,
-            tag_mode_label="Documentation" if is_docs else "Re-engineer",
             run_id=self.run_id,
             har_parent=str(self._shown_har.parent),
-            existing_label="docs" if is_docs else "scripts",
             messages_path=str(self._shown_logs()),
             is_fresh=str(self.is_fresh).lower(),
-            existing_artifact="documentation" if is_docs else "script",
         )
 
         return system_prompt, user_message

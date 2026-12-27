@@ -330,7 +330,9 @@ def test_a_password_with_an_accent_is_known_as_an_old_powershell_shows_it(run, l
     assert shown != value and shown not in run(value).masker.known(f"it says {shown} here")
 
 
-@pytest.mark.parametrize(("name", "written", "value"), WRITTEN_DURING_A_RUN)
+@pytest.mark.parametrize(
+    ("name", "written", "value"), WRITTEN_DURING_A_RUN, ids=[f"{row[0]}-{i}" for i, row in enumerate(WRITTEN_DURING_A_RUN)]
+)
 def test_a_password_is_known_during_a_run_as_it_is_after(app_dir, tmp_path, name, written, value):
     (tmp_path / ".env").write_text(f"{name}={written}\n")
     vault = Vault.create()

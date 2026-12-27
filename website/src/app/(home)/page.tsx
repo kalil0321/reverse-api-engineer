@@ -11,32 +11,33 @@ import { RunDemo } from '@/components/run-demo';
 import { StepBrowse, StepCapture, StepGenerate, StepReview } from '@/components/step-illustrations';
 import { JsonLd } from '@/components/json-ld';
 
+const homeTitle = 'Turn Websites into APIs';
 const homeDescription =
   'The agent that turns any website into a typed API client in ten languages — generated from the requests the site actually makes.';
 
 export const metadata: Metadata = {
-  title: 'Turn websites into APIs',
+  title: homeTitle,
   description: homeDescription,
   alternates: {
     canonical: '/',
   },
   openGraph: {
     type: 'website',
-    title: 'Turn websites into APIs',
+    title: homeTitle,
     description: homeDescription,
     url: '/',
     images: [
       {
         url: '/reverse-api-banner.png',
-        width: 2566,
-        height: 1290,
+        width: 2554,
+        height: 1278,
         alt: `${appName} banner`,
       },
     ],
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'Turn websites into APIs',
+    title: homeTitle,
     description: homeDescription,
     images: ['/reverse-api-banner.png'],
   },

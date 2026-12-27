@@ -1,14 +1,17 @@
 import { ChevronDownIcon } from 'lucide-react';
-import { getDocTree } from '@/lib/docs';
+import { getDocTrees } from '@/lib/docs';
 import { SiteNav } from '@/components/site-nav';
 import { DocsSidebar } from '@/components/docs/sidebar';
+import { DocumentationLabel, LanguageSwitcher } from '@/components/docs/language';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
-  const tree = getDocTree();
+  const trees = getDocTrees();
 
   return (
     <>
-      <SiteNav />
+      <SiteNav>
+        <LanguageSwitcher />
+      </SiteNav>
 
       {/* lg+ : fixed sidebar, vertically centred against the viewport, left
           edge aligned with the docs container.  < lg: hidden via CSS — the
@@ -22,7 +25,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               so the scrollbar stays usable instead of pushing content off the
               top of the scroll container. */}
           <nav className="min-h-full flex flex-col [justify-content:safe_center] px-3 py-2">
-            <DocsSidebar tree={tree} />
+            <DocsSidebar trees={trees} />
           </nav>
         </div>
       </aside>
@@ -31,11 +34,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         {/* Mobile docs menu — collapsible, no JS needed. Hidden on lg+. */}
         <details className="lg:hidden mt-4 mx-auto max-w-[740px] group rounded-xl border border-ink/10">
           <summary className="flex items-center justify-between px-4 py-3 cursor-pointer list-none font-mono text-xs uppercase tracking-widest text-ink-soft">
-            <span>Documentation</span>
+            <DocumentationLabel />
             <ChevronDownIcon className="size-4 transition-transform group-open:rotate-180" />
           </summary>
           <div className="px-3 pb-3 pt-1 border-t border-ink/10 max-h-[60vh] overflow-y-auto">
-            <DocsSidebar tree={tree} />
+            <DocsSidebar trees={trees} />
           </div>
         </details>
 

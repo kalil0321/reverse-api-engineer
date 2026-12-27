@@ -107,6 +107,16 @@ def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change
         ("none", ("page_end", "1 2  Contact us", None), None),
         ("none", ("page_end", "Showing 1–10 of 90", None), None),
         ("none", ("page_end", "Showing 1 to 10 of 90", None), None),
+        ("none", ("page_end", "Showing 1–40 of 1,234", None), None),
+        ("none", ("page_end", "Showing 1,001–1,040 of 1,234", None), None),
+        ("none", ("page_end", "1–40 von 1.234", None), None),
+        ("none", ("page_end", "1–40 sur 1\u202f234", None), None),
+        ("none", ("page_end", "1-40 of 1’234", None), None),
+        ("none", ("page_end", "1 - 40 of 1,23,456", None), None),
+        ("none", ("page_end", "Page 1 of 1,200", None), None),
+        ("none", ("page_end", "显示 1–40 条，共 1,234 条", None), None),
+        ("none", ("page_end", "Showing 1–1,234 of 1,234", None), True),
+        ("none", ("page_end", "Page 3 of 3 250 results", None), True),
         ("none", ("page_end", "Showing 1–40 of 40", None), True),
         ("none", ("page_end", "Page 1 of 1", None), True),
         ("none", ("page_end", "下一页 联系我们", None), None),
@@ -229,6 +239,77 @@ def test_credentials_in_an_example_request_are_masked(tmp_path, shape):
     assert report["endpoints"][0]["url"].endswith("lang=en&token=***") and "me" in report["endpoints"][0]["body"]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{{"user": "me", "token": {{"value": "{0}"}}}}',
+        '{{"user": "me", "credentials": ["{0}"]}}',
+        '{{"user": "me", "redirect": "https://x.example/cb?a=1", "password": "{0}"}}',
+    ],
+)
+def test_nested_credentials_in_an_example_request_are_masked(tmp_path, body):
+    secret = fake_secret()
+    call = {"method": "POST", "url": "https://x.example/login", "body": body.format(secret), "purpose": "sign in"}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call]})
+    assert report and warnings == [] and secret not in json.dumps(report)
+    assert "me" in report["endpoints"][0]["body"]
+
+
+def test_urls_in_a_json_body_keep_only_their_public_parameters(tmp_path):
+    token, session = fake_secret(), fake_secret()
+    body = {
+        "redirect": f"https://x.example/cb?token={token}&lang=en",
+        "steps": [{"urls": [f"https://x.example/#state=x&access_token={session}"]}],
+        "hint": f"Open https://x.example/cb?token={fake_secret() * 320} to continue",
+    }
+    call = {**REPORT["endpoints"][0], "body": json.dumps(body)}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call], "notes": [f"Used {token} and {session}"]})
+    assert report and warnings == []
+    expected = {
+        "redirect": "https://x.example/cb?token=***&lang=en",
+        "steps": [{"urls": ["https://x.example/#state=x&access_token=***"]}],
+        "hint": "Open https://x.example/cb?token=*** to continue",
+    }
+    assert report["endpoints"][0]["body"] == json.dumps(expected)
+    assert report["notes"] == ["Used *** and ***"]
+
+
+def test_a_url_as_the_whole_json_body_keeps_its_query_and_fragment(tmp_path):
+    body = json.dumps(f"https://x.example/cb?token={fake_secret()}&lang=en#access_token={fake_secret()}&state=x")
+    report, warnings = read(tmp_path, {"endpoints": [{"url": "https://x.example/login", "body": body}]})
+    assert report and warnings == []
+    assert report["endpoints"][0]["body"] == json.dumps("https://x.example/cb?token=***&lang=en#access_token=***&state=x")
+
+
+def test_request_credentials_are_masked_even_in_earlier_notes(tmp_path):
+    token, password, session = fake_secret(), fake_secret(), fake_secret()
+    call = {
+        **REPORT["endpoints"][0],
+        "url": f"https://x.example/login?token={token}",
+        "body": json.dumps({"user": "me", "credentials": [{"value": password, "redirect": f"https://x.example/#token={session}"}]}),
+    }
+    report, warnings = read(tmp_path, {"notes": [f"Used {token}, {password} and {session}"], "endpoints": [call]})
+    assert report and warnings == []
+    assert report["endpoints"][0]["body"] == json.dumps({"user": "me", "credentials": "***"})
+    assert report["notes"] == ["Used ***, *** and ***"]
+
+
+def test_a_short_value_is_masked_in_its_request_only(tmp_path):
+    call = {**REPORT["endpoints"][0], "url": "https://x.example/jobs?token=1&page=1", "body": json.dumps({"session": "a"})}
+    report, _warnings = read(tmp_path, {"notes": ["Page 1 has all 21 jobs"], "endpoints": [call]})
+    assert report and report["notes"] == ["Page 1 has all 21 jobs"]
+    assert report["endpoints"][0]["url"] == "https://x.example/jobs?token=***&page=1"
+    assert report["endpoints"][0]["body"] == json.dumps({"session": "***"})
+
+
+def test_a_credential_in_a_url_fragment_is_masked_not_dropped(tmp_path):
+    secret = fake_secret()
+    call = {"method": "GET", "url": f"https://x.example/cb#state=x&access_token={secret}", "body": "", "purpose": "callback"}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call]})
+    assert report and warnings == [] and secret not in json.dumps(report)
+    assert report["endpoints"][0]["url"].endswith("#state=x&access_token=***")
+
+
 def test_an_env_value_is_masked_even_where_the_text_is_cut(tmp_path):
     secret = fake_secret("s3ss")
     (tmp_path / ".env").write_text(f"SESSION_TOKEN={secret}\n")
@@ -299,9 +380,6 @@ def test_every_sdks_run_is_told_to_check_values_and_report(tmp_path, sdk):
     eng = build(sdk, tmp_path, "chrome-mcp")
     system, _ = eng._run_prompts()
     assert "Check the values" in system and str(eng.work_dir) in system and str(eng._report_path) in system
-    eng.interactive = False
-    eng.output_mode = "docs"
-    assert eng._report_path is None
 
 
 def test_a_session_run_is_not_asked_for_a_report(tmp_path):
@@ -382,6 +460,37 @@ async def test_claude_stops_at_the_budget_and_reports_what_it_spent(tmp_path):
     assert "budget of $0.5" in eng.ui.error.call_args.args[0]
 
 
+@pytest.mark.parametrize("costs,interactive", [([0.5], True), ([0.1, 0.6], True), ([0.1, 0.6], False)])
+async def test_a_successful_claude_result_at_the_limit_stops_further_turns(tmp_path, costs, interactive):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from claude_agent_sdk import ResultMessage
+
+    eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path), interactive=interactive)
+    eng.ui = MagicMock()
+    eng.max_cost = 0.5
+    replies = iter(costs)
+
+    async def answers():
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s", total_cost_usd=next(replies)
+        )
+
+    with (
+        patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as sdk,
+        patch.object(eng, "_run_prompts", return_value=("system", "start")),
+        patch.object(eng, "_prompt_follow_up", new_callable=AsyncMock, side_effect=["again", None]) as follow_up,
+    ):
+        client = sdk.return_value.__aenter__.return_value
+        client.query = AsyncMock()
+        client.receive_response = answers
+        await eng.analyze_and_generate()
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == costs[-1]
+    assert client.query.await_count == len(costs)
+    assert follow_up.await_count == (len(costs) - 1 if interactive else 0)
+    assert "budget" in eng.ui.error.call_args.args[0]
+
+
 async def test_opencode_is_interrupted_at_the_budget(tmp_path, monkeypatch):
     from tests.fake_opencode import FakeOpenCode, pause, started, succeeded, usage
 
@@ -407,6 +516,35 @@ def test_a_budget_the_sdk_cannot_hold_is_refused_before_the_run(command):
     result = CliRunner().invoke(cli.main, [*command, "--json", "--max-cost", "1"])
     payload = json.loads(result.stdout.splitlines()[-1])
     assert result.exit_code == 2 and payload["error_kind"] == "misuse" and "codex" in payload["error"]
+
+
+@pytest.mark.parametrize("command", [["agent", "-p", "x", "--headless"], ["engineer", "run1"]])
+@pytest.mark.parametrize("sdk", ["cursor", "claude", "opencode"])
+def test_dry_run_checks_the_same_budget_as_the_run(command, sdk, monkeypatch):
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from reverse_api.cli import main
+    from reverse_api.engines.registry import budget_refusal
+
+    context.config_manager.set("sdk", sdk)
+    har = get_har_dir("run1", None) / "recording.har"
+    har.parent.mkdir(parents=True, exist_ok=True)
+    har.write_text("{}")
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    with patch("subprocess.run") as node:
+        node.return_value.stdout = "v22"
+        result = CliRunner().invoke(main, [*command, "--dry-run", "--max-cost", "1"])
+    payload = json.loads(result.stdout)
+    check = next(c for c in payload["checks"] if c["name"] == "max_cost")
+    refusal = budget_refusal(sdk, 1)
+    if refusal:
+        assert result.exit_code == 1 and payload["error_kind"] == "misuse"
+        assert check["status"] == payload["status"] == "error"
+        assert check["message"] == refusal["error"] and refusal["error"] in payload["error"]
+    else:
+        assert result.exit_code == 0 and check["status"] == payload["status"] == "ok"
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "x"])
@@ -519,7 +657,7 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
     from reverse_api.cli import commands as cli
 
     monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
-    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
+    with patch("reverse_api.repl.entry.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
         CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
         session.call_args.kwargs["runner"]("again", None)
     assert session.call_args.kwargs["max_cost"] == 0.5

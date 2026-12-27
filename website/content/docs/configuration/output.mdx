@@ -1,84 +1,157 @@
 ---
-title: Output language & sync
-description: Choose the generated client's language and control real-time file sync.
+title: Output and storage
+pageTitle: Generate API Clients, CLIs and MCP Servers
+description: Find a client, choose its language and add a CLI or MCP server.
 ---
 
-## Output language
-
-Generated API clients can be emitted in nine languages:
-
-- **python** *(default)*
-- **javascript**
-- **typescript**
-- **go**
-- **java**
-- **csharp** (C#)
-- **php**
-- **ruby**
-- **c**
-
-Change it in the CLI:
-
-```text
-/settings then "output language"
-```
-
-Or in `~/.reverse-api/config.json`:
-
-```json
-{
-  "output_language": "typescript"
-}
-```
-
-The generated examples (`example_usage.*`) and README also adapt to the
-chosen language.
-
-Running a generated client requires that language's toolchain. The CLI uses
-Node.js for JavaScript, `npx tsx` for TypeScript, Go, Maven, .NET, PHP, or Ruby
-as appropriate. C output requires a compiler plus libcurl headers (macOS/Linux,
-or WSL/MSYS2 on Windows).
-
-## Real-time sync
-
-Controls whether files are flushed to disk *as* the AI generates them, or
-only at the end of the session.
-
-- **Enabled** *(default)*: see files appear in real time as they're written.
-  Useful for monitoring progress, watching the AI's thought process, and
-  debugging long captures.
-- **Disabled**: files only land at the end. Slightly less I/O churn, but no
-  progress visibility.
-
-```json
-{
-  "real_time_sync": false
-}
-```
-
-## Output directory
-
-By default, canonical scripts go into `~/.reverse-api/runs/scripts/{run_id}/`
-and real-time sync also mirrors them into `./scripts/{descriptive_name}/`,
-unless the run has `--json`, `--json-stream` or `--output-dir`.
-Override the canonical run root with `output_dir`:
-
-```json
-{
-  "output_dir": "/path/to/projects/generated"
-}
-```
-
-Leave it `null` to keep the default canonical root. The local synced copy
-continues to use `./scripts/{descriptive_name}/` from the directory where you
-launched the CLI.
-
-## Data directory
-
-rae keeps its settings, history, runs and its copy of the browser MCP servers in
-`~/.reverse-api`. Set `RAE_HOME` to keep them somewhere else, for example a
-separate directory per project or a throwaway one for a test:
+Use `show` to find the client from your latest run, even if you started it in another project.
 
 ```bash
-RAE_HOME=/tmp/rae-test reverse-api-engineer
+reverse-api-engineer show --json
 ```
+
+Open `script_dir` and look at `files` for the actual filenames. rae asks the agent for a client and a README with examples. Some languages and models also produce a separate example program.
+
+## Choose a language
+
+Pick **output language** in `/settings` or set `output_language` in [config.json](/docs/configuration/reference). To switch an existing client to another language, use [fresh engineering](/docs/modes/engineer).
+
+Install the tools for your language before you use [run](/docs/cli/scripted-usage).
+
+| Setting | Client | How it runs |
+| --- | --- | --- |
+| `python` (default) | `api_client.py` | Shared Python environment with `requests`. |
+| `javascript` | `api_client.js` | Node.js. |
+| `typescript` | `api_client.ts` | `npx tsx`. |
+| `go` | `api_client.go` | `go run` on the file. |
+| `java` | `api_client.java` | Maven compiles and runs the project in `pom.xml`. Arguments are fixed in the project. |
+| `csharp` | `api_client.cs` | `dotnet run` on `ApiClient.csproj`. |
+| `php` | `api_client.php` | PHP interpreter. |
+| `ruby` | `api_client.rb` | Ruby interpreter. |
+| `c` | `api_client.c` | `cc` links libcurl and includes `cJSON.c` if present. Use a POSIX toolchain with libcurl headers, such as Linux, macOS or WSL. |
+| `powershell` | `api_client.psm1` | PowerShell 7 or later (`pwsh`) executes `Example.ps1` beside the module. |
+
+For PowerShell, select `api_client.psm1`. The runner needs that exact name and the companion `Example.ps1`. To pass your own values, edit the example or import the module and call its functions directly.
+
+Java and PowerShell both reject extra arguments from the runner.
+
+## Add a CLI or MCP server
+
+For Python, JavaScript and TypeScript, choose **also write a cli** or **also write an mcp server** in `/settings`. To request both, add these settings to your configuration.
+
+```json
+{
+  "output_language": "python",
+  "generate_cli": true,
+  "generate_mcp": true
+}
+```
+
+Start a new task. A resumed conversation keeps its original instructions. rae asks the model to import the client and use its local `.env` for both extras.
+
+<Tabs items={['CLI', 'MCP server']}>
+  <Tab value="CLI">
+    Look for `cli.py`, `cli.js` or `cli.ts`. With your own run ID, pass `--help` through to the generated program after `--`.
+
+    ```bash
+    reverse-api-engineer run abc123def456 --file cli.py -- --help
+    ```
+
+    rae requests a subcommand for each operation, with help, JSON output and errors on standard error. It asks the agent to test help and a read-only operation when available.
+  </Tab>
+  <Tab value="MCP server">
+    Look for `mcp_server.py`, `mcp_server.js` or `mcp_server.ts`. The generated README should give registration instructions and absolute paths to the interpreter and server.
+
+    rae requests the official Model Context Protocol SDK over standard input and output, with one tool per operation. It asks the agent to test initialization, tool listing and a read-only call when available.
+
+    Before registration, confirm that tools that change data are absent by default. The prompt asks for an explicit opt-in such as `ACME_MCP_ALLOW_WRITES=1` with the client's own prefix. Only the generated server can enforce this rule.
+  </Tab>
+</Tabs>
+
+## Permission and limits
+
+By default, rae asks the agent to end the README with this section, based on what it saw and what the code does.
+
+| Line | What it tells you |
+| --- | --- |
+| Permission, terms and robots.txt | What the client reads, and what the site's robots.txt says about it. |
+| Pace, when it stops | The delay between requests, the most a run makes, and what happens when the site refuses. |
+| How it presents itself, what it changes | The User-Agent it sends, and any request that writes on the site. |
+| Personal data | The fields about people in the results. |
+
+Read it before you run the client. Unless you told it, the agent cannot know whether you are allowed to: that is for you to confirm, with the site's terms. To leave the section out, turn off **permission and limits in the readme** in `/settings`, or set `generate_receipt` to `false`.
+
+## Choose where files go
+
+The data directory defaults to `~/.reverse-api`. `RAE_HOME` moves that directory, including settings and history. A separately configured output directory stays where it is.
+
+| Task | Where rae writes |
+| --- | --- |
+| Agent, manual capture and batch | `output_dir` if set, otherwise `runs/` in the data directory. |
+| `engineer` | The run’s saved root, then `output_dir`, then `runs/`. [Isolated runs](/docs/configuration/isolated-runs) default to `runs/`. |
+| Commands with `-o` or `--output-dir` | The directory you pass takes priority. Relative paths start where you launched rae. |
+
+### Data directory
+
+| Path | Contents |
+| --- | --- |
+| `config.json`, `history.json` | Settings and an index of runs, prompts, usage, paths and available session IDs. |
+| `chrome/`, `node/` | Manual Chrome profile and managed Node packages. |
+| `codex/`, `antigravity_sessions/` | Dedicated Codex home and Antigravity SDK sessions when used. |
+| `agy-browser-servers/`, `sandbox/<run_id>/` | Records for temporary agy servers and files for the OpenCode sandbox. |
+| `runs/` | Default output root. |
+
+### Output root
+
+| Path | Contents |
+| --- | --- |
+| `har/<run_id>/recording.har` | Raw capture when available. Manual mode also writes `metadata.json`. |
+| `scripts/<run_id>/` | Generated client and related files. [Isolated clients](/docs/configuration/isolated-runs) go in its `isolated/` subfolder. |
+| `messages/<run_id>.jsonl` | Recorded session messages and tool activity. |
+| `checks/<run_id>/` | [Comparison baselines](/docs/cli/check). |
+| `batch/` | [Batch results and logs](/docs/cli/batch). |
+| `.venv/` | Python environment shared by the runner under its current configured root. |
+| `tmp-<run_id>-<suffix>/` | Temporary work and report files. rae tries to remove these when the run finishes. |
+
+## Find the project copy
+
+With `real_time_sync` on, rae can also copy files to `./scripts/<name>/` in the project. If the name is taken, rae adds a suffix.
+A Claude run can ask Claude for a name. Sandboxed runs and runs with a budget always name the folder locally.
+
+| When | What happens |
+| --- | --- |
+| You pass `--json`, `--json-stream` or `--output-dir` to `agent` or `engineer` | rae skips the project copy, also when you resume the run. |
+| You set `output_dir` in the settings | `agent` can still copy. `engineer` skips the copy when it reuses a custom output folder. |
+| You turn off sync | The main files stay in place. Ordinary engineering, including after manual capture, can still copy on completion. Agent capture skips the final copy. |
+| You interrupt a run | A partial copy may remain. |
+
+<Callout type="warn" title="Before sharing a run">
+The project copy can include `.env`. Recordings, messages, batch results and logs can also contain inputs or credentials. Keep both locations private until you've removed sensitive data.
+</Callout>
+
+## Delete a run's files
+
+Stop the run first. Preview what rae would remove, then run the command without `--dry-run` to confirm.
+
+```bash
+reverse-api-engineer purge abc123def456 --dry-run
+reverse-api-engineer purge --older-than 30 --dry-run
+```
+
+Pass one or more run IDs or use `--all` to include batches. `-o` limits the search to one output folder.
+`--older-than DAYS` counts from the last change anywhere in the run, including the client. Running jobs are skipped.
+
+Once you confirm, rae deletes every listed file and folder, including anything you added.
+In its own data folder, rae recognizes exact run and batch names even without a history entry.
+Elsewhere, it uses recorded run paths and finds batches by their recorded folder or the run IDs in their results.
+
+`purge` removes recordings, message logs and available Claude, Antigravity and rae-managed Codex sessions.
+Other SDK copies, custom Codex homes, provider records and copies in your projects stay.
+
+- `--clients` includes client folders, their `.env` files and check baselines. A run stays in history while its client remains.
+- `--sign-ins` deletes rae’s whole Chrome profile, including history, bookmarks and settings. Your usual Chrome profile stays.
+- `-y` or `--yes` skips confirmation. Pair `--json` with `--dry-run` or `--yes`.
+
+## Details
+
+The runner looks in the recorded file's directory first. If that directory is missing, it uses the configured scripts folder. It searches only the top level and skips `__init__.py` and the C support files.

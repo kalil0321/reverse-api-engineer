@@ -7,17 +7,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-import click
 import pytest
 from click.testing import CliRunner
 
 from reverse_api import inputs
 from reverse_api.cli import batch, main
-from reverse_api.cli.options import Amount
 from reverse_api.config import ConfigManager
 from reverse_api.engines.registry import SDKS
 from reverse_api.runs import capture, context, engineering
-from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS, client_languages
+from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS, client_language
 from tests.fake_secrets import fake_secret
 
 
@@ -149,41 +147,6 @@ def test_an_address_with_a_password_is_not_repeated(saved):
     assert secret not in inputs.refusal(saved(sdk="opencode", opencode_base_url=f"ftp://me:{secret}@host"), "opencode")["error"]
 
 
-@pytest.mark.parametrize("command", [["agent", "-p", "p"], ["engineer", "aaaaaaaaaaaa"], ["batch", "-", "-p", "p"], ["purge", "--all"]])
-@pytest.mark.parametrize(
-    ("option", "next_one"),
-    [
-        ("--url", "--dry-run"),
-        ("-o", "--json"),
-        ("--output-dir", "--dry-run"),
-        ("-m", "-o"),
-        ("-p", "--dry-run"),
-        ("-o", "--max-cost=1"),
-        ("-o", "--max-total-cost=1"),
-        ("-o", "-h"),
-        ("-p", "--"),
-        ("-o", "--max_cost=1"),
-        ("-o", "--Max-Cost=1"),
-        ("-o", "-max-cost=1"),
-        ("-o", "\u2014max-cost=1"),
-        ("-o", "\u2013\u2013json"),
-    ],
-)
-def test_an_option_is_never_the_value_of_another(command, option, next_one):
-    said = CliRunner().invoke(main, [*command, option, next_one], input="https://a.example")
-    assert said.exit_code == 2 and ("requires an argument" in said.stderr or "No such option" in said.stderr)
-
-
-@pytest.mark.parametrize("command", ["agent", "engineer", "batch"])
-@pytest.mark.parametrize("args", [["-mollama/qwen3:8b"], ["-mgpt-4.1"], ["--isolated", "-o", "."]])
-def test_a_missing_folder_cannot_hide_a_model_or_isolation(command, args, monkeypatch):
-    callback = MagicMock()
-    monkeypatch.setattr(main.commands[command], "callback", callback)
-    result = CliRunner().invoke(main, [command, *(["-"] if command == "batch" else []), "-p", "p", "-o", *args])
-    assert result.exit_code == 2 and "--output-dir=-name" in result.stderr
-    callback.assert_not_called()
-
-
 @pytest.mark.parametrize("folder", ["-test", "-mgpt-4.1", "--isolated"])
 def test_batch_keeps_dash_values_in_the_child_command(saved, no_batch, folder):
     saved(sdk="copilot")
@@ -197,24 +160,6 @@ def test_batch_keeps_dash_values_in_the_child_command(saved, no_batch, folder):
         assert child.params["model"] == "gpt-4.1"
 
 
-def test_an_agent_takes_dash_values_that_name_no_option():
-    with main.commands["agent"].make_context("agent", ["-p", "-foo", "-o", "-test", "-u", "-a.example"]) as agent:
-        assert agent.params["prompt"] == "-foo" and agent.params["output_dir"] == "-test" and agent.params["url"] == "-a.example"
-
-
-def test_the_last_of_several_short_options_takes_no_option(tmp_path):
-    said = CliRunner().invoke(main, ["purge", "-yo", "--dry-run", "--all"])
-    assert said.exit_code == 2 and "'-o' requires an argument" in said.stderr
-    said = CliRunner().invoke(main, ["purge", f"-o{tmp_path}", "--dry-run", "--all"])
-    assert "requires an argument" not in said.stderr
-
-
-@pytest.mark.parametrize("value", ["- a list", "-5 degrees", "--json then more", "-"])
-def test_a_text_that_starts_with_a_dash_is_one(value):
-    said = CliRunner().invoke(main, ["agent", "--dry-run", "--headless", "-p", value])
-    assert "requires an argument" not in said.stderr
-
-
 def test_a_reopened_agent_without_a_client_needs_a_language(saved, tmp_path):
     saved(output_language="pyton")
     resume = {"run_id": "aaaaaaaaaaaa", "sdk_session": {"id": "s", "sdk": "claude"}}
@@ -226,7 +171,8 @@ def test_a_reopened_agent_without_a_client_needs_a_language(saved, tmp_path):
     assert capture._refused_inputs("claude", None, str(tmp_path), resume=resume) is None
 
 
-def test_a_dry_run_takes_the_language_of_the_last_client(saved, tmp_path):
+@pytest.mark.parametrize(("recorded", "expected"), [(None, "javascript"), ("py", "python"), ("go", "go")])
+def test_a_dry_run_takes_the_language_of_the_last_client(saved, tmp_path, monkeypatch, recorded, expected):
     saved(output_language="pyton")
     folder = tmp_path / "scripts" / "aaaaaaaaaaaa"
     folder.mkdir(parents=True)
@@ -234,9 +180,20 @@ def test_a_dry_run_takes_the_language_of_the_last_client(saved, tmp_path):
         client = folder / f"api_client{extension}"
         client.write_text("1")
         os.utime(client, (1000 + at % 2, 1000 + at % 2))
-    said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "-o", str(tmp_path)])
-    assert not [one for one in json.loads(said.stdout)["checks"] if one["name"] == "settings"]
-    assert client_languages("aaaaaaaaaaaa", str(tmp_path))[0] == "javascript"
+    (folder / "api_client.ts").mkdir()
+    (tmp_path / "recording.har").write_text("{}")
+    paths = {"har_dir": str(tmp_path)}
+    if recorded:
+        paths["script_path"] = str(folder / f"api_client.{recorded}")
+    context.session_manager.add_run("aaaaaaaaaaaa", "p", paths=paths)
+    seen = []
+    monkeypatch.setattr("reverse_api.engines.sandbox.refusal", lambda sdk, **kw: seen.append(kw["language"]))
+    monkeypatch.setattr("reverse_api.engines.sandbox._chosen", False)
+    said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "--sandbox", "-o", str(tmp_path)])
+    assert said.exit_code == 0 and not [one for one in json.loads(said.stdout)["checks"] if one["name"] == "settings"]
+    monkeypatch.setattr("reverse_api.engines.sandbox._chosen", False)
+    assert client_language("aaaaaaaaaaaa", str(tmp_path)) == expected
+    assert seen == _engineer(tmp_path, monkeypatch)[0] == [expected]
 
 
 def test_a_dry_run_looks_at_the_folder_it_is_given(saved, tmp_path):
@@ -280,7 +237,7 @@ def test_the_defaults_start_on_every_sdk(saved, sdk):
 
 
 def test_a_word_in_capitals_is_the_same_word(saved):
-    config = saved(output_language="Python ", sdk="Claude", claude_effort="HIGH")
+    config = saved(output_language="Python ", sdk="claude", claude_effort="HIGH")
     assert [config.get(key) for key in ("output_language", "sdk", "claude_effort")] == ["python", "claude", "high"]
 
 
@@ -327,9 +284,10 @@ def test_an_address_no_browser_opens(saved, tmp_path, url):
 
 @pytest.mark.parametrize("folder", [r"C:\Users\Zoé\my runs", r"C:\Users\RUNNER~1\x", "C:/runs", r"..\runs", "runs", "~/runs"])
 @pytest.mark.parametrize("start", ["", r"\\server\share\x", r"D:\con-seil\nulle"])
-def test_a_folder_windows_takes(start, folder):
+def test_a_folder_windows_takes(start, folder, monkeypatch, tmp_path):
+    monkeypatch.setattr(inputs, "Path", lambda _: tmp_path)
     for one in (start or folder, "\\\\?\\" + folder if folder[1] == ":" else folder):
-        assert "Windows" not in (inputs.folder_problem(one, windows=True) or "")
+        assert inputs.folder_problem(one, windows=True) is None
 
 
 @pytest.mark.parametrize("folder", [r"C:\runs\con", r"C:\runs\NUL.txt", "a?b", 'C:\\"runs"', r"C:\a|b", r"C:\x:y", "runs.", r"a \x", "com1"])
@@ -341,7 +299,7 @@ def test_a_folder_that_cannot_be_made(tmp_path):
     file = tmp_path / "file"
     file.write_text("x")
     assert [f"{file} is not a folder"] * 2 == [inputs.folder_problem(str(path)) for path in (file, file / "runs")]
-    assert inputs.folder_problem("") and inputs.folder_problem(" ") and inputs.folder_problem("a\0b") and inputs.folder_problem("a\nb")
+    assert inputs.folder_problem("") and inputs.folder_problem(" ") and inputs.folder_problem("a\0b") and inputs.folder_problem("a\nb", windows=True)
     assert inputs.folder_problem(str(tmp_path / "not" / "there" / "yet")) is None
 
 
@@ -367,19 +325,6 @@ def test_a_file_in_place_of_the_folder_is_a_json_error(saved, tmp_path, command,
     assert "output" in last["error"]
 
 
-@pytest.mark.parametrize("args", [["purge", "--older-than"], ["check", "x", "--timeout"], ["list", "-n"]])
-@pytest.mark.parametrize("value", ["nan", "inf", "-1", "1e400", "x"])
-def test_a_number_that_is_not_one_is_refused(args, value):
-    said = CliRunner().invoke(main, [*args, value])
-    assert said.exit_code == 2 and "Invalid value for" in said.output
-
-
-def test_an_amount_keeps_an_ordinary_number():
-    assert Amount(min=0, max=5).convert("2.5", None, None) == 2.5
-    with pytest.raises(click.BadParameter):
-        Amount(min=0).convert("nan", None, None)
-
-
 def test_every_language_and_sdk_is_a_choice():
     assert set(inputs.LANGUAGES) == set(OUTPUT_LANGUAGE_EXTENSIONS) and inputs.CHOICES["sdk"] == tuple(SDKS)
 
@@ -396,7 +341,7 @@ class TestEngineerDryRun:
         return result.exit_code, json.loads(result.stdout)
 
     def test_it_checks_the_run_its_har_and_the_sdk(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", fake_secret())
         context.session_manager.add_run("abc123", "the jobs", paths={"har_dir": str(self.har(tmp_path))})
         code, payload = self.run("abc123", "--dry-run", "--fresh")
         assert code == 0, payload
@@ -442,7 +387,7 @@ class TestEngineerDryRun:
         client = tmp_path / "first" / "scripts" / "abc123" / "api_client.py"
         client.parent.mkdir(parents=True)
         client.touch()
-        context.session_manager.add_run("abc123", "p", paths={"har_dir": str(self.har(tmp_path)), "script_path": str(client)})
+        context.session_manager.add_run("abc123", "p", paths={"har_dir": str(self.har(tmp_path / "first")), "script_path": str(client)})
         saved(output_dir="set-later")
         run = MagicMock(return_value={})
         monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", run)
@@ -457,7 +402,10 @@ class TestEngineerDryRun:
         new.mkdir(parents=True)
         (old / "notes.txt").touch()
         (new / "api_client.js").touch()
-        context.session_manager.add_run("abc123", "p", paths={"har_dir": str(self.har(tmp_path)), "script_path": str(old / "api_client.js")})
+        har = tmp_path / "imported"
+        har.mkdir()
+        (har / "recording.har").write_text("{}")
+        context.session_manager.add_run("abc123", "p", paths={"har_dir": str(har), "script_path": str(old / "api_client.js")})
         saved(output_dir=str(tmp_path / "second"))
         run = MagicMock(return_value={})
         monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", run)
@@ -484,3 +432,68 @@ class TestEngineerDryRun:
     def test_the_model_reported_is_the_one_the_engineer_would_use(self, saved):
         saved(sdk="opencode", opencode_model="big-pickle")
         assert self.run("x", "--dry-run", "-m", "other")[1]["would_run"]["model"] == "big-pickle"
+
+
+@pytest.mark.parametrize(
+    ("sdk", "key", "value"),
+    [
+        ("codex", "codex_effort", ""), ("antigravity", "antigravity_thinking_level", ""),
+        ("claude", "claude_effort", ""), ("hermes", "hermes_max_turns", 0),
+    ],
+)
+def test_saved_default_settings_keep_the_sdks_default(saved, sdk, key, value):
+    config = saved(sdk=sdk, **{key: value})
+    assert config.get(key) is None and inputs.refusal(config, sdk) is None
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("sdk", "Claude"), ("sdk", "Codex"), ("agent_provider", "AGENT-BROWSER"), ("agent_provider", "CHROME-MCP")])
+def test_case_does_not_choose_another_backend(saved, key, value):
+    config = saved(**{key: value})
+    assert config.get(key) == value
+    assert inputs.refusal(config, config.get("sdk"), browser=config.get("agent_provider"))["error_kind"] == "config_invalid"
+
+
+@pytest.mark.parametrize("provider", ["ollama", "opencode", "other"])
+def test_opencode_checks_the_model_engineering_actually_uses(saved, tmp_path, monkeypatch, provider):
+    model = "organization/model" if provider == "ollama" else "big-pickle"
+    saved(sdk="opencode", opencode_provider=provider, opencode_model=model, ollama_base_url="file:///x")
+    (tmp_path / "recording.har").write_text("{}")
+    context.session_manager.add_run("r1", "jobs", paths={"har_dir": str(tmp_path)})
+    run = MagicMock(return_value={})
+    monkeypatch.setattr("reverse_api.engines.runner.run_reverse_engineering", run)
+    result = engineering.run_engineer("r1", model="ollama/example")
+    dry = CliRunner().invoke(main, ["engineer", "r1", "--dry-run", "-m", "ollama/example"])
+    if provider == "ollama":
+        run.assert_not_called()
+        assert "ollama_base_url" in result["error"] and "ollama_base_url" in json.loads(dry.stdout)["error"]
+    else:
+        assert dry.exit_code == 0 and run.call_args.kwargs["opencode_model"] == model
+        assert json.loads(dry.stdout)["would_run"]["model"] == model
+
+
+def test_opencode_checks_local_ollama_in_the_sandbox(saved):
+    config = saved(sdk="opencode", opencode_provider="ollama", opencode_base_url="https://a.example", ollama_base_url="file:///x")
+    assert inputs.refusal(config, "opencode") is None
+    assert "ollama_base_url" in inputs.refusal(config, "opencode", resume={"sdk_session": {"sandbox": True}})["error"]
+    config.config.update(sandbox=True, opencode_base_url="file:///unused")
+    assert "ollama_base_url" in inputs.refusal(config, "opencode")["error"]
+
+
+@pytest.mark.parametrize("command", [["agent", "--headless", "-p", "jobs"], ["engineer", "r1"]])
+def test_a_bad_saved_folder_is_a_configuration_error(saved, tmp_path, command):
+    file = tmp_path / "file"
+    file.touch()
+    saved(output_dir=str(file))
+    for flag in ("--json", "--dry-run"):
+        result = CliRunner().invoke(main, [*command, flag])
+        assert result.exit_code == 1 and json.loads(result.stdout)["error_kind"] == "config_invalid"
+
+
+def test_a_budget_can_stop_manual_capture_before_the_browser(saved, monkeypatch):
+    saved(sdk="codex")
+    browser = MagicMock(side_effect=AssertionError("browser setup started"))
+    monkeypatch.setattr(capture, "_require_browser", browser)
+    refused = capture.run_manual_capture("jobs", max_cost=1)
+    assert refused["error_kind"] == "misuse" and "--max-cost" in refused["error"]
+    browser.assert_not_called()

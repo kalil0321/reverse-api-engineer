@@ -1,0 +1,94 @@
+---
+title: 安装
+pageTitle: 安装 Reverse API Engineer
+description: 一条命令安装 rae，再配置 agent 和浏览器。
+---
+
+rae 需要 Python 3.11 或更高版本。
+
+<Tabs items={['uv', 'pip']}>
+  <Tab value="uv">
+    ```bash
+    uv tool install reverse-api-engineer
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install reverse-api-engineer
+    ```
+  </Tab>
+</Tabs>
+
+然后启动 rae：
+
+```bash
+reverse-api-engineer
+```
+
+## 连接你的 agent
+
+rae 可以直接用你现有的账号。默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
+
+要换用其他 agent，在 `/settings` 里选择即可。有些 agent 需要额外安装依赖包：
+
+| agent | 安装方式 |
+| --- | --- |
+| Claude、OpenCode、Cursor、agy、Hermes | 无需额外安装 Python 包 |
+| Codex | `uv tool install "reverse-api-engineer[codex]"` |
+| Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
+| Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
+
+各个 agent 的登录方式见[选择 agent](/docs/configuration/sdks)。
+
+## 准备浏览器
+
+- **你自己浏览**（[手动模式](/docs/modes/manual)）：装好 Google Chrome 就行。
+- **让 agent 浏览**（[agent 模式](/docs/modes/agent)）：需要 Node.js 20.19 或更高版本，以及 npm。加上 `--headless` 就能用。要让 agent 使用你自己的 Chrome，请先[开启远程调试](/docs/configuration/agent)。
+
+用下面的命令检查环境是否就绪，不会启动浏览器或模型：
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
+```
+
+## 更新
+
+```bash
+uv tool upgrade reverse-api-engineer   # or: pip install -U reverse-api-engineer
+```
+
+## 更多细节
+
+### 支持的系统
+
+支持 macOS（Apple 芯片）和 Linux。64 位 Windows 也可以使用，但不保证完全兼容：遇到问题请[提交 issue](https://github.com/kalil0321/reverse-api-engineer/issues)。rae 的一个依赖包已停止支持 Intel Mac 和 32 位 Windows，因此 rae 也不支持这两个平台。
+
+### 没有 Google Chrome 时
+
+选择 `rae` 时，如果没装 Chrome 或 Chrome 启动失败，手动模式会尝试使用 Playwright 的 Chromium。
+
+<Tabs items={['uv', 'pip']}>
+  <Tab value="uv">
+    ```bash
+    uv tool install --force --with-executables-from playwright "reverse-api-engineer[manual]"
+    playwright install chromium
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install "reverse-api-engineer[manual]"
+    python -m playwright install chromium
+    ```
+  </Tab>
+</Tabs>
+
+### 从源码运行
+
+```bash
+git clone https://github.com/kalil0321/reverse-api-engineer.git
+cd reverse-api-engineer
+uv sync
+uv run reverse-api-engineer
+```
+
+用 `./scripts/clean_build.sh` 构建安装包。

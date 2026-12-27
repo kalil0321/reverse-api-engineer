@@ -1,103 +1,70 @@
 ---
-title: Agent configuration
-description: Configure the AI agent that drives the browser in agent mode.
+title: Browser providers
+pageTitle: Choose a Browser Profile and Record Requests
+description: Choose a browser profile and decide whether to save traffic for later.
 ---
 
-Agent mode runs an AI loop. **`auto`** and **`chrome-mcp`** attach browser automation via **MCP**. **`agent-browser`** instead delegates browsing to the **[Vercel agent-browser CLI](https://github.com/vercel-labs/agent-browser)**; Reverse API Engineer looks for `agent-browser` on `PATH`, otherwise runs **`npm install -g …`** (using the same pin as config), surfaces a console notice, verifies **`--help`**, and only falls back to **`npx -y …`** if npm cannot complete the install.
+Choose a browser based on whether you need your Chrome profile or a recording you can reuse. Preview the choice for a job board without starting the browser.
 
-## Agent providers
-
-### `chrome-mcp` (default)
-
-Default for new configurations. An existing `~/.reverse-api/config.json` keeps
-the provider it already stores.
-
-Drives your **real Chrome browser** via
-[Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp), so
-existing sessions, cookies, and auth from your daily Chrome profile are
-available. The agent opens its own tab and reads traffic through MCP tools;
-no HAR file is saved, so `engineer <run_id>` cannot regenerate these runs.
-
-**Requirements:**
-
-- Node.js 20.19+ (headed and headless)
-- Headed runs only: Chrome 146+, open, with auto-connect enabled at `chrome://inspect/#remote-debugging`; accept Chrome's connection prompt when the run starts. A Chrome set with `chrome_browser_url` (below) needs none of this.
-
-Reverse API Engineer checks that Chrome's remote debugging port is reachable
-before launching (it does not check the Chrome or Node version) (`agent --dry-run`
-reports it as `chrome-mcp:auto-connect`) and stops with setup steps if Chrome
-is not reachable. With `--headless`, Chrome DevTools MCP starts its own
-headless Chrome instead, without your sessions.
-
-#### A Chrome on another machine or in a container
-
-Auto-connect only finds a Chrome on the same machine. When Reverse API Engineer
-runs in a container or on a server, point `chrome_browser_url` at that Chrome's
-DevTools address; it is passed to Chrome DevTools MCP as `--browserUrl` instead of
-auto-connecting:
-
-```json
-{
-  "agent_provider": "chrome-mcp",
-  "chrome_browser_url": "http://172.17.0.1:9222"
-}
+```bash
+reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "List open roles"
 ```
 
-`RAE_CHROME_BROWSER_URL` overrides it, and `/settings` in the session sets it
-(**auto-connect** clears it). Start that Chrome with `--remote-debugging-port=9222`
-and a `--user-data-dir` of its own: Chrome ignores the port on its default profile.
+Look for `would_run.agent_provider`. Change **agent provider** in `/settings` or set `agent_provider` in [config.json](/docs/configuration/reference). [Manual mode](/docs/modes/manual) has its own browser setting.
 
-- An address without a scheme, such as `127.0.0.1:9222`, is taken as `http://`.
-- A hostname, such as `http://chrome:9222` in a compose file, is sent as its IP
-  address, because Chrome only answers DevTools requests addressed to an IP or
-  `localhost`.
-- Before launching, the run checks that `<url>/json/version` answers as Chrome
-  (`agent --dry-run` reports it as `chrome-mcp:browser-url`).
-- `--headless` ignores the setting and starts its own Chrome.
+| Provider | Browser | Saved traffic (HAR) |
+| --- | --- | --- |
+| `chrome-mcp` (default) | Chrome DevTools through the Model Context Protocol (MCP) | None |
+| `auto` | Playwright through MCP | Yes, when recording succeeds |
+| `agent-browser` | Vercel's command line tool | rae asks the agent to record |
 
-The DevTools port has no authentication: whoever reaches it controls that Chrome
-and the accounts it is signed in to. Keep it on a private network.
+## Hidden credentials
 
-### `auto`
+With `auto`, `chrome-mcp` and `engineer`, rae replaces cookies, tokens, keys and passwords it recognizes before the model sees them.
+The HAR and the client’s `.env` keep the real values. Keep both private.
+If a stand-in is left in the finished client, the run fails.
 
-Playwright MCP browser automation with real-time reverse engineering. The
-configured SDK uses Playwright via MCP to control Chromium, capturing the HAR
-as it goes, so `engineer <run_id>` can regenerate a client from it later.
-Needs no Chrome setup. Add `--headless` when running without a display.
+Leave secrets out of prompts and starting URLs. The model still sees screenshots, page content, email addresses, usernames and earlier messages.
+Masking can miss short passwords, ordinary words and secrets in tool errors. It doesn’t cover `agent-browser` or remote OpenCode servers.
+Command output can also reach the model with agy, Antigravity, Hermes, an external OpenCode server or Codex, Copilot and Cursor on Windows.
+With Cursor, this also applies under `/tmp`.
 
-Works with the Claude SDK (default) or the OpenCode SDK. Codex, Copilot and
-Cursor SDK backends are also supported when their optional dependencies and
-credentials are installed.
+`--show-credentials` turns masking off for the command and any session it opens until you change it in `/settings`.
+To turn it off by default, set `"hide_credentials": false`.
 
-### `agent-browser`
+## Use Chrome
 
-Uses **[Vercel agent-browser](https://github.com/vercel-labs/agent-browser)** as a standalone CLI—not a Reverse API Engineer MCP shim.
+For `chrome-mcp`, use Node.js 20.19 or later. With `--headless`, rae launches a separate Chrome with a fresh profile and skips both auto-connect and any configured browser address.
 
-After the CLI is available, Reverse API Engineer embeds the resolved shell prefix in the user prompt (**`agent-browser …`** vs **`npx -y <pin> …`**) and validates with **`--help`**. Prompts steer the model through **`skills get core --full`** (retry with **`skills list`** / matching bundles when operators name a cloud/runtime backend via `agent_browser_notes`). Claude SDK runs widen the tool allow-list for Bash-heavy flows; OpenCode/Codex/Copilot/Cursor omit Reverse API Engineer browser MCP registration for `agent-browser` and rely on their own shell primitives.
+<Callout type="warn" title="Choose the profile you want to share">
+A visible run has access to accounts signed in to that Chrome profile. Use a test profile for the run. Keep the debugging address private because it gives control of the browser.
+</Callout>
 
-Suggested JSON knobs:
+<Tabs items={['Local Chrome', 'DevTools address']}>
+  <Tab value="Local Chrome">
+    1. Open Chrome 146 or later. Enable remote debugging at `chrome://inspect/#remote-debugging` and leave Chrome running.
+    2. Try a dry run without `--headless`.
 
-```json
-{
-  "agent_provider": "agent-browser",
-  "agent_browser_npx_package": "agent-browser@0.45.1",
-  "agent_browser_notes": "Optional operator guidance (AgentCore endpoints, corp proxy tweaks, sandbox IDs, …)"
-}
-```
+    ```bash
+    reverse-api-engineer agent --dry-run -p "List open roles at https://example.com/jobs"
+    ```
 
-You can alternatively drive the same knobs with **`RAE_AGENT_BROWSER_PACKAGE`** or **`RAE_AGENT_BROWSER_NOTES`**.
+    Look for `chrome-mcp:auto-connect`. rae looks for Chrome's port file and tests the connection. When you start a real task, accept Chrome's connection prompt.
+  </Tab>
+  <Tab value="DevTools address">
+    For a dedicated Chrome, such as one in a container, set **chrome browser url** in `/settings` or add its DevTools address to your configuration.
 
-First-time infra still needs Chromium bits just like upstream docs describe (`agent-browser install`, `--with-deps` on trimmed Linux VMs).
+    ```json
+    {
+      "chrome_browser_url": "http://127.0.0.1:9222"
+    }
+    ```
 
-## How to switch providers
+    `RAE_CHROME_BROWSER_URL` takes priority. The address also applies to `mine` in manual mode. Clear both the setting and the override to return to auto-connect.
+  </Tab>
+</Tabs>
 
-In the CLI:
-
-```text
-/settings then "agent provider"
-```
-
-Or edit `~/.reverse-api/config.json`:
+## Save a recording with Playwright
 
 ```json
 {
@@ -105,40 +72,46 @@ Or edit `~/.reverse-api/config.json`:
 }
 ```
 
-## Hidden credentials
+Choose `auto` to reuse traffic in [engineer mode](/docs/modes/engineer) without setting up Chrome auto-connect. Playwright's Node.js server works independently of the Python manual extra.
 
-rae recognizes the cookies, tokens, keys and passwords of a site by their name,
-their place or their form, and hides those it recognizes from the model. The
-model works with stand-ins such as `hidden_session_3fa2b7c901`, and the real
-values go into the client's `.env`, on your machine. This is on by default with
-`chrome-mcp` and `auto`, and in engineer mode.
+Playwright shares its saved profile across `RAE_HOME` directories, even for headless runs. rae requests a fresh profile in the sandbox or when the saved profile is unavailable.
 
-It is no guarantee. These reach the model as they are:
-
-- your prompt and the start address
-- the rest of a page (names, messages, orders) and screenshots
-- the earlier turns of a reopened conversation that began without hiding
-- what the agent's own commands print, with the SDKs whose commands rae cannot
-  mask, and with every SDK, what a tool other than the shell says when it fails
-- a bare new value printed with nothing that says what it is
-- everything, with `agent-browser` or an OpenCode server on another machine
-
-rae says so when a run starts with a browser, an SDK or a conversation it cannot
-cover. The [README](https://github.com/kalil0321/reverse-api-engineer#hidden-credentials)
-says which SDKs are covered.
-
-Turn it off for one command with `--show-credentials`, or for every run in the
-config. In a session opened with the flag, it stays off until you change the
-setting in `/settings`:
+## Use Vercel's agent-browser
 
 ```json
 {
-  "hide_credentials": false
+  "agent_provider": "agent-browser"
 }
 ```
 
-## Reasoning model
+This provider uses shell commands without a browser MCP server. Once you have the command installed, use these tools to set it up.
 
-The agent's reasoning model is the same as your configured SDK model. See
-[Model selection](/docs/configuration/models) to change it independently
-from the SDK.
+| Command | When to use it |
+| --- | --- |
+| `agent-browser install` | Download the browser for the first time. |
+| `agent-browser install --with-deps` | Also request system dependencies on Linux. |
+| `agent-browser doctor` | Diagnose browser or permission problems. |
+| `agent-browser skills list` | See the available instructions. |
+| `agent-browser skills get core --full` | Read the core instructions. |
+
+rae asks the agent to read the core instructions, use a session named for the run, and start and stop HAR recording. Add your own instructions with `agent_browser_notes`. Look for `har_path` in the result to see whether you have a recording.
+
+## Details
+
+### Browser tools
+
+Have Node.js, npm and npx available for MCP. For local launches, rae tries to cache `chrome-devtools-mcp@1.12.0` and `rae-playwright-mcp@0.0.9` under `~/.reverse-api/node`. It uses npx when a local copy is missing.
+
+### Chrome checks
+
+The auto-connect check tests connectivity only. It skips Chrome version checks and doesn’t enforce a minimum Node.js version. The `chrome-mcp:browser-url` check requests `/json/version` and looks for `webSocketDebuggerUrl`.
+
+rae assumes HTTP when you omit the scheme. It tries to resolve non-localhost HTTP names to IPv4 and keeps HTTPS names.
+
+### How rae finds agent-browser
+
+1. A live run tests the command on `PATH` with its help command. A failed help check on an existing command can stop setup.
+2. If the command is missing, rae announces a global npm install using `agent_browser_npx_package`.
+3. If installation fails or the command stays off `PATH`, rae tries npx.
+
+Dry runs skip installation. When `agent-browser` is on `PATH`, the browser check treats Node.js and npx as optional. Your SDK may still need them.

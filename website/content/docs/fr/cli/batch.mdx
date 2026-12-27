@@ -1,0 +1,111 @@
+---
+title: Exécutions par lot
+pageTitle: Exécuter plusieurs tâches en parallèle
+description: Lancez plusieurs tâches en parallèle, partagez un budget et reprenez là où vous en étiez.
+---
+
+Utilisez `batch` pour récupérer les mêmes champs sur plusieurs sites d’emploi. Donnez à rae une liste d’adresses. Vous obtenez un résultat JSON pour chaque tâche dès qu’elle se termine.
+
+```bash
+printf '%s\n' https://example.com/jobs https://example.com/internships |
+  reverse-api-engineer batch - -p "Liste les intitulés de poste et les lieux sur {url}"
+```
+
+Le signe `-` indique à rae de lire l’entrée standard. La commande `batch` lance réellement des agents, deux à la fois par défaut. Comme `batch` ne propose pas de simulation, commencez par simuler une tâche avec [agent](/docs/modes/agent).
+
+## Donner une consigne différente pour un site
+
+Enregistrez vos sites dans `sites.txt`, à raison d’une adresse ou d’un objet JSON par ligne. Ici, le site des offres de stage a son propre prompt et un identifiant pour retrouver le résultat correspondant.
+
+```text
+https://example.com/jobs
+{"url":"example.com/internships","prompt":"List openings and start dates at {url}","id":"internships"}
+```
+
+```bash
+reverse-api-engineer batch sites.txt -p "Liste les intitulés de poste et les lieux sur {url}" > results.ndjson
+```
+
+- Utilisez UTF-8. rae ignore les lignes vides et celles qui commencent par `#`.
+- Dans chaque objet, renseignez le champ `url` avec une adresse non vide et sans espaces. Si vous indiquez seulement un nom d’hôte, rae ajoute `https://` puis remplace chaque occurrence de `{url}` dans le prompt par l’adresse obtenue.
+- Chaque tâche doit avoir un objectif. Un champ `prompt` non vide prime sur `-p` ou `--prompt`. Un prompt composé uniquement d’espaces est invalide.
+
+## Configurer l’exécution des tâches
+
+| Option | Effet |
+| --- | --- |
+| `-j`, `--parallel` | Lancez de 1 à 16 processus à la fois. La valeur par défaut est 2. |
+| `--headless`, `--headed` | Les navigateurs démarrent en mode headless. Avec `--headed` et `chrome-mcp`, les tâches partagent votre instance de Chrome en cours. Utilisez `-j 1` pour exécuter une seule tâche à la fois dans ce profil. |
+| `-m`, `--model`, `--effort` | Choisissez le [modèle et le niveau de raisonnement](/docs/configuration/models) de chaque agent. |
+| `--sandbox` | Appliquez les [règles de la sandbox](/docs/configuration/sandbox) à chaque tâche. |
+| `--show-credentials` | Laissez le modèle voir les données d’authentification de tous les sites du lot. |
+| `-o`, `--output-dir` | Choisissez le dossier racine des clients et des logs. Sinon, rae utilise vos [paramètres de sortie](/docs/configuration/output). |
+
+### Partager un budget
+
+Avec Claude ou OpenCode, fixez un plafond en dollars par tâche, pour tout le lot ou les deux. Chaque plafond doit être strictement positif.
+
+```bash
+reverse-api-engineer batch sites.txt -p "Liste les intitulés de poste et les lieux sur {url}" \
+  --max-cost 0.50 --max-total-cost 1 > results.ndjson
+```
+
+rae partage le budget disponible entre les tâches en attente. Si la part de chacune tombe sous un centime de dollar,
+rae répartit les centimes restants dans l’ordre du fichier. `--max-cost` peut réduire chaque part.
+S’il reste moins d’un centime après la fin des tâches en cours, les tâches en attente reçoivent `budget_exceeded`.
+
+Les sommes inutilisées retournent au budget commun. Si le coût d’une tâche est inconnu, rae compte toute sa part comme dépensée pour la suite.
+Les appels en cours peuvent dépasser leur plafond avant que les chiffres de consommation ne soient disponibles.
+
+## Lire les résultats
+
+Sur la sortie d’erreur, rae n’affiche que le nom d’hôte de l’URL. La sortie standard donne un `result` par tâche terminée, puis un `summary`.
+Gardez ces résultats privés. La sortie standard et `results.jsonl` conservent l’entrée complète, l’URL avec ses paramètres et le prompt final.
+
+Chaque résultat reprend les [champs de la commande agent](/docs/cli/scripted-usage) et ajoute les champs suivants.
+
+| Champs | Contenu |
+| --- | --- |
+| `index`, `input` | Position à partir de zéro, après exclusion des lignes ignorées, et objet d’origine avec ses clés supplémentaires. Une adresse seule devient un objet avec une clé `url`. |
+| `outcome`, `reason` | Évaluation de la tâche par rae, qui tient compte des [avertissements](/docs/cli/report). |
+| `cost_usd`, `duration_s`, `model`, `rae_version` | Coût déclaré si disponible, durée en secondes, modèle choisi et version de rae. |
+| `output_dir`, `log_path` | Dossier parent du client et log du processus, si disponibles. |
+
+### Quelles tâches sont considérées comme réussies ?
+
+rae considère les résultats `ok`, `partial` et `unverified` comme des succès si `status` vaut `ok` et si les avertissements ne contiennent pas `no_items`. À la reprise, rae ignore ces tâches.
+
+| Résultat | Interprétation |
+| --- | --- |
+| `ok` | La tâche s’est terminée sans lacune ni échec signalé. |
+| `partial` | Le client a peut-être manqué une partie de la liste. |
+| `unverified` | Le rapport ne permet pas de confirmer que la liste est complète. |
+| `empty`, `not_found`, `blocked` | La tâche a échoué, même si elle a produit un fichier. |
+| `unreachable` | Le rapport indique un problème de DNS, un dépassement de délai ou une panne du site. |
+| `budget`, `error` | La tâche a atteint un plafond de coût ou une autre erreur est survenue. |
+
+## Reprendre après un arrêt
+
+Appuyez sur `Ctrl+C` pour demander l’arrêt. Passez les résultats précédents à `--resume` et redirigez la sortie vers un autre fichier pour que le shell préserve l’original.
+
+```bash
+reverse-api-engineer batch sites.txt -p "Liste les intitulés de poste et les lieux sur {url}" \
+  --resume results.ndjson --max-cost 0.50 --max-total-cost 1 > retry.ndjson
+```
+
+Chaque succès précédent permet de sauter une occurrence correspondante. rae compare l’URL normalisée, le prompt après substitution et l’objet d’entrée complet. Modifier un `id` crée donc une nouvelle tâche. Le budget est réinitialisé à chaque lancement.
+
+## Précisions
+
+À la racine du dossier de sortie, `batch/<timestamp>-<suffix>/results.jsonl` contient les résultats.
+Chaque tâche lancée a aussi ses fichiers numérotés, comme `0000.json` et `0000.log`.
+Sous macOS et Linux, rae crée les dossiers du lot avec les droits `0700` et les fichiers avec les droits `0600`.
+
+| Champs du récapitulatif | Signification |
+| --- | --- |
+| `schema_version`, `status`, `interrupted` | Format, résultat global et indication d’un éventuel arrêt anticipé du lot. Vérifiez `interrupted` même en cas de succès. |
+| `total`, `skipped`, `ok`, `failed`, `not_run` | Le champ `total` exclut les tâches ignorées. Un refus pour dépassement de budget qui produit un résultat compte comme un échec. Le champ `not_run` compte les tâches sans résultat. |
+| `outcomes`, `with_warnings` | Nombre de tâches par résultat et nombre de résultats avec avertissements. |
+| `total_cost_usd`, `results_path` | Somme des coûts déclarés (`null` si une tâche indique un coût `null`) et chemin des résultats. |
+
+Si rae produit un récapitulatif, le code de sortie vaut `0` si toutes les tâches restantes ont réussi et `1` sinon. Une entrée ou des options invalides donnent `2`. Une règle de sécurité peut bloquer la commande avant le récapitulatif.

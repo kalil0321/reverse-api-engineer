@@ -8,6 +8,7 @@ Covers:
 import json
 import os
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -52,7 +53,7 @@ class TestTtyDetectionAtReplEntry:
     def test_no_tty_no_subcommand_exits_2(self, encoding):
         """A pipe is non-interactive on all OSes; Windows NUL can report isatty()."""
         result = subprocess.run(
-            ["uv", "run", "reverse-api-engineer"],
+            [sys.executable, "-m", "reverse_api.cli"],
             input="",
             env={**os.environ, "PYTHONIOENCODING": encoding},
             capture_output=True,
@@ -69,7 +70,7 @@ class TestTtyDetectionAtReplEntry:
     def test_no_tty_with_subcommand_does_not_trip(self):
         """Subcommands work fine without a TTY (this is the whole point of agent --json)."""
         result = subprocess.run(
-            ["uv", "run", "reverse-api-engineer", "list", "--json"],
+            [sys.executable, "-m", "reverse_api.cli", "list", "--json"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -420,6 +421,8 @@ class TestAgentDryRun:
             cm.get.side_effect = saved.get
             payload = build_dry_run_payload(prompt="fetch jobs", url=None, model=None, output_dir=None, headless=False)
         check = next(c for c in payload["checks"] if c["name"] == "agent_provider")
+        assert payload["would_run"]["agent_provider"] == "auto"
+        assert (payload["status"], payload["error_kind"]) == ("error", "config_invalid")
         assert check["status"] == "error" and "old-one" in check["message"] and "auto" in check["message"]
 
     def test_dry_run_missing_prompt_is_misuse(self, tmp_path):

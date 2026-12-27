@@ -215,7 +215,7 @@ def test_a_file_held_by_another_program_gets_its_values_in_the_end(vault, tmp_pa
 def test_no_vault_is_left_when_hiding_cannot_start(tmp_path, app_dir, monkeypatch):
     from reverse_api.privacy.run import RunPrivacy
 
-    monkeypatch.setattr(RunPrivacy, "_know_saved_values", lambda self, env: (_ for _ in ()).throw(MemoryError()))
+    monkeypatch.setattr(Vault, "refresh", lambda self: (_ for _ in ()).throw(MemoryError()))
     with pytest.raises(MemoryError):
         RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "har" / "recording.har")
     assert not list((app_dir / "vaults").iterdir())

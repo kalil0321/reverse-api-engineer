@@ -19,14 +19,16 @@ from pathlib import Path
 from typing import Any
 
 from .capture import masked_copy
-from .masking import Masker, names_a_credential
+from .judging import holds_value, names_a_credential
+from .masking import Masker
 from .outputs import NotMasked, Output, Outputs
 from .server import PATIENCE, Server
 from .vault import STAND_IN_RE, Vault, is_distinctive
 
-_READS_COOKIES = ("cookie", "localstorage", "sessionstorage", "indexeddb")
-# A script's whole answer, when it is one string: between chrome-devtools-mcp's fences, or under Playwright's title.
-_ONE_STRING_RE = re.compile(r"""((?:```json|### Result)\s{1,4}")([^"\s\\]{10,8192})(?="\s{0,4}(?:```|###|$))""")
+_READS_STORAGE = ("cookie", "localstorage", "sessionstorage", "indexeddb")
+_STORAGE_KEY_RE = re.compile(r"""(?i)\b(?:local|session)Storage\s*(?:\.\s*getItem\s*\(|\[|\.)\s*["'`]?([\w.$:-]{1,128})""")
+# Chrome returns JSON in a fence, Playwright under a heading.
+_RESULT_RE = re.compile(r'((?:```json|### Result|\A)\s*)("(?:[^"\\]|\\.)*"|[\[{].*?[}\]]|\d+)(?=\s*(?:```|###|\Z))', re.S)
 
 # What Object.entries(localStorage), the cookies split at their "=" and cookieStore give, also inside a string.
 _PAIR_RE = re.compile(
@@ -67,9 +69,14 @@ class Shield:
         if not isinstance(message, dict):
             return message
         call, before = self._calls.get(message.get("id"), (None, [])) if "method" not in message else (None, [])
+        given = json.dumps([call.get("name"), call.get("arguments")]).lower() if call else ""
+        args = call.get("arguments") if call else None
+        script = " ".join(v for v in args.values() if isinstance(v, str)) if isinstance(args, dict) else ""
+        key = next((name for name in _STORAGE_KEY_RE.findall(script) if names_a_credential(name)), "")
         if call is not None:
             try:
-                unchecked = self.outputs.mask(before, message.get("result"))
+                stored = (lambda text: self._storage_file(text, key)) if key else None
+                unchecked = self.outputs.mask(before, message.get("result"), stored)
             except NotMasked as error:
                 return _refused(
                     message.get("id"),
@@ -80,25 +87,61 @@ class Shield:
                 _add(message, f"rae did not check this for credentials: {', '.join(unchecked)}. Do not read it, and ask for less instead.")
             if self.recording and str(call.get("name")).endswith("close") and self.recording[0].is_dir():
                 masked_copy(*self.recording, self.masker)
-        given = json.dumps([call.get("name"), call.get("arguments")]).lower() if call else ""
-        self._mask(message, any(word in given for word in _READS_COOKIES))
+        self._mask(message, given, key)
         return message
 
-    def _mask(self, message: dict[str, Any], reads_cookies: bool) -> None:
+    def _mask(self, message: dict[str, Any], given: str, key_name: str) -> None:
         """Masks what carries the site's words. What the protocol goes by stays: ids, tokens of progress, cursors, tools."""
         held = [(holder, key) for holder, key in _carriers(message) if holder.get(key)]
         words = [holder[key] for holder, key in held]
-        if reads_cookies:
-            words = [_PAIR_RE.sub(self._stored, _ONE_STRING_RE.sub(self._stored, one)) if isinstance(one, str) else one for one in words]
-        for (holder, key), masked in zip(held, self.masker.json(words, cookies=reads_cookies), strict=True):
+        if any(word in given for word in _READS_STORAGE):
+            for at, (holder, key) in enumerate(held):
+                one = holder[key]
+                if key_name and key == "structuredContent":
+                    words[at] = self._storage_value(one, key_name)
+                elif key == "text" and isinstance(one, str):
+                    if key_name and not any(c.isspace() for c in one) and one[:1] not in ('"', "[", "{"):
+                        words[at] = self.masker.vault.hide(one, key_name)
+                    else:
+                        shown = _RESULT_RE.sub(lambda m: self._result(m, key_name), one)
+                        words[at] = _PAIR_RE.sub(lambda m: m[1] + self._stored(m[3], m[2], named=True), shown)
+        for (holder, key), masked in zip(held, self.masker.json(words, cookies="cookie" in given), strict=True):
             holder[key] = masked
 
-    def _stored(self, match: re.Match[str]) -> str:
-        """A stored value that its place names, or read alone, with nothing beside it that tells what it is."""
-        lead, *name, value = match.groups()
-        label = name[0] if name else "stored"
-        secret = not STAND_IN_RE.search(value) and (is_distinctive(value) or names_a_credential(label))
-        return lead + (self.masker.vault.hide(value, label) if secret else value)
+    def _storage_value(self, value: Any, key: str) -> Any:
+        if isinstance(value, dict):
+            return {k: self._storage_value(v, key) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self._storage_value(v, key) for v in value]
+        if isinstance(value, str) or type(value) is int:
+            return self.masker.vault.hide(str(value), key)
+        return value
+
+    def _storage_file(self, text: str, key: str) -> str:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return self.masker.vault.hide(text, key)
+        return json.dumps(self._storage_value(data, key))
+
+    def _result(self, match: re.Match[str], key: str) -> str:
+        lead, text = match.groups()
+        if text.startswith('"'):
+            return lead + '"' + self._stored(text[1:-1], key) + '"'
+        if not key:
+            return match[0]
+        return lead + (self.masker.vault.hide(text, key) if text.isdigit() else self._storage_file(text, key))
+
+    def _stored(self, value: str, key: str, *, named: bool = False) -> str:
+        """A stored value beside its name or read alone."""
+        plain = json.loads(f'"{value}"') if "\\" in value else value
+        if STAND_IN_RE.search(plain):
+            return value
+        if is_distinctive(plain):
+            return self.masker.vault.hide(plain, key if named else "stored")
+        if names_a_credential(key) and (named or holds_value(key, plain) or not any(c.isspace() for c in plain)):
+            return self.masker.vault.hide(plain, key)
+        return value
 
     def line(self, line: bytes) -> bytes | None:
         """The line the agent gets for one of the server. A request waits until there is one for it."""
@@ -149,11 +192,14 @@ def _carriers(message: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
     yield from ((error, key) for key in ("message", "data"))
     yield result, "structuredContent"
     for holder in (params, result):
-        blocks = _blocks(holder.get("content")) + _blocks(holder.get("contents"))
+        blocks = _blocks(holder.get("content")) + _blocks(holder.get("contents")) + _blocks(holder.get("resources"))
         for turn in _blocks(holder.get("messages")):
             blocks += _blocks(turn.get("content"))
         for block in blocks:
-            yield from ((one, "text") for one in (block, *_blocks(block.get("resource"))))
+            for one in (block, *_blocks(block.get("resource"))):
+                yield one, "text"
+                if "uri" in one:
+                    yield from ((one, key) for key in ("uri", "name", "title", "description"))
 
 
 def _blocks(value: Any) -> list[dict[str, Any]]:

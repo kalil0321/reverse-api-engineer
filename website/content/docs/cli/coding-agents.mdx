@@ -1,43 +1,48 @@
 ---
 title: Coding agents
-description: Let Claude Code, Codex, Cursor, OpenCode and other agents drive the CLI through the agent skill.
+pageTitle: API Reverse Engineering for AI Coding Agents
+description: Teach your coding assistant to find a saved client or build one with rae.
 ---
 
-Reverse API Engineer ships an [agent skill](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer)
-that tells coding agents how to drive the CLI. Install it in your project:
+Install the [project skill](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer) when you want Claude Code, Codex, Cursor, OpenCode or another compatible assistant to use rae from your project.
 
 ```bash
 npx skills add kalil0321/reverse-api-engineer
 ```
 
-Then ask your agent for what you need, for example "get me a typed client for
-the job search on this careers page". The skill only supplies instructions: the
-agent still runs `reverse-api-engineer`, so the CLI must be installed (see
-[Installation](/docs/installation)).
+The skill gives your assistant instructions. It also needs the [installed CLI](/docs/installation) and access to your [SDK](/docs/configuration/sdks).
 
-## What the agent does
+## Ask for a client
 
-1. **Checks the install** with `reverse-api-engineer --version`.
-2. **Reuses an earlier capture** when `list` and `show --json` find one with a
-   client, instead of browsing again.
-3. **Runs a preflight** with `agent --dry-run --json`, including the Chrome
-   auto-connect check for `chrome-mcp`.
-4. **Captures in the background** with `agent --json-stream`, then waits for
-   the final `result` event.
-5. **Verifies the client** by running it before handing it over.
-6. **Iterates on the same capture** with `engineer <run_id>` when the run kept
-   a HAR (`auto`, `agent-browser` and manual runs).
-7. **Hands it over** by copying the client into your project and summarizing
-   what it wraps, how it authenticates and what it did not test.
+```text
+Look for a saved client for https://example.com/jobs.
+I need the title, location and application URL for each opening.
+If we need a new capture, show me the dry run first.
+Ask before running code or installing dependencies.
+```
 
-## Your Chrome or a separate browser
+## Follow the work
 
-For public data the skill adds `--headless`, so your own Chrome is never
-touched. When a site needs your login, it uses `chrome-mcp` in your Chrome:
-tell the agent it may, keep Chrome open with auto-connect enabled at
-`chrome://inspect/#remote-debugging`, and accept the connection prompt Chrome
-shows when the run starts. If nobody accepts it, the run times out without a
-client.
+<Steps>
+  <Step>
+    ### Look for an existing client
 
-See [Scripted usage](/docs/cli/scripted-usage) for the JSON contract the skill
-relies on.
+    The skill guides your assistant to check the installed version and search history. If a saved client almost fits and the run has a HAR recording, [engineer mode](/docs/modes/engineer) can revise it.
+  </Step>
+  <Step>
+    ### Plan a new capture
+
+    For new work, the skill walks through a dry run, a streamed capture and verification. It recommends a headless browser for public test pages.
+
+    Your assistant and the agent inside rae can have different permissions. Choose the [browser and profile](/docs/configuration/agent) together before giving the agent access to your Chrome.
+  </Step>
+  <Step>
+    ### Ask what worked
+
+    Ask for the run ID, client path, operations tested and any gaps. Use that summary to decide what to copy into your project.
+  </Step>
+</Steps>
+
+## If you're writing a wrapper
+
+Wait for the [final result](/docs/cli/scripted-usage), read the [report](/docs/cli/report) and confirm the client file exists. The file count also includes supporting files.

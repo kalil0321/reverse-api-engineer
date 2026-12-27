@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rae</title>
+<style>
+  :root { --paper: #fff7f0; --card: #fff; --ink: #1f1f1f; --soft: #6b6560; --pink: #e50d75; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--paper); color: var(--ink);
+    font: 16px/1.55 Inter, Helvetica, Arial, sans-serif; }
+  main { width: 100%; max-width: 592px; padding: 28px 16px 12vh; }
+  .logo { height: 40px; display: block; margin-bottom: 20px; }
+  .star { fill: var(--pink); }
+  form { background: var(--card); border: 1.5px solid var(--ink); padding: 28px 26px; }
+  p { margin: 0 0 16px; overflow-wrap: anywhere; }
+  label { display: block; margin-bottom: 8px; font-weight: 600; }
+  .row { display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; color: inherit; background: transparent; border: 1.5px solid var(--ink); border-radius: 8px;
+    padding: 9px 12px; outline: none; caret-color: var(--pink); }
+  input:focus { border-color: var(--pink); }
+  input::placeholder { color: var(--soft); }
+  button { font: inherit; font-weight: 600; font-size: 14px; color: var(--paper); background: var(--ink); border: 0; border-radius: 8px;
+    padding: 0 18px; cursor: pointer; }
+  .refused { margin: 8px 0 0; color: var(--pink); }
+  .after { margin: 20px 0 0; }
+  footer { padding: 22px 2px 0; font-size: 12px; color: var(--soft); }
+</style>
+</head>
+<body>
+<main>
+  <svg class="logo" viewBox="14 27 167 76" role="img" aria-label="rae">
+    <path class="star" d="M38.6 53.1H36.8Q37.4 50.7 37.6 47.9Q37.7 45.1 37.7 42.4Q37.6 39.6 37.7 37.2Q37.8 34.8 38.2 33.1Q39.2 29.1 43.8 29.1Q45.9 29.1 46.8 30.1Q47.7 31.2 47.2 33.1Q46.8 34.8 45.7 37.2Q44.5 39.6 43.1 42.4Q41.7 45.1 40.4 47.9Q39.2 50.7 38.6 53.1ZM38.2 52.2 37.3 54Q35.2 53.2 32.6 52.9Q29.9 52.6 27.1 52.5Q24.4 52.4 22 52.2Q19.6 52 18.2 51.5Q14.9 50.2 17.4 45.7Q18.6 43.6 20.2 42.7Q21.7 41.8 23.3 42.5Q24.7 43 26.5 44.3Q28.2 45.5 30.1 47.1Q32.1 48.7 34.1 50.1Q36.1 51.5 38.2 52.2ZM37.1 52.6 38.3 53.7Q36.4 55.6 34.6 58.2Q32.9 60.8 31.2 63.5Q29.5 66.2 28 68.5Q26.5 70.8 25.2 72.2Q22.2 75.5 19.1 72.6Q17.8 71.3 17.8 69.7Q17.8 68.1 19.2 66.6Q20.6 65.2 22.8 63.6Q25 62 27.6 60.2Q30.3 58.3 32.8 56.4Q35.3 54.5 37.1 52.6ZM36.9 53.7 38.5 52.6Q39.4 54.5 41 56.4Q42.6 58.4 44.3 60.2Q46 62 47.4 63.6Q48.8 65.2 49.4 66.6Q50.9 69.8 46.5 72.6Q44.4 73.9 42.9 73.9Q41.4 73.8 40.7 72.2Q40.1 70.8 39.7 68.5Q39.3 66.2 39 63.5Q38.7 60.8 38.2 58.2Q37.7 55.6 36.9 53.7ZM37.7 52.3Q40.1 51.5 42.8 50.1Q45.5 48.7 48.3 47.1Q51 45.6 53.4 44.3Q55.8 43 57.4 42.5Q61.4 41.1 61.7 45.7Q61.8 47.8 60.9 49.4Q59.9 50.9 58 51.5Q56.3 52 53.9 52.2Q51.4 52.4 48.6 52.5Q45.8 52.6 43 52.9Q40.1 53.2 37.7 54Z"/>
+    <path fill="currentColor" d="M78 75.6Q79.7 68.8 82.6 64.3Q85.5 59.9 89 57.7Q92.5 55.5 96 55.5Q99.9 55.5 101.4 57.8Q103 60.1 101.8 64.6Q101 68.1 99.2 69.8Q97.4 71.5 95.3 71.5Q93 71.5 92.2 70.3Q91.3 69.1 91.9 66.9L92.3 65.4Q92.6 63.9 92.1 63.1Q91.6 62.4 90.2 62.4Q88.3 62.4 86.3 63.9Q84.2 65.4 82.5 68.3Q80.8 71.1 79.7 75.4ZM83.3 58.9 81.3 69.2 75.8 91.2Q75.4 92.8 75.7 93.7Q76 94.5 77.4 94.7L80.7 95.2Q81.8 95.3 82.2 96Q82.6 96.7 82.3 97.7Q82.1 98.7 81.2 99.4Q80.4 100 79.1 100H60.8Q59.6 100 59 99.4Q58.5 98.8 58.8 97.7Q59 96.8 59.6 96.2Q60.2 95.6 61.1 95.2L62.9 94.7Q64.1 94.4 64.7 93.6Q65.3 92.9 65.8 91.2L71.7 67.3Q72.1 65.8 71.8 65.2Q71.6 64.6 70.7 64.3L68.2 64.2Q67.3 63.8 67 63.3Q66.8 62.8 67 62Q67.2 61.1 67.9 60.5Q68.6 59.8 70.1 59.3L77.6 56.8Q79.2 56.3 80.2 56Q81.2 55.8 81.8 55.8Q82.8 55.8 83.2 56.5Q83.6 57.2 83.3 58.9ZM120 94 120.3 92.7 119.6 92.4 125.8 67.5Q126.8 63.8 125.4 61.8Q124 59.8 120.7 59.8Q117.7 59.8 115.7 61.1Q113.7 62.4 113.2 64.5L112.7 66.7Q112 69.3 110.3 70.6Q108.6 72 105.9 72Q103.4 72 102.6 70.7Q101.7 69.4 102.3 67.2Q103 64.1 105.8 61.5Q108.6 58.8 113.1 57.1Q117.7 55.5 123.7 55.5Q131.1 55.5 134.1 58.8Q137.2 62.2 135.6 68.3L129.8 91.7Q129.5 92.8 129.8 93.6Q130.1 94.3 131.3 94.3Q132 94.3 132.5 94Q133 93.8 133.4 93.3Q133.7 93.1 134 92.9Q134.3 92.7 134.7 92.7Q135.3 92.7 135.6 93.2Q135.8 93.8 135.6 94.7Q135.2 96.3 133.9 97.7Q132.6 99.2 130.6 100.1Q128.6 101 126.2 101Q122.6 101 120.9 99.1Q119.2 97.2 120 94ZM94.7 90.1Q96.2 84 102 80.5Q107.8 77 116.3 77Q118.6 77 121 77.4Q123.3 77.8 124.9 78.5L123.1 82.3Q121.5 81.6 119.8 81.2Q118.1 80.8 116 80.8Q111.9 80.8 109 82.8Q106.1 84.7 105.3 88.3Q104.4 91.6 106 93.3Q107.6 95 110.8 95Q113.7 95 116.6 93.6Q119.5 92.2 121.9 89.8L122.1 93.3Q118.9 96.9 114.2 98.9Q109.6 101 104.7 101Q98.8 101 96.1 98Q93.5 95 94.7 90.1ZM179 72.1Q178.3 75 176.4 76.6Q174.4 78.1 171.4 78.1H145L146 73.9H165.4Q168.2 73.9 168.9 71.2Q170 66.5 168.3 63.7Q166.6 60.9 162.7 60.9Q159.6 60.9 156.6 62.7Q153.7 64.5 151.5 67.8Q149.3 71.1 148.1 75.6Q146 84.3 148.8 88.9Q151.7 93.5 158.1 93.5Q162.5 93.5 166.1 91.4Q169.8 89.3 171.9 86.4Q172.8 85.6 173.4 85.3Q174 85 174.5 85Q175.2 85 175.5 85.5Q175.7 86.1 175.4 87.1Q174.2 90.7 171.1 93.9Q168 97 163.5 99Q159 101 153.6 101Q147.2 101 143.1 98.2Q139.1 95.4 137.8 90.3Q136.5 85.2 138.1 78.6Q139.8 72 143.6 66.7Q147.5 61.5 153.1 58.5Q158.7 55.5 165.5 55.5Q170.8 55.5 174.2 57.6Q177.7 59.8 178.9 63.5Q180.2 67.3 179 72.1Z"/></svg>
+  <form>
+    <p id="asked" hidden>You asked for: <em></em></p>
+    <label for="where">Which site do you want to turn into an API?</label>
+    <div class="row">
+      <input id="where" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com, or words to search on Google">
+      <button>Go</button>
+    </div>
+    <p id="refused" class="refused" hidden>Chrome cannot open this address.</p>
+    <p class="after">Then use it as you normally would: search, open a page, scroll the list you are after.
+      rae records this window. Close it when you are done.</p>
+  </form>
+  <footer>Turn websites into APIs. reverseapi.dev</footer>
+</main>
+</body>
+</html>

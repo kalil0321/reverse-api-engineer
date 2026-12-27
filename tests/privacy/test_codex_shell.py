@@ -29,7 +29,7 @@ def vault(app_dir):
 
 def ran(vault, command, shell="sh", **options):
     argv = [shell, "-c", wrapped(command, shell_command(vault.path))]
-    return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, **options)
+    return subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=options.pop("timeout", 60), **options)
 
 
 @pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
@@ -63,10 +63,13 @@ def test_output_shows_while_the_command_runs_and_a_question_too(vault):
 
 
 def test_what_is_left_in_the_background_neither_holds_the_command_nor_dies(vault, tmp_path):
-    started = time.monotonic()
-    done = ran(vault, f"(for i in 1 2 3 4 5 6; do sleep 0.5; echo tick; done; touch '{tmp_path}/lived') & echo up")
-    assert done.stdout.startswith(b"up\n")
-    assert not (tmp_path / "lived").exists() or time.monotonic() - started > 3
+    command = "(while [ ! -f go ]; do echo tick; sleep 0.1; done; echo tick && touch lived) & echo up"
+    try:
+        done = ran(vault, command, cwd=tmp_path, timeout=5)
+        assert done.stdout.startswith(b"up\n")
+        assert not (tmp_path / "lived").exists()
+    finally:
+        (tmp_path / "go").touch()
     for _ in range(200):
         if (tmp_path / "lived").exists():
             return
@@ -191,3 +194,14 @@ def test_a_folder_of_the_command_cannot_stand_for_rae(vault, tmp_path):
     (tmp_path / "reverse_api" / "__init__.py").write_text("raise SystemExit('taken over')")
     assert ran(vault, "echo fine", cwd=tmp_path).stdout == b"fine\n"
     assert Path(os.fspath(vault.path)).is_file()
+
+
+@pytest.mark.parametrize("split", ["complete", "split", "missing opening"])
+def test_a_stream_withholds_an_unfinished_form_until_the_closing_boundary(paused, split):
+    value = f"{fake_secret()} {fake_secret()}"
+    head = '--form\r\nContent-Disposition: form-data; name="password"\r\n\r\n'
+    pieces = [head] if split == "complete" else [head[:8], head[8:]]
+    if split == "missing opening":
+        pieces = pieces[1:]
+    shown = "".join(paused(*pieces, value + "\r\n", "--form\r\n", value + "\r\n", "--for", "m--\r\nnext line\n"))
+    assert value not in shown and "withheld" in shown and shown.endswith("next line\n")

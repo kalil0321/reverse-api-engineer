@@ -15,11 +15,23 @@ from ..engines import sandbox
 from ..engines.registry import budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import _missing_client_error
-from ..paths import get_har_dir
+from ..paths import is_run_id
 from . import context
-from .clients import client_languages
+from .clients import client_language
+from .files import working
 from .naming import _slugify, generate_folder_name, safe_folder_name
-from .records import has_client, keep_session_cost, output_dir_for, resume_point, run_totals, session_recorder, session_sdk
+from .records import (
+    capture_path,
+    client_paths,
+    default_output,
+    keep_session_cost,
+    output_for_run,
+    resume_point,
+    run_totals,
+    session_recorder,
+    session_sdk,
+    wants_local_copy,
+)
 
 console = Console()
 
@@ -36,10 +48,10 @@ NO_CAPTURE = "no run has a HAR to engineer yet · manual mode records one, as do
 def has_capture(run: dict[str, Any]) -> bool:
     """Whether engineer can work on a run: its HAR is still on disk."""
     try:
-        har_dir = Path((run.get("paths") or {}).get("har_dir") or get_har_dir(str(run["run_id"]), None))
+        har = capture_path(str(run["run_id"]), run, output_for_run(run, None))
     except (KeyError, TypeError, ValueError):
         return False
-    return (har_dir / "recording.har").exists()
+    return har.is_file()
 
 
 def latest_capture() -> dict[str, Any] | None:
@@ -67,17 +79,6 @@ def engineer_from_prompt(
     )
 
 
-def _refused_inputs(
-    run_id: str, sdk: str, model: str | None, output_dir: str | None, resume: dict[str, Any] | None, *, writes: bool, is_fresh: bool
-) -> dict[str, Any] | None:
-    config = context.config_manager
-    if refused := inputs.refusal(config, sdk, output_dir=output_dir, model=model, resume=resume):
-        return refused
-    # A client that is there keeps its own language.
-    writes = writes and (is_fresh or not client_languages(run_id, output_dir))
-    return inputs.language_refusal(config.get("output_language")) if writes else None
-
-
 def run_engineer(
     run_id: str,
     har_path: Path | None = None,
@@ -86,176 +87,160 @@ def run_engineer(
     output_dir: str | None = None,
     additional_instructions: str | None = None,
     is_fresh: bool = False,
-    output_mode: str = "client",
     interactive: bool = True,
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
     resume: dict[str, Any] | None = None,
     max_cost: float | None = None,
-    local_copy: bool = True,
+    local_copy: bool | None = None,
 ) -> dict[str, Any] | None:
     """Shared logic for reverse engineering. ``resume`` is the run's history entry when reopening its session;
     ``local_copy`` also leaves the client under ./scripts."""
     policy = isolation.require("engineer")
-    output_dir = output_dir if resume else output_dir_for(run_id, output_dir)  # a session goes on where it was
-    if policy.enabled:
-        from ..isolation.engineer import run as run_isolated
+    if not is_run_id(run_id):
+        message = "RUN_ID is not a run id"
+        console.print(f" [red]error:[/red] {message}")
+        return {"error": message, "error_kind": "misuse", "error_reported": True}
+    config = context.config_manager
+    with working(run_id):
+        if policy.enabled:
+            from ..isolation.engineer import run as run_isolated
 
-        if resume:
-            isolation.require("resume")
-        return run_isolated(
-            run_id,
-            policy,
-            har_path=har_path,
-            json_event_sink=json_event_sink,
-            prompt=prompt,
-            additional_instructions=additional_instructions,
-            model=model,
-            output_dir=output_dir,
-            output_mode=output_mode,
-        )
-    from ..engines.runner import run_reverse_engineering
+            if resume:
+                isolation.require("resume")
+            if refused := inputs.refusal(config, None, output_dir=output_dir, language=config.get("output_language")):
+                console.print(f" [red]error:[/red] {escape(refused['error'])}")
+                return refused
+            return run_isolated(
+                run_id,
+                policy,
+                har_path=har_path,
+                json_event_sink=json_event_sink,
+                prompt=prompt,
+                additional_instructions=additional_instructions,
+                model=model,
+                output_dir=output_dir or context.config_manager.get("output_dir"),
+            )
+        from ..engines.runner import run_reverse_engineering
 
-    sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
-    if refused := _refused_inputs(run_id, sdk, model, output_dir, resume, writes=output_mode == "client", is_fresh=is_fresh):
-        console.print(f" [red]error:[/red] {escape(refused['error'])}")
-        return refused
-    if not har_path or not prompt:
-        # Load from history if possible
-        run_data = context.session_manager.get_run(run_id)
-        if not run_data:
-            # Fallback to file search if not in history
-            har_dir = get_har_dir(run_id, output_dir)
-            har_path = har_dir / "recording.har"
-            if not har_path.exists():
-                console.print(f" [red]not found:[/red] {escape(run_id)}")
-                return None
-            if not prompt:
-                prompt = "Reverse engineer captured APIs" if output_mode == "client" else "Generate OpenAPI documentation"
-        else:
-            if not prompt:
-                prompt = run_data.get("prompt") or "Reverse engineer captured APIs"
-            # Detect where it was saved
-            paths = run_data.get("paths")
-            paths = paths if isinstance(paths, dict) else {}
-            har_dir = Path(paths.get("har_dir") or get_har_dir(run_id, output_dir))
-            har_path = har_dir / "recording.har"
-            if not har_path.exists() and not resume:
-                if run_data.get("mode") == "chrome-mcp":
-                    message = (
-                        f"run {run_id} was captured with chrome-mcp, which saves no HAR, so engineer cannot "
-                        "regenerate it; run `agent` again, or set agent_provider to \"auto\" to keep a HAR"
-                    )
-                else:
-                    message = f"run {run_id} has no HAR at {har_path}"
-                console.print(f" [red]error:[/red] {escape(message)}")
-                return {"error": message, "error_kind": "misuse", "error_reported": True}
+        run_data = resume or context.session_manager.get_run(run_id)
+        sdk = session_sdk(resume) or config.get("sdk", "claude")
+        spec = sdk_for(sdk)
+        session_model = spec.model_for_engineer(config, model, resume)
+        given = output_dir
+        output_dir = output_for_run(run_data, given)
+        refused = inputs.refusal(config, sdk, output_dir=output_dir, saved_folder=not given, model=session_model, resume=resume)
+        if not refused and (is_fresh or not client_language(run_id, output_dir)):
+            refused = inputs.language_refusal(config.get("output_language"))
+        if refused:
+            console.print(f" [red]error:[/red] {escape(refused['error'])}")
+            return refused
+        local_copy = wants_local_copy(resume, local_copy)
+        if not given or resume:
+            local_copy = local_copy and default_output(output_dir)
+        if not har_path or not prompt:
+            try:
+                har_path = capture_path(run_id, run_data, output_dir)
+            except ValueError as error:
+                console.print(f" [red]error:[/red] {escape(str(error))}")
+                return {"error": str(error), "error_kind": "misuse", "error_reported": True}
+            if not run_data:
+                if not har_path.is_file():
+                    console.print(f" [red]not found:[/red] {escape(run_id)}")
+                    return None
+                if not prompt:
+                    prompt = "Reverse engineer captured APIs"
+            else:
+                if not prompt:
+                    prompt = run_data.get("prompt") or "Reverse engineer captured APIs"
+                if not har_path.is_file() and not resume:
+                    if run_data.get("mode") == "chrome-mcp":
+                        message = (
+                            f"run {run_id} was captured with chrome-mcp, which saves no HAR, so engineer cannot "
+                            "regenerate it; run `agent` again, or set agent_provider to \"auto\" to keep a HAR"
+                        )
+                    else:
+                        message = f"run {run_id} has no HAR at {har_path}"
+                    console.print(f" [red]error:[/red] {escape(message)}")
+                    return {"error": message, "error_kind": "misuse", "error_reported": True}
 
-    sandboxed = sandbox.wanted(context.config_manager, resume)
-    if refusal := budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
-        console.print(f" [red]error:[/red] {escape(refusal['error'])}")
-        return refusal
-    enable_sync = local_copy and context.config_manager.get("real_time_sync", True)
-    output_language = context.config_manager.get("output_language", "python")
-    from ..engines.base import configured_extras
+        sandboxed = sandbox.wanted(context.config_manager, resume)
+        if refusal := budget_refusal(sdk, max_cost) or (sandbox.refusal(sdk_for(sdk).name, resume=resume) if sandboxed else None):
+            console.print(f" [red]error:[/red] {escape(refusal['error'])}")
+            return refusal
+        enable_sync = local_copy and context.config_manager.get("real_time_sync", True)
+        output_language = context.config_manager.get("output_language", "python")
+        from ..engines.base import configured_extras
 
-    extras = configured_extras(context.config_manager)
-    resume_session, cost_before = resume_point(resume) if resume else (None, 0.0)
-    # The run keeps what it spent before, its capture included: a re-engineer adds to it.
-    recorded_usage = (resume or context.session_manager.get_run(run_id) or {}).get("usage")
-    spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
-    spec = sdk_for(sdk)
-    session_model = spec.model_for_engineer(context.config_manager, model, resume)
-    options = spec.options(context.config_manager, session_model, resume)
-    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode, sandboxed=sandboxed, options=options)
-    result = run_reverse_engineering(
-        run_id=run_id,
-        har_path=har_path,
-        prompt=prompt,
-        sdk=sdk,
-        output_dir=output_dir,
-        enable_sync=enable_sync,
-        additional_instructions=additional_instructions,
-        is_fresh=is_fresh,
-        output_language=output_language,
-        output_mode=output_mode,
-        extras=extras,
-        interactive=interactive,
-        json_event_sink=json_event_sink,
-        max_cost=max_cost,
-        sandboxed=sandboxed,
-        resume_session=resume_session,
-        cost_before=cost_before,
-        on_session=on_session,
-        **options,
-    )
-
-    # A run stopped before its first turn finished has nothing to copy, only what it spent to record.
-    if result and result.get("usage") and not result.get("script_path"):
-        context.session_manager.update_run(run_id=run_id, usage=run_totals(spent_before, result["usage"]))
-        keep_session_cost(run_id, cost_before, result["usage"])
-    if result and result.get("script_path"):
-        stopped = result.get("error") == "interrupted" or result.get("error_kind") == "budget_exceeded"
-        missing = None if stopped else _missing_client_error(result)
-        # Recorded first, so a run keeps what it did even when its copy fails. A missing client keeps its path too,
-        # so `run --ls` finds what the agent wrote there, unless the run already has a client that works.
-        usage = result.get("usage", {})
-        context.session_manager.update_run(
+        extras = configured_extras(context.config_manager)
+        resume_session, cost_before = resume_point(resume) if resume else (None, 0.0)
+        # The run keeps what it spent before, its capture included: a re-engineer adds to it.
+        recorded_usage = (run_data or {}).get("usage")
+        spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
+        options = spec.options(context.config_manager, session_model, resume)
+        on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, sandboxed=sandboxed, local_copy=local_copy, options=options)
+        result = run_reverse_engineering(
             run_id=run_id,
+            har_path=har_path,
+            prompt=prompt,
             sdk=sdk,
-            output_mode=output_mode,
-            usage=run_totals(spent_before, usage),
-            paths={} if missing and has_client(run_id) else {"script_path": result.get("script_path")},
+            output_dir=output_dir,
+            enable_sync=enable_sync,
+            additional_instructions=additional_instructions,
+            is_fresh=is_fresh,
+            output_language=output_language,
+            extras=extras,
+            interactive=interactive,
+            json_event_sink=json_event_sink,
+            max_cost=max_cost,
+            sandboxed=sandboxed,
+            resume_session=resume_session,
+            cost_before=cost_before,
+            on_session=on_session,
+            **options,
         )
-        keep_session_cost(run_id, cost_before, usage)
-        if stopped:
-            return result  # no final copy of unfinished files; real-time sync may already have copied some
-        if missing:
-            console.print(f" [red]error:[/red] {escape(missing)}")
-            return {**result, "error": missing, "error_kind": "engine_failure", "error_reported": True}
-        # Skip manual copy if real-time sync is enabled (files already synced)
-        if local_copy and not enable_sync:
-            # Automatically copy to current directory with a readable name
-            output_dir_path = Path(result["script_path"]).parent
-            # A name by Claude would be paid outside the budget.
-            name = generate_folder_name(prompt, sdk=sdk) if max_cost is None else _slugify(prompt)
-            base_name = safe_folder_name(name, run_id)
 
-            # Choose base path based on output mode
-            if output_mode == "docs":
-                base_path = Path.cwd() / "docs"
-            else:
-                base_path = Path.cwd() / "scripts"
+        # A run stopped before its first turn finished has nothing to copy, only what it spent to record.
+        if result and result.get("usage") and not result.get("script_path"):
+            context.session_manager.update_run(run_id=run_id, usage=run_totals(spent_before, result["usage"]))
+            keep_session_cost(run_id, cost_before, result["usage"])
+        if result and result.get("script_path"):
+            missing = None if result.get("error") else _missing_client_error(result)
+            # Record the result before making the project copy, which can fail.
+            usage = result.get("usage", {})
+            context.session_manager.update_run(
+                run_id=run_id,
+                sdk=sdk,
+                usage=run_totals(spent_before, usage),
+                paths=client_paths(run_id, result, failed=bool(missing)),
+            )
+            keep_session_cost(run_id, cost_before, usage)
+            if result.get("error"):
+                return result  # no final copy of unfinished files; real-time sync may already have copied some
+            if missing:
+                console.print(f" [red]error:[/red] {escape(missing)}")
+                return {**result, "error": missing, "error_kind": "engine_failure", "error_reported": True}
+            # Skip manual copy if real-time sync is enabled (files already synced)
+            if local_copy and not enable_sync:
+                # Automatically copy to current directory with a readable name
+                output_dir_path = Path(result["script_path"]).parent
+                name = _slugify(prompt) if sandboxed or max_cost is not None else generate_folder_name(prompt, sdk=sdk)
+                base_name = safe_folder_name(name, run_id)
 
-            from .sync import sync_directory_once
+                from .sync import sync_directory_once
 
-            local_dir = sync_directory_once(output_dir_path, base_path / base_name)
+                local_dir = sync_directory_once(output_dir_path, Path.cwd() / "scripts" / base_name)
 
-            from ..repl.ledger import active
-
-            # The session's card already names a client; there only docs and the copy are news.
-            if (session := active()) is not None:
-                if output_mode == "docs":
-                    session.docs_ready(Path(result["script_path"]))
-                session.copied(local_dir.resolve())
-            elif output_mode == "docs":
-                console.print(" [dim]>[/dim] [white]documentation complete[/white]")
-                console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
-                console.print(f" [dim]>[/dim] [white]copied to ./docs/{local_dir.name}[/white]\n")
-            else:
-                console.print(" [dim]>[/dim] [white]decoding complete[/white]")
-                console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
-                console.print(f" [dim]>[/dim] [white]copied to ./scripts/{local_dir.name}[/white]\n")
-        elif _in_session():
-            if output_mode == "docs":
                 from ..repl.ledger import active
 
+                # The session's card already names the client; there only the copy is news.
                 if (session := active()) is not None:
-                    session.docs_ready(Path(result["script_path"]))
-        else:
-            # With sync enabled, just show completion
-            if output_mode == "docs":
-                console.print(" [dim]>[/dim] [white]documentation complete[/white]")
-            else:
+                    session.copied(local_dir.resolve())
+                else:
+                    console.print(" [dim]>[/dim] [white]decoding complete[/white]")
+                    console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
+                    console.print(f" [dim]>[/dim] [white]copied to ./scripts/{local_dir.name}[/white]\n")
+            elif not _in_session():
+                # With sync enabled, just show completion
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
-            console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]\n")
-    return result
+                console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]\n")
+        return result

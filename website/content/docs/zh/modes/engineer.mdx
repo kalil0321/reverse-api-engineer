@@ -1,0 +1,47 @@
+---
+title: engineer 模式
+pageTitle: 从已保存的 HAR 记录生成 API 客户端
+description: 不用重新浏览网站，就能修改或重写 client。
+---
+
+engineer 模式从已有的录制文件开始。你可以给 client 加功能，也可以用另一种语言生成相同的 client。
+
+```bash
+reverse-api-engineer engineer abc123def456 -p "Add a filter by country"
+```
+
+用 `/history` 或 `reverse-api-engineer list` 查看每次运行的 ID。
+
+## 在会话中使用
+
+按 `Shift+Tab`，直到输入栏显示 **engineer**，然后输入你想改的内容。rae 默认使用最近一次录制的内容。用 `/engineer` 可以另选一次录制。
+
+## 修改还是重写
+
+| 你的需求 | 操作 |
+| --- | --- |
+| 修改 client | `engineer <id> -p "what to change"` |
+| 用同一份录制文件再试一次 | `engineer <id> --fresh` |
+| 换一种语言 | 在 `/settings` 里修改 **output language**，然后运行 `engineer <id> --fresh` |
+| 把结果放到别处 | 加上 `--output-dir <folder>` |
+
+修改时会沿用 client 原来的语言和文件。`--fresh` 会在同一个文件夹里写入新的 client，如果想对比，记得先复制一份旧的。
+
+## 哪些运行会保留录制文件
+
+| 运行方式 | 是否保留录制文件 |
+| --- | --- |
+| 手动模式 | 是 |
+| 使用 `auto` 的 agent 模式 | 是 |
+| 使用 `agent-browser` 的 agent 模式 | 取决于 agent 是否录制 |
+| 使用默认选项 `chrome-mcp` 的 agent 模式 | 否 |
+
+如果没有录制文件，可以在[会话](/docs/cli/commands)里用 `/resume` 继续之前的对话。
+
+## 更多细节
+
+- `--dry-run` 会检查能否基于这次运行继续工作，不会调用模型。
+- rae 默认向模型[隐藏识别出的凭据](/docs/configuration/agent)。加上 `--show-credentials` 可让模型看到这些值。
+- 如果 rae 的历史记录里没有这次录制，把文件放到 `<folder>/har/<id>/recording.har`，再传入 `--output-dir <folder>`。
+- 每次修改的费用都会累加到这次运行的历史记录里。
+- 如果只想用本地模型处理录制文件，详见[隔离运行](/docs/configuration/isolated-runs)。

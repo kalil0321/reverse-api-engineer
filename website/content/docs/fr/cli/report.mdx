@@ -1,0 +1,87 @@
+---
+title: Lire un rapport d’exécution
+pageTitle: Comprendre les rapports d’exécution
+description: Vérifiez ce que le client a renvoyé, quelle part de la liste il a récupérée et ce que signifie chaque avertissement.
+---
+
+Le rapport vous permet de vérifier si un nouveau client a renvoyé les données demandées. Pour obtenir un rapport à partir d’un enregistrement existant, remplacez l’identifiant de l’exemple par le vôtre.
+
+```bash
+reverse-api-engineer engineer abc123def456 --json
+```
+
+## Lire le résultat
+
+Supposons que vous ayez demandé les noms et les prix des produits. L’exécution peut réussir même si le client s’est arrêté à la première page.
+
+1. Consultez `status` pour savoir si la commande a réussi.
+2. Lisez `report.outcome` et `report.reason` pour connaître l’évaluation de l’agent.
+3. Comparez `report.sample` au catalogue. Chaque prix correspond-il au bon produit ?
+4. Consultez `warnings` et les compteurs de `report.items` pour vérifier que le client a parcouru toute la liste.
+
+Conservez le [résultat JSON](/docs/cli/scripted-usage) si vous avez besoin du rapport plus tard. Lors d’une génération non interactive classique, rae demande à l’agent d’écrire `report.json` dans un dossier temporaire. Le rapport lui-même peut valoir null.
+
+## Avez-vous récupéré toute la liste ?
+
+| Dans `report.items` | Points à vérifier |
+| --- | --- |
+| `count`, `repeated` | Nombre d’éléments renvoyés par le client et nombre de doublons signalés par l’agent. |
+| `limited`, `listed` | Si le test s’est volontairement limité à une partie de la liste, `limited` vaut true. Le champ `listed` donne alors le nombre d’éléments distincts trouvés en parcourant toutes les pages de la liste. |
+| `lists.found`, `lists.read` | Le client a-t-il lu toutes les listes qu’il a trouvées ? |
+| `site_total`, `total_source` | Total annoncé par le site et endroit où l’agent l’a trouvé. |
+| `check` | Vérification indépendante avec les champs `method`, `source` et `count`. |
+| `complete` | `true` si le résultat est non vide et que des éléments confirment qu’il est complet, `false` si l’agent signale un manque, `null` en cas de doute. |
+
+rae s’appuie sur les informations du rapport sans refaire le décompte sur le site. Par exemple, si l’agent a ignoré une liste connue, rae écarte la valeur `true` faute de preuve. Un avertissement peut apparaître même si `complete` vaut null.
+
+| `check.method` | Élément de vérification |
+| --- | --- |
+| `past_the_end` | L’agent a demandé une page de plus. |
+| `end_marker` | La source a explicitement indiqué la fin de la liste. |
+| `page_end` | L’agent a atteint la fin d’une page unique. |
+| `second_source` | Une autre source a fourni un décompte. |
+
+## Signification des avertissements
+
+Chaque avertissement comporte un `code` et un `message`. Un tableau vide ne suffit pas à prouver que la liste est complète.
+
+| Code | Signification |
+| --- | --- |
+| `browser_failed` | Aucun appel au navigateur n’a réussi et rae a enregistré une erreur du navigateur. |
+| `report_missing` | Aucun fichier de rapport ordinaire n’était disponible. rae ignore les liens symboliques. |
+| `report_unreadable` | rae n’a pas pu lire le fichier comme un objet JSON ou sa taille dépassait 256 Kio. |
+| `secret_in_report` | Une donnée d’authentification semble avoir échappé au filtrage. rae a écarté le rapport. |
+| `credentials_shown` | Le navigateur a montré les données d’authentification au modèle. |
+| `credentials_in_earlier_turns` | Des messages précédents peuvent contenir des données d’authentification. |
+| `credentials_in_prompt` | Vérifiez le prompt et l’URL de départ. |
+| `stand_ins_left` | Remplacez les valeurs de substitution restantes dans `.env`. |
+| `credential_misread` | Vérifiez comment le client lit la valeur dans `.env`. |
+| `html_in_values` | Le texte de l’échantillon ressemble à du HTML ou contient des entités HTML. |
+| `no_items` | Le nombre d’éléments indiqué était nul. |
+| `incomplete_items` | Les décomptes, des listes ignorées, une page supplémentaire ou l’évaluation de l’agent indiquent qu’il manque des données. |
+| `completeness_unverified` | Les éléments disponibles ne permettent pas de confirmer que la liste est complète. |
+| `sample_missing` | L’agent a signalé des éléments sans donner d’exemples. |
+| `wrong_values` | Certaines valeurs d’un champ sont signalées comme incorrectes. |
+| `mostly_empty_fields` | Un champ pris en compte est renseigné dans moins de la moitié des éléments renvoyés. |
+
+Pour suivre les changements dans le temps, utilisez [check](/docs/cli/check). Cette commande compare les sorties réelles du client d’une exécution à l’autre.
+
+## Précisions
+
+rae uniformise la structure du rapport. Les valeurs absentes ou inconnues apparaissent sous forme de champs vides ou de valeurs null.
+
+| Champ | Interprétation |
+| --- | --- |
+| `outcome`, `reason` | L’agent explique pourquoi il a retenu le résultat `ok`, `partial`, `empty`, `not_found` ou `blocked`. |
+| `blocked_by`, `to_unblock` | Cause signalée et éventuelle marche à suivre. Les causes possibles sont `dns`, `timeout`, `refused`, `challenge`, `login`, `site_down` ou `other`. |
+| `endpoints` | Jusqu’à 50 exemples d’appels avec `method`, `url`, `body` et `purpose`. |
+| `platform` | Service utilisé par le site, avec `vendor`, `tenant` et `url`. |
+| `auth`, `access` | Description de l’authentification et conditions d’accès. Le champ `access.needs` peut valoir `http`, `browser_tls`, `session` ou `browser`. Le champ `access.note` apporte des précisions. |
+| `pagination` | Façon dont le client parcourt les résultats. Consultez `type`, `param` et `page_size`. |
+| `items` | Décomptes et éléments permettant de vérifier que la liste est complète, comme expliqué plus haut. |
+| `item`, `detail` | Champs `id_field` et `url_template` d’un élément. Les détails comprennent les champs `source` (`list`, `endpoint` ou `page`) et `request`. |
+| `fields` | Pour un maximum de 50 champs, nombre de valeurs non vides (`filled`), nombre de valeurs incorrectes (`wrong`) et `note`. |
+| `sample` | Jusqu’à trois exemples fournis par l’agent. |
+| `other_sources` | Jusqu’à 50 autres sources avec `type` et `url`. |
+| `robots` | `status` (`read`, `none`, `unreadable` ou null), `crawl_delay`, `disallowed`, `blocked_agents` et `terms_url`. |
+| `notes` | Autres limites et observations. |

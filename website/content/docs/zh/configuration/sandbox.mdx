@@ -1,0 +1,59 @@
+---
+title: Sandbox
+pageTitle: 使用沙箱限制智能体的访问权限
+description: 限制 agent 在生成代码期间能使用的命令、文件和网络地址。
+---
+
+用 `--sandbox` 限制 agent 在编写和测试 client 时能访问的资源。开始任务前，先预览你的配置。
+
+```bash
+reverse-api-engineer agent --sandbox --headless --dry-run \
+  -u https://example.com/schedule -p "List departure times"
+```
+
+在 `checks` 里找 `sandbox`。dry run 会检查兼容性和运行条件。任务开始时，rae 才会准备运行环境。如果准备失败，任务就会停止。
+
+## 选择兼容的工具
+
+| 项目 | 要求 |
+| --- | --- |
+| SDK | `claude` 或 `opencode` |
+| 系统 | macOS，或安装了 `bubblewrap`（`bwrap`）和 `socat` 的 Linux。在 Linux 上用 OpenCode 还需要 `ripgrep`（`rg`）。在 Windows 上，请使用 WSL 并安装上述 Linux 工具。 |
+| agent 浏览器 | `auto` 或 headless 模式的 `chrome-mcp`。rae 不支持 `agent-browser`，也不支持带窗口的 `chrome-mcp`。 |
+| client 语言 | `python`、`javascript`、`php`、`ruby` 或 `c`。使用 JavaScript 时，请选择支持通过环境变量设置代理的 Node.js 版本。 |
+
+修改已有的 client 时，要看它实际使用的语言。如果目录里有多种语言的 client，dry run 会使用你配置的语言，而 [engineer 模式](/docs/modes/engineer)可能选中另一种。
+
+## 保持 sandbox 开启
+
+可以给 `agent`、`engineer` 或 `batch` 加上 `--sandbox`。如果想默认启用 sandbox，包括在手动录制后让 rae 编写 client 时也启用，请把以下设置加入 [config.json](/docs/configuration/reference)。
+
+```json
+{
+  "sandbox": true
+}
+```
+
+在 sandbox 里启动的会话，恢复后仍在 sandbox 里运行。如果之前的会话没有启用 sandbox，要启用它就得新建任务。
+
+## sandbox 限制哪些资源
+
+| 资源 | 生成代码期间的限制 |
+| --- | --- |
+| 文件 | 文件工具会检查写入位置是否在本次运行的输出目录和工作目录内。命令还可以使用临时存储空间。对于你的主目录和 rae 数据目录，只能访问当前录制内容、本次运行的文件和必要工具。 |
+| 网络 | agent 可以访问公网地址。rae 会拒绝主机为 localhost 或非公网 IP 的起始 URL。如果起始地址使用主机名，即使解析到内网地址，也可能获准访问。 |
+| 浏览器 | agent 使用独立运行的浏览器和全新的用户配置。rae 会检查工具请求，包括地址和文件路径。网页自身的脚本由浏览器管理。 |
+| 手动录制 | 仍按你在[手动模式下选择的用户配置](/docs/modes/manual)运行。 |
+
+<Callout type="warn" title="生成结束后，sandbox 就不再生效">
+agent 在 sandbox 里测试代码。之后再执行代码时，包括使用 `run` 和 `check`，都会在 sandbox 之外运行。
+</Callout>
+
+如果录制文件必须留在本机，生成时也不能执行代码，请用[隔离模式下的 engineer](/docs/configuration/isolated-runs)。
+
+## 更多细节
+
+- **Claude** 使用自己的 sandbox 和工具检查机制。它会跳过 `claude_setting_sources`，所以请使用不依赖这些配置层的 Claude Code 登录方式或 `ANTHROPIC_API_KEY`。
+- **OpenCode** 会用独立的设置启动专用的本地服务器。首次使用时，需要 Node.js 22.12 或更高版本和 npm 来安装 Anthropic 的 Sandbox Runtime。已有的 OpenCode 登录状态可能仍然有效。
+- **Shell 命令**在 sandbox 内运行，OpenCode 服务器本身在 sandbox 外运行。对于 JavaScript，rae 会设置 `NODE_USE_ENV_PROXY=1`，不会另外强制指定 client 的版本。
+- **环境变量**：执行命令前，rae 会过滤名称看起来像凭据的变量。录制内容和模型输入里的敏感值仍会保留。

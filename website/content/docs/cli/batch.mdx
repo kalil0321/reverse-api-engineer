@@ -1,0 +1,109 @@
+---
+title: Batch runs
+pageTitle: Run Multiple Tasks in Parallel
+description: Run a list of tasks in parallel, share a budget and pick up where you left off.
+---
+
+Use `batch` to collect the same fields from several job boards. You give rae a list of addresses and get one JSON result per task as it finishes.
+
+```bash
+printf '%s\n' https://example.com/jobs https://example.com/internships |
+  reverse-api-engineer batch - -p "List job titles and locations at {url}"
+```
+
+The `-` tells rae to read standard input. `batch` starts real agents, two at a time by default. Since `batch` has no dry run, preview one task with [agent](/docs/modes/agent) first.
+
+## Give one site a different goal
+
+Save your boards in `sites.txt`, one address or JSON object per line. Here the internships board gets its own prompt and an ID you can use to match the result.
+
+```text
+https://example.com/jobs
+{"url":"example.com/internships","prompt":"List openings and start dates at {url}","id":"internships"}
+```
+
+```bash
+reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}" > results.ndjson
+```
+
+- Use UTF-8. rae skips blank lines and lines that start with `#`.
+- Give each object a nonempty `url` with no spaces inside it. rae adds `https://` to bare hosts and replaces every `{url}` in the prompt with the resulting address.
+- Every task needs a goal. A nonempty `prompt` overrides `-p` or `--prompt`. A prompt made entirely of spaces is invalid.
+
+## Choose how jobs run
+
+| Option | What it controls |
+| --- | --- |
+| `-j`, `--parallel` | Run 1 to 16 processes at once. The default is 2. |
+| `--headless`, `--headed` | Browsers start headless. With `--headed` and `chrome-mcp`, jobs share your running Chrome. Use `-j 1` to work in that profile one job at a time. |
+| `-m`, `--model`, `--effort` | Set the [model and reasoning level](/docs/configuration/models) for each agent. |
+| `--sandbox` | Apply the [sandbox rules](/docs/configuration/sandbox) to each job. |
+| `--show-credentials` | Let the model see site credentials for every job in this batch. |
+| `-o`, `--output-dir` | Choose the root for clients and logs. Otherwise rae uses your [output settings](/docs/configuration/output). |
+
+### Share a budget
+
+With Claude or OpenCode, set a dollar limit per job, for the whole batch, or both. Each limit must be positive.
+
+```bash
+reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}" \
+  --max-cost 0.50 --max-total-cost 1 > results.ndjson
+```
+
+rae divides the available budget among waiting jobs. If there is less than a cent per job, it allocates one cent at a time in input order.
+`--max-cost` can lower each share. Once less than a cent remains and all active jobs finish, waiting jobs get `budget_exceeded`.
+
+Unused funds go back into the pool. If a job reports no cost, rae counts its full reservation when scheduling more jobs.
+Calls in progress can exceed their limits before usage arrives.
+
+## Read the results
+
+Progress on stderr shows only the host from each URL. Standard output gives one `result` per line in completion order, then a `summary`.
+Keep the output private. Both stdout and `results.jsonl` include the full input, URL with query string and expanded prompt.
+
+Each result includes the [agent fields](/docs/cli/scripted-usage) plus these fields.
+
+| Fields | What you get |
+| --- | --- |
+| `index`, `input` | Zero-based position after skips and the original object, including extra keys. A plain address becomes a `url` object. |
+| `outcome`, `reason` | How rae judged the job, including evidence from [warnings](/docs/cli/report). |
+| `cost_usd`, `duration_s`, `model`, `rae_version` | Reported cost if available, elapsed seconds, selected model and rae version. |
+| `output_dir`, `log_path` | The client's parent folder and the process log, when available. |
+
+### Which jobs count as successes?
+
+rae counts `ok`, `partial` and `unverified` as successes when `status` is `ok` and the warnings exclude `no_items`. These are the jobs rae skips on resume.
+
+| Outcome | How to read it |
+| --- | --- |
+| `ok` | The job finished without a reported gap or failure. |
+| `partial` | The client may have missed part of the list. |
+| `unverified` | The report lacks evidence that the list is complete. |
+| `empty`, `not_found`, `blocked` | The job failed even if it wrote a file. |
+| `unreachable` | The report points to a DNS failure, timeout or site outage. |
+| `budget`, `error` | A cost limit stopped the job, or another error occurred. |
+
+## Resume after a stop
+
+Press `Ctrl+C` to request a stop. Give `--resume` the earlier results and redirect the new run to a different file so the shell keeps the original intact.
+
+```bash
+reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}" \
+  --resume results.ndjson --max-cost 0.50 --max-total-cost 1 > retry.ndjson
+```
+
+Each earlier success skips one matching occurrence. rae matches the normalized URL, expanded prompt and entire input object, so changing an `id` creates a new job. Each invocation starts with a fresh budget.
+
+## Details
+
+Under the output root, `batch/<timestamp>-<suffix>/results.jsonl` holds the result lines. Started jobs also have `0000.json`, `0000.log` and so on.
+On macOS and Linux, rae creates batch folders with mode `0700` and files with `0600`.
+
+| Summary fields | Meaning |
+| --- | --- |
+| `schema_version`, `status`, `interrupted` | Format, overall result and whether the batch stopped early. Check `interrupted` even on success. |
+| `total`, `skipped`, `ok`, `failed`, `not_run` | `total` excludes skipped jobs. A budget refusal with a result counts as failed. `not_run` counts jobs without results. |
+| `outcomes`, `with_warnings` | Counts by outcome and number of results with warnings. |
+| `total_cost_usd`, `results_path` | Sum of reported costs (`null` if a job reports a `null` cost) and path to the saved results. |
+
+With a summary, rae exits with `0` if every remaining job succeeded and `1` otherwise. Invalid input or options give `2`. A policy refusal can stop the command before the summary.

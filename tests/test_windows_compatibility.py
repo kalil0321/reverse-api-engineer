@@ -206,11 +206,13 @@ def test_windows_probe_resolves_cmd_launcher(monkeypatch):
 
     launcher = r"C:\Program Files\nodejs\npx.cmd"
     monkeypatch.setattr(agent_browser.shutil, "which", lambda _: launcher)
-    with patch.object(sys, "platform", "win32"), patch.object(subprocess, "run") as run:
-        run.return_value.returncode = 0
+    with patch.object(sys, "platform", "win32"), patch.object(subprocess, "Popen") as popen:
+        process = popen.return_value.__enter__.return_value
+        process.communicate.return_value, process.returncode = ("usage", ""), 0
+        process.poll.return_value = 0
         assert agent_browser._probe_help_argv(["npx", "-y", "agent-browser@0"]) is None
-    assert run.call_args.args[0] == [launcher, "-y", "agent-browser@0", "--help"]
-    assert not run.call_args.kwargs.get("shell", False)
+    assert popen.call_args.args[0] == [launcher, "-y", "agent-browser@0", "--help"]
+    assert not popen.call_args.kwargs.get("shell", False)
 
 
 @pytest.mark.parametrize("machine", [False, True])

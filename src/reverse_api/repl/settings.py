@@ -6,6 +6,7 @@ from typing import Any
 
 from ..engines import registry
 from ..inputs import LANGUAGES
+from . import opening
 from .state import model_label
 
 SDKS = tuple((sdk.name, sdk.label) for sdk in registry.SDKS.values())
@@ -38,9 +39,11 @@ SETTINGS = (
     ("output_language", "output language", "choice"),
     ("generate_cli", "also write a cli", "toggle"),
     ("generate_mcp", "also write an mcp server", "toggle"),
+    ("generate_receipt", "permission and limits in the readme", "toggle"),
     ("output_dir", "output directory", "text"),
     ("real_time_sync", "real-time sync", "toggle"),
     ("hide_credentials", "hide credentials from the model", "toggle"),
+    ("editor", "open files with", "choice"),
 )
 LABELS = {key: label for key, label, _ in SETTINGS}
 KINDS = {key: kind for key, _, kind in SETTINGS}
@@ -83,6 +86,8 @@ def shown(cfg: Any, key: str) -> str:
         from ..privacy import run as privacy
 
         return "off · --show-credentials" if privacy.shown_by_flag() else "on" if privacy.wanted(cfg) else "off"
+    if key == "editor":
+        return value or "the system's own app"
     if isinstance(value, bool):
         return "on" if value else "off"
     return "default" if value is None else str(value)
@@ -96,6 +101,8 @@ def choices(key: str, model_choices: list[dict[str, str]], current: Any) -> list
         return [(value, value, note) for value, note in PROVIDERS]
     if key == "manual_browser":
         return [(value, value, note) for value, note in MANUAL_BROWSERS]
+    if key == "editor":
+        return [("", "default", "the system's own app"), *((name, name, opening.EDITORS[name][0]) for name in opening.installed_editors())]
     if key == "output_language":
         return [(value, value, "") for value in LANGUAGES]
     items = [(c["value"], model_label(c["value"]), c["name"].split("[")[-1].rstrip("]").lower()) for c in model_choices]

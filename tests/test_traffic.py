@@ -22,6 +22,7 @@ from reverse_api.isolation import traffic
 from reverse_api.isolation.names import merge
 from reverse_api.isolation.shaper import Shaper, kind
 from reverse_api.isolation.traffic import observe
+from tests.clock import clock
 from tests.fake_secrets import fake_secret
 
 
@@ -924,6 +925,47 @@ class TestCredentialsWherever:
         assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
         assert by_url["https://a.example/reset/{token}"]["response_body"] == {"type": "json", "schema": {"<key>": "integer"}}
 
+    @pytest.mark.parametrize("trailing", ["token_type=bearer", "next=/jobs?page=2"])
+    def test_a_fragment_credential_is_redacted_including_in_earlier_entries(self, trailing):
+        secret = word()
+        earlier = entry(
+            "GET",
+            f"https://a.example/reset/{secret}",
+            headers={f"x-{secret}": "1"},
+            body=json.dumps({secret: 1}),
+        )
+        later = entry("GET", f"https://a.example/cb#access_token={secret}&{trailing}", body="{}")
+        observed = observe([earlier, later])
+        out = json.dumps(observed)
+        assert secret.lower() not in out.lower()
+        by_url = {o["url"]: o for o in observed["observations"]}
+        assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
+
+    @pytest.mark.parametrize("route", ["/callback", "/callback/id=1"])
+    def test_a_credential_after_a_hash_route_is_found(self, route):
+        secret = word()
+        earlier = entry("GET", f"https://a.example/reset/{secret}", body="{}")
+        source = entry("GET", f"https://a.example/#{route}?access_token={secret}", body="{}")
+        observed = observe([earlier, source])
+        out = json.dumps(observed)
+        assert secret.lower() not in out.lower()
+        assert "https://a.example/reset/{token}" in {o["url"] for o in observed["observations"]}
+
+    @pytest.mark.parametrize("prefix", ["", "/callback?"])
+    def test_a_fragment_credential_past_1024_pairs_is_still_found(self, prefix):
+        secret = fake_secret()
+        padding = "x=1&" * 1024
+        source = entry("GET", f"https://a.example/#{prefix}{padding}access_token={secret}")
+        assert secret in isolation_credentials._credentials([source])
+
+    def test_fragment_parsing_is_bounded_by_length(self, monkeypatch):
+        first, last = fake_secret(), fake_secret()
+        fragment = f"access_token={first}&"
+        monkeypatch.setattr(isolation_credentials, "MAX_BODY_CHARS", len(fragment))
+        source = entry("GET", f"https://a.example/#{fragment}/callback?access_token={last}")
+        found = isolation_credentials._credentials([source])
+        assert first in found and last not in found
+
     def test_a_querystring_credential_is_scanned_even_when_url_has_query(self):
         secret = word()
         embedded = word()
@@ -1105,11 +1147,11 @@ def test_many_distinct_credentials_keep_the_time_linear():
 
     captures = {n: capture(n) for n in (500, 2_000)}  # four times the entries
     best = dict.fromkeys(captures, float("inf"))
-    for _ in range(3):  # alternated, so a busy machine slows both sizes alike
+    for _ in range(5):
         for n, entries in captures.items():
-            start = time.perf_counter()
+            start = clock()
             observe(entries)
-            best[n] = min(best[n], time.perf_counter() - start)
+            best[n] = min(best[n], clock() - start)
     assert best[2_000] < max(best[500] * 8, 0.05)
 
 

@@ -1,22 +1,13 @@
 ---
 title: Installation
-description: Install Reverse API Engineer with uv or pip; add the [manual] extra for manual-mode capture.
+pageTitle: Install Reverse API Engineer
+description: One command for rae, then your agent and your browser.
 ---
 
-<Callout type="info" title="What you'll need">
-- **Python 3.11+**
-- SDK credentials for your selected backend. For the default Claude SDK, set
-  **`ANTHROPIC_API_KEY`**.
-- **Node.js with npm and npx** for agent mode tooling (browser MCP stacks on `auto` / `chrome-mcp`, installed once per pinned version under `~/.reverse-api/node`, plus **`npx` bootstrapping** for **`agent-browser`**). `chrome-mcp` targets Node.js 20.19+.
-- A few minutes
-</Callout>
+rae needs Python 3.11 or later.
 
-## Install the CLI
-
-`uv` is recommended for faster installs and proper tool isolation. Pick one.
-
-<Tabs items={['uv (recommended)', 'pip']}>
-  <Tab value="uv (recommended)">
+<Tabs items={['uv', 'pip']}>
+  <Tab value="uv">
     ```bash
     uv tool install reverse-api-engineer
     ```
@@ -28,56 +19,76 @@ description: Install Reverse API Engineer with uv or pip; add the [manual] extra
   </Tab>
 </Tabs>
 
-## Manual mode: install the browser stack
+Then start it:
 
-Agent mode (the default) drives capture through Node.js browser tooling: browser
-MCP servers (Playwright or Chrome DevTools), which rae installs once per pinned
-version under `~/.reverse-api/node`, or the Vercel `agent-browser` CLI. It needs
-no extra Python packages. **Manual mode** drives a local
-Playwright browser, which ships in the optional `[manual]` extra. Install the
-extra, then download the Chromium build:
+```bash
+reverse-api-engineer
+```
 
-<Tabs items={['uv (recommended)', 'pip']}>
-  <Tab value="uv (recommended)">
+## Connect your agent
+
+rae uses the account you already have. Claude is the default: it takes your Claude Code sign-in, or an `ANTHROPIC_API_KEY`.
+
+To use another one, pick it in `/settings`. Some need an extra package:
+
+| Agent | Install |
+| --- | --- |
+| Claude, OpenCode, Cursor, agy, Hermes | Nothing more in Python |
+| Codex | `uv tool install "reverse-api-engineer[codex]"` |
+| Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
+| Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
+
+[Choose your agent](/docs/configuration/sdks) says how to sign in to each.
+
+## Prepare your browser
+
+- **You browse** ([manual mode](/docs/modes/manual)): have Google Chrome installed. That is all.
+- **An agent browses** ([agent mode](/docs/modes/agent)): have Node.js 20.19 or later, with npm. With `--headless` you are ready. To let it use your own Chrome, [turn on remote debugging](/docs/configuration/agent).
+
+Check that everything is there, without starting anything:
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
+```
+
+## Update
+
+```bash
+uv tool upgrade reverse-api-engineer   # or: pip install -U reverse-api-engineer
+```
+
+## Details
+
+### Supported systems
+
+macOS on Apple silicon and Linux. 64-bit Windows is best effort, without a guarantee: [open an issue](https://github.com/kalil0321/reverse-api-engineer/issues) if something breaks there. Intel Macs and 32-bit Windows are not supported: a package rae depends on no longer supports them.
+
+### Without Google Chrome
+
+With `rae`, manual mode tries Playwright's Chromium if Chrome is missing or fails to start.
+
+<Tabs items={['uv', 'pip']}>
+  <Tab value="uv">
     ```bash
-    uv tool install "reverse-api-engineer[manual]"
+    uv tool install --force --with-executables-from playwright "reverse-api-engineer[manual]"
     playwright install chromium
     ```
   </Tab>
   <Tab value="pip">
     ```bash
     pip install "reverse-api-engineer[manual]"
-    playwright install chromium
+    python -m playwright install chromium
     ```
   </Tab>
 </Tabs>
 
-## Verify the install
+### From source
 
 ```bash
-reverse-api-engineer --version
+git clone https://github.com/kalil0321/reverse-api-engineer.git
+cd reverse-api-engineer
+uv sync
+uv run reverse-api-engineer
 ```
 
-You should see a version string. If not, ensure your shell's `PATH` includes
-`~/.local/bin` (for `uv tool`) or wherever `pip` puts user scripts.
-
-## Where does it store data?
-
-```text
-~/.reverse-api/
-├── config.json              # your settings
-└── runs/
-    └── scripts/{run_id}/    # generated clients (canonical)
-```
-
-Plus a local copy in `./scripts/{descriptive_name}/` inside the directory
-where you launched the CLI, so the output lands inside the project you're
-working on.
-
-## Next
-
-<Cards>
-  <Card title="Quick start" href="/docs/quick-start" description="From `pip install` to a working client." />
-  <Card title="Configure your model" href="/docs/configuration/models" description="Choose the model for your selected SDK." />
-  <Card title="Use it from your coding agent" href="/docs/cli/coding-agents" description="Install the agent skill for Claude Code, Codex, Cursor and more." />
-</Cards>
+`./scripts/clean_build.sh` builds the package.

@@ -170,13 +170,11 @@ class TestRunReverseEngineering:
                     enable_sync=True,
                     is_fresh=True,
                     output_language="typescript",
-                    output_mode="docs",
                 )
                 kwargs = mock_cls.call_args[1]
                 assert kwargs["run_id"] == "test123"
                 assert kwargs["model"] == "claude-opus-4-6"
                 assert kwargs["output_language"] == "typescript"
-                assert kwargs["output_mode"] == "docs"
                 assert kwargs["is_fresh"] is True
 
 
@@ -1166,19 +1164,11 @@ class TestReportClientVerifiedTool:
         """ClaudeEngineer's own override (the one place this actually
         applies — see claude/engineer.py's own comment on why it's not in the
         shared BaseEngineer method) appends the tool-call instruction for
-        every non-docs language."""
+        every language."""
         from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
 
-        eng = self._make_engineer(tmp_path, output_language="python", output_mode="client")
+        eng = self._make_engineer(tmp_path, output_language="python")
         assert eng._get_codegen_instructions().endswith(REPORT_CLIENT_VERIFIED_INSTRUCTION)
-
-    def test_get_codegen_instructions_docs_mode_has_no_verification_instruction(self, tmp_path):
-        """Docs mode generates an OpenAPI spec document, not runnable code —
-        nothing to live-verify, so it must not get the instruction."""
-        from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
-
-        eng = self._make_engineer(tmp_path, output_language="python", output_mode="docs")
-        assert REPORT_CLIENT_VERIFIED_INSTRUCTION not in eng._get_codegen_instructions()
 
     def test_get_codegen_instructions_appends_for_every_language(self, tmp_path):
         """Confirms this isn't accidentally scoped to one language's own
@@ -1187,7 +1177,7 @@ class TestReportClientVerifiedTool:
         from reverse_api.engines.base import REPORT_CLIENT_VERIFIED_INSTRUCTION
 
         for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
-            eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
+            eng = self._make_engineer(tmp_path, output_language=language)
             assert eng._get_codegen_instructions().endswith(REPORT_CLIENT_VERIFIED_INSTRUCTION), language
 
     @pytest.mark.asyncio

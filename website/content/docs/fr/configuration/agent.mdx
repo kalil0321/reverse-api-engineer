@@ -1,0 +1,118 @@
+---
+title: Navigateurs du mode agent
+pageTitle: Choisir un profil de navigateur pour l’agent
+description: Choisissez un profil de navigateur et décidez si vous voulez conserver le trafic pour plus tard.
+---
+
+Choisissez le navigateur selon vos besoins : utiliser votre profil Chrome ou conserver un enregistrement réutilisable. Pour voir quel navigateur rae utiliserait sur un site d’emploi, faites une simulation sans le lancer.
+
+```bash
+reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "Liste les postes à pourvoir"
+```
+
+Cherchez `would_run.agent_provider`. Modifiez **agent provider** dans `/settings` ou définissez `agent_provider` dans [config.json](/docs/configuration/reference). Le [mode manuel](/docs/modes/manual) a son propre réglage pour le navigateur.
+
+| Fournisseur | Navigateur | Trafic enregistré (HAR) |
+| --- | --- | --- |
+| `chrome-mcp` (par défaut) | Chrome DevTools via le protocole MCP (Model Context Protocol) | Non |
+| `auto` | Playwright via MCP | Oui, si l’enregistrement réussit |
+| `agent-browser` | Outil en ligne de commande de Vercel | rae demande à l’agent d’enregistrer le trafic |
+
+## Masquer les données d’authentification
+
+Avec `auto`, `chrome-mcp` et `engineer`, rae masque les cookies, jetons, clés et mots de passe reconnus avant l’envoi au modèle.
+Le HAR et le fichier `.env` du client gardent les vraies valeurs. Conservez ces fichiers en lieu sûr.
+Si une valeur masquée reste dans le client, l’exécution échoue.
+
+Évitez tout secret dans le prompt et l’URL de départ. Le modèle voit les captures d’écran, le contenu des pages, les adresses e-mail, les noms d’utilisateur et les anciens messages.
+Les mots de passe courts ou courants et les secrets dans les erreurs d’outils peuvent rester visibles.
+Le masquage ne couvre ni `agent-browser` ni les serveurs OpenCode distants.
+Le modèle peut aussi lire la sortie des commandes avec agy, Antigravity, Hermes, un serveur OpenCode externe ou, sous Windows, Codex, Copilot et Cursor.
+Avec Cursor, c’est aussi le cas dans `/tmp`.
+
+`--show-credentials` désactive le masquage pour la commande et la session qu’elle ouvre, jusqu’à un changement dans `/settings`.
+Pour le désactiver par défaut, réglez `"hide_credentials": false`.
+
+## Utiliser Chrome
+
+Pour `chrome-mcp`, utilisez Node.js 20.19 ou une version ultérieure. Avec `--headless`, rae lance une instance distincte de Chrome avec un profil vierge. Il ignore la connexion automatique et toute adresse de navigateur configurée.
+
+<Callout type="warn" title="Choisissez le profil à partager">
+Quand la fenêtre est visible, l’agent a accès aux comptes connectés dans ce profil Chrome. Utilisez un profil de test. Gardez l’adresse de débogage confidentielle, car elle permet de contrôler le navigateur.
+</Callout>
+
+<Tabs items={['Chrome local', 'Adresse DevTools']}>
+  <Tab value="Chrome local">
+    1. Ouvrez Chrome 146 ou une version ultérieure. Activez le débogage à distance sur `chrome://inspect/#remote-debugging` et laissez Chrome ouvert.
+    2. Faites une simulation sans `--headless`.
+
+    ```bash
+    reverse-api-engineer agent --dry-run -p "Liste les postes à pourvoir sur https://example.com/jobs"
+    ```
+
+    Cherchez `chrome-mcp:auto-connect`. rae cherche le fichier qui indique le port de Chrome et teste la connexion. Quand vous lancez une tâche réelle, acceptez la demande de connexion dans Chrome.
+  </Tab>
+  <Tab value="Adresse DevTools">
+    Pour une instance dédiée de Chrome, par exemple dans un conteneur, renseignez **chrome browser url** dans `/settings` ou ajoutez son adresse DevTools à votre configuration.
+
+    ```json
+    {
+      "chrome_browser_url": "http://127.0.0.1:9222"
+    }
+    ```
+
+    La variable `RAE_CHROME_BROWSER_URL` est prioritaire. L’adresse s’applique aussi à `mine` en mode manuel. Pour rétablir la connexion automatique, effacez le paramètre et la variable d’environnement.
+  </Tab>
+</Tabs>
+
+## Enregistrer le trafic avec Playwright
+
+```json
+{
+  "agent_provider": "auto"
+}
+```
+
+Choisissez `auto` pour réutiliser le trafic en [mode engineer](/docs/modes/engineer) sans configurer la connexion automatique à Chrome. Le serveur Node.js de Playwright fonctionne indépendamment des dépendances Python facultatives du mode manuel.
+
+Playwright partage le profil enregistré entre les différents dossiers `RAE_HOME`, même en mode headless. Dans la sandbox ou si le profil enregistré est indisponible, rae demande un profil vierge.
+
+## Utiliser agent-browser de Vercel
+
+```json
+{
+  "agent_provider": "agent-browser"
+}
+```
+
+Ce fournisseur utilise des commandes shell sans serveur MCP pour le navigateur. Une fois la commande installée, utilisez les outils suivants pour la configurer.
+
+| Commande | Quand l’utiliser |
+| --- | --- |
+| `agent-browser install` | Télécharger le navigateur pour la première fois. |
+| `agent-browser install --with-deps` | Demander aussi les dépendances système sous Linux. |
+| `agent-browser doctor` | Diagnostiquer les problèmes de navigateur ou de permissions. |
+| `agent-browser skills list` | Voir les instructions disponibles. |
+| `agent-browser skills get core --full` | Lire les instructions de base. |
+
+rae demande à l’agent de lire les instructions de base, d’utiliser une session qui porte le nom de l’exécution et de démarrer puis d’arrêter l’enregistrement HAR. Ajoutez vos consignes avec `agent_browser_notes`. Cherchez `har_path` dans le résultat pour savoir si vous disposez d’un enregistrement.
+
+## Précisions
+
+### Outils du navigateur
+
+Pour MCP, assurez-vous que Node.js, npm et npx sont disponibles. Pour les lancements locaux, rae essaie de mettre `chrome-devtools-mcp@1.12.0` et `rae-playwright-mcp@0.0.9` en cache dans `~/.reverse-api/node`. Si une copie locale manque, rae utilise npx.
+
+### Vérifications de Chrome
+
+Le contrôle de la connexion automatique teste uniquement la connectivité. Il ne vérifie pas la version de Chrome et n’impose aucune version minimale de Node.js. Le contrôle `chrome-mcp:browser-url` interroge `/json/version` et cherche `webSocketDebuggerUrl`.
+
+Si vous omettez le protocole, rae utilise HTTP. Pour les adresses HTTP autres que localhost, rae tente de résoudre les noms d’hôte en IPv4. En HTTPS, il conserve les noms d’hôte.
+
+### Comment rae trouve agent-browser
+
+1. Lors d’une exécution réelle, rae teste la commande trouvée dans le `PATH` en essayant d’afficher son aide. Si la commande existe mais que ce test échoue, la préparation peut s’arrêter.
+2. Si la commande est introuvable, rae annonce une installation globale via npm avec `agent_browser_npx_package`.
+3. Si l’installation échoue ou si la commande reste introuvable dans le `PATH`, rae essaie npx.
+
+La simulation ne lance aucune installation. Si `agent-browser` se trouve dans le `PATH`, la vérification du navigateur considère Node.js et npx comme facultatifs. Votre SDK peut tout de même en avoir besoin.

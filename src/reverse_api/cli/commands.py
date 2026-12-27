@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import io
 import json
+import math
 import sys
 from typing import Any
 
@@ -11,7 +11,7 @@ from .. import __version__
 from . import start
 from .agent import agent
 from .engineer import engineer
-from .options import Amount, Command, Folder, LazyModelChoice, Usd
+from .options import Amount, Command, Count, Folder, LazyModelChoice, Usd
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -39,10 +39,6 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
     schema can call `reverse-api-engineer
     --json-schema-version`.
     """
-    # A Windows pipe or an old console has a code page of 256 characters: what it lacks is shown as "?".
-    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.errors == "strict":
-        sys.stdout.reconfigure(errors="replace")
-
     if show_schema_version:
         from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 
@@ -80,7 +76,7 @@ Examples:
 FILE holds one site a line, a URL or a JSON object:
   https://example.com/jobs
   {"url": "https://example.org", "prompt": "list the news", "id": "row 12"}
-A line's object comes back whole as `input` in its result.
+Results on stdout and in batch/<id>/results.jsonl keep the full input, URL and prompt.
 
 \b
 Output: NDJSON on stdout, in the order runs finish, progress on stderr.
@@ -98,7 +94,7 @@ Exit codes:
 )
 @click.argument("file", type=click.File("r", encoding="utf-8"))
 @click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
-@click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
+@click.option("--parallel", "-j", type=Count(16), default=2, show_default=True, help="Runs at the same time.")
 @click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
@@ -200,7 +196,7 @@ JSON output (--json) is always a flat array (possibly empty []).
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
 @click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
-@click.option("--limit", "-n", type=click.IntRange(min=0), default=None, help="Limit number of results.")
+@click.option("--limit", "-n", type=Count(), default=None, help="Limit number of results.")
 @click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
@@ -251,15 +247,16 @@ Exit codes:
 )
 @click.argument("run_ids", nargs=-1, metavar="[RUN_ID]...")
 @click.option("--all", "every", is_flag=True, help="Every run, with the logs of batches and what killed runs left.")
-@click.option("--older-than", "days", type=Amount(min=0, max=36_500), default=None, metavar="DAYS", help="Runs that have not changed for this long.")
+@click.option("--older-than", "days", type=Amount(min=0), default=None, metavar="DAYS",
+              help="Days since the last change anywhere in a run, including its client.")
 @click.option("--clients", is_flag=True, help=(
-    "Remove the whole folders of the clients too, with their .env and all you put in them, and the runs' lines in the history. "
+    "Remove whole client folders too, including .env, your additions and check results. "
     "Copies synced into your projects stay."
 ))
 @click.option("--sign-ins", is_flag=True, help=(
     "Remove the whole saved profile of rae's own Chrome: sign-ins, browsing history, bookmarks and settings."
 ))
-@click.option("--output-dir", "-o", type=str, default=None, help="Only the runs of this folder; without it, those of every folder rae knows.")
+@click.option("--output-dir", "-o", default=None, help="Only the runs of this folder; without it, those of every folder rae knows.")
 @click.option("--yes", "-y", is_flag=True, help="Do not ask.")
 @click.option("--dry-run", is_flag=True, help="Say what would go, and remove nothing.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
@@ -269,8 +266,10 @@ def purge_runs(
 ) -> None:  # fmt: skip
     """Remove what rae recorded: the traffic of the runs and their conversations with the model.
 
-    The clients stay unless --clients is given. Nothing goes before you confirm. In a folder other than rae's own, only
-    files that rae wrote for the runs of its history go, and with --clients the folders of their clients; the rest is shown and kept.
+    Confirming removes everything in each listed folder, including files you added. In rae's own folder, exact run and batch
+    names count even without history. Elsewhere, the history must tie the run or batch to that output folder.
+
+    Running jobs are skipped. Clients stay unless you pass --clients. A run stays in history while its client remains.
     """
     from . import purge
 
@@ -296,15 +295,15 @@ Status:
 \b
 Exit codes:
   0  ok
-  1  any other status, or an answer --accept could not keep
-  2  misuse: no such run, or, before any good answer, missing arguments or no JSON printed
+  1  any other failure or an unaccepted change
+  2  misuse or invalid configuration, including a missing run or no JSON printed
 """,
 )
 @click.argument("identifier")
 @click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
-@click.option("--file", "-f", "file_name", default=None, help="Script filename to check (e.g. api_client.py).")
+@click.option("--file", "-f", "file_name", default=None, help="Script to check. Defaults to the client recorded for the run.")
 @click.option("--accept", is_flag=True, help="Take this answer as the good one from now on, unless it is an error or a refusal.")
-@click.option("--timeout", "seconds", type=Amount(min=1, max=86_400), default=600, show_default=True, help="Seconds before the client is stopped.")
+@click.option("--timeout", "seconds", type=Amount(min=1), default=600, show_default=True, help="Seconds to compile and run after setup.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
 def check_script(
     identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, seconds: float, as_json: bool,
@@ -316,6 +315,8 @@ def check_script(
     from ..isolation import policy as isolation
     from ..output.payload import _build_run_payload
 
+    if not math.isfinite(seconds):
+        raise click.BadParameter("enter a finite number of seconds", param_hint="--timeout")
     set_process_title()
     refuse_isolated(
         "check",

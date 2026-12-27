@@ -102,6 +102,39 @@ def test_a_stored_value_read_alone_is_masked(ask):
     assert '"3 orders"' in count["result"]["content"][0]["text"]
 
 
+@pytest.mark.parametrize("storage", ["localStorage", "sessionStorage"])
+@pytest.mark.parametrize("result", ['### Result\n"{}"\n### Ran code', 'Script returned:\n```json\n"{}"\n```', '"{}"', "{}"])
+def test_a_storage_read_keeps_the_requested_key(storage, result):
+    vault = Vault.create()
+    shield = Shield(Masker(vault))
+    number = str(int(fake_secret("a"), 16)).ljust(18, "0")
+    script = {"function": f'() => window.{storage}.getItem("access_token")'}
+    shield.asked({"method": "tools/call", "id": 1, "params": {"name": "evaluate_script", "arguments": script}})
+    answer = shield.answered({"id": 1, "result": {"content": [{"text": result.format(number)}]}})
+    text = answer["result"]["content"][0]["text"]
+    assert number not in text and vault.fill(text) == result.format(number)
+    assert number not in Masker(Vault.open(vault.path)).known(f"printed {number}")
+
+
+@pytest.mark.parametrize("headers", ["headers", "requestHeaders", "responseHeaders"])
+def test_structured_headers_are_parsed_as_headers(headers):
+    vault = Vault.create()
+    shield = Shield(Masker(vault))
+    a, b, auth = [fake_secret("").translate(str.maketrans("0123456789", "ghijklmnop")) * 2 for _ in range(3)]
+    fields = {"cOoKie": f"a={a}; b={b}", "Authorization": f"Bearer {auth}", "Accept": "text/plain"}
+    answer = shield.answered({"id": 1, "result": {"structuredContent": {headers: dict(fields)}}})
+    shown = answer["result"]["structuredContent"][headers]
+    assert not any(value in str(shown) for value in (a, b, auth))
+    assert shown["cOoKie"].startswith("a=hidden_") and shown["Authorization"].startswith("Bearer hidden_")
+    assert {k: vault.fill(v) for k, v in shown.items()} == fields
+    assert a not in Masker(vault).known(f"printed {a} again")
+
+
+def test_an_authorization_label_is_not_an_http_header():
+    labels = {"labels": {"authorization": "Sign in to see your orders"}}
+    assert Masker(Vault.create()).json(labels) == labels
+
+
 @pytest.mark.parametrize("inside", [False, True])
 @pytest.mark.parametrize("shape", [lambda name, value: [name, value], lambda name, value: {"name": name, "value": value}])
 def test_stored_pairs_are_masked_by_their_name(ask, shape, inside):
@@ -258,3 +291,28 @@ def test_every_answer_of_a_batch_that_fails_is_refused(monkeypatch):
     monkeypatch.setattr(shield.masker, "json", lambda *_, **__: 1 / 0)
     refused = json.loads(shield.line(b'[{"id": 5, "result": {"content": []}}, {"id": 6, "result": {}}]'))
     assert [one["id"] for one in refused] == [5, 6] and all("error" in one for one in refused)
+
+
+def test_resource_and_link_addresses_are_masked_without_changing_the_protocol():
+    vault = Vault.create()
+    value = fake_secret("a7Q")
+    uri = f"https://a.example/?access_token={value}"
+    content = [{"type": "resource", "resource": {"uri": uri, "text": "ok"}}, {"type": "resource_link", "uri": uri, "name": value}]
+    message = {"id": value, "result": {"content": content, "resources": [{"uri": uri}], "nextCursor": value}}
+    shown = Shield(Masker(vault)).answered(message)
+    assert shown["id"] == shown["result"].pop("nextCursor") == value
+    assert value not in json.dumps(shown["result"]) and "https://a.example/" in json.dumps(shown["result"])
+
+
+@pytest.mark.parametrize("access", ['.getItem("access_token")', '["access_token"]', '.access_token'])
+@pytest.mark.parametrize("result", ["{}", "### Result\n{}\n### Ran code", "Script returned:\n```json\n{}\n```"])
+def test_nested_storage_results_are_hidden_in_tool_text(access, result):
+    vault = Vault.create()
+    shield = Shield(Masker(vault))
+    value = str(int(fake_secret("a"), 16)).ljust(18, "0")
+    args = {"function": f"() => localStorage{access}"}
+    shield.asked({"method": "tools/call", "id": 1, "params": {"name": "browser_evaluate", "arguments": args}})
+    body = json.dumps({"result": value})
+    message = {"id": 1, "result": {"content": [{"text": result.format(body)}]}}
+    text = shield.answered(message)["result"]["content"][0]["text"]
+    assert value not in text and vault.fill(text) == result.format(body)

@@ -12,12 +12,13 @@ import sys
 import urllib.parse
 from collections.abc import Iterator
 from itertools import chain
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .engines import effort
+from .runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
 
-LANGUAGES = ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")
+LANGUAGES = tuple(OUTPUT_LANGUAGE_EXTENSIONS)
 CHOICES = {
     "sdk": ("claude", "codex", "copilot", "cursor", "opencode", "hermes", "agy", "antigravity"),
     "output_language": LANGUAGES,
@@ -44,6 +45,10 @@ _NOT_IN_WINDOWS_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 
 def tidy(key: str, value: Any) -> Any:
     """The word a setting takes, written as rae writes it: ``Python`` is ``python``."""
+    if key in ("sdk", "agent_provider", "manual_browser"):
+        return value
+    if (key in effort.SETTINGS.values() and value == "") or (key == "hermes_max_turns" and value == 0):
+        return None
     return word if isinstance(value, str) and (word := value.strip().lower()) in CHOICES.get(key, ()) else value
 
 
@@ -67,11 +72,12 @@ def folder_problem(folder: str, windows: bool = sys.platform == "win32") -> str 
     """Why no folder can be made there; None when one can, or is there."""
     if not folder.strip():
         return "it is empty"
-    if any(ord(c) < 32 for c in folder):
+    if "\0" in folder or (windows and any(ord(c) < 32 for c in folder)):
         return "it holds a control character: in JSON, write a Windows path with / or with two backslashes"
-    if windows:
-        for part in re.split(r"[\\/]", re.sub(r"^(?:[\\/]{2}[?.][\\/])?(?:[A-Za-z]:)?", "", folder)):
-            if part in ("", ".", ".."):
+    if windows and not folder.replace("/", "\\").startswith(("\\\\?\\", "\\\\.\\")):
+        path = PureWindowsPath(folder)
+        for part in path.parts:
+            if part in (path.anchor, ".."):
                 continue
             if _NOT_IN_WINDOWS_RE.search(part) or part[-1] in ". " or _DEVICE_RE.fullmatch(part):
                 return f"Windows takes no folder named {part!r}"
@@ -112,6 +118,7 @@ def _seconds(value: Any) -> bool:
 
 def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | None) -> Iterator[tuple[str, str, Any]]:
     """The values a run on ``sdk`` starts with: the setting, what the user knows it by, and its value."""
+    from .engines import sandbox
     from .engines.opencode.urls import is_local_url
 
     keys = _OF_SDK.get(sdk, ())
@@ -121,14 +128,21 @@ def _given(config: Any, sdk: str, model: str | None, resume: dict[str, Any] | No
         if not effort.levels_of(sdk, chosen):
             keys = ()
     if sdk == "opencode":
-        chosen = model or config.get("opencode_model") or ""
-        named = chosen.partition("/")[0] if "/" in chosen else None
-        if (before.get("provider") or named or config.get("opencode_provider")) == "ollama":
+        from .engines.opencode.catalog import opencode_model_reference
+        from .engines.registry import sdk_for
+
+        spec = sdk_for(sdk)
+        chosen = model or before.get("model") or spec.configured_model(config)
+        options = spec.options(config, chosen, resume)
+        provider, _ = opencode_model_reference(options["opencode_provider"], chosen)
+        if sandbox.wanted(config, resume):
+            keys = ("opencode_silence_limit",)
+        if provider == "ollama":
             keys += ("ollama_base_url",)
     yield "sdk", "sdk", sdk
     values: dict[str, Any] = {}
     for key in keys:
-        if key == "ollama_base_url" and (server := values["opencode_base_url"]) and not is_local_url(server):
+        if key == "ollama_base_url" and (server := values.get("opencode_base_url")) and not is_local_url(server):
             continue  # a server elsewhere reaches an Ollama of its own
         variable, name, values[key] = {**_ADDRESSES, **_SECONDS}.get(key), key, config.get(key)
         if variable and (text := os.environ.get(variable, "").strip()):
@@ -152,6 +166,7 @@ def refusal(
     *,
     url: str | None = None,
     output_dir: str | None = None,
+    saved_folder: bool = False,
     language: Any = None,
     browser: str | None = None,
     model: str | None = None,
@@ -163,7 +178,13 @@ def refusal(
         return _refused(f"url cannot be opened: {problem}", "misuse")
     folder = output_dir or config.get("output_dir")
     if folder and (problem := setting_problem("output_dir", folder)):
-        return _refused(f"output_dir {folder!r} {problem}", "misuse" if output_dir else "config_invalid")
+        return _refused(f"output_dir {folder!r} {problem}", "misuse" if output_dir and not saved_folder else "config_invalid")
+    return settings_refusal(config, sdk, language=language, browser=browser, model=model, resume=resume)
+
+
+def settings_refusal(
+    config: Any, sdk: str | None, *, language: Any, model: str | None, browser: str | None = None, resume: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     if refused := language_refusal(language):
         return refused
     given = _given(config, sdk, model, resume) if sdk is not None else ()

@@ -10,6 +10,7 @@ from reverse_api.cli import main
 from reverse_api.cli.batch import Job, Options, _command
 from reverse_api.engines import effort
 from reverse_api.engines.claude.options import build_sdk_effort
+from reverse_api.repl.app import Session
 from reverse_api.runs import context
 
 
@@ -68,6 +69,62 @@ def test_an_effort_picked_in_the_session_takes_over():
     assert context.config_manager.get("claude_effort") == "high"
 
 
+@pytest.mark.parametrize("flag", ["xhigh", None])
+@pytest.mark.parametrize("picker", ["/model", "/settings"])
+def test_only_an_explicit_effort_choice_is_saved(flag, picker):
+    cfg = context.config_manager
+    saved = "medium" if flag else "xhigh"
+    cfg.update({"claude_code_model": "claude-opus-5-5", "claude_effort": saved})
+    if flag:
+        effort.choose("claude", flag)
+    session = Session()
+    model = "claude-sonnet-4-6"
+    if picker == "/model":
+        session.menus.set_model(model)
+    else:
+        session.preferences.save_setting("claude_code_model", model)
+    session.preferences.save_setting("generate_cli", not cfg.get("generate_cli"))
+    assert session.st.effort == cfg.get("claude_effort") == "high"
+    assert build_sdk_effort(model) == {"effort": "high"}
+    assert json.loads(cfg.config_path.read_text())["claude_effort"] == saved
+    session.run_command("/effort")
+    session.menus.choose()
+    assert json.loads(cfg.config_path.read_text())["claude_effort"] == "high"
+    assert effort.chosen_for("claude_effort") is None
+
+
+def test_cycling_effort_saves_the_level_shown():
+    cfg = context.config_manager
+    cfg.set("claude_effort", "low")
+    effort.choose("claude", "medium")
+    session = Session()
+    session.menus.cycle_effort()
+    assert session.st.effort == cfg.get("claude_effort") == "high"
+    assert json.loads(cfg.config_path.read_text())["claude_effort"] == "high"
+
+
+def test_the_opening_model_gets_the_same_fallback_in_the_session():
+    cfg = context.config_manager
+    cfg.set("claude_effort", "xhigh")
+    session = Session()
+    session.st.model = "claude-sonnet-4-6"
+    session.update_checked = True
+    session.start_first()
+    assert session.st.effort_label == "high"
+    assert json.loads(cfg.config_path.read_text())["claude_effort"] == "xhigh"
+
+
+@pytest.mark.parametrize("model,level", [("claude-sonnet-4-6", "xhigh"), ("claude-opus-4-5", "max")])
+def test_an_unsupported_saved_level_falls_back_with_a_warning(model, level):
+    cfg = context.config_manager
+    cfg.set("claude_effort", level)
+    with pytest.warns(UserWarning, match=rf"{level}.*{model}.*high"):
+        assert build_sdk_effort(model) == {"effort": "high"}
+    assert cfg.get("claude_effort") == level
+    assert build_sdk_effort("claude-opus-5-5") == {"effort": level}
+    assert build_sdk_effort("claude-haiku-4-5") == {}
+
+
 @pytest.mark.parametrize(
     "model,works",
     [("claude-opus-5-6", True), ("claude-sonnet-5", True), ("gpt-5", False), ("claude", False), ("--json", False)],
@@ -87,4 +144,6 @@ def test_an_empty_level_is_refused_and_a_command_leaves_nothing_to_the_next():
 
 def test_the_flag_does_not_swallow_isolated():
     result = CliRunner().invoke(main, ["agent", "-p", "jobs", "--json", "--effort", "--isolated"])
-    assert result.exit_code == 2 and "--isolated" in result.stderr
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 2 and payload["error_kind"] == "misuse" and "--effort" in payload["error"]
+    assert payload["prompt"] is None and "--isolated" not in result.output
