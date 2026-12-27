@@ -9,11 +9,14 @@ Models invoke the CLI from shell tooling (for example Bash on Claude SDK runs).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -97,20 +100,37 @@ def agent_browser_extra_notes() -> str:
     return (_config_manager_snapshot().get("agent_browser_notes") or "").strip()
 
 
+def run_setup(argv: list[str], timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run`` for a command the run waits for. It ends with the run when the session stops that one, whose
+    event loop is held up here."""
+    from ..repl.ledger import active
+
+    session, deadline = active(), time.monotonic() + timeout
+    pipe = subprocess.PIPE
+    with subprocess.Popen(argv, stdout=pipe, stderr=pipe, encoding="utf-8", errors="replace", env=env) as process:
+        try:
+            while True:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    out, err = process.communicate(timeout=0.2)
+                    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+                if session is not None and session.stopping:
+                    raise asyncio.CancelledError
+                if time.monotonic() > deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+        except BaseException:
+            process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(2)
+            process.kill()
+            raise
+
+
 def _probe_help_argv(argv_without_help: list[str]) -> str | None:
     argv = [*argv_without_help, "--help"]
     try:
         if sys.platform == "win32":
             argv = resolve_windows_command(argv)
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=240,
-            check=False,
-        )
+        proc = run_setup(argv, timeout=240)
     except subprocess.TimeoutExpired:
         return f"timed out running `{shlex.join(argv_without_help)} --help`."
     except (OSError, ValueError) as e:
@@ -232,16 +252,7 @@ def ensure_agent_browser_runtime() -> AgentBrowserSetup:
         return _finalize_npx_invoker(notices)
 
     try:
-        proc = subprocess.run(
-            resolve_windows_command([npm, "install", "-g", "--yes", pkg]),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=600,
-            check=False,
-            env={**os.environ, "CI": "1"},
-        )
+        proc = run_setup(resolve_windows_command([npm, "install", "-g", "--yes", pkg]), timeout=600, env={**os.environ, "CI": "1"})
     except subprocess.TimeoutExpired:
         notices.append("`npm install -g …` timed out; falling back to `npx -y …` for this session.")
         return _finalize_npx_invoker(notices)

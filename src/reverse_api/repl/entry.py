@@ -55,14 +55,19 @@ def run_session(
             signal.signal(signal.SIGTERM, lambda *_: signal.signal(signal.SIGTERM, exit_on_signal))
             if hasattr(signal, "SIGHUP"):
                 signal.signal(signal.SIGHUP, lambda *_: None)
-            session.end_worker()  # done already, unless the app itself failed
+            # Pressed again before the user is told what it would lose, ctrl+c does nothing.
+            on_ctrl_c = signal.signal(signal.SIGINT, lambda *_: None)
             try:
-                # At once: the run can take a moment to close. The terminal can be gone, or the user press ctrl+c again.
-                with contextlib.suppress(OSError, KeyboardInterrupt):
-                    if left:
-                        session.print_transcript(over=False)
+                session.end_worker()  # done already, unless the app itself failed
+                try:
+                    # At once: the run can take a moment to close. The terminal can be gone.
+                    with contextlib.suppress(OSError):
+                        if left:
+                            session.print_transcript(over=False)
+                finally:
+                    session.wait_for_run(told=lambda: signal.signal(signal.SIGINT, on_ctrl_c))
             finally:
-                session.wait_for_run()
+                signal.signal(signal.SIGINT, on_ctrl_c)
     finally:
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session
     with contextlib.suppress(OSError):
