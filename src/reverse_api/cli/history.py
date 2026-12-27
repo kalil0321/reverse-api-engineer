@@ -27,20 +27,26 @@ def _text(value: object) -> str:
 def _local_copies() -> dict[frozenset[str], str]:
     """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
     copies: dict[frozenset[str], str] = {}
-    local_scripts = Path.cwd() / "scripts"
     try:
-        for subdir in local_scripts.iterdir() if local_scripts.is_dir() else ():
+        local_scripts = Path.cwd() / "scripts"
+    except OSError:
+        click.echo("warning: could not read local scripts because the working directory is unavailable", err=True)
+        return copies
+
+    try:
+        if not local_scripts.is_dir():
+            return copies
+        for subdir in local_scripts.iterdir():
             try:
                 if subdir.is_dir():
                     names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
                     if names:
                         copies.setdefault(names, f"./scripts/{subdir.name}/")
-            except OSError as exc:
-                # Finding a local copy is optional; one unreadable folder must not hide the run or other copies.
-                click.echo(f"warning: could not read local scripts folder {subdir}: {exc}", err=True)
-    except OSError as exc:
-        # Keep copies already found if reading the root stops partway through.
-        click.echo(f"warning: could not read local scripts folder {local_scripts}: {exc}", err=True)
+            except OSError:
+                click.echo(f"warning: could not read local scripts folder {subdir}", err=True)
+    except OSError:
+        # Keep copies already found if the scan stops partway through.
+        click.echo(f"warning: could not read local scripts folder {local_scripts}", err=True)
     return copies
 
 
