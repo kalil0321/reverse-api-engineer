@@ -924,6 +924,28 @@ class TestCredentialsWherever:
         assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
         assert by_url["https://a.example/reset/{token}"]["response_body"] == {"type": "json", "schema": {"<key>": "integer"}}
 
+    def test_a_fragment_credential_is_redacted_including_in_earlier_entries(self):
+        secret = word()
+        earlier = entry(
+            "GET",
+            f"https://a.example/reset/{secret}",
+            headers={f"x-{secret}": "1"},
+            body=json.dumps({secret: 1}),
+        )
+        later = entry("GET", f"https://a.example/cb#access_token={secret}&token_type=bearer", body="{}")
+        observed = observe([earlier, later])
+        out = json.dumps(observed)
+        assert secret.lower() not in out.lower()
+        by_url = {o["url"]: o for o in observed["observations"]}
+        assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
+
+    def test_a_credential_after_a_hash_route_is_found(self):
+        secret = word()
+        earlier = entry("GET", f"https://a.example/reset/{secret}", body="{}")
+        source = entry("GET", f"https://a.example/#/callback?access_token={secret}", body="{}")
+        out = json.dumps(observe([earlier, source]))
+        assert secret.lower() not in out.lower()
+
     def test_a_querystring_credential_is_scanned_even_when_url_has_query(self):
         secret = word()
         embedded = word()
