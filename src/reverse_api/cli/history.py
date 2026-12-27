@@ -78,11 +78,26 @@ def _run_dir(recorded: Path | None, default: Path) -> Path:
     return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
 
 
+def _history_base_dir(output_dir: str | None, fallback: Path | None = None) -> Path:
+    """A relative output folder is unavailable when the cwd is gone; saved absolute paths still work."""
+    try:
+        return get_base_output_dir(output_dir)
+    except OSError:
+        if not output_dir or Path(output_dir).expanduser().is_absolute():
+            raise
+        try:
+            Path.cwd()
+        except OSError:
+            click.echo("warning: could not resolve relative output folder because the working directory is unavailable", err=True)
+            return fallback if fallback is not None else get_base_output_dir()
+        raise
+
+
 def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: LocalCopies | None = None) -> dict:
     """Enrich a history entry with filesystem info."""
     run_id = run.get("run_id", "")
     if base_dir is None:
-        base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
+        base_dir = _history_base_dir(context.config_manager.get("output_dir"))
     paths = run.get("paths")
     script_path = paths.get("script_path") if isinstance(paths, dict) else None
     if not isinstance(script_path, str):
@@ -156,7 +171,7 @@ def list_runs(
             console.print("No matching runs found.")
         return
 
-    base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
+    base_dir = _history_base_dir(context.config_manager.get("output_dir"))
     # Only --json shows local_path.
     local_copies = _local_copies() if as_json else {}
     results = [_get_run_details(r, base_dir, local_copies) for r in runs]
@@ -239,10 +254,9 @@ def show_run(
         console.print(f"Run not found: {escape(run_id or '')}")
         return
 
-    details = _get_run_details(run)
+    base_dir = _history_base_dir(context.config_manager.get("output_dir"))
+    details = _get_run_details(run, base_dir)
     rid = details["run_id"]
-    output_dir = context.config_manager.get("output_dir")
-    base_dir = get_base_output_dir(output_dir)
 
     # Extra fields
     details["url"] = run.get("url")
@@ -260,7 +274,9 @@ def show_run(
     if not isinstance(recorded_har, str):
         recorded_har = None
     har_dir = _run_dir(Path(recorded_har) if recorded_har else None, base_dir / "har" / rid)
-    messages_path = _run_dir(get_messages_path(rid, run_output_dir(run) or output_dir), get_messages_path(rid, output_dir))
+    saved_output = run_output_dir(run)
+    run_base = _history_base_dir(saved_output, base_dir) if saved_output else base_dir
+    messages_path = _run_dir(get_messages_path(rid, str(run_base)), get_messages_path(rid, str(base_dir)))
     script_dir = Path(details["script_dir"])
 
     details["har_dir"] = str(har_dir)

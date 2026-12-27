@@ -1,6 +1,7 @@
 """list, show and run on real histories: prompts with brackets, runs saved outside the default folder, failed installs."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -94,6 +95,56 @@ def test_history_without_a_working_directory(history, tmp_path, error):
         assert entry["files"] == ["api_client.py"]
         assert entry["local_path"] is None
     assert listed.stderr == shown.stderr == "warning: could not read local scripts because the working directory is unavailable\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not allow removing a process's current directory")
+def test_history_absolute_saved_paths_with_relative_output_and_deleted_cwd(history, tmp_path, monkeypatch):
+    paths = saved_run(tmp_path / "saved", "run1")
+    history.add_run("run1", "p", paths=paths)
+    monkeypatch.setattr(context.config_manager, "get", lambda key, default=None: "relative-output" if key == "output_dir" else default)
+    cwd = tmp_path / "gone"
+    cwd.mkdir()
+    before = Path.cwd()
+    try:
+        os.chdir(cwd)
+        cwd.rmdir()
+        listed = CliRunner().invoke(cli.main, ["list", "--json"])
+        shown = CliRunner().invoke(cli.main, ["show", "run1", "--json"])
+        table = CliRunner().invoke(cli.main, ["list", "--full"])
+        shown_table = CliRunner().invoke(cli.main, ["show", "run1"])
+    finally:
+        os.chdir(before)
+
+    assert table.exit_code == shown_table.exit_code == 0
+    assert listed.exit_code == 0, listed.exception
+    assert shown.exit_code == 0, shown.exception
+    for entry in (json.loads(listed.stdout)[0], json.loads(shown.stdout)):
+        assert entry["run_id"] == "run1"
+        assert entry["files"] == ["api_client.py"]
+        assert entry["script_dir"] == str(Path(paths["script_path"]).parent)
+        assert entry["local_path"] is None
+    details = json.loads(shown.stdout)
+    assert details["messages_path"] == str(tmp_path / "saved" / "messages" / "run1.jsonl")
+    assert details["messages_path_exists"] is True
+    assert details["har_dir"] == paths["har_dir"]
+    assert details["har_dir_exists"] is True
+    assert listed.stderr == shown.stderr == (
+        "warning: could not resolve relative output folder because the working directory is unavailable\n"
+        "warning: could not read local scripts because the working directory is unavailable\n"
+    )
+
+
+def test_history_relative_output_dir_with_working_directory(history, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(context.config_manager, "get", lambda key, default=None: "relative-output" if key == "output_dir" else default)
+    saved_run(tmp_path / "relative-output", "run1")
+    history.add_run("run1", "p")
+    listed = CliRunner().invoke(cli.main, ["list", "--json"])
+    shown = CliRunner().invoke(cli.main, ["show", "run1", "--json"])
+    assert listed.exit_code == shown.exit_code == 0
+    assert listed.stderr == shown.stderr == ""
+    assert json.loads(listed.stdout)[0]["files"] == ["api_client.py"]
+    assert json.loads(shown.stdout)["messages_path_exists"] is True
 
 
 @pytest.mark.parametrize("denied", ["root", "child", "late_root"])
