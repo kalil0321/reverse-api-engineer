@@ -258,7 +258,7 @@ def test_a_wrong_variable_is_named(saved, monkeypatch, variable, value, good):
     assert inputs.refusal(config, "opencode") is None
 
 
-QUERIES = ["https://a.example?q=hello world", "https://a.example#hello world"]
+QUERIES = ["https://a.example?q=hello world", "https://a.example#hello world", "https://a.example\\b%20c/"]
 
 
 @pytest.mark.parametrize(
@@ -269,7 +269,7 @@ def test_an_address_a_browser_opens(url):
 
 
 NOT_OPENED = ["file:///etc/hosts", "ftp://a.example", "javascript:alert(1)", "https://", "https://a b.example", "https://a.example:99999", "https://--json"]
-NO_HOST = ["https://a|b.example", "https://%20/", "https://a.example/a\nb"]
+NO_HOST = ["https://a|b.example", "https://%20/", "https://a%2fb.example", "https://a b\\@c.example/", "https://a.example/a\nb"]
 
 
 @pytest.mark.parametrize("url", [*NOT_OPENED, *NO_HOST, "https://a.example:x", "https://a.example:0", "https://[::1", "https://a.example/\0"])
@@ -374,7 +374,15 @@ class TestEngineerDryRun:
         self.har(get_base_output_dir())
         saved(output_dir=str(tmp_path / "new"))
         assert self.run("abc123", "--dry-run")[1]["checks"][1]["status"] == "ok"
-        assert self.run("abc123", "--dry-run", "-o", str(tmp_path / "other"))[1]["checks"][0]["status"] != "ok"
+        assert self.run("abc123", "--dry-run", "-o", str(tmp_path / "other"))[1]["checks"][1]["status"] == "ok"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows asks for a right to make links")
+    def test_a_folder_no_run_uses_does_not_matter(self, tmp_path):
+        self.har(tmp_path / "new")
+        (tmp_path / "archive").mkdir()
+        get_base_output_dir().mkdir(parents=True, exist_ok=True)
+        (get_base_output_dir() / "har").symlink_to(tmp_path / "archive")
+        assert self.run("abc123", "--dry-run", "-o", str(tmp_path / "new"))[1]["checks"][1]["status"] == "ok"
 
     def test_a_run_outside_history_is_looked_for_under_the_output_dir(self, tmp_path):
         self.har(tmp_path)

@@ -56,7 +56,8 @@ def address_problem(url: str) -> str | None:
     """Why a browser or a request cannot go to an address; None when it can."""
     if any(ord(char) < 32 for char in url):
         return "it holds a control character"
-    if re.search(r'[\s<>^|"`{}]', urllib.parse.unquote(re.split(r"[/?#]", url.partition("://")[2])[0].rpartition("@")[2])):
+    authority = re.split(r"[/\\?#]", url.partition("://")[2])[0]
+    if re.search(r'[\s\x00-\x1f<>^|"`{}/\\?#@]', urllib.parse.unquote(authority.rpartition("@")[2])):
         return "its host holds a space or a sign that no host has"
     try:
         parts = urllib.parse.urlsplit(url)

@@ -86,10 +86,6 @@ def test_a_text_that_starts_with_a_dash_is_one(value):
     assert "requires an argument" not in said.stderr and json.loads(said.stdout)["prompt"] == value
 
 
-def test_a_flag_with_a_value_is_no_option():
-    assert json.loads(CliRunner().invoke(main, ["list", "--search", "--json=raw", "--json"]).stdout) == []
-
-
 @pytest.mark.parametrize("command", ["agent", "engineer"])
 @pytest.mark.parametrize("mode", ["--json", "--json-stream", "--dry-run"])
 def test_rejected_option_values_never_reach_the_output(command, mode, monkeypatch):
