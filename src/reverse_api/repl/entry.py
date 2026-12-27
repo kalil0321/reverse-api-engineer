@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..runs import context
+from . import leaving
 from .app import Session
 from .ledger import activate
 
@@ -43,37 +44,30 @@ def run_session(
     if run is not None:
         session.st.engineer_target, session.st.engineer_chosen = (str(target), str(run.get("prompt") or "")), True
     session.menus.find_target()
+    on_ctrl_c = signal.getsignal(signal.SIGINT)
+
+    def hurried(signum: int, frame: Any) -> None:
+        """ctrl+c while a run is being saved, before the user is told what it would lose, does nothing."""
+        if session.worker is None or not session.worker.is_alive():
+            raise KeyboardInterrupt
+
+    async def until_left() -> None:
+        try:
+            await session.run()
+        finally:
+            signal.signal(signal.SIGINT, hurried)
+
     left = False  # by the user: a session that breaks shows its error instead of the conversation
     try:
         try:
             with contextlib.suppress(KeyboardInterrupt):
-                asyncio.run(session.run())
+                asyncio.run(until_left())
             left = True
         finally:
-            # The loop's handlers went with it. The run is saved all the same when the terminal closes, and on a kill;
-            # one more kill exits normally, so atexit runs.
-            signal.signal(signal.SIGTERM, lambda *_: signal.signal(signal.SIGTERM, exit_on_signal))
-            if hasattr(signal, "SIGHUP"):
-                signal.signal(signal.SIGHUP, lambda *_: None)
-            # Pressed again before the user is told what it would lose, ctrl+c does nothing.
-            on_ctrl_c = signal.signal(signal.SIGINT, lambda *_: None)
-            try:
-                session.end_worker()  # done already, unless the app itself failed
-                try:
-                    # At once: the run can take a moment to close. The terminal can be gone.
-                    with contextlib.suppress(OSError):
-                        if left:
-                            session.print_transcript(over=False)
-                finally:
-                    session.wait_for_run(told=lambda: signal.signal(signal.SIGINT, on_ctrl_c))
-            finally:
-                signal.signal(signal.SIGINT, on_ctrl_c)
+            signal.signal(signal.SIGINT, hurried)  # also when the session broke before it ran
+            leaving.wrap_up(session, left, told=lambda: signal.signal(signal.SIGINT, on_ctrl_c))
     finally:
+        signal.signal(signal.SIGINT, on_ctrl_c)
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session
     with contextlib.suppress(OSError):
         session.print_transcript()
-
-
-def exit_on_signal(signum: int, _frame: Any) -> None:
-    raise SystemExit(128 + signum)
-

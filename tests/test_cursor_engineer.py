@@ -166,7 +166,7 @@ def test_ensure_bridge_rejects_unsupported_node_before_current_fast_path(
         lambda: "Cursor SDK requires Node.js 22.13+; found Node.js 22.12.9",
     )
 
-    with patch.object(cursor_bridge.subprocess, "run") as run:
+    with patch.object(cursor_bridge, "run_setup") as run:
         error = ensure_cursor_bridge_deps()
 
     assert error == "Cursor SDK requires Node.js 22.13+; found Node.js 22.12.9"
@@ -180,7 +180,7 @@ def test_ensure_bridge_skips_install_when_lock_stamp_matches(
     digest = hashlib.sha256((bridge / "package-lock.json").read_bytes()).hexdigest()
     stamp.write_text(f"{digest}\n")
 
-    with patch("reverse_api.engines.cursor.bridge.subprocess.run") as run:
+    with patch("reverse_api.engines.cursor.bridge.run_setup") as run:
         assert ensure_cursor_bridge_deps() is None
 
     run.assert_not_called()
@@ -195,19 +195,10 @@ def test_ensure_bridge_reinstalls_when_lock_stamp_is_not_current(
         stamp.write_text(stamp_value)
     monkeypatch.setattr("reverse_api.engines.cursor.engineer.shutil.which", lambda _: "/usr/bin/npm")
 
-    with patch("reverse_api.engines.cursor.bridge.subprocess.run") as run:
+    with patch("reverse_api.engines.cursor.bridge.run_setup") as run:
         assert ensure_cursor_bridge_deps() is None
 
-    run.assert_called_once_with(
-        ["/usr/bin/npm", "install", "--no-fund", "--no-audit"],
-        cwd=str(bridge),
-        check=True,
-        timeout=600,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    run.assert_called_once_with(["/usr/bin/npm", "install", "--no-fund", "--no-audit"], timeout=600, cwd=str(bridge))
     expected = hashlib.sha256((bridge / "package-lock.json").read_bytes()).hexdigest()
     assert stamp.read_text().strip() == expected
 

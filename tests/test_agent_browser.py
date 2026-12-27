@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import subprocess
-import sys
-import threading
-import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -202,28 +197,3 @@ def test_check_missing_node_is_error():
         st = agent_browser.check_agent_browser_runtime()
     assert not st.ok
     assert st.error and "node" in st.error.lower()
-
-
-@pytest.mark.parametrize("stopped", [True, False], ids=["run stopped", "too long"])
-def test_a_setup_command_ends_with_the_run(monkeypatch, tmp_path, stopped):
-    started, done = tmp_path / "started", tmp_path / "done"
-    session = MagicMock(stopping=False)
-    monkeypatch.setattr("reverse_api.repl.ledger._bridge", session)
-    code = f"import time; open({str(started)!r}, 'w').close(); time.sleep(2); open({str(done)!r}, 'w').close()"
-
-    def stop_once_started():
-        while not started.exists():
-            time.sleep(0.01)
-        session.stopping = stopped
-
-    threading.Thread(target=stop_once_started, daemon=True).start()
-    with pytest.raises(asyncio.CancelledError if stopped else subprocess.TimeoutExpired):
-        agent_browser.run_setup([sys.executable, "-c", code], timeout=60 if stopped else 0.5)
-    time.sleep(2.2)
-    assert not done.exists(), "the command went on"
-
-
-def test_a_setup_command_gives_what_it_printed():
-    code = "import sys, time; print('out é'); time.sleep(0.5); print('err', file=sys.stderr); sys.exit(3)"
-    done = agent_browser.run_setup([sys.executable, "-X", "utf8", "-c", code], timeout=30)
-    assert (done.returncode, done.stdout.strip(), done.stderr.strip()) == (3, "out é", "err")

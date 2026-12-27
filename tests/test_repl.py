@@ -47,21 +47,6 @@ def session():
     return st, t, view, b
 
 
-@pytest.fixture
-def app_session(monkeypatch):
-    """A Session on a fake config and history, so commands run without touching ~/.reverse-api."""
-    from reverse_api.repl.app import Session
-
-    config = MagicMock()
-    config.get.side_effect = lambda key, default=None: default
-    history = MagicMock()
-    monkeypatch.setattr(context, "config_manager", config)
-    monkeypatch.setattr(context, "session_manager", history)
-    monkeypatch.setattr(model_choices, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
-    yield Session(), history
-    bridge_mod.activate(None)
-
-
 def pick(st: SessionState, value: str | None) -> None:
     p, st.picker = st.picker, None
     assert p is not None
@@ -2564,7 +2549,7 @@ class TestEngineerTarget:
 
         monkeypatch.setattr(entry, "Session", lambda: runs)
         monkeypatch.setattr(runs, "run", AsyncMock())
-        monkeypatch.setattr(runs, "wait_for_run", lambda told: None)
+        monkeypatch.setattr("reverse_api.repl.leaving.wait_for_run", lambda session, told: None)
         monkeypatch.setattr(runs, "print_transcript", lambda over=True: None)
         entry.run_session(mode="engineer", target="nba1")
         assert runs.st.engineer_target == ("nba1", "last night's NBA scores")
@@ -2786,13 +2771,13 @@ class TestReviewedSession:
         async def left():
             return None
 
-        def closing(told):
+        def closing(session, told):
             printed.append(capsys.readouterr().out)
             session.view.notice("the history is full")
 
         monkeypatch.setattr(entry, "Session", lambda: session)
         monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "wait_for_run", closing)
+        monkeypatch.setattr("reverse_api.repl.leaving.wait_for_run", closing)
         entry.run_session()
         rest = capsys.readouterr().out
         assert "here is the client" in printed[0] and "here is the client" not in rest and "the history is full" in rest
@@ -2803,24 +2788,6 @@ class TestReviewedSession:
         assert capsys.readouterr().out.strip()
         session.print_transcript()
         assert capsys.readouterr().out == ""
-
-    def test_a_closed_terminal_never_cuts_the_run_short(self, app_session, monkeypatch):
-        from reverse_api.repl import entry
-
-        session, _history = app_session
-        saved: list = []
-
-        async def left():
-            session.worker = threading.Thread(target=lambda: (__import__("time").sleep(0.8), saved.append(True)), daemon=True)
-            session.worker.start()
-
-        monkeypatch.setattr(entry, "Session", lambda: session)
-        monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "real_err", MagicMock(write=MagicMock(side_effect=OSError("gone"))))
-        shown = MagicMock(side_effect=[OSError("gone"), None])
-        monkeypatch.setattr(session, "print_transcript", shown)
-        entry.run_session()
-        assert saved == [True] and shown.call_count == 2
 
     def test_what_was_not_printed_yet_is_printed_the_next_time(self, app_session, monkeypatch, capsys):
         from rich.console import Console
@@ -2851,104 +2818,6 @@ class TestReviewedSession:
         session.view.stream_done("the whole answer")
         session.print_transcript()
         assert capsys.readouterr().out.count("the whole answer") == 1
-
-    @pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no SIGHUP")
-    @pytest.mark.parametrize("name", ["SIGHUP", "SIGTERM"])
-    def test_a_closed_terminal_or_a_kill_while_the_run_is_saved_loses_nothing(self, app_session, monkeypatch, name):
-        import os
-
-        from reverse_api.repl import entry
-
-        session, _history = app_session
-        saved: list = []
-
-        async def left():
-            session.worker = threading.Thread(target=lambda: (__import__("time").sleep(0.3), saved.append(True)), daemon=True)
-            session.worker.start()
-
-        monkeypatch.setattr(entry, "Session", lambda: session)
-        monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "print_transcript", lambda over=True: over or os.kill(os.getpid(), getattr(signal, name)))
-        before = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
-        try:
-            entry.run_session()
-        finally:
-            for signum, handler in before.items():
-                signal.signal(signum, handler)
-        assert saved == [True]
-
-    @pytest.mark.parametrize("when", ["leaving", "printing", "waiting"])
-    def test_a_hurried_second_ctrl_c_loses_nothing_before_the_user_is_told(self, app_session, monkeypatch, when):
-        from reverse_api.repl import entry
-
-        session, _history = app_session
-        order: list[str] = []
-        real_end = session.end_worker
-
-        def press(at):
-            if at == when:
-                order.append("ctrl+c")
-                signal.raise_signal(signal.SIGINT)
-
-        class Run(threading.Thread):
-            def is_alive(self):
-                press("waiting")
-                return super().is_alive()
-
-        def save():
-            time.sleep(0.8)
-            order.append("saved")
-
-        async def left():
-            session.worker = Run(target=save, daemon=True)
-            session.worker.start()
-
-        monkeypatch.setattr(entry, "Session", lambda: session)
-        monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "real_err", MagicMock(write=lambda text: order.append("told") if text.strip() else None))
-        monkeypatch.setattr(session, "end_worker", lambda: (press("leaving"), real_end()))
-        monkeypatch.setattr(session, "print_transcript", lambda over=True: over or press("printing"))
-        before = signal.getsignal(signal.SIGINT)
-        entry.run_session()
-        assert order[0] == "ctrl+c" and order[-2:] == ["told", "saved"]
-        assert signal.getsignal(signal.SIGINT) is before
-
-    def test_ctrl_c_stops_the_wait_once_the_user_is_told(self, app_session, monkeypatch):
-        from reverse_api.repl import entry
-
-        session, _history = app_session
-        shown, ended = MagicMock(), threading.Event()
-
-        class Run(threading.Thread):
-            def join(self, timeout=None):
-                if told.write.called:
-                    signal.raise_signal(signal.SIGINT)
-                super().join(timeout)
-
-        async def left():
-            session.worker = Run(target=ended.wait, args=(20,), daemon=True)
-            session.worker.start()
-
-        told = MagicMock()
-        monkeypatch.setattr(entry, "Session", lambda: session)
-        monkeypatch.setattr(session, "run", left)
-        monkeypatch.setattr(session, "real_err", told)
-        monkeypatch.setattr(session, "print_transcript", shown)
-        before = signal.signal(signal.SIGINT, signal.default_int_handler)  # ignored when the tests run in the background
-        started = time.monotonic()
-        try:
-            entry.run_session()
-        finally:
-            signal.signal(signal.SIGINT, before)
-            ended.set()
-        assert time.monotonic() - started < 5 and shown.call_count == 2
-
-    def test_quitting_waits_for_the_run_to_wrap_up(self, app_session):
-        session, _history = app_session
-        session.worker = threading.Thread(target=lambda: __import__("time").sleep(0.3))
-        session.worker.start()
-        session.wait_for_run(timeout=5)
-        assert not session.worker.is_alive()
 
     def test_a_stopped_engineer_run_reads_as_interrupted(self, app_session):
         session, _history = app_session
@@ -3262,7 +3131,6 @@ def test_an_update_is_only_a_newer_release():
 
 
 def test_a_kill_quits_the_session_like_ctrl_d(app_session):
-    import signal
 
     session, _history = app_session
     loop = MagicMock()
@@ -3270,9 +3138,9 @@ def test_a_kill_quits_the_session_like_ctrl_d(app_session):
         build.return_value.run_async = AsyncMock()
         asyncio.run(session.run())
     handlers = {c.args[0]: c.args[1] for c in loop.add_signal_handler.call_args_list}
-    assert handlers.get(signal.SIGTERM) == session.quit
+    assert handlers.get(signal.SIGTERM) == session.quit_on_kill
     if hasattr(signal, "SIGHUP"):
-        assert handlers.get(signal.SIGHUP) == session.quit
+        assert handlers.get(signal.SIGHUP) == session.quit_on_kill
 
 
 class TestSelection:

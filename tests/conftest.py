@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -136,3 +137,21 @@ def quick_opencode_turns(monkeypatch):
     monkeypatch.setattr("reverse_api.engines.opencode.engineer.MODEL_WAIT", 0.05)
     monkeypatch.setattr("reverse_api.engines.opencode.client.HTTP_RETRY_BASE_DELAY", 0.0)
     monkeypatch.setattr("reverse_api.engines.opencode.client.HTTP_RETRY_MAX_DELAY", 0.05)
+
+
+@pytest.fixture
+def app_session(monkeypatch):
+    """A Session on a fake config and history, so commands run without touching ~/.reverse-api."""
+    from reverse_api.engines import models
+    from reverse_api.repl import ledger
+    from reverse_api.repl.app import Session
+    from reverse_api.runs import context
+
+    config = MagicMock()
+    config.get.side_effect = lambda key, default=None: default
+    history = MagicMock()
+    monkeypatch.setattr(context, "config_manager", config)
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(models, "default_model_for_configured_sdk", lambda sdk: "claude-sonnet-5-5")
+    yield Session(), history
+    ledger.activate(None)
