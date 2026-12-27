@@ -9,7 +9,7 @@ import json
 import re
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import unquote, unquote_plus
+from urllib.parse import unquote_plus
 
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
 from .judging import (
@@ -25,7 +25,7 @@ from .judging import (
 )
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
-from .vault import STAND_IN_RE, Vault, in_every_text, is_distinctive, spellings
+from .vault import STAND_IN_RE, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
 _HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
@@ -48,7 +48,7 @@ _ESCAPE_REST_RE = re.compile(r"^(?:u0022|u0027|(?:25){0,3}(?:2[0267]|3[AaFfDd]|7
 _ASSIGNED_RE = re.compile(
     r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63})(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
 )
-_PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]%-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
+_PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]%+-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
 # A tag as HTML has it, in a text of JSON (backslashes, \\u003c) or of another tag (&lt;).
 _OPENS, _CLOSES = r"(?:<|\\{1,7}u003c|&(?:amp;)?lt;)", r"(?:>|\\{1,7}u003e|&(?:amp;)?gt;)"
 _TAG_RE = re.compile(rf"{_OPENS}(?:input|meta)\b(?P<inside>(?:[^<>&\\]|(?!{_OPENS}|{_CLOSES})[&\\]){{1,8192}}+){_CLOSES}", re.I)
@@ -202,7 +202,7 @@ class Masker:
             return self.set_cookie(value, literal=literal)
         if low in _AUTH_HEADERS:
             scheme, space, credential = value.strip().partition(" ")
-            if not space and scheme.lower() in _SCHEMES:  # "Bearer " + token
+            if not space and not self._sits(scheme) and (value[-1:].isspace() or scheme.lower() in _SCHEMES):  # "Bearer " + token
                 return value
             credential = credential if space else scheme
             if literal and not any(self._sits(word) for word in _WORD_RE.findall(credential)):
@@ -340,8 +340,6 @@ class Masker:
         def field(name: str, value: str) -> str | None:
             if _header(name):
                 return self.header(name, value)
-            if cookies and is_distinctive(value):
-                return self.vault.hide(value, name)
             return self.vault.hide(_unescaped(value), name) if names_a_credential(name) and holds_value(name, value) else None
 
         def assigned(m: re.Match[str]) -> str:
@@ -350,7 +348,7 @@ class Masker:
             return f"{m['name']}{m['sep']}{m['q']}{self.vault.hide(m['value'], m['name'])}{m['q']}"
 
         def parameter(m: re.Match[str]) -> str:
-            name, value = unquote(m["name"]), m["value"]
+            name, value = unquote_plus(m["name"]), m["value"]
             if signs_in(name, value) or (names_a_credential(name) and holds_value(name, value)):
                 return _put(m, "value", self.vault.hide(_as_sent(name, value), name))
             return m[0]
@@ -406,8 +404,6 @@ class Masker:
             return value
         if _header(name) and (low not in _AUTH_HEADERS or "=" in value or len(value.split()) <= 2):
             return self._printed_header(name, value) if literal else self.header(name, value)
-        if cookies and name and is_distinctive(value):
-            return self.vault.hide(value, name)
         if name and names_a_credential(name):
             if not literal and holds_value(name, value, decoded=True):
                 return self.vault.hide(value, name)

@@ -128,7 +128,19 @@ def test_what_a_script_reads_beside_a_credential_stays():
     script = "() => fetch('/orders', {headers: {'x-csrf-token': t}}).then(r => r.json())"
     said, _ = _evaluated(script, f'```json\n{{"order": "{order}", "state": "sent"}}\n```', {"order": order})
     assert said.count(order) == 2 and not STAND_IN_RE.search(said)
-    assert "login-password" in _evaluated("() => document.querySelector('[type=password]').id", '```json\n"login-password"\n```')[0]
+
+
+@pytest.mark.parametrize("part", ["id", "placeholder", "name"])
+def test_what_is_said_of_a_password_box_stays(part):
+    for said in ("login-password", "field-12345678", "Your password"):
+        assert said in _evaluated(f"() => document.querySelector('[type=password]').{part}", f'```json\n"{said}"\n```')[0]
+
+
+@pytest.mark.parametrize("words", ["{}Mountain!", "my{}Password123", "{} valley"])
+def test_a_password_of_words_read_from_its_box_is_masked(words):
+    password = words.format(fake_secret("Blue")[:4].title())
+    said, vault = _evaluated("() => document.querySelector('[type=password]').value", f'### Result\n"{password}"\n### Ran code')
+    assert password not in said and password in vault.fill(said)
 
 
 def test_cookies_made_into_an_object_are_masked():
@@ -136,6 +148,16 @@ def test_cookies_made_into_an_object_are_masked():
     cookies = {"remember_me": secret, "lang": "en-US", "theme": "dark-mode"}
     said, _ = _evaluated(script, f"```json\n{json.dumps(cookies)}\n```", cookies)
     assert secret not in said and said.count("dark-mode") == 2
+    inside = {"cookies": cookies, "product": "AB12cd34EF56gh78"}
+    said, _ = _evaluated(script, f"```json\n{json.dumps(inside)}\n```", inside)
+    assert secret not in said and said.count("AB12cd34EF56gh78") == 2
+
+
+def test_what_is_read_beside_the_cookies_stays():
+    secret, product = fake_secret("a7Q"), "AB12cd34EF56gh78"
+    read = {"cookie": f"sid={secret}; lang=en", "product": product}
+    said, _ = _evaluated("() => ({cookie: document.cookie, product: document.body.dataset.id})", f"```json\n{json.dumps(read)}\n```", read)
+    assert secret not in said and said.count(product) == 2
 
 
 @pytest.mark.parametrize("storage", ["localStorage", "sessionStorage"])

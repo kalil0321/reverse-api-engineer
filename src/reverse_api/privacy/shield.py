@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .capture import masked_copy
-from .judging import holds_value, is_literal, is_written_out, names_a_credential
+from .judging import holds_value, is_generated, is_written_out, names_a_credential
 from .masking import Masker
 from .outputs import NotMasked, Output, Outputs
 from .server import PATIENCE, Server
@@ -29,6 +29,7 @@ from .vault import STAND_IN_RE, Vault, in_every_text, is_distinctive
 _READS_STORAGE = ("cookie", "localstorage", "sessionstorage", "indexeddb")
 _STORAGE_KEY_RE = re.compile(r"""(?i)\b(?:local|session)Storage\s*(?:\.\s*getItem\s*\(|\[|\.)\s*["'`]?([\w.$:-]{1,128})""")
 _SCRIPT_WORD_RE = re.compile(r"[\w$-]{2,128}")
+_READS_VALUE_RE = re.compile(r"""\.(?:value|content)\b|getAttribute\(\s*\\?["'`](?:value|content)\\?["'`]""")
 # Chrome returns JSON in a fence, Playwright under a heading.
 _RESULT_RE = re.compile(r'((?:```json|### Result|\A)\s*)("(?:[^"\\]|\\.)*"|[\[{].*?[}\]]|\d+)(?=\s*(?:```|###|\Z))', re.S)
 
@@ -89,10 +90,10 @@ class Shield:
                 _add(message, f"rae did not check this for credentials: {', '.join(unchecked)}. Do not read it, and ask for less instead.")
             if self.recording and str(call.get("name")).endswith("close") and self.recording[0].is_dir():
                 masked_copy(*self.recording, self.masker)
-        self._mask(message, given, key, [word for word in _SCRIPT_WORD_RE.findall(script) if names_a_credential(word)])
+        self._mask(message, given, key, script)
         return message
 
-    def _mask(self, message: dict[str, Any], given: str, key_name: str, read: list[str]) -> None:
+    def _mask(self, message: dict[str, Any], given: str, key_name: str, script: str) -> None:
         """Masks what carries the site's words. What the protocol goes by stays: ids, tokens of progress, cursors, tools."""
         held = [(holder, key) for holder, key in _carriers(message) if holder.get(key)]
         words = [holder[key] for holder, key in held]
@@ -105,26 +106,44 @@ class Shield:
                     if key_name and not any(c.isspace() for c in one) and one[:1] not in ('"', "[", "{"):
                         words[at] = self.masker.vault.hide(one, key_name)
                     else:
-                        shown = _RESULT_RE.sub(lambda m: self._result(m, key_name), one)
+                        shown = _RESULT_RE.sub(lambda m: self._result(m, key_name, _splits_cookies(given)), one)
                         words[at] = _PAIR_RE.sub(lambda m: m[1] + self._stored(m[3], m[2], named=True), shown)
-        elif read:
+                if key == "structuredContent" and _splits_cookies(given):
+                    words[at] = self._cookies_apart(one)
+        elif names := [word for word in _SCRIPT_WORD_RE.findall(script) if names_a_credential(word)]:
             for at, (_, key) in enumerate(held):
                 if key in ("text", "structuredContent"):
-                    words[at] = in_every_text(words[at], partial(self._read_alone, names=read, bare=key == "text"))
+                    words[at] = in_every_text(words[at], partial(self._read_alone, names=names, script=script, bare=key == "text"))
         for (holder, key), masked in zip(held, self.masker.json(words, cookies="cookie" in given), strict=True):
             holder[key] = masked
 
-    def _read_alone(self, text: str, names: list[str], *, bare: bool) -> str:
+    def _read_alone(self, text: str, *, names: list[str], script: str, bare: bool) -> str:
         """An answer that is one value, which only the script names: ``document.querySelector("meta[name=csrf-token]").content``."""
 
+        from_a_field, last = _READS_VALUE_RE.search(script) is not None, _SCRIPT_WORD_RE.findall(script)[-1]
+
+        def holds(name: str, value: str) -> bool:
+            return holds_value(name, value) if from_a_field else is_generated(value) or (name == last and is_written_out(name, value))
+
         def hidden(value: str) -> str:
-            name = next((name for name in names if is_written_out(name, value)), None)
+            name = next((name for name in names if holds(name, value)), None)
             return self.masker.vault.hide(value, name) if name else value
 
         def result(m: re.Match[str]) -> str:
             return m[1] + json.dumps(hidden(json.loads(m[2])), ensure_ascii=m[2].isascii()) if m[2].startswith('"') else m[0]
 
-        return hidden(text) if bare and is_literal(text) else _RESULT_RE.sub(result, text)
+        alone = bare and not any(c.isspace() for c in text) and text[:1] not in ('"', "[", "{", "`")
+        return hidden(text) if alone else _RESULT_RE.sub(result, text)
+
+    def _cookies_apart(self, value: Any) -> Any:
+        """The cookies a script made into an object: nothing but texts, unlike what holds them beside something else."""
+        if isinstance(value, list):
+            return [self._cookies_apart(one) for one in value]
+        if not isinstance(value, dict):
+            return value
+        if all(isinstance(held, str) for held in value.values()) and not {"cookie", "cookies"} & {name.lower() for name in value}:
+            return {name: self.masker.vault.hide(held, name) if is_distinctive(held) else held for name, held in value.items()}
+        return {name: self._cookies_apart(held) for name, held in value.items()}
 
     def _storage_value(self, value: Any, key: str) -> Any:
         if isinstance(value, dict):
@@ -142,10 +161,14 @@ class Shield:
             return self.masker.vault.hide(text, key)
         return json.dumps(self._storage_value(data, key))
 
-    def _result(self, match: re.Match[str], key: str) -> str:
+    def _result(self, match: re.Match[str], key: str, cookies: bool) -> str:
         lead, text = match.groups()
         if text.startswith('"'):
             return lead + '"' + self._stored(text[1:-1], key) + '"'
+        if cookies and not key:
+            with contextlib.suppress(ValueError):
+                data = json.loads(text)
+                return lead + json.dumps(shown) if (shown := self._cookies_apart(data)) != data else match[0]
         if not key:
             return match[0]
         return lead + (self.masker.vault.hide(text, key) if text.isdigit() else self._storage_file(text, key))
@@ -187,6 +210,10 @@ class Shield:
     def _forget(self, asked: Any) -> None:
         self._waited.discard(asked)
         self._calls.pop(asked, None)
+
+
+def _splits_cookies(given: str) -> bool:
+    return "cookie" in given and ("split" in given or "parse" in given)
 
 
 def _ids(message: Any) -> list[int | str]:

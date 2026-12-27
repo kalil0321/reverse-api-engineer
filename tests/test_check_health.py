@@ -225,6 +225,10 @@ def test_a_search_that_found_nothing_is_no_record(answer):
     assert items_of(json.dumps(answer))[0] == []
 
 
-def test_a_record_without_details_stays_one():
-    order = {"number": "A1", "total": 3, "state": "sent", "buyer": "Ann", "items": []}
-    assert items_of(json.dumps(order))[0] == [order]
+@pytest.mark.parametrize("record", [
+    {"number": "A1", "total": 3, "state": "sent", "buyer": "Ann", "items": []},
+    {"number": "A1", "total": 0, "state": "sent", "buyer": "Ann", "items": []},
+    {"sku": "A1", "name": "Lamp", "price": 9, "reviews": {"results": []}},
+])  # fmt: skip
+def test_a_record_without_details_stays_one(record):
+    assert items_of(json.dumps(record))[0] == [record]

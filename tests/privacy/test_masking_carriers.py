@@ -327,10 +327,10 @@ def test_json_passwords_are_strings_even_with_brackets_and_backslashes(masker, f
     assert STAND_IN_RE.fullmatch(json.loads(masker.known(json.dumps({"password": printed})))["password"])
 
 
-@pytest.mark.parametrize("name", ["password", "user%5Bpassword%5D", "user[password]"])
+@pytest.mark.parametrize("name", ["password", "user%5Bpassword%5D", "user[password]", "user%5Bnew+password%5D"])
 def test_the_password_of_a_form_is_kept_as_the_client_sends_it(masker, name):
-    password = "Up" + secrets.token_hex(4) + "! é+1"
-    for sent in (quote(password, safe=""), quote_plus(password), quote(password, safe="!")):
+    password = "Up" + secrets.token_hex(4) + "! é+1~*"
+    for sent in (quote(password, safe=""), quote_plus(password), quote(password, safe="!~*"), quote_plus(password, safe="*").replace("~", "%7E")):
         shown = masker.text(f"user=alex&{name}={sent}&page=2")
         assert shown == f"user=alex&{name}={STAND_IN_RE.search(shown)[0]}&page=2"
         assert masker.vault.fill(STAND_IN_RE.search(shown)[0]) == password
@@ -342,6 +342,6 @@ def test_the_plus_of_a_token_in_an_address_is_no_space(masker):
     assert " " not in masker.vault.fill(shown) and value[:20] not in shown
 
 
-@pytest.mark.parametrize("code", ['{"Authorization": "Bearer " + token}', "headers['authorization'] = 'Basic ' + key", "Authorization: Bearer"])
+@pytest.mark.parametrize("code", ['{"Authorization": "Bearer " + token}', "headers['authorization'] = 'JWT ' + key", "Authorization: Bearer"])
 def test_the_scheme_alone_is_no_credential(masker, code):
     assert masker.known(code) == code and masker.text(code) == code

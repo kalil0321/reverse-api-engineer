@@ -100,7 +100,8 @@ def spellings(value: str) -> set[str]:
     """The ways a page, a request or a program may write a value."""
     raw = value.encode("utf-8", "surrogatepass")
     whole = quote(raw, safe="")
-    percent = {whole, quote(raw), quote(raw, safe="!*'()"), quote_plus(raw), quote(whole, safe="")}
+    form = quote_plus(raw, safe="*").replace("~", "%7E")  # as a browser sends it
+    percent = {whole, form, quote(raw), quote(raw, safe="!*'()"), quote_plus(raw), quote(whole, safe="")}
     escaped = json.dumps(value)[1:-1]
     twice = json.dumps(escaped)[1:-1]
     written = {

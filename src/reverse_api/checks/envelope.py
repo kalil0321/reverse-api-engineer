@@ -15,6 +15,7 @@ _FAILED = ("error", "fail", "failed", "failure", "denied", "forbidden", "unautho
 _DATA = ("data", "items", "results", "records", "rows", "entries", "hits")
 _FOUND = ("results", "records", "hits")
 _COUNTS = ("count", "total", "totalcount", "totalresults", "numresults", "resultcount", "nbresults")
+_SEARCHED = frozenset("q query search keyword keywords term page offset limit perpage pagesize".split())
 # A name made of these words alone is about the request, or stands beside the answer.
 _ABOUT = frozenset(
     " ".join((*ERRORS, *_SAID, *_STATUS)).split()
@@ -64,9 +65,12 @@ def is_data_list(path: str) -> bool:
 
 
 def found_nothing(value: dict[str, Any], path: str) -> bool:
-    """Whether an empty list is that of a search, whatever the object says beside it, and not a detail of a record."""
-    counts = [held for name, held in value.items() if _bare(name) in _COUNTS]
-    return is_data_list(path) and (_bare(path.rsplit("/", 1)[-1]) in _FOUND or 0 in counts)
+    """Whether an empty list is that of a search, and not a detail of a record."""
+    *around, last = map(_bare, path.split("/"))
+    if not all(name in _DATA for name in around):
+        return False
+    names = {_bare(name) for name in value}
+    return last in _FOUND or (last in _DATA and any(value[name] == 0 for name in value if _bare(name) in _COUNTS) and not names.isdisjoint(_SEARCHED))
 
 
 def _words(said: Any) -> str:
