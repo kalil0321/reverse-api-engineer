@@ -332,14 +332,15 @@ class LedgerView:
         """Written code, previewed from its first definition; ctrl+o shows all of it."""
         total = source.count("\n") + 1
         first = first_definition(source)
-        self.fold(total > CODE_PREVIEW)
+        hidden = total - min(CODE_PREVIEW, max(0, total - first + 1))
+        self.fold(hidden > 0)
         preview = Syntax(
             source, language, theme=CODE_THEME, line_numbers=True, line_range=(first, first + CODE_PREVIEW - 1), background_color="default"
         )
         full = Syntax(source, language, theme=CODE_THEME, line_numbers=True, background_color="default")
         parts: list[RenderableType] = [Padding(preview, (0, 0, 0, INDENT))]
-        if total > CODE_PREVIEW:
-            parts.append(Text.assemble(" " * (INDENT + 2), (f"+{total - CODE_PREVIEW} lines · ctrl+o full output", DIM)))
+        if hidden:
+            parts.append(Text.assemble(" " * (INDENT + 2), (f"+{hidden} lines · ctrl+o full output", DIM)))
         self.out(Group(*parts), Padding(full, (0, 0, 0, INDENT)))
 
     def diff(self, removed: str, added: str, language: str) -> None:
