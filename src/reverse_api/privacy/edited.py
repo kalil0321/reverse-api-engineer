@@ -17,8 +17,12 @@ from .vault import STAND_IN_RE, Vault, spellings
 _PLACE_RE = re.compile(rf"""(?P<q>\\{{0,7}}["'])(?P<quoted>{STAND_IN_RE.pattern})(?P=q)|(?P<bare>{STAND_IN_RE.pattern})""")
 _AROUND = 200
 _BREAK_RE = re.compile(r"""[\s"'<>]""")
-_FIELD_BEFORE_RE = re.compile(r".*[?&][\w.%\[\]-]{1,128}=[^&]*")
-_FIELD_AFTER_RE = re.compile(r"&[\w.%\[\]-]{1,128}=")
+_FIELD = r"[\w.%\[\]-]{1,128}="
+_FIELD_BEFORE_RE = re.compile(rf".*[?&]{_FIELD}[^&]*")
+_FIELD_AFTER_RE = re.compile(rf"&{_FIELD}")
+_PATH_AFTER_RE = re.compile(rf"/|\?{_FIELD}")
+_ONE_FIELD_RE = re.compile(rf"\n(?![^=]*cookie)[^=]*={_FIELD}", re.IGNORECASE)
+_QUOTE_BEFORE_RE = re.compile(r"""(\\*)"[^"]*\Z""")
 
 
 @dataclass
@@ -69,28 +73,36 @@ def _read_as(match: re.Match[str], value: str) -> Callable[[str], str] | None:
     before = _BREAK_RE.split(match.string[max(match.start() - 8192, 0) : match.start()])[-1]
     if _FIELD_BEFORE_RE.fullmatch(before) or _FIELD_AFTER_RE.match(match.string, match.end()):
         return unquote_plus
-    cuts = any(sign in value for sign in "/?#%")
-    return unquote if "://" in before or (cuts and "/" in before) else None
+    in_a_path = "/" in before or _PATH_AFTER_RE.match(match.string, match.end())
+    return unquote if "://" in before or (in_a_path and any(sign in value for sign in "/?#%")) else None
 
 
-def _writer(vault: Vault, held: str) -> Callable[[re.Match[str]], str]:
+def _json_depth(match: re.Match[str], start: int) -> int:
+    """How many times JSON escapes what stands there, in a value that starts at this place: a text of JSON may hold JSON."""
+    if (quote := match["q"] or "").endswith('"'):
+        return quote.count("\\").bit_length() + 1
+    if match.string[start : start + 1] not in ("{", "[") or not (before := _QUOTE_BEFORE_RE.search(match.string, start, match.start())):
+        return 0
+    try:
+        json.loads(match.string[start:])
+    except ValueError:
+        return 0
+    return len(before[1]).bit_length() + 1
+
+
+def _anew(vault: Vault, held: str, match: re.Match[str], start: int = 0) -> str:
     """What replaces a stand-in new to a line of a ``.env``: its place tells how the value is written, and not the other lines."""
-
-    def written(match: re.Match[str]) -> str:
-        quote, stand_in = match["q"] or "", match["quoted"] or match["bare"]
-        value = vault.fill(stand_in)
-        if read := _read_as(match, value):
-            value = next((way for way in _ways(vault, stand_in) if way != value and way in held and read(way) == value), value)
-        elif quote.endswith('"'):
-            for _ in range(quote.count("\\").bit_length() + 1):  # JSON, or JSON in a text of JSON
-                value = json.dumps(value, ensure_ascii=False)[1:-1]
-        return quote + value + quote
-
-    return written
+    quote, stand_in = match["q"] or "", match["quoted"] or match["bare"]
+    value = vault.fill(stand_in)
+    if read := _read_as(match, value):
+        value = next((way for way in _ways(vault, stand_in) if way != value and way in held and read(way) == value), value)
+    for _ in range(_json_depth(match, start)):
+        value = json.dumps(value, ensure_ascii=False)[1:-1]
+    return quote + value + quote
 
 
 def filled_anew(vault: Vault, value: str) -> str:
-    return _PLACE_RE.sub(_writer(vault, ""), value)
+    return _PLACE_RE.sub(lambda match: _anew(vault, "", match), value)
 
 
 def _filler(vault: Vault, held: str, shown: str) -> Callable[[re.Match[str]], str]:
@@ -123,7 +135,7 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
     kept = {mask(line): line for line in statements(held)}
     pairs = [pair for line in statements(held) if (pair := _parse_dotenv_line(line))]
     values = "".join(f"\n{key}={value}" for key, value in pairs)
-    fill, fill_anew = _filler(vault, values, mask(values)), _writer(vault, values)
+    fill = _filler(vault, values, mask(values))
 
     def line(text: str) -> str:
         if text in kept:
@@ -135,9 +147,12 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
         fill_again = _filler(vault, was, was_shown)
 
         def written(match: re.Match[str]) -> str:
-            if (match["quoted"] or match["bare"]) in was_shown:
+            stand_in = match["quoted"] or match["bare"]
+            if stand_in in was_shown or any(way in was for way in _ways(vault, stand_in) if len(way) > 3):
                 return fill_again(match)
-            return match[0] if fill(match) == match[0] else fill_anew(match)
+            alike = fill(match)  # the stand-in itself when the file does not hold the value
+            one_field = match.end() == len(match.string) and _ONE_FIELD_RE.fullmatch(match.string, 0, match.start())
+            return alike if one_field or alike == match[0] else _anew(vault, values, match, len(lead))
 
         return filled_line(text, lambda value: _PLACE_RE.sub(written, lead + value)[len(lead) :])
 

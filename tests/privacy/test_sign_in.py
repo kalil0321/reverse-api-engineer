@@ -166,7 +166,8 @@ def test_code_stays_as_it_is(masker, source):
 def test_a_common_password_is_hidden_before_a_new_section(masker):
     signed_in(masker, password="sunshine")
     assert "sunshine" not in masker.known("[auth]\npassword = sunshine\n\n[http]\ntimeout = 15\n")
-    assert "sunshine" not in masker.known("password: sunshine => 401 Unauthorized")
+    for line in ("password: sunshine => 401 Unauthorized", "input (type=password): sunshine", "password=sunshine="):
+        assert "sunshine" not in masker.known(line)
 
 
 @pytest.mark.parametrize("password, source", [

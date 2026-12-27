@@ -70,7 +70,7 @@ _NEAR_RE = re.compile(
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
 _VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
 # What follows a variable or a function of a program.
-_CODE_RE = re.compile(r"[ \t]{0,8}=(?![=>])|[(\[]|\.[A-Za-z_]")
+_CODE_RE = re.compile(r"[ \t]{1,8}=(?![=>])|=(?![=>\s]|\Z)|[(\[]|\.[A-Za-z_]")
 _COOKIES_RE = re.compile(
     rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
@@ -157,7 +157,7 @@ def _is_code(name: re.Match[str], end: int) -> bool:
     text, start = name.string, name.end()
     if text[start - 1] in "\"'`":
         return False
-    return ")" in name[0] or text[start:end] == last_name(name["name"]) or _CODE_RE.match(text, end) is not None
+    return text[start:end] == last_name(name["name"]) or _CODE_RE.match(text, end) is not None
 
 
 @lru_cache(maxsize=4096)

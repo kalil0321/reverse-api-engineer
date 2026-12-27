@@ -115,9 +115,12 @@ NEW_LINES = {
     "a whole value": ("{}", str),
     "a header": ("Bearer {}", str),
     "JSON": ("""'{{"user":"ada","password":"{}"}}'""", JSON),
+    "a part of JSON": ("""'{{"proxy":{{"userpwd":"ada:{}"}},"retries":[1]}}'""", JSON),
     "a query": ("https://site.example/s?q={}&page=1", IN_A_URL),
     "a query without a site": ("/s?q={}", IN_A_URL),
     "a form": ("q={}&page=1", IN_A_URL),
+    "a form of one field": ("q={}", IN_A_URL),
+    "a cookie": ("sid={}; theme=dark", str),
     "a path of a site": ("https://site.example/of/{}/all", IN_A_URL),
 }
 
@@ -128,7 +131,7 @@ NEW_LINES = {
 def test_a_new_value_is_written_as_its_place_takes_it(app_dir, tmp_path, line, first, value):
     value, (text, spelled) = value.format(fake_secret()), NEW_LINES[line]
     held = [f"RAW='{value}'\n", f"LINK=https://site.example/of/{quote(value, safe='')}?all=1\n"]
-    held = "".join(held if first == "raw" else held[::-1])
+    held = "".join(held if first == "raw" else held[::-1]) if line != "a form of one field" else held[1]  # which may be a cookie
     vault = opened(tmp_path, held + "NEW=/s\n")
     assert filled(f"{held}NEW={text.format(vault.hide(value, 'token'))}\n", vault) == f"{held}NEW={text.format(spelled(value))}\n"
 
@@ -142,12 +145,12 @@ def test_a_file_named_after_an_address_keeps_its_name(app_dir, tmp_path, path):
         assert filled(f"{held}FILE={path.format(vault.hide(email, 'email'))}\n", vault) == f"{held}FILE={path.format(email)}\n"
 
 
-@pytest.mark.parametrize("path", ["v1/files/", "/v1/files/"])
+@pytest.mark.parametrize("path", ["v1/files/{}", "/v1/files/{}", "{}/download"])
 def test_a_token_in_a_path_does_not_cut_it(app_dir, tmp_path, path):
     token = f"{fake_secret()}/tP5+uQ=="
     held = f"TOKEN={token}\nLINK=https://site.example/share?token={quote(token, safe='')}\n"
     vault = opened(tmp_path, held)
-    assert filled(f"{held}FILE={path}{vault.hide(token, 'token')}\n", vault) == f"{held}FILE={path}{quote(token, safe='')}\n"
+    assert filled(f"{held}FILE={path.format(vault.hide(token, 'token'))}\n", vault) == f"{held}FILE={path.format(quote(token, safe=''))}\n"
 
 
 def test_a_value_its_line_already_held_keeps_its_spelling(app_dir, tmp_path):
@@ -156,6 +159,15 @@ def test_a_value_its_line_already_held_keeps_its_spelling(app_dir, tmp_path):
     vault = opened(tmp_path, held)
     changed = f"EMAIL={email}\nPROFILE=https://site.example/of?email="
     assert filled(f"{changed}{vault.hide(email, 'email')}\n", vault) == f"{changed}{quote(email, safe='')}\n"
+
+
+def test_an_edit_beside_it_leaves_an_escaped_value(app_dir, tmp_path):
+    email = "ada+dev@site.example"
+    held = f"EMAIL={quote(email)}\nREGION=us\n"
+    vault = opened(tmp_path, held)
+    vault.hide(email, "user")
+    shown = Masker(vault).known(held)
+    assert quote(email) not in shown and filled(shown.replace("=us", "=eu"), vault) == held.replace("=us", "=eu")
 
 
 def opened(folder, held):

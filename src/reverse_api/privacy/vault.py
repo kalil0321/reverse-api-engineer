@@ -271,9 +271,9 @@ class Vault:
             return bool(self._plain)
 
     def may_hold_plain(self, text: str) -> bool:
-        """Whether one of them may be in a text. Looking for many words takes longer than reading a short text."""
+        """Whether one of them may be in a text. Looking for many words takes longer than looking for the names."""
         with self._lock:
-            return (len(self._plain) > 8 and len(text) <= 2_000) or any(word in text for word in self._plain)
+            return len(self._plain) > 8 or any(word in text for word in self._plain)
 
     def plain_at(self, text: str, start: int) -> tuple[int, str] | None:
         """The end and the stand-in of a known common value that stands whole at this place."""
