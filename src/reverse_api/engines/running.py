@@ -25,7 +25,7 @@ class RunCommand:
         One that needs no quotes gets none: PowerShell prints a program named in quotes instead of running it."""
         if sys.platform == "win32":
             plain = str(path).replace("\\", "/")
-            return plain if re.fullmatch(r"[\w:/.\-+]+", plain) else f'"{plain}"'
+            return plain if re.fullmatch(r"[\w:/.\-+@]+", plain) else f'"{plain}"'
         return shlex.quote(str(path))
 
     def command(self) -> str:

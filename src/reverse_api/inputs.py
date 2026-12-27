@@ -54,8 +54,10 @@ def tidy(key: str, value: Any) -> Any:
 
 def address_problem(url: str) -> str | None:
     """Why a browser or a request cannot go to an address; None when it can."""
-    if any(char.isspace() or ord(char) < 32 for char in re.split(r"[/?#]", url.partition("://")[2])[0]) or "\0" in url:
-        return "its host holds a space or a control character"
+    if any(ord(char) < 32 for char in url):
+        return "it holds a control character"
+    if re.search(r'[\s<>^|"`{}]', urllib.parse.unquote(re.split(r"[/?#]", url.partition("://")[2])[0].rpartition("@")[2])):
+        return "its host holds a space or a sign that no host has"
     try:
         parts = urllib.parse.urlsplit(url)
         host, port = parts.hostname, parts.port
@@ -82,7 +84,7 @@ def folder_problem(folder: str, windows: bool = sys.platform == "win32") -> str 
             if _NOT_IN_WINDOWS_RE.search(part) or part[-1] in ". " or _DEVICE_RE.fullmatch(part):
                 return f"Windows takes no folder named {part!r}"
     try:
-        whole = Path(folder).expanduser().absolute()
+        whole = Path(folder).expanduser().resolve()
         there = next(path for path in (whole, *whole.parents) if os.path.lexists(path))
         return None if there.is_dir() else f"{there} is not a folder"
     except (OSError, RuntimeError, StopIteration) as e:  # no home for ~, or a drive that is not there
@@ -157,7 +159,7 @@ def _refused(message: str, kind: str) -> dict[str, Any]:
 def language_refusal(language: Any) -> dict[str, Any] | None:
     """The error of a run that would write its client in a language rae does not know."""
     problem = setting_problem("output_language", language)
-    return _refused(f"output_language {language!r} {problem}; fix it in /settings or in config.json", "config_invalid") if problem else None
+    return _refused(f"output_language {language!r} {problem}; fix it in config.json", "config_invalid") if problem else None
 
 
 def refusal(
@@ -191,6 +193,6 @@ def settings_refusal(
     for key, name, value in chain([("agent_provider", "agent_provider", browser)], given):
         if problem := setting_problem(key, value):
             said = name if key in _ADDRESSES else f"{name} {value!r}"  # an address may hold a password
-            where = "" if name != key else "; fix it in /settings or in config.json"
+            where = "" if name != key else "; fix it in config.json"
             return _refused(f"{said} {problem}{where}", "config_invalid")
     return None

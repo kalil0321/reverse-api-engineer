@@ -515,6 +515,7 @@ class TestBaseEngineerHelpers:
 
         monkeypatch.setattr(engines_running.sys, "platform", "win32")
         assert RunCommand.quoted(r"C:\Users\John Smith\pom.xml") == '"C:/Users/John Smith/pom.xml"'
+        assert RunCommand.quoted(r"C:\Team@work\api_client") == "C:/Team@work/api_client"
 
 
 class TestBaseEngineerBuildPrompt:

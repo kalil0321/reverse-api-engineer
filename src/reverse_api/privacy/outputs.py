@@ -81,7 +81,7 @@ class Outputs:
         for root in roots:
             address = urlsplit(root["uri"]) if isinstance(root, dict) and isinstance(root.get("uri"), str) else None
             if address and address.scheme == "file":
-                share = f"//{address.netloc}" if address.netloc not in ("", "localhost") else ""
+                share = f"//{address.netloc}" if address.netloc.lower() not in ("", "localhost") else ""
                 self._workspace = Path(share + url2pathname(address.path))
                 return
 

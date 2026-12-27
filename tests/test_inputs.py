@@ -14,6 +14,7 @@ from reverse_api import inputs
 from reverse_api.cli import batch, main
 from reverse_api.config import ConfigManager
 from reverse_api.engines.registry import SDKS
+from reverse_api.paths import get_base_output_dir
 from reverse_api.runs import capture, context, engineering
 from reverse_api.runs.clients import OUTPUT_LANGUAGE_EXTENSIONS, client_language
 from tests.fake_secrets import fake_secret
@@ -268,9 +269,10 @@ def test_an_address_a_browser_opens(url):
 
 
 NOT_OPENED = ["file:///etc/hosts", "ftp://a.example", "javascript:alert(1)", "https://", "https://a b.example", "https://a.example:99999", "https://--json"]
+NO_HOST = ["https://a|b.example", "https://%20/", "https://a.example/a\nb"]
 
 
-@pytest.mark.parametrize("url", [*NOT_OPENED, "https://a.example:x", "https://a.example:0", "https://[::1", "https://a.example/\0"])
+@pytest.mark.parametrize("url", [*NOT_OPENED, *NO_HOST, "https://a.example:x", "https://a.example:0", "https://[::1", "https://a.example/\0"])
 def test_an_address_no_browser_opens(saved, tmp_path, url):
     assert inputs.address_problem(url)
     saved()
@@ -280,6 +282,12 @@ def test_an_address_no_browser_opens(saved, tmp_path, url):
         (tmp_path / "sites.jsonl").write_text(json.dumps({"url": url}) + "\n")
         batch = CliRunner().invoke(main, ["batch", str(tmp_path / "sites.jsonl"), "-p", "p"])
         assert batch.exit_code == 2 and "line 1 " in batch.stderr
+
+
+def test_an_address_without_its_scheme_opens(saved):
+    saved()
+    ran = CliRunner().invoke(main, ["agent", "-p", "p", "--dry-run", "--headless", "-u", "//a.example/jobs"])
+    assert json.loads(ran.stdout)["url"] == "https://a.example/jobs"
 
 
 @pytest.mark.parametrize("folder", [r"C:\Users\Zoé\my runs", r"C:\Users\RUNNER~1\x", "C:/runs", r"..\runs", "runs", "~/runs"])
@@ -293,6 +301,12 @@ def test_a_folder_windows_takes(start, folder, monkeypatch, tmp_path):
 @pytest.mark.parametrize("folder", [r"C:\runs\con", r"C:\runs\NUL.txt", "a?b", 'C:\\"runs"', r"C:\a|b", r"C:\x:y", "runs.", r"a \x", "com1"])
 def test_a_folder_windows_refuses(folder):
     assert "Windows takes no folder named" in inputs.folder_problem(folder, windows=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows asks for a right to make links")
+def test_a_link_to_a_folder_still_to_make_is_a_folder(tmp_path):
+    (tmp_path / "latest").symlink_to(tmp_path / "next")
+    assert inputs.folder_problem(str(tmp_path / "latest")) is None
 
 
 def test_a_folder_that_cannot_be_made(tmp_path):
@@ -355,6 +369,12 @@ class TestEngineerDryRun:
         assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
         (har_dir / "recording.har").mkdir()
         assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
+
+    def test_a_run_outside_history_is_found_after_the_saved_folder_changed(self, saved, tmp_path):
+        self.har(get_base_output_dir())
+        saved(output_dir=str(tmp_path / "new"))
+        assert self.run("abc123", "--dry-run")[1]["checks"][1]["status"] == "ok"
+        assert self.run("abc123", "--dry-run", "-o", str(tmp_path / "other"))[1]["checks"][0]["status"] != "ok"
 
     def test_a_run_outside_history_is_looked_for_under_the_output_dir(self, tmp_path):
         self.har(tmp_path)

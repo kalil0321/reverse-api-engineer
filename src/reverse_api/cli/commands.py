@@ -191,7 +191,7 @@ Examples:
   reverse-api-engineer list
   reverse-api-engineer list --mode auto --search jobs --json | jq
 
-JSON output (--json) is always a flat array (possibly empty []).
+JSON output (--json) is a flat array (possibly empty []). An argument that is refused gives an object with "error".
 """,
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")

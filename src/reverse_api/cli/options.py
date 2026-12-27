@@ -97,7 +97,7 @@ class Command(click.Command):
         with_value = {name: option for option in options if not option.is_flag and not option.count for name in option.opts}
         flags = names - with_value.keys()
         before_end = args[:args.index("--")] if "--" in args else args
-        machine = flags.intersection(before_end, {"--json", "--json-stream"})
+        machine = flags.intersection(before_end, {"--json", "--json-stream", *(["--dry-run"] if self.name in ("agent", "engineer") else [])})
         words = iter(args)
         try:
             for name in words:
@@ -105,7 +105,7 @@ class Command(click.Command):
                     break
                 if name.startswith("-") and len(name) > 2 and all(f"-{letter}" in flags for letter in name[1:-1]):
                     name = f"-{name[-1]}"  # -yo is -y -o
-                if name in with_value and next(words, "").partition("=")[0] in names:
+                if name in with_value and ((value := next(words, "")) in names or value.partition("=")[0] in with_value):
                     full = max(with_value[name].opts, key=len)
                     raise click.UsageError(f"Option {name!r} requires an argument. For a literal option, write {full}=-name.", ctx)
             return super().parse_args(ctx, args)

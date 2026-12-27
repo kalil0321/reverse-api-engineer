@@ -27,11 +27,10 @@ def capture_path(run_id: str, run: dict[str, Any] | None, output_dir: str | None
         if isinstance(folder, str) and folder:
             _validate_path_component(run_id)
             return Path(folder) / "recording.har"
-        if output_dir:
-            original = get_har_dir(run_id, create=False) / "recording.har"
-            if original.is_file():
-                return original
-    return get_har_dir(run_id, output_dir, create=False) / "recording.har"
+    asked, original = (get_har_dir(run_id, folder, create=False) / "recording.har" for folder in (output_dir, None))
+    if run is None and (asked.is_file() or output_dir != context.config_manager.get("output_dir")):
+        return asked  # no history says where it was recorded: the folder asked for, or else the saved one
+    return original if original.is_file() else asked
 
 
 def default_output(output_dir: str | None) -> bool:
