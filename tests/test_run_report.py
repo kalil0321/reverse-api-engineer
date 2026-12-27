@@ -255,6 +255,53 @@ def test_nested_credentials_in_an_example_request_are_masked(tmp_path, body):
     assert "me" in report["endpoints"][0]["body"]
 
 
+def test_urls_in_a_json_body_keep_only_their_public_parameters(tmp_path):
+    token, session = fake_secret(), fake_secret()
+    body = {
+        "redirect": f"https://x.example/cb?token={token}&lang=en",
+        "steps": [{"urls": [f"https://x.example/#state=x&access_token={session}"]}],
+        "hint": f"Open https://x.example/cb?token={fake_secret() * 320} to continue",
+    }
+    call = {**REPORT["endpoints"][0], "body": json.dumps(body)}
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call], "notes": [f"Used {token} and {session}"]})
+    assert report and warnings == []
+    expected = {
+        "redirect": "https://x.example/cb?token=***&lang=en",
+        "steps": [{"urls": ["https://x.example/#state=x&access_token=***"]}],
+        "hint": "Open https://x.example/cb?token=*** to continue",
+    }
+    assert report["endpoints"][0]["body"] == json.dumps(expected)
+    assert report["notes"] == ["Used *** and ***"]
+
+
+def test_a_url_as_the_whole_json_body_keeps_its_query_and_fragment(tmp_path):
+    body = json.dumps(f"https://x.example/cb?token={fake_secret()}&lang=en#access_token={fake_secret()}&state=x")
+    report, warnings = read(tmp_path, {"endpoints": [{"url": "https://x.example/login", "body": body}]})
+    assert report and warnings == []
+    assert report["endpoints"][0]["body"] == json.dumps("https://x.example/cb?token=***&lang=en#access_token=***&state=x")
+
+
+def test_request_credentials_are_masked_even_in_earlier_notes(tmp_path):
+    token, password, session = fake_secret(), fake_secret(), fake_secret()
+    call = {
+        **REPORT["endpoints"][0],
+        "url": f"https://x.example/login?token={token}",
+        "body": json.dumps({"user": "me", "credentials": [{"value": password, "redirect": f"https://x.example/#token={session}"}]}),
+    }
+    report, warnings = read(tmp_path, {"notes": [f"Used {token}, {password} and {session}"], "endpoints": [call]})
+    assert report and warnings == []
+    assert report["endpoints"][0]["body"] == json.dumps({"user": "me", "credentials": "***"})
+    assert report["notes"] == ["Used ***, *** and ***"]
+
+
+def test_a_short_value_is_masked_in_its_request_only(tmp_path):
+    call = {**REPORT["endpoints"][0], "url": "https://x.example/jobs?token=1&page=1", "body": json.dumps({"session": "a"})}
+    report, _warnings = read(tmp_path, {"notes": ["Page 1 has all 21 jobs"], "endpoints": [call]})
+    assert report and report["notes"] == ["Page 1 has all 21 jobs"]
+    assert report["endpoints"][0]["url"] == "https://x.example/jobs?token=***&page=1"
+    assert report["endpoints"][0]["body"] == json.dumps({"session": "***"})
+
+
 def test_a_credential_in_a_url_fragment_is_masked_not_dropped(tmp_path):
     secret = fake_secret()
     call = {"method": "GET", "url": f"https://x.example/cb#state=x&access_token={secret}", "body": "", "purpose": "callback"}
