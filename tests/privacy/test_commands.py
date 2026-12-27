@@ -1,5 +1,6 @@
 """Shell status, session state and masking when a command fails."""
 
+import os
 import shlex
 import shutil
 import subprocess
@@ -251,8 +252,11 @@ def test_a_background_writer_can_outlive_its_command(tmp_path, sdk):
     def look(eng):
         line = f"cd {shlex.quote(str(tmp_path))}; (while [ ! -f go ]; do echo tick; sleep 0.1; done; echo ok && touch lived) & echo up"
         try:
-            done = _run("bash", eng.privacy.shell_command(line, persistent=sdk == "copilot"), timeout=5)
-            assert done.returncode == 0 and "up" in done.stdout
+            with open(tmp_path / "said", "w+") as said:  # a job of Copilot's shell keeps the shell's own output, masked or not
+                command = ["bash", "-c", eng.privacy.shell_command(line, persistent=sdk == "copilot")]
+                done = subprocess.run(command, stdout=said if sdk == "copilot" else subprocess.PIPE, text=True, timeout=5)
+                said.seek(0)
+                assert done.returncode == 0 and "up" in (done.stdout or said.read())
         finally:
             (tmp_path / "go").touch()
         for _ in range(100):
@@ -262,3 +266,16 @@ def test_a_background_writer_can_outlive_its_command(tmp_path, sdk):
         assert (tmp_path / "lived").exists()
 
     run_engine(build(sdk, tmp_path, look))
+
+
+@posix
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_shell_that_goes_on_keeps_its_jobs_and_folder(tmp_path, shell):
+    def look(eng):
+        (tmp_path / "client").mkdir()
+        lines = [f"cd {shlex.quote(str(tmp_path / 'client'))}\nsleep 0.05 >/dev/null 2>&1 & job=$!", 'wait "$job"; echo "ended $?"', "pwd; false"]
+        said = _run(shell, "\n".join(eng.privacy.shell_command(line, persistent=True) + '\necho "code $?"' for line in lines), timeout=10)
+        assert said.stdout.splitlines() == ["code 0", "ended 0", "code 0", os.path.realpath(tmp_path / "client"), "code 1"]
+        assert not said.stderr
+
+    run_engine(build("copilot", tmp_path, look))

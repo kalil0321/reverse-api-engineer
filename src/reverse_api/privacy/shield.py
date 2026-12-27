@@ -15,18 +15,20 @@ import re
 import shutil
 import sys
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from .capture import masked_copy
-from .judging import holds_value, names_a_credential
+from .judging import holds_value, is_literal, is_written_out, names_a_credential
 from .masking import Masker
 from .outputs import NotMasked, Output, Outputs
 from .server import PATIENCE, Server
-from .vault import STAND_IN_RE, Vault, is_distinctive
+from .vault import STAND_IN_RE, Vault, in_every_text, is_distinctive
 
 _READS_STORAGE = ("cookie", "localstorage", "sessionstorage", "indexeddb")
 _STORAGE_KEY_RE = re.compile(r"""(?i)\b(?:local|session)Storage\s*(?:\.\s*getItem\s*\(|\[|\.)\s*["'`]?([\w.$:-]{1,128})""")
+_SCRIPT_WORD_RE = re.compile(r"[\w$-]{2,128}")
 # Chrome returns JSON in a fence, Playwright under a heading.
 _RESULT_RE = re.compile(r'((?:```json|### Result|\A)\s*)("(?:[^"\\]|\\.)*"|[\[{].*?[}\]]|\d+)(?=\s*(?:```|###|\Z))', re.S)
 
@@ -87,10 +89,10 @@ class Shield:
                 _add(message, f"rae did not check this for credentials: {', '.join(unchecked)}. Do not read it, and ask for less instead.")
             if self.recording and str(call.get("name")).endswith("close") and self.recording[0].is_dir():
                 masked_copy(*self.recording, self.masker)
-        self._mask(message, given, key)
+        self._mask(message, given, key, [word for word in _SCRIPT_WORD_RE.findall(script) if names_a_credential(word)])
         return message
 
-    def _mask(self, message: dict[str, Any], given: str, key_name: str) -> None:
+    def _mask(self, message: dict[str, Any], given: str, key_name: str, read: list[str]) -> None:
         """Masks what carries the site's words. What the protocol goes by stays: ids, tokens of progress, cursors, tools."""
         held = [(holder, key) for holder, key in _carriers(message) if holder.get(key)]
         words = [holder[key] for holder, key in held]
@@ -105,8 +107,24 @@ class Shield:
                     else:
                         shown = _RESULT_RE.sub(lambda m: self._result(m, key_name), one)
                         words[at] = _PAIR_RE.sub(lambda m: m[1] + self._stored(m[3], m[2], named=True), shown)
+        elif read:
+            for at, (_, key) in enumerate(held):
+                if key in ("text", "structuredContent"):
+                    words[at] = in_every_text(words[at], partial(self._read_alone, names=read, bare=key == "text"))
         for (holder, key), masked in zip(held, self.masker.json(words, cookies="cookie" in given), strict=True):
             holder[key] = masked
+
+    def _read_alone(self, text: str, names: list[str], *, bare: bool) -> str:
+        """An answer that is one value, which only the script names: ``document.querySelector("meta[name=csrf-token]").content``."""
+
+        def hidden(value: str) -> str:
+            name = next((name for name in names if is_written_out(name, value)), None)
+            return self.masker.vault.hide(value, name) if name else value
+
+        def result(m: re.Match[str]) -> str:
+            return m[1] + json.dumps(hidden(json.loads(m[2])), ensure_ascii=m[2].isascii()) if m[2].startswith('"') else m[0]
+
+        return hidden(text) if bare and is_literal(text) else _RESULT_RE.sub(result, text)
 
     def _storage_value(self, value: Any, key: str) -> Any:
         if isinstance(value, dict):

@@ -265,7 +265,7 @@ def discover(runs: Runs, ids: tuple[str, ...], only: Path | None, clients: bool,
         if GENERATED.fullmatch(rid) and available(lock) is False:
             plan.known.add(rid)
             plan.going.add(rid)
-    for path, owners, free in leftovers(roots, runs, ids, bool(only), clients, plan.kept):
+    for path, owners, free in leftovers(roots, runs, locations, ids, bool(only), clients, plan.kept):
         vault = path.parent.name == "vaults"
         if only and vault and owners and not owners.intersection(plan.known):
             continue

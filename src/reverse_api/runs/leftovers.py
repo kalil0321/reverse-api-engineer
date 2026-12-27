@@ -28,8 +28,14 @@ def _jobs(folder: Path) -> set[str]:
     return jobs
 
 
+def _ran_in(saved: dict[str, Path], base: Path) -> bool:
+    """Whether a run that names no batch wrote here. The results of a batch may have been copied to another project."""
+    return "batch_dir" not in saved and base in saved.values()
+
+
 def leftovers(
-    roots: set[Path], runs: dict[str, dict[str, Any]], ids: tuple[str, ...], only: bool, clients: bool, kept: set[Path],
+    roots: set[Path], runs: dict[str, dict[str, Any]], locations: dict[str, dict[str, Path]], ids: tuple[str, ...],
+    only: bool, clients: bool, kept: set[Path],
 ) -> Iterator[tuple[Path, set[str], bool | None]]:
     named: dict[Path, set[str]] = {}
     for rid, run in runs.items():
@@ -42,7 +48,7 @@ def leftovers(
             owners = named.get(folder, set())
             if not owners and base != app_dir() / "runs":
                 owners = _jobs(folder)
-                if not owners or not owners <= runs.keys():
+                if not owners or not all(_ran_in(locations.get(rid, {}), base) for rid in owners):
                     kept.add(folder)
                     continue
             if not ids or owners.intersection(ids):

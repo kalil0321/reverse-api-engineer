@@ -102,6 +102,42 @@ def test_a_stored_value_read_alone_is_masked(ask):
     assert '"3 orders"' in count["result"]["content"][0]["text"]
 
 
+def _evaluated(script, result, structured=None):
+    """What the agent gets for a script, and the vault that knows what was hidden."""
+    vault = Vault.create()
+    shield = Shield(Masker(vault))
+    shield.asked({"method": "tools/call", "id": 1, "params": {"name": "evaluate_script", "arguments": {"function": script}}})
+    given = {"content": [{"text": result}], **({"structuredContent": structured} if structured else {})}
+    return json.dumps(shield.answered({"id": 1, "result": given})), vault
+
+
+@pytest.mark.parametrize("result", ['### Result\n"{}"\n### Ran code', 'Script returned:\n```json\n"{}"\n```', "{}"])
+@pytest.mark.parametrize("read", [
+    "querySelector('meta[name=csrf-token]').content",
+    "getElementsByName('authenticity_token')[0].value",
+    "querySelector('[type=password]').value",
+])  # fmt: skip
+def test_a_credential_read_alone_from_the_page_is_masked(read, result):
+    secret = fake_secret("a7Q")
+    said, _ = _evaluated(f"() => document.{read}", result.format(secret), {"message": result.format(secret) if "{}" != result else "done"})
+    assert secret not in said and STAND_IN_RE.search(said)
+
+
+def test_what_a_script_reads_beside_a_credential_stays():
+    order = "AB12cd34EF56gh78"
+    script = "() => fetch('/orders', {headers: {'x-csrf-token': t}}).then(r => r.json())"
+    said, _ = _evaluated(script, f'```json\n{{"order": "{order}", "state": "sent"}}\n```', {"order": order})
+    assert said.count(order) == 2 and not STAND_IN_RE.search(said)
+    assert "login-password" in _evaluated("() => document.querySelector('[type=password]').id", '```json\n"login-password"\n```')[0]
+
+
+def test_cookies_made_into_an_object_are_masked():
+    secret, script = fake_secret("a7Q"), "() => Object.fromEntries(document.cookie.split('; ').map(c => c.split('=')))"
+    cookies = {"remember_me": secret, "lang": "en-US", "theme": "dark-mode"}
+    said, _ = _evaluated(script, f"```json\n{json.dumps(cookies)}\n```", cookies)
+    assert secret not in said and said.count("dark-mode") == 2
+
+
 @pytest.mark.parametrize("storage", ["localStorage", "sessionStorage"])
 @pytest.mark.parametrize("result", ['### Result\n"{}"\n### Ran code', 'Script returned:\n```json\n"{}"\n```', '"{}"', "{}"])
 def test_a_storage_read_keeps_the_requested_key(storage, result):

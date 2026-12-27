@@ -13,6 +13,8 @@ _SAID = ("message", "msg", "detail", "details", "reason")
 _STATUS = ("status", "statuscode", "httpstatus", "httpcode")
 _FAILED = ("error", "fail", "failed", "failure", "denied", "forbidden", "unauthorized", "blocked")
 _DATA = ("data", "items", "results", "records", "rows", "entries", "hits")
+_FOUND = ("results", "records", "hits")
+_COUNTS = ("count", "total", "totalcount", "totalresults", "numresults", "resultcount", "nbresults")
 # A name made of these words alone is about the request, or stands beside the answer.
 _ABOUT = frozenset(
     " ".join((*ERRORS, *_SAID, *_STATUS)).split()
@@ -59,6 +61,12 @@ def data_in(value: dict[str, Any], lists: dict[str, list[Any]]) -> bool | None:
 
 def is_data_list(path: str) -> bool:
     return _bare(path.rsplit("/", 1)[-1]) in _DATA
+
+
+def found_nothing(value: dict[str, Any], path: str) -> bool:
+    """Whether an empty list is that of a search, whatever the object says beside it, and not a detail of a record."""
+    counts = [held for name, held in value.items() if _bare(name) in _COUNTS]
+    return is_data_list(path) and (_bare(path.rsplit("/", 1)[-1]) in _FOUND or 0 in counts)
 
 
 def _words(said: Any) -> str:

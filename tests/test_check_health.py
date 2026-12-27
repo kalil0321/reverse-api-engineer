@@ -216,3 +216,15 @@ def test_many_records_a_line_are_read_in_a_time_that_follows_their_number():
 ])  # fmt: skip
 def test_empty_and_ancillary_lists_do_not_hide_records(answer):
     assert items_of(json.dumps(answer))[0] == JOBS
+
+
+@pytest.mark.parametrize(
+    "answer", [{"results": [], "query": "paris", "sort": "new", "city": "paris"}, {"items": [], "query": "x", "city": "y", "sort": "new", "total": 0}]
+)
+def test_a_search_that_found_nothing_is_no_record(answer):
+    assert items_of(json.dumps(answer))[0] == []
+
+
+def test_a_record_without_details_stays_one():
+    order = {"number": "A1", "total": 3, "state": "sent", "buyer": "Ann", "items": []}
+    assert items_of(json.dumps(order))[0] == [order]

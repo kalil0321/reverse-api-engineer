@@ -11,7 +11,7 @@ from contextlib import suppress
 from functools import lru_cache
 from typing import Any
 
-from .envelope import ERRORS, Failure, data_in, failure_of, failure_of_each, filled, is_data_list, is_own
+from .envelope import ERRORS, Failure, data_in, failure_of, failure_of_each, filled, found_nothing, is_data_list, is_own
 from .secrets import reads_as_credential
 
 _ID_KEYS = ("id", "url", "link", "href", "slug", "key", "sku")
@@ -151,6 +151,8 @@ def items_of(
         candidates = [path for path in lists if lists[path] and all(map(is_own, path.split("/")))] or data
     path = max(candidates or lists, key=lambda p: (any(isinstance(item, dict) for item in lists[p]), len(lists[p]), -p.count("/")))
     plain, fields = path.endswith("*") or not any(isinstance(item, dict) for item in lists[path]), _plain_fields(value)
+    if not lists[path] and not filled(value.get("id")) and found_nothing(value, path):
+        return [], path
     if plain and (filled(value.get("id")) or (len(fields) >= 3 and any(map(is_own, fields)))):  # a record, with its tags or pictures
         return [value], None
     return lists[path], path
