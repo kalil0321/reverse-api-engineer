@@ -8,6 +8,7 @@ import html
 import json
 import re
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
 
@@ -28,7 +29,7 @@ from .judging import (
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
 from .sign_in import learn, recorded
-from .vault import STAND_IN_RE, Vault, in_every_text, short_name, spellings
+from .vault import STAND_IN_RE, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
 _HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
@@ -67,10 +68,9 @@ _NEAR_RE = re.compile(
     r"""(?P<value>[\w+/.~!-]{16,8192}+(?:(?:=|%3[dD]|%2[bBfF])[\w+/.~!-]{0,8192}+){0,64})"""
 )
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
-_VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?(?P<name>[A-Z][A-Z0-9_]{1,127})=["']?""")
-# The next line or argument of a program, and what a program puts under a quoted name: {"password": password}.
-# The part of a form has an empty line after its name.
-_BESIDE_RE = re.compile(r"""\)|(?<!["\r\n])\r?\n|"\r?\n(?![\r\n])|["'`]\s{0,16}:\s{0,16}$""")
+_VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
+# What follows a variable or a function of a program.
+_CODE_RE = re.compile(r"\s{0,8}(?:=(?!=)|\(|\[|\.[A-Za-z_])")
 _COOKIES_RE = re.compile(
     rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
@@ -152,6 +152,15 @@ def _header(name: str) -> bool:
     return low in _COOKIE_HEADERS or low in _AUTH_HEADERS or (low.startswith("x-") and names_a_credential(low))
 
 
+def _is_code(name: re.Match[str], end: int) -> bool:
+    """Whether the word after a name, up to ``end``, is a program's own: ``password = password or ...``, ``(password): data = ...``."""
+    text, start = name.string, name.end()
+    if text[start - 1] in "\"'`":
+        return False
+    return ")" in name[0] or text[start:end] == last_name(name["name"]) or _CODE_RE.match(text, end) is not None
+
+
+@lru_cache(maxsize=4096)
 def _may_name(name: str) -> bool:
     """Also ``pass``, which is a ticket elsewhere, and ``user[pass]``."""
     return names_a_credential(name) or names_a_password(last_name(name))
@@ -296,12 +305,12 @@ class Masker:
 
     def without_known(self, value: Any) -> Any:
         """A text or decoded JSON without the values known from elsewhere, found late or early."""
-        plain = self.vault.plain
+        plain = re.compile("|".join(map(re.escape, words))).search if (words := self.vault.plain) else None
 
         def change(text: str) -> str:
             if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
                 return shown
-            return self.vault.without_known(self._plain_known(text) if plain and any(word in text for word in plain) else text, up_to_date=True)
+            return self.vault.without_known(self._plain_known(text) if plain and plain(text) else text, up_to_date=True)
 
         return in_every_text(value, change)
 
@@ -309,13 +318,12 @@ class Masker:
         """Known values that are common words, such as a password made of them, where a credential stands."""
         if len(text) < 6:
             return text
-        places = {m.end(): m["name"] for m in _VARIABLE_RE.finditer(text)}
-        places |= {m.end(): "" for m in _NAME_RE.finditer(text) if _may_name(m["name"]) and not _BESIDE_RE.search(m[0])}
+        places = {m.end(): m for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
         parts, kept = [], 0
-        for start, variable in sorted(places.items()):
+        for start in sorted({*places, *(m.end() for m in _VARIABLE_RE.finditer(text))}):
             if start >= kept and (found := self.vault.plain_at(text, start)):
-                if variable and "LOGIN" not in variable and found[1][7:-11] != short_name(variable):
-                    continue  # YEAR=2019, COLOR=blue
+                if start in places and _is_code(places[start], found[0]):
+                    continue
                 parts += [text[kept:start], found[1]]
                 kept = found[0]
         return "".join(parts) + text[kept:]

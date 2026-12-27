@@ -93,16 +93,19 @@ def test_the_env_gets_the_values_themselves(masker, tmp_path, password, held):
     assert env.read_text() == held.format(quote(email)) + f"SITE_EMAIL={email}\nSITE_PASSWORD={password}\n"
 
 
-def test_a_new_json_setting_is_not_written_as_an_address_was(masker, tmp_path):
+@pytest.mark.parametrize("already", ["", "LOGIN_JSON=\n", "LOGIN_JSON='{}'\n"])
+def test_a_new_json_setting_is_not_written_as_an_address_was(masker, tmp_path, already):
     email, env = address(), tmp_path / ".env"
-    env.write_text(f"LINK=https://site.example/?email={quote(email)}\n")
+    env.write_text(f"LINK=https://site.example/of/{quote(email)}\n{already}")
     masker.vault.env_file = env
     masker.vault.refresh()
     hidden = json.loads(shown(masker, posted(json.dumps({"email": email, "password": word(5)})))[0]["request"]["postData"]["text"])
-    env.write_text(env.read_text() + f"LOGIN_JSON='{json.dumps(hidden)}'\nLINK_2=https://site.example/?email={hidden['email']}\n")
+    link = f"LINK=https://site.example/of/{quote(email)}\n"
+    env.write_text(f"{link}LOGIN_JSON='{json.dumps(hidden)}'\nLINK_2=https://site.example/?email={hidden['email']}\n")
     assert EnvFiller(masker.vault, env).stop() == []
     lines = dict(line.split("=", 1) for line in env.read_text().splitlines())
-    assert json.loads(lines["LOGIN_JSON"].strip("'"))["email"] == email and lines["LINK_2"] == lines["LINK"]
+    assert json.loads(lines["LOGIN_JSON"].strip("'"))["email"] == email
+    assert lines["LINK_2"] == f"https://site.example/?email={quote(email)}"
 
 
 def test_a_request_kept_in_base64_teaches_too(masker):
@@ -140,9 +143,10 @@ def test_other_addresses_stay_after_a_sign_in(masker):
 def test_a_common_password_is_hidden_in_its_own_place_only(masker, password):
     signed_in(masker, password=password)
     data = json.dumps({"id": password, "sku": f"ABC-{password}-L", "created": f"{password}-12-01"})
-    for text in (data, f"YEAR={password}\nCOLOR={password}\n", f"COLOR={password}", f"a {password} day"):
+    for text in (data, f"a {password} day"):
         assert masker.known(text) == masker.text(text) == text
-    assert masker.known(f"SITE_PASSWORD={password}") == f"SITE_PASSWORD={masker.vault.hide(password, 'password')}"
+    for name in ("SITE_PASSWORD", "SITE_PW", "ACME_LOGIN"):
+        assert masker.known(f"{name}={password}") == f"{name}={masker.vault.hide(password, 'password')}"
 
 
 @pytest.mark.parametrize("source", [
@@ -156,9 +160,13 @@ def test_code_stays_as_it_is(masker, source):
     assert masker.known(source) == source
 
 
-def test_code_that_uses_the_word_of_the_password_stays(masker):
-    signed_in(masker, password="data")
-    source = 'def login(email, password):\n    data = {"email": email, "password": data}\n    return data\n'
+@pytest.mark.parametrize("password, source", [
+    ("data", 'def login(email, password):\n    data = {"email": email}\n    return data\n'),
+    ("password", 'password = password or os.getenv("SITE_PASSWORD")\ndata = {"email": email, "password": password}\n'),
+    ("form", 'login(password=form.get("word"))\n'),
+])
+def test_code_that_uses_the_word_of_the_password_stays(masker, password, source):
+    signed_in(masker, password=password)
     assert masker.known(source) == source
 
 

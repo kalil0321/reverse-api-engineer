@@ -78,11 +78,6 @@ def is_a_phrase(value: str) -> bool:
     return len(value) >= 16 or (len(value) >= _SHORTEST and any(not c.isalpha() and not c.isspace() for c in value))
 
 
-def short_name(label: str) -> str:
-    """What a stand-in keeps of the name its value goes by."""
-    return _SHORT_RE.sub("_", label).strip("_").lower()[:24].strip("_") or "value"
-
-
 def _is_a_plain_word(value: str) -> bool:
     """Whether a password is a word that a page may well hold elsewhere, such as ``sunshine`` or ``Sunshine``."""
     return len(value) < 6 or (value.isalpha() and (value.islower() or value.isupper() or value.istitle()))
@@ -353,7 +348,8 @@ class Vault:
             if known and (not phrase or value in self._phrases) and (not login or value in self._emails):
                 return known
             digest = hmac.new(self._hash_key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:10]
-            stand_in = known or f"hidden_{short_name(label)}_{digest}"
+            name = _SHORT_RE.sub("_", label).strip("_").lower()[:24].strip("_") or "value"
+            stand_in = known or f"hidden_{name}_{digest}"
             if not known and len(self._stand_ins) >= _MAX_VALUES:
                 return NOT_KEPT
             self._learn(stand_in, value, phrase, login)

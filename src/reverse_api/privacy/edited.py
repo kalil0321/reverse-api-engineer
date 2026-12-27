@@ -14,6 +14,7 @@ from .vault import STAND_IN_RE, Vault, spellings
 # With its quotes: a number in JSON gets them with its stand-in.
 _PLACE_RE = re.compile(rf"""(?P<q>\\{{0,7}}["'])(?P<quoted>{STAND_IN_RE.pattern})(?P=q)|(?P<bare>{STAND_IN_RE.pattern})""")
 _AROUND = 200
+_IN_AN_ADDRESS_RE = re.compile(r"""://[^\s"'<>]{0,8192}\Z""")
 
 
 @dataclass
@@ -72,7 +73,7 @@ def _filler(vault: Vault, held: str, shown: str, *, anew: bool = False) -> Calla
             return _alike(before, shown[max(start - _AROUND, 0) : start][::-1]) + _alike(after, shown[end : end + _AROUND])
 
         place = max(places.get(stand_in, []), key=likeness, default=None)
-        if place and anew and not likeness(place):
+        if place and anew and not likeness(place) and not _IN_AN_ADDRESS_RE.search(text, 0, match.start()):
             return quote + vault.fill(stand_in) + quote
         if place:
             return place.held if place.alone else quote + place.held + quote
@@ -93,7 +94,7 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
     pairs = [pair for line in statements(held) if (pair := _parse_dotenv_line(line))]
     values = "".join(f"\n{key}={value}" for key, value in pairs)
     fill, fill_anew = (_filler(vault, values, mask(values), anew=anew) for anew in (False, True))
-    names = {key for key, _ in pairs}
+    earlier = {key: mask(value) for key, value in pairs}
     whole = {(key, mask(f"{key}={value}").removeprefix(f"{key}=")) for key, value in pairs}
 
     def line(text: str) -> str:
@@ -103,7 +104,7 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
         if pair and STAND_IN_RE.fullmatch(pair[1]) and pair not in whole:  # another line may hold it as an address writes it
             return filled_line(text, vault.fill) if pair[1] in shown else text
         lead = f"\n{pair[0]}=" if pair else ""
-        put = fill_anew if pair and pair[0] not in names else fill
+        put = fill_anew if pair and not any(one in earlier.get(pair[0], "") for one in STAND_IN_RE.findall(pair[1])) else fill
         return filled_line(text, lambda value: put(lead + value)[len(lead) :])
 
     return each_statement(text, line)
