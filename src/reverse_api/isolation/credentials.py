@@ -182,11 +182,17 @@ class _Credentials:
         url = message.get("url")
         if isinstance(url, str):
             try:
-                query = urlsplit(url).query
+                parts = urlsplit(url)
             except ValueError:
-                query = ""
-            for key, value in parse_qsl(query, keep_blank_values=True)[: MAX_NAMES * 16]:
-                self.pair(key, value)
+                parts = None
+            if parts is not None:
+                for key, value in parse_qsl(parts.query, keep_blank_values=True)[: MAX_NAMES * 16]:
+                    self.pair(key, value)
+                # The HAR has no second copy of fragment parameters, so bound by length, not pair count.
+                fragment = parts.fragment[:MAX_BODY_CHARS]
+                for section in (fragment, fragment.partition("?")[2]):
+                    for key, value in parse_qsl(section, keep_blank_values=True):
+                        self.pair(key, value)
         self.query_string(message.get("queryString"))
 
 

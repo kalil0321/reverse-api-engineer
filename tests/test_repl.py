@@ -873,6 +873,34 @@ class TestSettings:
         p = session.st.picker
         assert p.title.startswith("settings") and p.items[p.index][0] == "sdk"
 
+    def test_a_choice_stays_in_the_session_when_the_file_cannot_be_locked(self, settings_session, config_path, monkeypatch, capsys):
+        from contextlib import nullcontext
+
+        from reverse_api.config import ConfigManager
+        from reverse_api.system import processes
+
+        session, _ = settings_session
+        config_path.write_text('{"sdk": "claude"}', encoding="utf-8")
+        config = ConfigManager(config_path)
+        monkeypatch.setattr(context, "config_manager", config)
+        session.run_command("/settings")
+        pick(session.st, "sdk")
+        with patch.object(processes, "held_lock", return_value=nullcontext(False)):
+            pick(session.st, "codex")
+
+        assert "kept for this session only" in capsys.readouterr().err
+        assert config_path.read_text(encoding="utf-8") == '{"sdk": "claude"}'
+        assert session.st.sdk == config.get("sdk") == "codex"
+        assert ("sdk", "sdk", "codex") in session.st.picker.items
+        assert "sdk  claude → codex" in plain(session.transcript)
+
+        ConfigManager(config_path).set("isolated", True)
+        pick(session.st, "generate_cli")
+        assert session.st.sdk == "codex"
+        assert config.get("isolated") is True
+        saved = ConfigManager(config_path)
+        assert saved.get("sdk") == "claude" and saved.get("generate_cli") is True
+
     def test_a_toggle_flips_at_once(self, settings_session):
         session, config = settings_session
         session.run_command("/settings")
@@ -3077,6 +3105,9 @@ def test_an_update_is_only_a_newer_release():
     assert updates.version_key("0.15.0.dev2") > updates.version_key("0.15.0.dev1")
     assert updates.version_key("0.15.0rc1") > updates.version_key("0.15.0rc1.dev1")
     assert updates.version_key("0.15.0.post1") > updates.version_key("0.15.0.post1.dev1") > updates.version_key("0.15.0")
+    assert updates.version_key("0.19.0.post1") > updates.version_key("0.19.0.post0") > updates.version_key("0.19.0.post0.dev1")
+    assert updates.version_key("0.19.0.post0.dev1") > updates.version_key("0.19.0") > updates.version_key("0.19.0rc1.post0")
+    assert updates.version_key("0.19.0rc1.post0") > updates.version_key("0.19.0rc1.post0.dev1") > updates.version_key("0.19.0rc1")
 
 
 def test_a_kill_quits_the_session_like_ctrl_d(app_session):
