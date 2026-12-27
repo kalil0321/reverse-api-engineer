@@ -924,7 +924,8 @@ class TestCredentialsWherever:
         assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
         assert by_url["https://a.example/reset/{token}"]["response_body"] == {"type": "json", "schema": {"<key>": "integer"}}
 
-    def test_a_fragment_credential_is_redacted_including_in_earlier_entries(self):
+    @pytest.mark.parametrize("trailing", ["token_type=bearer", "next=/jobs?page=2"])
+    def test_a_fragment_credential_is_redacted_including_in_earlier_entries(self, trailing):
         secret = word()
         earlier = entry(
             "GET",
@@ -932,19 +933,37 @@ class TestCredentialsWherever:
             headers={f"x-{secret}": "1"},
             body=json.dumps({secret: 1}),
         )
-        later = entry("GET", f"https://a.example/cb#access_token={secret}&token_type=bearer", body="{}")
+        later = entry("GET", f"https://a.example/cb#access_token={secret}&{trailing}", body="{}")
         observed = observe([earlier, later])
         out = json.dumps(observed)
         assert secret.lower() not in out.lower()
         by_url = {o["url"]: o for o in observed["observations"]}
         assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
 
-    def test_a_credential_after_a_hash_route_is_found(self):
+    @pytest.mark.parametrize("route", ["/callback", "/callback/id=1"])
+    def test_a_credential_after_a_hash_route_is_found(self, route):
         secret = word()
         earlier = entry("GET", f"https://a.example/reset/{secret}", body="{}")
-        source = entry("GET", f"https://a.example/#/callback?access_token={secret}", body="{}")
-        out = json.dumps(observe([earlier, source]))
+        source = entry("GET", f"https://a.example/#{route}?access_token={secret}", body="{}")
+        observed = observe([earlier, source])
+        out = json.dumps(observed)
         assert secret.lower() not in out.lower()
+        assert "https://a.example/reset/{token}" in {o["url"] for o in observed["observations"]}
+
+    @pytest.mark.parametrize("prefix", ["", "/callback?"])
+    def test_a_fragment_credential_past_1024_pairs_is_still_found(self, prefix):
+        secret = fake_secret()
+        padding = "x=1&" * 1024
+        source = entry("GET", f"https://a.example/#{prefix}{padding}access_token={secret}")
+        assert secret in isolation_credentials._credentials([source])
+
+    def test_fragment_parsing_is_bounded_by_length(self, monkeypatch):
+        first, last = fake_secret(), fake_secret()
+        fragment = f"access_token={first}&"
+        monkeypatch.setattr(isolation_credentials, "MAX_BODY_CHARS", len(fragment))
+        source = entry("GET", f"https://a.example/#{fragment}/callback?access_token={last}")
+        found = isolation_credentials._credentials([source])
+        assert first in found and last not in found
 
     def test_a_querystring_credential_is_scanned_even_when_url_has_query(self):
         secret = word()

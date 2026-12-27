@@ -186,11 +186,12 @@ class _Credentials:
             except ValueError:
                 parts = None
             if parts is not None:
-                # OAuth implicit grants and hash-routed apps carry their parameters in the fragment,
-                # and a hash route can hold its own query after a "?".
-                fragment = parts.fragment.split("?", 1)[1] if "?" in parts.fragment else parts.fragment
-                for section in (parts.query, fragment):
-                    for key, value in parse_qsl(section, keep_blank_values=True)[: MAX_NAMES * 16]:
+                for key, value in parse_qsl(parts.query, keep_blank_values=True)[: MAX_NAMES * 16]:
+                    self.pair(key, value)
+                # The HAR has no second copy of fragment parameters, so bound by length, not pair count.
+                fragment = parts.fragment[:MAX_BODY_CHARS]
+                for section in (fragment, fragment.partition("?")[2]):
+                    for key, value in parse_qsl(section, keep_blank_values=True):
                         self.pair(key, value)
         self.query_string(message.get("queryString"))
 
