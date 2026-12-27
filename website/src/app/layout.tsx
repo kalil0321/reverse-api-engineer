@@ -31,8 +31,8 @@ export const metadata: Metadata = {
     images: [
       {
         url: '/reverse-api-banner.png',
-        width: 2566,
-        height: 1290,
+        width: 2554,
+        height: 1278,
         alt: `${appName} banner`,
       },
     ],

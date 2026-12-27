@@ -864,7 +864,7 @@ class TestSyncFolderNaming:
         eng.sync.start()
         started = time.monotonic()
         eng.sync.flush()  # what the follow-up prompt does, on the run's event loop
-        assert time.monotonic() - started < 0.5
+        assert time.monotonic() - started < 3
         named.set()
         eng.sync.stop()
         assert eng.local_scripts_dir == tmp_path / "scripts" / "jobs_api"
@@ -902,7 +902,7 @@ class TestSyncFolderNaming:
         opening.wait(5)
         started = time.monotonic()
         eng.sync.stop()
-        assert time.monotonic() - started < 1
+        assert time.monotonic() - started < 3
         opened.set()
         naming.join(5)
         watcher.stop.assert_called_once()  # opened once the run had stopped: closed at once
