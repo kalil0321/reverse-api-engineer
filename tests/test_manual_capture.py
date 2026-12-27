@@ -723,6 +723,29 @@ async def test_a_binary_body_is_said_to_be_base64(tmp_path):
     assert form["postData"] == {"mimeType": "", "text": "q=1", "params": []} and form["bodySize"] == 3
 
 
+@pytest.mark.parametrize("body", ["/wA", "!!!!", "é"])
+async def test_invalid_base64_is_saved_as_text(tmp_path, body):
+    chrome = FakeChrome({})
+
+    async def call(method, params=None, session=None, timeout=0):
+        if method == "Network.getRequestPostData":
+            return {"postData": body, "base64Encoded": True}
+        if method == "Network.getResponseBody":
+            return {"body": body, "base64Encoded": True}
+        return {}
+
+    chrome.call = call
+    traffic = await Traffic(chrome).follow("s")
+    traffic.ask("1", request={"hasPostData": True})
+    traffic("loadingFinished", "1")
+    traffic.ask("2", request={"postData": "q=1"})
+    entry, other = await traffic.entries(tmp_path)
+    assert entry["request"]["postData"] == {"mimeType": "", "text": body, "params": []}
+    assert entry["request"]["bodySize"] == len(body.encode())
+    assert entry["response"]["content"] == {"size": len(body.encode()), "mimeType": "x-unknown", "text": body}
+    assert other["request"]["postData"]["text"] == "q=1"
+
+
 async def test_a_frame_in_a_process_of_its_own_keeps_its_document(tmp_path):
     chrome = FakeChrome({})
 
