@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -89,8 +90,9 @@ def _local_copies() -> LocalCopies:
 
 
 def _run_dir(recorded: Path | None, default: Path) -> Path:
-    """A run's folder where the run recorded it, such as under its --output-dir, else under the configured output folder."""
-    return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
+    """A run's folder where the run recorded it, such as under its --output-dir, else under the configured output folder.
+    os.path, unlike Path, takes a folder it may not look into for a missing one."""
+    return default if recorded is None or (not os.path.exists(recorded) and os.path.exists(default)) else recorded
 
 
 def _history_base_dir(output_dir: str | None, fallback: Path | None = None) -> Path:
@@ -122,12 +124,24 @@ def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: Loca
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
-    if script_dir.is_dir():
-        files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
+    complete = True
+    try:
+        if os.path.isdir(script_dir):
+            for file in script_dir.iterdir():
+                try:
+                    if file.is_file():
+                        files.append(file.name)
+                except OSError:
+                    complete = False
+    except OSError:
+        complete = False
+    files.sort()
+    if not complete:
+        click.echo(f"warning: could not read all saved scripts in {script_dir}", err=True)
 
     local_path = None
     session = run.get("sdk_session")
-    if files and not (isinstance(session, dict) and session.get("local_copy") is False):
+    if complete and files and not (isinstance(session, dict) and session.get("local_copy") is False):
         copies = _local_copies() if local_copies is None else local_copies
         if copies:
             try:
@@ -295,16 +309,16 @@ def show_run(
     script_dir = Path(details["script_dir"])
 
     details["har_dir"] = str(har_dir)
-    details["har_dir_exists"] = har_dir.exists()
+    details["har_dir_exists"] = os.path.exists(har_dir)
     details["messages_path"] = str(messages_path)
-    details["messages_path_exists"] = messages_path.exists()
-    details["script_dir_exists"] = script_dir.is_dir()
+    details["messages_path_exists"] = os.path.exists(messages_path)
+    details["script_dir_exists"] = os.path.isdir(script_dir)
 
     # HAR entry count
     har_entries = None
-    if har_dir.exists():
+    if details["har_dir_exists"]:
         recording = har_dir / "recording.har"
-        if recording.exists():
+        if os.path.exists(recording):
             try:
                 har_data = json.loads(recording.read_text(encoding="utf-8-sig"))
                 har_entries = len(har_data.get("log", {}).get("entries", []))
