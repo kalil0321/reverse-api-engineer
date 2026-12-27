@@ -182,11 +182,16 @@ class _Credentials:
         url = message.get("url")
         if isinstance(url, str):
             try:
-                query = urlsplit(url).query
+                parts = urlsplit(url)
             except ValueError:
-                query = ""
-            for key, value in parse_qsl(query, keep_blank_values=True)[: MAX_NAMES * 16]:
-                self.pair(key, value)
+                parts = None
+            if parts is not None:
+                # OAuth implicit grants and hash-routed apps carry their parameters in the fragment,
+                # and a hash route can hold its own query after a "?".
+                fragment = parts.fragment.split("?", 1)[1] if "?" in parts.fragment else parts.fragment
+                for section in (parts.query, fragment):
+                    for key, value in parse_qsl(section, keep_blank_values=True)[: MAX_NAMES * 16]:
+                        self.pair(key, value)
         self.query_string(message.get("queryString"))
 
 
