@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 from urllib.parse import parse_qsl
 
-from .judging import names_a_password
+from .judging import last_name, names_a_password
 from .multipart import masked_form
 from .vault import EMAIL_RE, Vault
 
@@ -23,7 +24,7 @@ _BODY_RE = re.compile(r"(?i)\brequest body\b:?\s{0,8}(?:```\w{0,8}\s)?")
 
 
 def _is_password(name: str, value: str) -> bool:
-    last = re.split(r"[\[.$]", name.rstrip("]"))[-1]  # user[password]
+    last = last_name(name)
     return names_a_password(last) and last.lower() != "cvv" and not _FLAG_RE.match(last) and value.lower() not in _NOT_ONE
 
 
@@ -48,9 +49,9 @@ def sent(body: str, mime: str = "") -> Pairs:
     """The fields a request sends, as the site reads them."""
     if len(body) > _LONGEST:
         return []
-    if mime.lower().startswith("multipart/"):
+    if (declared := mime.lower().startswith("multipart/")) or body.startswith("--"):
         fields: Pairs = []
-        masked_form(body, lambda value, _name: value, mime, fields)
+        masked_form(body, lambda value, _name: value, mime if declared else "", fields)
         return fields
     try:
         return list(_fields(json.loads(body)))
@@ -63,7 +64,14 @@ def recorded(message: dict[str, Any]) -> Pairs:
     body = body if isinstance(body := message.get("postData"), dict) else {}
     params = [one for one in [*(message.get("queryString") or []), *(body.get("params") or [])] if isinstance(one, dict)]
     named = [(str(one.get("name")), one["value"]) for one in params if isinstance(one.get("value"), str)]
-    return named + (sent(body["text"], str(body.get("mimeType"))) if isinstance(body.get("text"), str) else [])
+    if not isinstance(text := body.get("text"), str):
+        return named
+    if body.get("encoding") == "base64":
+        try:
+            text = base64.b64decode(text, validate=True).decode()
+        except ValueError:  # a file
+            return named
+    return named + sent(text, str(body.get("mimeType")))
 
 
 def printed(text: str) -> Iterator[Pairs]:
@@ -73,7 +81,7 @@ def printed(text: str) -> Iterator[Pairs]:
         try:
             yield list(_fields(json.JSONDecoder().raw_decode(rest)[0]))
         except (ValueError, RecursionError):
-            yield sent(rest.partition("\n")[0])
+            yield sent(rest if rest.startswith("--") else rest.partition("\n")[0])
 
 
 def learn(vault: Vault, fields: Iterable[tuple[str, str]]) -> None:

@@ -20,6 +20,7 @@ from .judging import (
     is_literal,
     is_saved_credential,
     is_written_out,
+    last_name,
     names_a_credential,
     names_a_password,
     signs_in,
@@ -27,7 +28,7 @@ from .judging import (
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
 from .sign_in import learn, recorded
-from .vault import STAND_IN_RE, Vault, in_every_text, spellings
+from .vault import STAND_IN_RE, Vault, in_every_text, short_name, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
 _HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
@@ -66,7 +67,10 @@ _NEAR_RE = re.compile(
     r"""(?P<value>[\w+/.~!-]{16,8192}+(?:(?:=|%3[dD]|%2[bBfF])[\w+/.~!-]{0,8192}+){0,64})"""
 )
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
-_VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
+_VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?(?P<name>[A-Z][A-Z0-9_]{1,127})=["']?""")
+# The next line or argument of a program, and what a program puts under a quoted name: {"password": password}.
+# The part of a form has an empty line after its name.
+_BESIDE_RE = re.compile(r"""\)|(?<!["\r\n])\r?\n|"\r?\n(?![\r\n])|["'`]\s{0,16}:\s{0,16}$""")
 _COOKIES_RE = re.compile(
     rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
@@ -149,8 +153,8 @@ def _header(name: str) -> bool:
 
 
 def _may_name(name: str) -> bool:
-    """Also ``pass``, which is a ticket elsewhere."""
-    return names_a_credential(name) or names_a_password(name)
+    """Also ``pass``, which is a ticket elsewhere, and ``user[pass]``."""
+    return names_a_credential(name) or names_a_password(last_name(name))
 
 
 class Masker:
@@ -292,12 +296,12 @@ class Masker:
 
     def without_known(self, value: Any) -> Any:
         """A text or decoded JSON without the values known from elsewhere, found late or early."""
-        plain = self.vault.has_plain
+        plain = self.vault.plain
 
         def change(text: str) -> str:
             if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
                 return shown
-            return self.vault.without_known(self._plain_known(text) if plain else text, up_to_date=True)
+            return self.vault.without_known(self._plain_known(text) if plain and any(word in text for word in plain) else text, up_to_date=True)
 
         return in_every_text(value, change)
 
@@ -305,12 +309,12 @@ class Masker:
         """Known values that are common words, such as a password made of them, where a credential stands."""
         if len(text) < 6:
             return text
-        places = {m.end(): False for m in _VARIABLE_RE.finditer(text)}
-        places |= {m.end(): True for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
+        places = {m.end(): m["name"] for m in _VARIABLE_RE.finditer(text)}
+        places |= {m.end(): "" for m in _NAME_RE.finditer(text) if _may_name(m["name"]) and not _BESIDE_RE.search(m[0])}
         parts, kept = [], 0
-        for start, named in sorted(places.items()):
+        for start, variable in sorted(places.items()):
             if start >= kept and (found := self.vault.plain_at(text, start)):
-                if not named and (found[0] - start < 6 or text[start : found[0]].isdigit()):
+                if variable and "LOGIN" not in variable and found[1][7:-11] != short_name(variable):
                     continue  # YEAR=2019, COLOR=blue
                 parts += [text[kept:start], found[1]]
                 kept = found[0]
@@ -365,6 +369,8 @@ class Masker:
 
         def parameter(m: re.Match[str]) -> str:
             name, value = unquote_plus(m["name"]), m["value"]
+            if self._signs_in(name, plain := unquote_plus(value)):
+                return _put(m, "value", self.vault.hide(plain, name))
             if signs_in(name, value) or (names_a_credential(name) and holds_value(name, value)):
                 return _put(m, "value", self.vault.hide(_as_sent(name, value), name))
             return m[0]
@@ -409,7 +415,7 @@ class Masker:
                     item["value"] = self.vault.hide(held, key) if len(held) >= 6 else held
                 elif _header(key) or low.endswith("headers"):
                     item["value"] = self.header(key, held)
-                elif names_a_credential(key):
+                elif names_a_credential(key) or self._signs_in(key, held):
                     item["value"] = self._json(held, key, cookies, literal=literal)
             return item
         if isinstance(value, list):

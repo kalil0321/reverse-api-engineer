@@ -141,6 +141,11 @@ def names_a_password(name: str) -> bool:
     return _PASSWORD_NAME_RE.search(name) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
 
 
+def last_name(name: str) -> str:
+    """``password`` for ``user[password]`` or ``user.password``."""
+    return re.split(r"[\[.$]", name.rstrip("]"))[-1]
+
+
 def is_blank(value: str) -> bool:
     """Whether a line of a ``.env`` is still to fill in. ``Mind Your Step 42!`` is a password."""
     value = re.sub(r"(?<=\w)\.{3}(?=\w)", "", value)  # sk-... is to fill in, Red...7! is not

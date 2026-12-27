@@ -1,11 +1,12 @@
 """The address and the password of a sign-in, learnt from the request that sends them and hidden everywhere else."""
 
+import base64
 import json
 from urllib.parse import quote, urlencode
 
 import pytest
 
-from reverse_api.privacy.capture import masked_file
+from reverse_api.privacy.capture import mask_in_place, masked_file
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.shield import Shield
 from reverse_api.privacy.vault import STAND_IN_RE, EnvFiller, Vault
@@ -57,6 +58,9 @@ REQUESTS = {
     "pairs": lambda e, p: posted(json.dumps([{"name": "username", "value": e}, {"name": "password", "value": p}])),
     "form": lambda e, p: posted(urlencode({"user[email]": e, "next": "", "x": "2", "user[password]": p}), FORM),
     "password first": lambda e, p: posted(urlencode({"password": p, "user[email]": e}), FORM),
+    "pass": lambda e, p: posted(urlencode({"user[email]": e, "user[pass]": p}), FORM),
+    "pass by name": lambda e, p: posted(json.dumps([{"name": "email", "value": e}, {"name": "pass", "value": p}])),
+    "as jquery": lambda e, p: posted(f"email={quote(e)}&password=" + quote(p, safe="!*'()").replace("%20", "+"), FORM),
     "params": lambda e, p: posted("", FORM, params=[{"name": "username", "value": e}, {"name": "pass", "value": p}]),
     "multipart": lambda e, p: posted(multipart({"email": e, "password": p}), "multipart/form-data; boundary=b"),
     "address": lambda e, p: {"request": {"url": "/login", "queryString": [{"name": "email", "value": e}, {"name": "password", "value": p}]}},
@@ -89,6 +93,34 @@ def test_the_env_gets_the_values_themselves(masker, tmp_path, password, held):
     assert env.read_text() == held.format(quote(email)) + f"SITE_EMAIL={email}\nSITE_PASSWORD={password}\n"
 
 
+def test_a_new_json_setting_is_not_written_as_an_address_was(masker, tmp_path):
+    email, env = address(), tmp_path / ".env"
+    env.write_text(f"LINK=https://site.example/?email={quote(email)}\n")
+    masker.vault.env_file = env
+    masker.vault.refresh()
+    hidden = json.loads(shown(masker, posted(json.dumps({"email": email, "password": word(5)})))[0]["request"]["postData"]["text"])
+    env.write_text(env.read_text() + f"LOGIN_JSON='{json.dumps(hidden)}'\nLINK_2=https://site.example/?email={hidden['email']}\n")
+    assert EnvFiller(masker.vault, env).stop() == []
+    lines = dict(line.split("=", 1) for line in env.read_text().splitlines())
+    assert json.loads(lines["LOGIN_JSON"].strip("'"))["email"] == email and lines["LINK_2"] == lines["LINK"]
+
+
+def test_a_request_kept_in_base64_teaches_too(masker):
+    email, password = address(), word(5)
+    body = base64.b64encode(json.dumps({"email": email, "password": password}).encode()).decode()
+    masked = shown(masker, posted(body, encoding="base64"))[0]["request"]["postData"]["text"]
+    assert masker.vault.knows(email) and email.encode() not in base64.b64decode(masked)
+
+
+@pytest.mark.parametrize("name", ["login.network-request", "request.txt"])
+def test_a_request_the_browser_saves_teaches_too(masker, tmp_path, name):
+    email, password, path = address(), word(5), tmp_path / name
+    body = json.dumps({"email": email, "pass": password})
+    path.write_text(body if name.endswith("request") else f"[POST] https://site.example/login => [200]\n  Request body: {body}\n")
+    assert mask_in_place(path, masker)
+    assert email not in path.read_text() and password not in path.read_text()
+
+
 @pytest.mark.parametrize("row", [{"hasPassword": 0}, {"hasPassword": 1}, {"pass": "30-day"}, {"season_pass": "monthly"}, {"zone": 3}])
 def test_people_in_an_answer_stay(masker, row):
     data = {"email": address(), "zone": 3, **row}
@@ -104,11 +136,11 @@ def test_other_addresses_stay_after_a_sign_in(masker):
         assert STAND_IN_RE.search(masker.known(text))
 
 
-@pytest.mark.parametrize("password", ["2019", "blue", "a", "pass"])
+@pytest.mark.parametrize("password", ["2019", "blue", "a", "pass", "purple", "sunshine"])
 def test_a_common_password_is_hidden_in_its_own_place_only(masker, password):
     signed_in(masker, password=password)
     data = json.dumps({"id": password, "sku": f"ABC-{password}-L", "created": f"{password}-12-01"})
-    for text in (data, f"YEAR={password}\nCOLOR={password}\n", f"a {password} day"):
+    for text in (data, f"YEAR={password}\nCOLOR={password}\n", f"COLOR={password}", f"a {password} day"):
         assert masker.known(text) == masker.text(text) == text
     assert masker.known(f"SITE_PASSWORD={password}") == f"SITE_PASSWORD={masker.vault.hide(password, 'password')}"
 
@@ -124,6 +156,12 @@ def test_code_stays_as_it_is(masker, source):
     assert masker.known(source) == source
 
 
+def test_code_that_uses_the_word_of_the_password_stays(masker):
+    signed_in(masker, password="data")
+    source = 'def login(email, password):\n    data = {"email": email, "password": data}\n    return data\n'
+    assert masker.known(source) == source
+
+
 def test_a_masked_json_file_keeps_its_lines(masker, tmp_path):
     _, password = signed_in(masker)
     text = f'{{\n  "password": "{password}", "sizes": [10, 25],\n  "né": 1.50, "on": true,\n\n  "region": "Paris"\n}}\n'
@@ -136,6 +174,7 @@ def test_a_masked_json_file_keeps_its_lines(masker, tmp_path):
 @pytest.mark.parametrize("body", [
     lambda e, p: "### Request Body\n" + json.dumps({"email": e, "password": p}) + "\n### Response Headers\n- a: b",
     lambda e, p: f"[POST] https://site.example/login => [200]\n  Request body: {urlencode({'email': e, 'password': p})}\n",
+    lambda e, p: "### Request Body\n" + multipart({"email": e, "pass": p}),
 ])
 def test_a_request_the_browser_prints_teaches_too(masker, body):
     email, password = address(), "#" + word(5)

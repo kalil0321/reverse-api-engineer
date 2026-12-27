@@ -43,7 +43,7 @@ _JSON_KEY_RE = re.compile(r"""(?P<quote>\\{0,7}["'])\s{0,8}:\s{0,8}\Z""")
 _SHORT_RE = re.compile(r"[^A-Za-z0-9]+")
 # Not the end of a longer address, but what follows an escape: \\n, %3D, \\u003d.
 _BEFORE_AN_EMAIL = r"(?:(?<![\w.+%-])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
-_AT = ("@", "40", "&#")
+_AT_RE = re.compile(r"@|%(?:25)*40|u0040|&#")
 EMAIL_RE = re.compile(r"[\w.!#$%&'*+/=?^_`{|}~-]{1,64}@[\w-]+(?:\.[\w-]+)+")
 
 
@@ -76,6 +76,11 @@ def is_a_phrase(value: str) -> bool:
     if not any(c.isspace() for c in value.strip()) or "://" in value or _DATE_AND_TIME_RE.fullmatch(value):
         return False
     return len(value) >= 16 or (len(value) >= _SHORTEST and any(not c.isalpha() and not c.isspace() for c in value))
+
+
+def short_name(label: str) -> str:
+    """What a stand-in keeps of the name its value goes by."""
+    return _SHORT_RE.sub("_", label).strip("_").lower()[:24].strip("_") or "value"
 
 
 def _is_a_plain_word(value: str) -> bool:
@@ -241,7 +246,7 @@ class Vault:
         elif is_distinctive(value) or (value.isdigit() and len(value) >= _SHORTEST):
             for spelling in spellings(value) - self._emails.keys():
                 self._know(spelling, stand_in)
-        elif len(value) <= _LONGEST_PLAIN:
+        elif len(value) <= _LONGEST_PLAIN and not login:
             raw = value.encode("utf-8", "surrogatepass")
             for spelling in (value, json.dumps(value)[1:-1], quote(raw), quote_plus(raw)):
                 self._plain.setdefault(spelling, stand_in)
@@ -264,11 +269,11 @@ class Vault:
             self._pieces.setdefault(piece, set()).add((at, size))
 
     @property
-    def has_plain(self) -> bool:
-        """Whether it knows values that are common words elsewhere."""
+    def plain(self) -> tuple[str, ...]:
+        """The values that are common words elsewhere."""
         with self._lock:
             self._catch_up()
-            return bool(self._plain)
+            return tuple(self._plain)
 
     def plain_at(self, text: str, start: int) -> tuple[int, str] | None:
         """The end and the stand-in of a known common value that stands whole at this place."""
@@ -276,8 +281,8 @@ class Vault:
             return None
         for size in self._plain_sizes:
             end = start + size
-            if (stand_in := self._plain.get(text[start:end])) and not (end < len(text) and (text[end].isalnum() or text[end] in "_-")):
-                return end, stand_in
+            if (stand_in := self._plain.get(text[start:end])) and not (after := text[end : end + 1]).isalnum() and after not in ("_", "-"):
+                return min(end, len(text)), stand_in
         return None
 
     def knows(self, value: str) -> bool:
@@ -348,8 +353,7 @@ class Vault:
             if known and (not phrase or value in self._phrases) and (not login or value in self._emails):
                 return known
             digest = hmac.new(self._hash_key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:10]
-            name = _SHORT_RE.sub("_", label).strip("_").lower()[:24].strip("_") or "value"
-            stand_in = known or f"hidden_{name}_{digest}"
+            stand_in = known or f"hidden_{short_name(label)}_{digest}"
             if not known and len(self._stand_ins) >= _MAX_VALUES:
                 return NOT_KEPT
             self._learn(stand_in, value, phrase, login)
@@ -384,7 +388,7 @@ class Vault:
             for number, stand_in in self._numbers.items():
                 if number in text:
                     text = _without_number(text, number, stand_in)
-            for email, stand_in in self._emails.items() if any(sign in text for sign in _AT) else ():
+            for email, stand_in in self._emails.items() if self._emails and _AT_RE.search(text) else ():
                 if email in text:
                     text = re.sub(rf"{_BEFORE_AN_EMAIL}{re.escape(email)}(?![\w-]|\.\w)", stand_in, text)
             return self._without(text)
