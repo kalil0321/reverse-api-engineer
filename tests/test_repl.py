@@ -647,6 +647,31 @@ class TestTerminalSafe:
         assert terminal_safe("ok ✔\ufe0f done 👍🏽") == "ok ✔ done 👍"
         assert terminal_safe("plain text, café") == "plain text, café"
 
+    @pytest.mark.parametrize("separator", ["\n", "\r\n", "\t", "\u2028"])
+    def test_flag_removal_keeps_structural_whitespace(self, separator):
+        assert terminal_safe(f"A🇳🇿{separator}B") == f"A{separator}B"
+
+    def test_flags_keep_multiline_session_text_on_separate_rows(self, session):
+        _st, transcript, view, bridge = session
+        view.user("country: NZ 🇳🇿\ncity: Auckland")
+        LedgerUI(bridge).thinking_note("Check country 🇳🇿\nCheck city")
+        view.flush_live()
+        lines = plain(transcript).splitlines()
+        assert any("country: NZ" in line and "city: Auckland" not in line for line in lines)
+        assert any("Check country" in line and "Check city" not in line for line in lines)
+        assert any("city: Auckland" in line for line in lines)
+        assert any("Check city" in line for line in lines)
+
+    def test_flags_keep_fenced_code_lines_separate(self):
+        from reverse_api.repl.opening import AgentMarkdown
+
+        markdown = AgentMarkdown('```python\n# country 🇳🇿\nprint("Auckland")\n```', links=False)
+        fence = next(token for token in markdown.parsed if token.type == "fence")
+        assert fence.content == '# country \nprint("Auckland")\n'
+        buf = io.StringIO()
+        Console(file=buf, width=60, color_system=None).print(markdown)
+        assert not any("# country" in line and 'print("Auckland")' in line for line in buf.getvalue().splitlines())
+
     def test_agent_messages_and_receipts_are_cleaned(self, session):
         _st, t, view, b = session
         ui = LedgerUI(b)
