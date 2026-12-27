@@ -10,6 +10,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -120,11 +121,11 @@ def each_statement(text: str, change: Callable[[str], str]) -> str:
 
 def filled(text: str, vault: Vault) -> str:
     """Keep the spelling of existing values before filling new ones."""
-    from .edited import put_back
+    from .edited import filled_anew, put_back
 
     if vault.saved and "hidden_" in text:
         text = put_back(vault, vault.without_known, ".env", readable(vault.saved), text)
-    return each_statement(text, lambda line: filled_line(line, vault.fill))
+    return each_statement(text, lambda line: filled_line(line, partial(filled_anew, vault)))
 
 
 def filled_line(line: str, fill: Callable[[str], str]) -> str:

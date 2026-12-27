@@ -109,29 +109,6 @@ def test_a_new_value_is_not_written_as_another_line_has_it(masker, tmp_path, alr
     assert {key: lines[key] for key in where} == {key: text + quote(email) for key, text in where.items()}
 
 
-@pytest.mark.parametrize("path", ["./sessions/{}/cookies.json", "sessions/{}.json", "/home/ada/{}/cookies.json"])
-def test_a_file_named_after_the_address_keeps_its_name(masker, tmp_path, path):
-    email, env = address(), tmp_path / ".env"
-    env.write_text(f"LINK=https://site.example/?email={quote(email)}\n")
-    masker.vault.env_file = env
-    signed_in(masker, email)
-    masker.vault.refresh()
-    env.write_text(env.read_text() + f"COOKIE_FILE={masker.known(path.format(email))}\n")
-    assert EnvFiller(masker.vault, env).stop() == []
-    assert env.read_text().endswith(f"\nCOOKIE_FILE={path.format(email)}\n")
-
-
-@pytest.mark.parametrize("path", ["v1/files/", "/v1/files/", "https://site.example/files/", "v1/files?key="])
-def test_a_token_copied_in_a_path_stays_encoded(masker, tmp_path, path):
-    token, env = base64.b64encode(b"\xfb\xef\xff" * 12).decode(), tmp_path / ".env"
-    env.write_text(f"SHARE=https://site.example/share?token={quote(token, safe='')}\n")
-    masker.vault.env_file = env
-    masker.vault.refresh()
-    env.write_text(env.read_text() + f"DOWNLOAD={path}{masker.vault.hide(token, 'token')}\n")
-    assert EnvFiller(masker.vault, env).stop() == []
-    assert env.read_text().endswith(f"\nDOWNLOAD={path}{quote(token, safe='')}\n")
-
-
 def test_a_request_kept_in_base64_teaches_too(masker):
     email, password = address(), word(5)
     body = base64.b64encode(json.dumps({"email": email, "password": password}).encode()).decode()
@@ -189,12 +166,14 @@ def test_code_stays_as_it_is(masker, source):
 def test_a_common_password_is_hidden_before_a_new_section(masker):
     signed_in(masker, password="sunshine")
     assert "sunshine" not in masker.known("[auth]\npassword = sunshine\n\n[http]\ntimeout = 15\n")
+    assert "sunshine" not in masker.known("password: sunshine => 401 Unauthorized")
 
 
 @pytest.mark.parametrize("password, source", [
     ("data", 'def login(email, password):\n    data = {"email": email}\n    return data\n'),
     ("password", 'password = password or os.getenv("SITE_PASSWORD")\ndata = {"email": email, "password": password}\n'),
     ("form", 'login(password=form.get("word"))\n'),
+    ("secret", 'const {password:secret=""}=config;'),
 ])
 def test_code_that_uses_the_word_of_the_password_stays(masker, password, source):
     signed_in(masker, password=password)

@@ -70,7 +70,7 @@ _NEAR_RE = re.compile(
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
 _VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
 # What follows a variable or a function of a program.
-_CODE_RE = re.compile(r"[ \t]{1,8}=(?!=)|[(\[]|\.[A-Za-z_]")
+_CODE_RE = re.compile(r"[ \t]{0,8}=(?![=>])|[(\[]|\.[A-Za-z_]")
 _COOKIES_RE = re.compile(
     rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
@@ -158,11 +158,6 @@ def _is_code(name: re.Match[str], end: int) -> bool:
     if text[start - 1] in "\"'`":
         return False
     return ")" in name[0] or text[start:end] == last_name(name["name"]) or _CODE_RE.match(text, end) is not None
-
-
-@lru_cache(maxsize=8)
-def _any_of(words: tuple[str, ...]) -> re.Pattern[str]:
-    return re.compile("|".join(map(re.escape, words)))
 
 
 @lru_cache(maxsize=4096)
@@ -307,18 +302,18 @@ class Masker:
 
     def without_known(self, value: Any) -> Any:
         """A text or decoded JSON without the values known from elsewhere, found late or early."""
-        plain = _any_of(words).search if (words := self.vault.plain) else None
+        plain = self.vault.has_plain
 
         def change(text: str) -> str:
             if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
                 return shown
-            return self.vault.without_known(self._plain_known(text) if plain and plain(text) else text, up_to_date=True)
+            return self.vault.without_known(self._plain_known(text) if plain else text, up_to_date=True)
 
         return in_every_text(value, change)
 
     def _plain_known(self, text: str) -> str:
         """Known values that are common words, such as a password made of them, where a credential stands."""
-        if len(text) < 6:
+        if len(text) < 6 or not self.vault.may_hold_plain(text):
             return text
         places = {m.end(): m for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
         parts, kept = [], 0

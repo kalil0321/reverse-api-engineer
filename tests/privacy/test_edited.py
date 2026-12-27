@@ -8,9 +8,10 @@ import pytest
 
 from reverse_api.checks.secrets import _parse_dotenv_line
 from reverse_api.privacy.edited import put_back
-from reverse_api.privacy.env_lines import statements
+from reverse_api.privacy.env_lines import filled, statements
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.vault import Vault
+from tests.fake_secrets import fake_secret
 
 
 @pytest.fixture
@@ -107,3 +108,58 @@ def test_a_value_the_file_does_not_hold_stays_hidden(vault, edit):
 def test_an_encoded_value_and_a_scheme_go_back_as_they_were(edit):
     held = f'url = "https://a.example/x?sig={token()}%3D%3D"\nheaders = {{"Authorization": "Bearer " + key}}\npage = 1\n'
     assert edit("client.py", held, lambda shown: shown.replace("page = 1", "page = 2")) == held.replace("page = 1", "page = 2")
+
+
+JSON, IN_A_URL = (lambda value: json.dumps(value)[1:-1]), (lambda value: quote(value, safe=""))
+NEW_LINES = {
+    "a whole value": ("{}", str),
+    "a header": ("Bearer {}", str),
+    "JSON": ("""'{{"user":"ada","password":"{}"}}'""", JSON),
+    "a query": ("https://site.example/s?q={}&page=1", IN_A_URL),
+    "a query without a site": ("/s?q={}", IN_A_URL),
+    "a form": ("q={}&page=1", IN_A_URL),
+    "a path of a site": ("https://site.example/of/{}/all", IN_A_URL),
+}
+
+
+@pytest.mark.parametrize("line", NEW_LINES)
+@pytest.mark.parametrize("first", ["raw", "in a URL"])
+@pytest.mark.parametrize("value", ["ada+dev{}", 'River"{}', "{}/tP5+uQ=="])
+def test_a_new_value_is_written_as_its_place_takes_it(app_dir, tmp_path, line, first, value):
+    value, (text, spelled) = value.format(fake_secret()), NEW_LINES[line]
+    held = [f"RAW='{value}'\n", f"LINK=https://site.example/of/{quote(value, safe='')}?all=1\n"]
+    held = "".join(held if first == "raw" else held[::-1])
+    vault = opened(tmp_path, held + "NEW=/s\n")
+    assert filled(f"{held}NEW={text.format(vault.hide(value, 'token'))}\n", vault) == f"{held}NEW={text.format(spelled(value))}\n"
+
+
+@pytest.mark.parametrize("path", ["./sessions/{}/cookies.json", "sessions/{}.json", "/home/ada/{}/cookies.json", "./R&D/{}/cookies.json"])
+def test_a_file_named_after_an_address_keeps_its_name(app_dir, tmp_path, path):
+    email = f"ada+{fake_secret()}@site.example"
+    for link in ("https://site.example/?email=", "https://site.example/of/"):
+        held = f"LINK={link}{quote(email, safe='')}\n"
+        vault = opened(tmp_path, held)
+        assert filled(f"{held}FILE={path.format(vault.hide(email, 'email'))}\n", vault) == f"{held}FILE={path.format(email)}\n"
+
+
+@pytest.mark.parametrize("path", ["v1/files/", "/v1/files/"])
+def test_a_token_in_a_path_does_not_cut_it(app_dir, tmp_path, path):
+    token = f"{fake_secret()}/tP5+uQ=="
+    held = f"TOKEN={token}\nLINK=https://site.example/share?token={quote(token, safe='')}\n"
+    vault = opened(tmp_path, held)
+    assert filled(f"{held}FILE={path}{vault.hide(token, 'token')}\n", vault) == f"{held}FILE={path}{quote(token, safe='')}\n"
+
+
+def test_a_value_its_line_already_held_keeps_its_spelling(app_dir, tmp_path):
+    email = f"ada+{fake_secret()}@site.example"
+    held = f"EMAIL={email}\nPROFILE=https://site.example/of/{quote(email, safe='')}\n"
+    vault = opened(tmp_path, held)
+    changed = f"EMAIL={email}\nPROFILE=https://site.example/of?email="
+    assert filled(f"{changed}{vault.hide(email, 'email')}\n", vault) == f"{changed}{quote(email, safe='')}\n"
+
+
+def opened(folder, held):
+    (folder / ".env").write_text(held)
+    vault = Vault.create(folder / ".env")
+    vault.refresh()
+    return vault

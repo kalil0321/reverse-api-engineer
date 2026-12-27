@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.parse import unquote, unquote_plus
 
 from ..checks.secrets import _is_dotenv_style, _parse_dotenv_line
 from .env_lines import each_statement, filled_line, statements
@@ -14,8 +16,9 @@ from .vault import STAND_IN_RE, Vault, spellings
 # With its quotes: a number in JSON gets them with its stand-in.
 _PLACE_RE = re.compile(rf"""(?P<q>\\{{0,7}}["'])(?P<quoted>{STAND_IN_RE.pattern})(?P=q)|(?P<bare>{STAND_IN_RE.pattern})""")
 _AROUND = 200
-_IN_AN_ADDRESS_RE = re.compile(r"""(?:://|[?&])[^\s"'<>]{0,8192}\Z""")
-_IN_A_PATH_RE = re.compile(r"""/[^\s"'<>]{0,8192}\Z""")
+_BREAK_RE = re.compile(r"""[\s"'<>]""")
+_FIELD_BEFORE_RE = re.compile(r".*[?&][\w.%\[\]-]{1,128}=[^&]*")
+_FIELD_AFTER_RE = re.compile(r"&[\w.%\[\]-]{1,128}=")
 
 
 @dataclass
@@ -59,21 +62,42 @@ def _alike(one: str, other: str) -> int:
     return len(os.path.commonprefix([one, other]))
 
 
-def _needs_escapes(text: str, end: int, value: str) -> bool:
-    """Whether an address writes the value that stands there with escapes. A path takes most as they are, and it may be a file's."""
-    if _IN_AN_ADDRESS_RE.search(text, 0, end):
-        return True
-    return any(sign in value for sign in "/?#%") and _IN_A_PATH_RE.search(text, 0, end) is not None
+def _read_as(match: re.Match[str], value: str) -> Callable[[str], str] | None:
+    """How an address reads what stands there, or None where a value is written as it is.
+
+    A path may be a file's: only a sign that would cut it is escaped."""
+    before = _BREAK_RE.split(match.string[max(match.start() - 8192, 0) : match.start()])[-1]
+    if _FIELD_BEFORE_RE.fullmatch(before) or _FIELD_AFTER_RE.match(match.string, match.end()):
+        return unquote_plus
+    cuts = any(sign in value for sign in "/?#%")
+    return unquote if "://" in before or (cuts and "/" in before) else None
 
 
-def _filler(vault: Vault, held: str, shown: str) -> Callable[..., str]:
-    """What replaces the stand-ins of a text by what stood at the place most like theirs.
+def _writer(vault: Vault, held: str) -> Callable[[re.Match[str]], str]:
+    """What replaces a stand-in new to a line of a ``.env``: its place tells how the value is written, and not the other lines."""
 
-    ``earlier`` is what the text was, when that is known: a value it did not hold, with nothing around it alike,
-    is written as it is."""
+    def written(match: re.Match[str]) -> str:
+        quote, stand_in = match["q"] or "", match["quoted"] or match["bare"]
+        value = vault.fill(stand_in)
+        if read := _read_as(match, value):
+            value = next((way for way in _ways(vault, stand_in) if way != value and way in held and read(way) == value), value)
+        elif quote.endswith('"'):
+            for _ in range(quote.count("\\").bit_length() + 1):  # JSON, or JSON in a text of JSON
+                value = json.dumps(value, ensure_ascii=False)[1:-1]
+        return quote + value + quote
+
+    return written
+
+
+def filled_anew(vault: Vault, value: str) -> str:
+    return _PLACE_RE.sub(_writer(vault, ""), value)
+
+
+def _filler(vault: Vault, held: str, shown: str) -> Callable[[re.Match[str]], str]:
+    """What replaces the stand-ins of a text by what stood at the place most like theirs."""
     places = _places(vault, held, shown)
 
-    def written(match: re.Match[str], earlier: str | None) -> str:
+    def written(match: re.Match[str]) -> str:
         text, quote, stand_in = match.string, match["q"] or "", match["quoted"] or match["bare"]
         before, after = text[max(match.start() - _AROUND, 0) : match.start()][::-1], text[match.end() : match.end() + _AROUND]
 
@@ -81,16 +105,12 @@ def _filler(vault: Vault, held: str, shown: str) -> Callable[..., str]:
             start, end = place.start, place.end
             return _alike(before, shown[max(start - _AROUND, 0) : start][::-1]) + _alike(after, shown[end : end + _AROUND])
 
-        place = max(places.get(stand_in, []), key=likeness, default=None)
-        value = vault.fill(stand_in)
-        if place and earlier is not None and stand_in not in earlier and not likeness(place) and not _needs_escapes(text, match.start(), value):
-            return quote + value + quote
-        if place:
+        if place := max(places.get(stand_in, []), key=likeness, default=None):
             return place.held if place.alone else quote + place.held + quote
         ways = [way for way in _ways(vault, stand_in) if len(way) > 3]  # a shorter one is anywhere
-        return quote + next(way for way in [value, *ways, stand_in] if way in held or way == stand_in) + quote
+        return quote + next(way for way in [vault.fill(stand_in), *ways, stand_in] if way in held or way == stand_in) + quote
 
-    return lambda text, earlier=None: _PLACE_RE.sub(lambda match: written(match, earlier), text)
+    return written
 
 
 def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, text: str) -> str:
@@ -99,21 +119,26 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
         return text
     shown = mask(held)
     if not _is_dotenv_style(name):
-        return _filler(vault, held, shown)(text)
+        return _PLACE_RE.sub(_filler(vault, held, shown), text)
     kept = {mask(line): line for line in statements(held)}
     pairs = [pair for line in statements(held) if (pair := _parse_dotenv_line(line))]
     values = "".join(f"\n{key}={value}" for key, value in pairs)
-    fill = _filler(vault, values, mask(values))
-    earlier = {key: mask(value) for key, value in pairs}
-    whole = {(key, mask(f"{key}={value}").removeprefix(f"{key}=")) for key, value in pairs}
+    fill, fill_anew = _filler(vault, values, mask(values)), _writer(vault, values)
 
     def line(text: str) -> str:
         if text in kept:
             return kept[text]
-        pair = _parse_dotenv_line(text)
-        if pair and STAND_IN_RE.fullmatch(pair[1]) and pair not in whole:  # another line may hold it as an address writes it
-            return filled_line(text, vault.fill) if pair[1] in shown else text
-        lead, was = (f"\n{pair[0]}=", earlier.get(pair[0], "")) if pair else ("", None)
-        return filled_line(text, lambda value: fill(lead + value, was)[len(lead) :])
+        if not (pair := _parse_dotenv_line(text)):
+            return filled_line(text, lambda value: _PLACE_RE.sub(fill, value))
+        was = "".join(f"\n{key}={value}" for key, value in pairs if key == pair[0])
+        lead, was_shown = f"\n{pair[0]}=", mask(was)
+        fill_again = _filler(vault, was, was_shown)
+
+        def written(match: re.Match[str]) -> str:
+            if (match["quoted"] or match["bare"]) in was_shown:
+                return fill_again(match)
+            return match[0] if fill(match) == match[0] else fill_anew(match)
+
+        return filled_line(text, lambda value: _PLACE_RE.sub(written, lead + value)[len(lead) :])
 
     return each_statement(text, line)

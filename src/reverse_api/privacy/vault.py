@@ -264,11 +264,16 @@ class Vault:
             self._pieces.setdefault(piece, set()).add((at, size))
 
     @property
-    def plain(self) -> tuple[str, ...]:
-        """The values that are common words elsewhere."""
+    def has_plain(self) -> bool:
+        """Whether it knows values that are common words elsewhere."""
         with self._lock:
             self._catch_up()
-            return tuple(self._plain)
+            return bool(self._plain)
+
+    def may_hold_plain(self, text: str) -> bool:
+        """Whether one of them may be in a text. Looking for many words takes longer than reading a short text."""
+        with self._lock:
+            return (len(self._plain) > 8 and len(text) <= 2_000) or any(word in text for word in self._plain)
 
     def plain_at(self, text: str, start: int) -> tuple[int, str] | None:
         """The end and the stand-in of a known common value that stands whole at this place."""
