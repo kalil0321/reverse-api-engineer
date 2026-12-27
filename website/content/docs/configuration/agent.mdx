@@ -24,10 +24,17 @@ With `auto`, `chrome-mcp` and `engineer`, rae replaces cookies, tokens, keys and
 The HAR and the client’s `.env` keep the real values. Keep both private.
 If a stand-in is left in the finished client, the run fails.
 
-Leave secrets out of prompts and starting URLs. The model still sees screenshots, page content, email addresses, usernames and earlier messages.
-Masking can miss short passwords, ordinary words and secrets in tool errors. It doesn’t cover `agent-browser` or remote OpenCode servers.
-Command output can also reach the model with agy, Antigravity, Hermes, an external OpenCode server or Codex, Copilot and Cursor on Windows.
-With Cursor, this also applies under `/tmp`.
+Leave secrets out of prompts and starting URLs. The model still sees screenshots, page content and earlier messages.
+rae hides the email address that signs in with a password. Other addresses and usernames stay visible.
+A short or common password is hidden in its own field, but can show up elsewhere. So can secrets in tool errors.
+Masking is off with `agent-browser` and when a remote OpenCode server starts the browser.
+
+The model may see credentials in command output and file reads with Hermes or an OpenCode server that rae didn’t start.
+The same applies to agy on Windows.
+With Cursor, this applies on Windows or when the client or temporary folder is under `/tmp`.
+
+On Windows, the model may also see command output with Codex and the Antigravity SDK.
+Copilot masks successful PowerShell results, but errors from failed commands can still reach the model.
 
 `--show-credentials` turns masking off for the command and any session it opens until you change it in `/settings`.
 To turn it off by default, set `"hide_credentials": false`.

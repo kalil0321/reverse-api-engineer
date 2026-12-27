@@ -71,7 +71,8 @@ def _filler(vault: Vault, held: str, shown: str) -> Callable[[str], str]:
 
         if place := max(places.get(stand_in, []), key=likeness, default=None):
             return place.held if place.alone else quote + place.held + quote
-        return quote + next(way for way in [vault.fill(stand_in), *_ways(vault, stand_in)] if way in held or way == stand_in) + quote
+        value, ways = vault.fill(stand_in), [way for way in _ways(vault, stand_in) if len(way) > 3]  # a shorter one is anywhere
+        return quote + next(way for way in [value, *ways, stand_in] if way in held or way == stand_in) + quote
 
     return lambda text: _PLACE_RE.sub(written, text)
 
@@ -84,13 +85,18 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
     if not _is_dotenv_style(name):
         return _filler(vault, held, shown)(text)
     kept = {mask(line): line for line in statements(held)}
-    values = "".join(f"\n{key}={value}" for key, value in filter(None, map(_parse_dotenv_line, statements(held))))
+    pairs = [pair for line in statements(held) if (pair := _parse_dotenv_line(line))]
+    values = "".join(f"\n{key}={value}" for key, value in pairs)
     fill = _filler(vault, values, mask(values))
+    whole = {(key, mask(f"{key}={value}").removeprefix(f"{key}=")) for key, value in pairs}
 
     def line(text: str) -> str:
         if text in kept:
             return kept[text]
-        lead = f"\n{pair[0]}=" if (pair := _parse_dotenv_line(text)) else ""
+        pair = _parse_dotenv_line(text)
+        if pair and STAND_IN_RE.fullmatch(pair[1]) and pair not in whole:  # another line may hold it as an address writes it
+            return filled_line(text, vault.fill) if pair[1] in shown else text
+        lead = f"\n{pair[0]}=" if pair else ""
         return filled_line(text, lambda value: fill(lead + value)[len(lead) :])
 
     return each_statement(text, line)

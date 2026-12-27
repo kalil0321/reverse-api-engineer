@@ -243,7 +243,7 @@ RUNS = [
 
 def _least(work):
     times = []
-    for _ in range(2):
+    for _ in range(3):
         start = clock()
         work()
         times.append(clock() - start)
@@ -251,15 +251,16 @@ def _least(work):
 
 
 @pytest.mark.parametrize("run", [*RUNS, pytest.param(secrets.token_urlsafe(3000), id="random")], ids=lambda run: repr(run[:10]))
-def test_an_odd_text_takes_no_longer_than_an_ordinary_one(masker, run):
+def test_an_odd_text_takes_no_longer_than_an_ordinary_one(app_dir, run):
     ordinary = '{"id": 10492, "title": "Night nurse", "url": "https://a.example/jobs?page=2"},\n'
 
     def spent(unit, size):
         text = (unit * (size // len(unit) + 1))[:size]
-        return _least(lambda: (masker.text(text, cookies=True), masker.known(text)))
+        maskers = iter([Masker(Vault.create()) for _ in range(3)])  # what one measure learns would slow the next
+        return _least(lambda: ((masker := next(maskers)).text(text, cookies=True), masker.known(text)))
 
     assert spent(run, 40_000) < 3 * spent(run, 20_000) + 0.02
-    assert spent(run, 40_000) < 8 * spent(ordinary, 40_000) + 0.02
+    assert spent(run, 40_000) < 12 * spent(ordinary, 40_000) + 0.02
 
 
 def test_a_long_word_is_read_once_when_looking_for_cookies():

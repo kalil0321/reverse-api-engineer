@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
+from .json_lines import in_its_lines
 from .judging import (
     holds_value,
     is_code,
@@ -25,6 +26,7 @@ from .judging import (
 )
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
+from .sign_in import learn, recorded
 from .vault import STAND_IN_RE, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
@@ -146,6 +148,11 @@ def _header(name: str) -> bool:
     return low in _COOKIE_HEADERS or low in _AUTH_HEADERS or (low.startswith("x-") and names_a_credential(low))
 
 
+def _may_name(name: str) -> bool:
+    """Also ``pass``, which is a ticket elsewhere."""
+    return names_a_credential(name) or names_a_password(name)
+
+
 class Masker:
     def __init__(self, vault: Vault) -> None:
         self.vault = vault
@@ -168,11 +175,16 @@ class Masker:
                 return original
         except ValueError:
             pass
-        return text.replace(text.strip(), json.dumps(shown, ensure_ascii=text.isascii()), 1)
+        written = in_its_lines(text, data, shown) if "\n" in text.strip() else None
+        return written or text.replace(text.strip(), json.dumps(shown, ensure_ascii=text.isascii()), 1)
 
     def _sits(self, value: str) -> bool:
         """Whether what stands in a credential's place is one, in a text that may be code."""
         return is_literal(value) or self.vault.knows(value)
+
+    def _signs_in(self, name: str, value: str) -> bool:
+        """Whether a field holds a password that was learnt, however common it is."""
+        return _may_name(name) and self.vault.knows(value)
 
     def cookies(self, value: str, *, literal: bool = False) -> str:
         """A Cookie header: the names stay, and the values too short to be a credential.
@@ -217,6 +229,9 @@ class Masker:
         bare = text.strip()
         if bare and self.vault.knows(bare):
             return text.replace(bare, self.vault.hide(bare, "printed"), 1)
+        return self._printed(text)
+
+    def _printed(self, text: str) -> str:
         if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
             return shown
         text = masked_form(text, self.vault.hide)
@@ -290,11 +305,13 @@ class Masker:
         """Known values that are common words, such as a password made of them, where a credential stands."""
         if len(text) < 6:
             return text
-        places = {m.end() for m in _NAME_RE.finditer(text) if names_a_credential(m["name"])}
-        places |= {m.end() for m in _VARIABLE_RE.finditer(text)}
+        places = {m.end(): False for m in _VARIABLE_RE.finditer(text)}
+        places |= {m.end(): True for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
         parts, kept = [], 0
-        for start in sorted(places):
+        for start, named in sorted(places.items()):
             if start >= kept and (found := self.vault.plain_at(text, start)):
+                if not named and (found[0] - start < 6 or text[start : found[0]].isdigit()):
+                    continue  # YEAR=2019, COLOR=blue
                 parts += [text[kept:start], found[1]]
                 kept = found[0]
         return "".join(parts) + text[kept:]
@@ -305,9 +322,8 @@ class Masker:
 
     def _hidden_number(self, name: str, value: str, literal: bool = False) -> str | None:
         """The stand-in for a number such as a PIN, under a credential's name."""
-        if not is_saved_credential(name, value) or (not is_code(name, value) and (literal or len(value) < 6)):
-            return None
-        return self.vault.hide(value, name)
+        is_one = is_saved_credential(name, value) and (is_code(name, value) or not (literal or len(value) < 6))
+        return self.vault.hide(value, name) if is_one or self._signs_in(name, value) else None
 
     def _near(self, match: re.Match[str]) -> str:
         """A generated value right after the name of a credential, whatever the format."""
@@ -404,12 +420,14 @@ class Masker:
             return value
         if _header(name) and (low not in _AUTH_HEADERS or "=" in value or len(value.split()) <= 2):
             return self._printed_header(name, value) if literal else self.header(name, value)
+        if name and self._signs_in(name, value):
+            return self.vault.hide(value, name)
         if name and names_a_credential(name):
             if not literal and holds_value(name, value, decoded=True):
                 return self.vault.hide(value, name)
             if literal and (self.vault.knows(value) or is_written_out(name, value) or is_generated(value)):
                 return self.vault.hide(value, name)
-        return self.known(value) if literal else self._recognized(value, cookies=cookies)
+        return self._printed(value) if literal else self._recognized(value, cookies=cookies)
 
     def _message(self, message: dict[str, Any]) -> None:
         for key in message.keys() - _HAR_KEYS:
@@ -418,6 +436,7 @@ class Masker:
             message["url"] = self._recognized(message["url"])
         if isinstance(message.get("redirectURL"), str):
             message["redirectURL"] = self._recognized(message["redirectURL"])
+        learn(self.vault, recorded(message))
         for parameter in message.get("queryString") or []:
             self._parameter(parameter)
         for content in (message.get("postData"), message.get("content")):
@@ -433,7 +452,7 @@ class Masker:
     def _parameter(self, parameter: Any) -> None:
         if isinstance(parameter, dict) and isinstance(parameter.get("value"), str):
             name, value = str(parameter.get("name")), parameter["value"]
-            hidden = signs_in(name, value) or (names_a_credential(name) and holds_value(name, value))
+            hidden = signs_in(name, value) or self._signs_in(name, value) or (names_a_credential(name) and holds_value(name, value))
             parameter["value"] = self.vault.hide(value, name) if hidden else self._recognized(value)
 
     def _body(self, text: str, encoded: bool, mime: str) -> str:

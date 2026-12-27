@@ -36,7 +36,9 @@ class MessageStore:
         if self.redact:
             from ..privacy.vault import in_every_text
 
-            message = in_every_text(message, self.redact)
+            # Its own keys stay: a short password may be the same word.
+            told = {key: in_every_text(value, self.redact) for key, value in content.items()} if isinstance(content, dict) else None
+            message["content"] = told if told is not None else in_every_text(content, self.redact)
         with open(self.messages_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(message) + "\n")
 

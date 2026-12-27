@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any, cast
 
@@ -58,6 +59,9 @@ def _as_int(value: Any) -> int:
 class AgyEngineer(BaseEngineer):
     """Runs the engineering turn through the Antigravity CLI."""
 
+    masks_commands = sys.platform != "win32"
+    _hooked: Path | None = None  # the workspace of rae's hook, for the turn
+
     def __init__(self, *args: Any, agy_model: str | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.agy_model = agy_model or None
@@ -85,6 +89,14 @@ class AgyEngineer(BaseEngineer):
             "--add-dir",
             str(self._shown_har.parent),
         ]
+        if self.privacy and sys.platform != "win32":
+            from ..antigravity.hook import agy_workspace
+
+            try:
+                self._hooked = agy_workspace(self.privacy.vault.path, self.work_dir)
+            except OSError as error:
+                raise RuntimeError("could not set up agy's credential hook") from error
+            argv += ["--add-dir", str(self._hooked)]
         if self.agy_model:
             argv += ["--model", self.agy_model]
         if resume_session:
@@ -112,7 +124,7 @@ class AgyEngineer(BaseEngineer):
         self.usage_metadata["estimated_cost_usd"] = 0.0
 
     def _flush_narrative(self) -> None:
-        text = "".join(self._narrative).strip()
+        text = self._redacted("".join(self._narrative)).strip()
         self._narrative = []
         if not text:
             return
@@ -174,6 +186,7 @@ class AgyEngineer(BaseEngineer):
                 return
             self._flush_narrative()
             self._tools[index if isinstance(index, int) else -1] = str(given) if given else ""
+            parameters = self._redacted(parameters)
             self.ui.tool_start(name, parameters)
             self.message_store.save_tool_start(name, parameters)
             return
@@ -182,11 +195,20 @@ class AgyEngineer(BaseEngineer):
         started = self._tools.pop(index if isinstance(index, int) else -1, "")
         if not given or given == _MCP_CALL:  # a DONE step may omit what its ACTIVE step gave
             name = started or name
+        self._check_hook(name)
         output = info.get("output")
-        text = output if isinstance(output, str) else None
+        text = self._redacted(output) if isinstance(output, str) else None
         is_error = state != "DONE"
         self.ui.tool_result(name, is_error=is_error, output=text)
         self.message_store.save_tool_result(name, is_error=is_error, output=text)
+
+    def _check_hook(self, tool: str) -> None:
+        """Says it once when agy ran a tool without asking the hook that hides the credentials."""
+        from ..antigravity.hook import CHECKED, was_asked
+
+        if self._hooked and tool in CHECKED and not self.credentials_shown and not was_asked(self._hooked):
+            self.credentials_shown = "agy did not run the hook that hides them in what its tools read"
+            self.ui.console.print(f"  [yellow]the model may see the site's credentials:[/yellow] [dim]{self.credentials_shown}[/dim]")
 
     async def _one_turn(self, prompt: str, resume_session: str | None) -> dict[str, Any]:
         """Run one CLI turn and stream its events. Returns {} on success or {"error": ...}."""
@@ -245,8 +267,9 @@ class AgyEngineer(BaseEngineer):
             except Exception:
                 stderr_task.cancel()
 
-        extra = stderr_acc.decode("utf-8", errors="replace").strip()
+        extra = self._redacted(stderr_acc.decode("utf-8", errors="replace")).strip()
         if error:
+            error = self._redacted(error)
             return {"error": f"{error}\n{extra}" if extra else error}
         if proc.returncode not in (None, 0):
             return {"error": extra or f"agy exited with code {proc.returncode}"}
