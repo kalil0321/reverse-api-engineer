@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import io
 import re
 import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, cast
 
-from prompt_toolkit.application import Application
+import click
+from prompt_toolkit.application import Application, run_in_terminal
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
@@ -22,15 +25,18 @@ from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import create_output
 from prompt_toolkit.styles import Style
+from rich.console import Console
+from rich.text import Text
 
 from . import clipboard
 from .menus import COMMANDS, MODES, around
 from .state import SessionState
-from .style import DIM, INK, SKY, height, width
+from .style import DIM, INK, SKY, THEME, height, width
 from .transcript import (
     LINE_END,
     InputBelow,
     Line,
+    Raw,
     Selection,
     TextBelow,
     TranscriptControl,
@@ -236,7 +242,7 @@ class Screen:
             HSplit(
                 [
                     transcript_window,
-                    ConditionalContainer(text_window(lambda: FormattedText(view.bar.spinner())), filter=Condition(lambda: st.running)),
+                    ConditionalContainer(text_window(lambda: FormattedText(view.bar.spinner())), filter=Condition(lambda: st.busy)),
                     text_window(lambda: FormattedText(view.bar.seam())),
                     VSplit(
                         [
@@ -353,7 +359,7 @@ class Screen:
 
         @kb.add("c-o")
         def _(event: KeyPressEvent) -> None:
-            self.session.show_output()
+            self.show_output()
 
         @kb.add("escape")
         def _(event: KeyPressEvent) -> None:
@@ -379,3 +385,19 @@ class Screen:
             self.session.quit()
 
         return kb
+
+    def show_output(self) -> None:
+        items = list(self.session.transcript.full)
+
+        def page() -> None:
+            buf = io.StringIO()
+            console = Console(file=buf, force_terminal=True, color_system="truecolor", width=width(), highlight=False, theme=THEME)
+            for item in items:
+                console.print(Text.from_ansi(item.text) if isinstance(item, Raw) else item)
+            sys.stdout = self.session.real_out
+            try:
+                click.echo_via_pager(buf.getvalue())  # click turns on less -R itself unless LESS says otherwise
+            finally:
+                sys.stdout = cast(IO[str], self.session.capture)
+
+        asyncio.ensure_future(run_in_terminal(page))

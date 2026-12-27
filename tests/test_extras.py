@@ -71,4 +71,4 @@ def test_the_settings_reach_the_engine(tmp_path, monkeypatch, mode):
             prompt="p", url="https://jobs.example", model=None, output_dir=str(tmp_path),
             agent_provider="auto", interactive=False, headless=True,
         )
-    assert engine.call_args.kwargs["extras"] == ("cli", "mcp")
+    assert engine.call_args.kwargs["extras"] == ("cli", "mcp", "receipt")

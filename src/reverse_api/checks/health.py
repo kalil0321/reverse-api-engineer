@@ -97,11 +97,18 @@ def is_shape(value: Any) -> bool:
         isinstance(value, dict)
         and value.keys() >= {"count", "listed_in", "id_field", "ids", "fields"}
         and type(value["count"]) is int
+        and value["count"] >= 0
         and all(isinstance(value[key], (str, type(None))) for key in ("listed_in", "id_field"))
         and isinstance(value["ids"], list)
         and all(isinstance(digest, str) for digest in value["ids"])
         and isinstance(value["fields"], dict)
-        and all(isinstance(held, dict) and all(type(n) is int for n in held.values()) for held in value["fields"].values())
+        and (value["count"] > 0 or not value["fields"])
+        and all(
+            isinstance(name, str)
+            and isinstance(held, dict)
+            and all(isinstance(kind, str) and type(n) is int and n >= 0 for kind, n in held.items())
+            for name, held in value["fields"].items()
+        )
         and all(sum(held.values()) <= value["count"] for held in value["fields"].values())
     )
 
@@ -114,6 +121,8 @@ def broken_since(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, 
     """What shows that the site no longer answers as it did. New and gone items are the site's life, not a break."""
     if not now["count"]:
         return [_finding("no_items", f"no item came back, {before['count']} did before")] if before["count"] else []
+    if not before["count"]:
+        return []
     found = []
     if now["count"] * 2 < before["count"]:
         found.append(_finding("fewer_items", f"{now['count']} items came back, {before['count']} did before"))

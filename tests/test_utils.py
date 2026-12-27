@@ -421,7 +421,7 @@ class TestGenerateFolderName:
     def test_a_claude_name_that_never_comes_falls_back_in_time(self, monkeypatch):
         import asyncio
 
-        async def hangs(prompt):
+        async def hangs(prompt, wanted):
             await asyncio.sleep(60)
 
         monkeypatch.setattr("reverse_api.runs.naming._generate_folder_name_async", hangs)
@@ -467,6 +467,17 @@ class TestGenerateFolderNameAsync:
 
             result = await _generate_folder_name_async("Get Apple jobs API")
             assert result == "apple_jobs_api"
+
+    @pytest.mark.asyncio
+    async def test_a_run_stopped_meanwhile_asks_no_model(self):
+        from reverse_api.runs.naming import _generate_folder_name_async
+
+        client = AsyncMock()
+        with patch("claude_agent_sdk.ClaudeSDKClient") as sdk:
+            sdk.return_value.__aenter__ = AsyncMock(return_value=client)
+            sdk.return_value.__aexit__ = AsyncMock(return_value=False)
+            assert await _generate_folder_name_async("Apple jobs", lambda: False) == "apple_jobs"
+        client.query.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_async_empty_response_falls_back(self):

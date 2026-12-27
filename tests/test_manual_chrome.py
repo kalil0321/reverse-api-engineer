@@ -160,6 +160,54 @@ def test_every_tab_of_the_window_is_recorded_and_no_other(tmp_path, monkeypatch,
     assert "<title>/linked</title>" in seen["/linked"]["response"]["content"]["text"]
 
 
+@pytest.mark.parametrize("own_chrome", [False, True], ids=["raes", "users"])
+def test_the_start_page_opens_what_is_typed_and_is_shown_on_no_site(tmp_path, monkeypatch, site, own_chrome):
+    monkeypatch.setenv("RAE_HOME", str(tmp_path / "home"))
+    har = tmp_path / "recording.har"
+
+    async def browse(address):
+        recording = WindowRecording(address, own_chrome=own_chrome, prompt="the jobs of this site")
+        person, stop = Person(address, recording, site), threading.Event()
+        await person.chrome.open(10)
+        done = asyncio.create_task(recording.record(None, har, stop))
+        await until(lambda: done.done() or any(recording.tabs.values()))
+        tab = next(iter(recording.tabs))
+
+        async def value(expression):
+            session = (await person.chrome.call("Target.attachToTarget", {"targetId": tab, "flatten": True}))["sessionId"]
+            given = {"expression": expression, "returnByValue": True}
+            return (await person.chrome.call("Runtime.evaluate", given, session))["result"].get("value")
+
+        async def shows(expression):
+            end = time.monotonic() + 30
+            while not await value(expression):
+                assert time.monotonic() < end, expression
+                await asyncio.sleep(0.05)
+
+        def types(text):
+            return person.does(tab, f"document.getElementById('where').value = '{text}'; document.querySelector('form').requestSubmit()")
+
+        await shows("document.querySelector('#asked em')?.textContent === 'the jobs of this site'")
+        await types("http://")
+        await shows("document.getElementById('refused')?.hidden === false && document.getElementById('where').value === 'http://'")
+        await types(site.removeprefix("http://") + "/page")
+        await person.sees("/page")
+        assert await value("document.referrer") == ""
+        await person.recording._ask_where(recording.tabs[tab])
+        assert await value("document.title") == "/page", "a site is not shown rae's page, nor what was asked"
+        stop.set()
+        await asyncio.wait_for(done, 30)
+        if own_chrome:
+            await person.chrome.call("Browser.close")
+        await person.chrome.close()
+
+    with OwnChrome(chrome_program(), "--headless=new") as address:
+        asyncio.run(asyncio.wait_for(browse(address), 120))
+
+    entries = json.loads(har.read_text(encoding="utf-8"))["log"]["entries"]
+    assert {site + "/page", site + "/api/page"} <= {e["request"]["url"] for e in entries}
+
+
 def test_a_stop_keeps_the_capture_and_leaves_no_chrome(tmp_path, monkeypatch, site):
     from reverse_api.browser.manual import ManualBrowser
 

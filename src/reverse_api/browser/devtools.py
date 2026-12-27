@@ -9,11 +9,17 @@ from typing import Any
 
 import aiohttp
 
-MAX_WS_MESSAGE_SIZE = 200 * 1024 * 1024  # 200 MiB cap to avoid unbounded memory use
-
 
 class DevToolsError(Exception):
     """Chrome refused a command, or the connection to it is gone."""
+
+
+class DevToolsTimeout(DevToolsError):
+    """Chrome has not answered yet: what was asked may still happen."""
+
+
+# A larger message closes the connection. Chrome keeps no answer near this size (the buffers har.py gives it).
+MAX_MESSAGE = 1 << 30
 
 
 class DevTools:
@@ -34,10 +40,7 @@ class DevTools:
         """``timeout`` covers the time the user takes to accept, when Chrome asks."""
         self._http = aiohttp.ClientSession()
         try:
-            self._socket = await asyncio.wait_for(
-                self._http.ws_connect(self.url, max_msg_size=MAX_WS_MESSAGE_SIZE),
-                timeout,
-            )
+            self._socket = await asyncio.wait_for(self._http.ws_connect(self.url, max_msg_size=MAX_MESSAGE), timeout)
         except TimeoutError as error:
             raise DevToolsError("Chrome did not accept the connection") from error
         except aiohttp.ClientError as error:
@@ -51,7 +54,9 @@ class DevTools:
         if self._http:
             await self._http.close()
 
-    async def call(self, method: str, params: dict[str, Any] | None = None, session: str | None = None, timeout: float = 15.0) -> dict[str, Any]:
+    async def call(
+        self, method: str, params: dict[str, Any] | None = None, session: str | None = None, timeout: float | None = 15.0
+    ) -> dict[str, Any]:
         if self.closed.is_set():
             raise DevToolsError("Chrome is closed")
         self._last_id += 1
@@ -61,7 +66,9 @@ class DevTools:
         try:
             await self._socket.send_str(json.dumps(message))
             return await asyncio.wait_for(answer, timeout)
-        except (aiohttp.ClientError, ConnectionError, TimeoutError) as error:
+        except TimeoutError as error:
+            raise DevToolsTimeout(f"{method}: no answer") from error
+        except (aiohttp.ClientError, ConnectionError) as error:
             raise DevToolsError(f"{method}: {error or 'no answer'}") from error
         finally:
             self._waiting.pop(number, None)

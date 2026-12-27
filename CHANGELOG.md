@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
 - **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
 - **Manual mode in your own Chrome**: the first capture asks whether to open a separate Chrome or a new window of yours, already signed in, of which only that window is recorded. `manual_browser` in `/settings` changes it.
+- **A start page for manual mode**: without an address, Chrome opens on a page that recalls what you asked for and asks which site to go to. Plain words are searched on Google; anything that looks like an address is not. On a machine without Chrome, manual mode still opens Google.
+- **Open files in your editor**: a full path the agent names, such as the client's folder, opens with a click. `/settings`, then "open files with", picks Cursor, VS Code, Windsurf or Zed; without it the system's own app opens them, or their folder is shown when it would run them, as a `.py` on Windows. A link in an answer that is neither a web page nor a file of this machine does not open.
 - **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` and `opencode` SDKs on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
 - **Claude Sonnet 5.6** (`claude-sonnet-5-6`), now the default Claude model in place of Sonnet 4.6. A model saved in your config stays the one used.
 - `--model` takes any Claude model id, not only the ones it lists.
@@ -23,8 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
 - `batch` calls a site `unreachable` when it did not answer or is down, apart from `blocked`: the same run can work later.
 - A long list is shown to be complete from its pages alone (`report.items.listed`), without opening every item.
+- **Permission and limits in each client's README**: the agent ends it with the data the client reads, what robots.txt says, its pace, when it stops, the User-Agent it sends, what it changes and the personal data it returns, and what is left for you to confirm. `generate_receipt` in `/settings` turns it off (#278, #315).
 
 ### Changed
+- `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
+- `list --limit` takes a number from 1: `--limit 0` is refused, as `-1` was.
+- Reopening a past session no longer looks like a run at work: nothing is asked of the model until your next message.
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
@@ -53,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Antigravity SDK runs keep their history short and wait out Gemini's rate limits (429) and overloads (503), which ended free tier runs (#273).
 - `/settings` no longer saves a **chrome browser url** that is not an address, such as a prompt pasted there by mistake, and a run with one already saved says so without printing it.
 - Isolated runs keep a page's unnamed JSON scripts apart, such as its JSON-LD blocks, instead of showing the model only the last one (#276).
+- Manual mode lists every cookie of a request in its capture: one in an unusual format, such as JSON, left the others out (#316).
+- Manual mode says how many answers it could not read and marks them in the capture, and tells you when a later tab could not be recorded.
+- A message sent to a session that fails before it answers comes back to the bar, with those queued behind it, instead of being lost or starting another run.
+- When the history cannot be saved, the session says so and names the run, also after `/new`.
+- Esc at the very start of a Claude run also stops the short request that names its folder.
+- A link opens the file it names when that name holds an emoji.
 
 ## [0.19.0] - 2026-12-23
 

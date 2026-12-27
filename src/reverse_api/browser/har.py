@@ -9,7 +9,6 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
@@ -45,10 +44,12 @@ class Exchange:
     reported: bool = True
     """Whether Chrome reports its headers apart."""
     note: str = ""
+    unread: bool = False
     session: str = ""
     """The one its answer comes in."""
 
 
+_UNREAD = "rae could not read what this answer held"
 _UNSEEN = "loaded before the recording started: its method and headers are not known"
 
 
@@ -72,14 +73,17 @@ def _header(pairs: list[tuple[str, str]], wanted: str) -> str:
 
 
 def _cookies(pairs: list[tuple[str, str]], header: str) -> list[dict[str, str]]:
+    """The cookies of a Cookie or Set-Cookie header, their values as sent. http.cookies would drop them all for one it
+    cannot read, such as a JSON value, which browsers send."""
     found = []
     for name, value in pairs:
         if name.lower() != header:
             continue
-        try:
-            found += [{"name": key, "value": morsel.value} for key, morsel in SimpleCookie(value).items()]
-        except CookieError:
-            continue
+        parts = value.split(";")
+        for part in parts if header == "cookie" else parts[:1]:  # attributes follow the cookie in Set-Cookie
+            key, equals, held = part.partition("=")
+            if equals:
+                found.append({"name": key.strip(), "value": held.strip()})
     return found
 
 
@@ -248,11 +252,13 @@ class Recorder:
         task.add_done_callback(self._bodies.discard)
 
     async def _body(self, key: tuple[str, str], exchange: Exchange) -> None:
+        status = int((exchange.response or {}).get("status") or 0)
+        exchange.unread = exchange.size > 0 and status not in (204, 304) and exchange.request.get("method") != "HEAD"
         try:
             answer = await self.chrome.call("Network.getResponseBody", {"requestId": key[1]}, key[0])
         except DevToolsError:
             return  # no body, or its page is gone
-        exchange.body, exchange.encoded = answer.get("body"), bool(answer.get("base64Encoded"))
+        exchange.body, exchange.encoded, exchange.unread = answer.get("body"), bool(answer.get("base64Encoded")), False
 
     async def _body_so_far(self, key: tuple[str, str], exchange: Exchange) -> None:
         """What has come of an answer that is still coming, such as a stream."""
@@ -269,6 +275,10 @@ class Recorder:
         except DevToolsError:
             return
         exchange.request["postData"] = whole or exchange.request["postData"]
+
+    def unread(self) -> int:
+        """How many answers a client could need came without what they held."""
+        return sum(exchange.unread and exchange.kind in ("Document", "Fetch", "XHR") for exchange in self.exchanges)
 
     async def settle(self, timeout: float = 5.0) -> None:
         """Reads what the answers still coming have so far, and waits for the bodies being read."""
@@ -349,8 +359,8 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
             entry["response"]["content"]["encoding"] = "base64"
     if address := response.get("remoteIPAddress"):
         entry["serverIPAddress"] = address
-    if exchange.note:
-        entry["comment"] = exchange.note
+    if notes := [note for note in (exchange.note, _UNREAD if exchange.unread else "") if note]:
+        entry["comment"] = "; ".join(notes)
     if exchange.failure:
         entry["response"]["_failureText"] = exchange.failure
     if exchange.messages:

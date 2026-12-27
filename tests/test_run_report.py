@@ -107,6 +107,16 @@ def test_a_task_that_wants_no_full_list_is_not_warned_about_one(tmp_path, change
         ("none", ("page_end", "1 2  Contact us", None), None),
         ("none", ("page_end", "Showing 1–10 of 90", None), None),
         ("none", ("page_end", "Showing 1 to 10 of 90", None), None),
+        ("none", ("page_end", "Showing 1–40 of 1,234", None), None),
+        ("none", ("page_end", "Showing 1,001–1,040 of 1,234", None), None),
+        ("none", ("page_end", "1–40 von 1.234", None), None),
+        ("none", ("page_end", "1–40 sur 1\u202f234", None), None),
+        ("none", ("page_end", "1-40 of 1’234", None), None),
+        ("none", ("page_end", "1 - 40 of 1,23,456", None), None),
+        ("none", ("page_end", "Page 1 of 1,200", None), None),
+        ("none", ("page_end", "显示 1–40 条，共 1,234 条", None), None),
+        ("none", ("page_end", "Showing 1–1,234 of 1,234", None), True),
+        ("none", ("page_end", "Page 3 of 3 250 results", None), True),
         ("none", ("page_end", "Showing 1–40 of 40", None), True),
         ("none", ("page_end", "Page 1 of 1", None), True),
         ("none", ("page_end", "下一页 联系我们", None), None),
@@ -519,7 +529,7 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
     from reverse_api.cli import commands as cli
 
     monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
-    with patch("reverse_api.repl.app.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
+    with patch("reverse_api.repl.entry.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
         CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
         session.call_args.kwargs["runner"]("again", None)
     assert session.call_args.kwargs["max_cost"] == 0.5
