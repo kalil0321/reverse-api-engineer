@@ -110,7 +110,7 @@ def test_a_common_password_is_hidden_in_its_own_place_only(masker, password):
     data = json.dumps({"id": password, "sku": f"ABC-{password}-L", "created": f"{password}-12-01"})
     for text in (data, f"YEAR={password}\nCOLOR={password}\n", f"a {password} day"):
         assert masker.known(text) == masker.text(text) == text
-    assert password not in masker.known(f"SITE_PASSWORD={password}").removeprefix("SITE_PASSWORD=").replace("hidden_password", "")
+    assert masker.known(f"SITE_PASSWORD={password}") == f"SITE_PASSWORD={masker.vault.hide(password, 'password')}"
 
 
 @pytest.mark.parametrize("source", [
