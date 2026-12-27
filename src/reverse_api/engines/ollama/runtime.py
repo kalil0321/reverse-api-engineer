@@ -222,7 +222,7 @@ def _start_managed_server(base_url: str) -> tuple[subprocess.Popen[bytes], bool]
             raise OllamaSetupError("Ollama is not running and the `ollama` command is not installed. Install it from https://ollama.com/download.")
 
         child_env = os.environ.copy()
-        child_env["OLLAMA_HOST"] = f"{host}:{port}"
+        child_env["OLLAMA_HOST"] = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         child_env["OLLAMA_CONTEXT_LENGTH"] = str(MIN_OPENCODE_CONTEXT)
         try:
             process = subprocess.Popen(
