@@ -45,12 +45,17 @@ _PAGER_RE = re.compile(
 _CJK_PAGER_RE = re.compile(
     r"(?P<negated>没有|沒有|[无無]|不存在)?\s*(?:下一[页頁]|加[载載]更多|[载載]入更多|查看更多|[检檢][视視]更多|[显顯]示更多)"
 )
+# A whole number as a page shows it: 90, 1,234, 1.234, 1’234 or 1,23,456. A plain space does not group digits here: in
+# "Page 3 of 3 250 results" it separates two numbers.
+_NUMBER = r"(\d{1,3}(?:[.,'’\u00a0\u202f]\d{2,3})*[.,'’\u00a0\u202f]\d{3}(?!\d)|\d+)"
 # "Page 1 of 2", "1–10 of 90", "1 to 10 of 90": how far the page goes, and how far the list does.
-_REACH_RE = re.compile(r"(?i)(?:\b(?:page|seite|página|pagina)|\d\s*(?:[-–—]|to|bis|à|a|al|tot))\s*(\d+)\s*(?:/|of|von|de|sur|di|van)\s*(\d+)")
+_REACH_RE = re.compile(
+    rf"(?i)(?:\b(?:page|seite|página|pagina)|\d\s*(?:[-–—]|to|bis|à|a|al|tot))\s*{_NUMBER}\s*(?:/|of|von|de|sur|di|van)\s*{_NUMBER}"
+)
 # Chinese page and item totals: "第 1 页 / 共 2 页", "顯示 1–10 筆，共 90 筆".
 _CJK_REACH_RE = re.compile(
-    r"(?:第|\d\s*[-–—至到])\s*(\d+)\s*[页頁条條筆项項个個]\s*[/／,，、]?\s*"
-    r"(?:[总總]?共|[总總]计|總計)\s*(\d+)\s*[页頁条條筆项項个個]"
+    rf"(?:第|\d\s*[-–—至到])\s*{_NUMBER}\s*[页頁条條筆项項个個]\s*[/／,，、]?\s*"
+    rf"(?:[总總]?共|[总總]计|總計)\s*{_NUMBER}\s*[页頁条條筆项項个個]"
 )
 PAGED = ("page", "offset", "cursor")
 ROBOTS_STATUSES = ("read", "none", "unreadable")
@@ -232,11 +237,15 @@ def _matches_total(count: int, repeated: int, total: int, page_size: int | None)
     return count == total or (count + repeated == total and repeated < (page_size or count / 20))
 
 
+def _whole(number: str) -> int:
+    return int(re.sub(r"\D", "", number))
+
+
 def _shows_more(text: str) -> bool:
     return (
         bool(_PAGER_RE.search(text))
         or any(not match.group("negated") for match in _CJK_PAGER_RE.finditer(text))
-        or any(int(end) < int(last) for pattern in (_REACH_RE, _CJK_REACH_RE) for end, last in pattern.findall(text))
+        or any(_whole(end) < _whole(last) for pattern in (_REACH_RE, _CJK_REACH_RE) for end, last in pattern.findall(text))
     )
 
 
