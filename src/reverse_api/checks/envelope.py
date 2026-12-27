@@ -44,6 +44,10 @@ def _bare(name: str) -> str:
 
 def is_own(name: str) -> bool:
     """Whether a field may be part of the answer: `name` and `id` are, `request_id` and `next_page` are not."""
+    # The metadata vocabulary below is English. Do not treat a localized
+    # field as metadata just because its letters are absent from [a-z].
+    if any(char.isalpha() and not char.isascii() for char in name):
+        return True
     words = re.findall(r"[a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name).lower())
     return words == ["id"] or not all(word in _ABOUT or word == "id" for word in words)
 

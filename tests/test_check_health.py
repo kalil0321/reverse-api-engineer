@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from reverse_api.checks.envelope import is_own
 from reverse_api.checks.failures import last_words, what_it_met, why_it_failed
 from reverse_api.checks.health import broken_since, is_shape, items_of, news_since, shape_of
 from tests.clock import clock
@@ -34,6 +35,16 @@ JOBS = [{"title": f"Job {n}", "url": f"https://a.example/{n}", "salary": 1000 + 
 def test_items_are_found_in_what_a_client_prints(output, count):
     items, _ = items_of(output)
     assert (None if items is None else len(items)) == count
+
+
+@pytest.mark.parametrize("name", ["数据", "商品", "بيانات", "status商品", "name", "id"])
+def test_fields_outside_the_english_metadata_vocabulary_can_hold_data(name):
+    assert is_own(name)
+
+
+@pytest.mark.parametrize("name", ["status", "request_id", "next_page", "123", "_", ""])
+def test_metadata_and_nonword_names_stay_excluded(name):
+    assert not is_own(name)
 
 
 @pytest.mark.parametrize(
