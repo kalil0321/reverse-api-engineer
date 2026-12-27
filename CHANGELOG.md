@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the history cannot be saved, the session says so and names the run, also after `/new`.
 - Esc at the very start of a Claude run also stops the short request that names its folder.
 - A link opens the file it names when that name holds an emoji.
+- Two sessions saving their settings at once keep both changes; if rae cannot lock the file, your choice in `/settings` stays active for the rest of the session.
 
 ## [0.19.0] - 2026-12-23
 

@@ -199,6 +199,7 @@ class ConfigManager:
     def __init__(self, config_path: Path, *, warn: bool = True) -> None:
         self.config_path = config_path
         self.config = copy.deepcopy(DEFAULT_CONFIG)  # list defaults must not be shared between instances
+        self._session_only: set[str] = set()
         self.warn = warn
         self.isolation_unknown: str | None = None
         """Set when the file exists but cannot be read: rae cannot know whether runs must be isolated, so none starts."""
@@ -240,9 +241,7 @@ class ConfigManager:
                     )
                     del user_config[key]
 
-            # Only keep valid keys
-            valid_config = {k: v for k, v in user_config.items() if k in self.config}
-            self.config.update(valid_config)
+            self.config.update({k: v for k, v in user_config.items() if k in self.config and k not in self._session_only})
 
     def _unreadable(self, why: str) -> None:
         # Fall back to defaults, but say so: otherwise the user's settings vanish without a trace.
@@ -268,6 +267,9 @@ class ConfigManager:
         path.parent.mkdir(parents=True, exist_ok=True)
         with held_lock(path.with_name(f".{path.name}.lock")) as held:
             if not held:
+                if changed:
+                    # A session choice must never hide isolation enabled on disk.
+                    self._session_only.update(changed.keys() - _POLICY_KEYS)
                 self._warn(f"could not lock {path}; the change is kept for this session only")
                 return
             self._save_locked(changed)
@@ -287,7 +289,7 @@ class ConfigManager:
                 return
             current = found
         if changed is None:
-            changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS}
+            changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS and k not in self._session_only}
         current.update(changed)
         temporary: Path | None = None
         try:
@@ -302,6 +304,7 @@ class ConfigManager:
                 temporary = Path(file.name)
                 json.dump(current, file, indent=4)
             os.replace(temporary, path)
+            self._session_only.difference_update(changed)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
