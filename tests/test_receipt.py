@@ -12,14 +12,9 @@ from tests.test_extras import engineer
 TITLE = "**Permission and limits:**"
 
 
-@pytest.mark.parametrize(
-    "options",
-    [{"output_language": language} for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell")]
-    + [{"output_mode": "docs"}],
-    ids=str,
-)
-def test_every_readme_ends_with_it(tmp_path, options):
-    eng = engineer(tmp_path, extras=("receipt",), **options)
+@pytest.mark.parametrize("language", ["python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"])
+def test_every_readme_ends_with_it(tmp_path, language):
+    eng = engineer(tmp_path, extras=("receipt",), output_language=language)
     instructions = eng._get_codegen_instructions()
     assert instructions.count(TITLE) == 1 and f"end `{eng.scripts_dir}/README.md`" in instructions
     assert eng.extras == ()  # it is no program beside the client

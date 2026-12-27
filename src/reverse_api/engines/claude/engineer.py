@@ -137,10 +137,7 @@ class ClaudeEngineer(BaseEngineer):
 
     def _get_codegen_instructions(self) -> str:
         """The shared instructions, plus the one to call the verification tool, which not every engine has."""
-        instructions = super()._get_codegen_instructions()
-        if self.output_mode == "docs":
-            return instructions
-        return instructions + REPORT_CLIENT_VERIFIED_INSTRUCTION
+        return super()._get_codegen_instructions() + REPORT_CLIENT_VERIFIED_INSTRUCTION
 
     _USAGE_ACCUMULATE_KEYS = {
         "input_tokens",

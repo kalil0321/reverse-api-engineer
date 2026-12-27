@@ -246,8 +246,7 @@ class CodexEngineer(BaseEngineer):
         return await self._converse(system_prompt, user_message)
 
     def _get_codegen_instructions(self) -> str:
-        instructions = super()._get_codegen_instructions()
-        return instructions if self.output_mode == "docs" else instructions + REPORT_CLIENT_VERIFIED_INSTRUCTION
+        return super()._get_codegen_instructions() + REPORT_CLIENT_VERIFIED_INSTRUCTION
 
     def _fail(self, message: str) -> None:
         self.ui.error(message)

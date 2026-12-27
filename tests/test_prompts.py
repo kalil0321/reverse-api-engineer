@@ -156,14 +156,8 @@ class TestEngineerTemplates:
         text = load(
             "engineer/system",
             ask_user=BaseEngineer.ask_user,
-            mode_description="reverse engineer API calls",
-            task_description="Python API client",
+            language_name="Python",
             codegen_instructions="Generate Python code.",
-            scratchpad_extra="",
-            attempt_log_section="",
-            after_verb="testing",
-            quality_check="Whether the implementation works",
-            output_type="code",
         )
         assert "HAR" in text
         assert "AskUserQuestion" in text
@@ -177,13 +171,10 @@ class TestEngineerTemplates:
             scripts_dir="/tmp/scripts",
             existing_client_guidance="",
             additional_instructions="",
-            tag_mode_label="Re-engineer",
             run_id="test123",
             har_parent="/tmp",
-            existing_label="scripts",
             messages_path="/tmp/messages",
             is_fresh="false",
-            existing_artifact="script",
         )
         assert "/tmp/test.har" in text
         assert "capture api calls" in text

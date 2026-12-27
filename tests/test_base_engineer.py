@@ -61,26 +61,8 @@ class TestBaseEngineerInit:
                 assert engineer.har_path == har_path
                 assert engineer.prompt == "test prompt"
                 assert engineer.model == "claude-sonnet-4-6"
-                assert engineer.output_mode == "client"
                 assert engineer.is_fresh is False
                 assert engineer.output_language == "python"
-
-    def test_docs_mode(self, tmp_path):
-        """Docs mode uses docs directory."""
-        har_path = tmp_path / "test.har"
-        har_path.touch()
-
-        with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs") as mock_docs:
-            with patch("reverse_api.engines.base.MessageStore"):
-                engineer = ConcreteEngineer(
-                    run_id="test123",
-                    har_path=har_path,
-                    prompt="test prompt",
-                    output_mode="docs",
-                    output_dir=str(tmp_path),
-                )
-                mock_docs.assert_called_once()
-                assert engineer.output_mode == "docs"
 
     def test_existing_client_language_preserved_for_iterative_runs(self, tmp_path):
         """Existing client language overrides the configured output language."""
@@ -200,9 +182,8 @@ class TestBaseEngineerHelpers:
         }
         defaults.update(kwargs)
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore"):
-                    return ConcreteEngineer(**defaults)
+            with patch("reverse_api.engines.base.MessageStore"):
+                return ConcreteEngineer(**defaults)
 
     def test_get_output_extension_python(self, tmp_path):
         """Python extension."""
@@ -262,11 +243,6 @@ class TestBaseEngineerHelpers:
         """Client filename for PowerShell."""
         eng = self._make_engineer(tmp_path, output_language="powershell")
         assert eng._get_client_filename() == "api_client.psm1"
-
-    def test_get_client_filename_docs(self, tmp_path):
-        """Client filename for docs mode."""
-        eng = self._make_engineer(tmp_path, output_mode="docs")
-        assert eng._get_client_filename() == "openapi.json"
 
     def test_get_run_command_python(self, tmp_path):
         """Run command for Python."""
@@ -512,16 +488,15 @@ class TestBaseEngineerHelpers:
         which would have told every other backend's agent to call a tool
         that was never registered in its environment."""
         for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
-            eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
+            eng = self._make_engineer(tmp_path, output_language=language)
             assert REPORT_CLIENT_VERIFIED_INSTRUCTION not in eng._get_codegen_instructions(), language
 
     def test_every_client_prints_json_that_check_can_compare(self, tmp_path):
         for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
-            eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
+            eng = self._make_engineer(tmp_path, output_language=language)
             instructions = eng._get_codegen_instructions()
             assert "prints its result on stdout as JSON and nothing else" in instructions, language
             assert f"run the way `{eng.running.command()}` runs it" in instructions, language
-        assert "stdout as JSON" not in self._make_engineer(tmp_path, output_mode="docs")._get_codegen_instructions()
 
     @pytest.mark.parametrize("language", ["java", "csharp", "php", "ruby", "c"])
     def test_run_command_preserves_posix_shell_quoting(self, tmp_path, monkeypatch, language):
@@ -562,10 +537,9 @@ class TestBaseEngineerBuildPrompt:
         }
         defaults.update(kwargs)
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
-                    mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
-                    return ConcreteEngineer(**defaults)
+            with patch("reverse_api.engines.base.MessageStore") as mock_ms:
+                mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
+                return ConcreteEngineer(**defaults)
 
     def test_python_prompt(self, tmp_path):
         """Python prompt includes Python-specific instructions."""
@@ -630,12 +604,6 @@ class TestBaseEngineerBuildPrompt:
         assert "PowerShell module" in system_prompt
         assert "Invoke-RestMethod" in system_prompt
 
-    def test_docs_prompt(self, tmp_path):
-        """Docs mode prompt includes OpenAPI instructions."""
-        eng = self._make_engineer(tmp_path, output_mode="docs")
-        system_prompt, user_message = eng._build_prompts()
-        assert "OpenAPI" in system_prompt
-
     def test_prompt_includes_har_path(self, tmp_path):
         """User message includes HAR file path."""
         eng = self._make_engineer(tmp_path)
@@ -671,18 +639,17 @@ class TestBaseEngineerBuildPrompt:
         client_path.write_text("export {};\n")
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
-                    with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
-                        mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
-                        mock_session_manager.return_value.get_run.return_value = None
-                        eng = ConcreteEngineer(
-                            run_id="test123",
-                            har_path=har_path,
-                            prompt="test prompt",
-                            output_language="python",
-                            output_dir=str(tmp_path),
-                        )
+            with patch("reverse_api.engines.base.MessageStore") as mock_ms:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
+                    mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
+                    mock_session_manager.return_value.get_run.return_value = None
+                    eng = ConcreteEngineer(
+                        run_id="test123",
+                        har_path=har_path,
+                        prompt="test prompt",
+                        output_language="python",
+                        output_dir=str(tmp_path),
+                    )
 
         system_prompt, user_message = eng._build_prompts()
         assert str(client_path) in user_message
@@ -704,9 +671,8 @@ class TestBaseEngineerSync:
         }
         defaults.update(kwargs)
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore"):
-                    return ConcreteEngineer(**defaults)
+            with patch("reverse_api.engines.base.MessageStore"):
+                return ConcreteEngineer(**defaults)
 
     def test_start_sync_disabled(self, tmp_path):
         """Start sync does nothing when disabled."""
@@ -762,35 +728,6 @@ class TestBaseEngineerSync:
                     assert eng.sync.watcher is mock_watcher
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
                     mock_watcher.start.assert_called_once()
-
-    def test_start_sync_docs_mode(self, tmp_path):
-        """Start sync uses docs directory in docs mode."""
-        docs_dir = tmp_path / "docs"
-        docs_dir.mkdir(parents=True)
-
-        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=docs_dir):
-                with patch("reverse_api.engines.base.MessageStore"):
-                    har_path = tmp_path / "test.har"
-                    har_path.touch()
-                    eng = ConcreteEngineer(
-                        run_id="test123",
-                        har_path=har_path,
-                        prompt="test prompt",
-                        output_dir=str(tmp_path),
-                        enable_sync=True,
-                        output_mode="docs",
-                    )
-
-        with patch("reverse_api.engines.syncing.generate_folder_name", return_value="test_docs"):
-            with patch("reverse_api.engines.syncing.get_available_directory", return_value=tmp_path / "local" / "test_docs"):
-                with patch("reverse_api.engines.syncing.FileSyncWatcher") as mock_watcher_cls:
-                    mock_watcher = MagicMock()
-                    mock_watcher_cls.return_value = mock_watcher
-                    eng.sync.start()
-                    eng.sync._naming.join()
-                    assert eng.sync.watcher is not None
-
 
 class TestSyncFolderNaming:
     """The model that names the run's ./scripts copy answers while the run goes on."""

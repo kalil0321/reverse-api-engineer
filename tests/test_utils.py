@@ -11,7 +11,6 @@ from reverse_api.paths import (
     get_app_dir,
     get_base_output_dir,
     get_config_path,
-    get_docs_dir,
     get_har_dir,
     get_history_path,
     get_messages_path,
@@ -287,32 +286,6 @@ class TestGetScriptsDir:
             get_scripts_dir("x" * 65)
 
 
-class TestGetDocsDir:
-    """Test get_docs_dir with validation."""
-
-    def test_valid_run_id(self, tmp_path):
-        """Valid run_id creates correct directory."""
-        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
-            docs_dir = get_docs_dir("abc123")
-            assert docs_dir == tmp_path / "docs" / "abc123"
-            assert docs_dir.exists()
-
-    def test_empty_run_id_raises(self):
-        """Empty run_id raises ValueError."""
-        with pytest.raises(ValueError, match="cannot be empty"):
-            get_docs_dir("")
-
-    def test_special_chars_raise(self):
-        """Special characters raise ValueError."""
-        with pytest.raises(ValueError, match="Invalid run_id"):
-            get_docs_dir("../hack")
-
-    def test_too_long_raises(self):
-        """Too long run_id raises ValueError."""
-        with pytest.raises(ValueError, match="too long"):
-            get_docs_dir("x" * 65)
-
-
 class TestCheckForUpdates:
     """Test check_for_updates function."""
 
@@ -546,13 +519,6 @@ class TestPathValidationExceptions:
             with patch.object(Path, "resolve", side_effect=OSError("permission denied")):
                 with pytest.raises(ValueError, match="Invalid path"):
                     get_scripts_dir("valid_id")
-
-    def test_docs_dir_resolve_oserror(self, tmp_path):
-        """get_docs_dir raises ValueError on OSError during resolve."""
-        with patch("reverse_api.paths.get_base_output_dir", return_value=tmp_path):
-            with patch.object(Path, "resolve", side_effect=OSError("permission denied")):
-                with pytest.raises(ValueError, match="Invalid path"):
-                    get_docs_dir("valid_id")
 
     def test_har_dir_resolve_runtime_error(self, tmp_path):
         """get_har_dir raises ValueError on RuntimeError during resolve."""

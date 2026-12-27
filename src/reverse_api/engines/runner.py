@@ -135,7 +135,7 @@ def run_reverse_engineering(
 ) -> dict[str, Any] | None:
     """Engineer a capture on ``sdk``.
 
-    ``options`` go to its engineer: those every engineer takes (output_dir, output_language, output_mode,
+    ``options`` go to its engineer: those every engineer takes (output_dir, output_language,
     interactive...) and the SDK's own, which ``registry.py`` reads from the config. resume_session, cost_before
     and on_session reopen and record the SDK session, see BaseEngineer.
     """
@@ -146,7 +146,7 @@ def run_reverse_engineering(
     engineer.resume_session, engineer.cost_before, engineer.on_session = resume_session, cost_before, on_session
 
     engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
-    if sandboxed and engineer.output_mode == "client" and (refused := sandbox.language_refusal(engineer.output_language)):
+    if sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
         engineer.ui.error(refused["error"])
         return refused
 

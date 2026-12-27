@@ -78,7 +78,6 @@ class TestSessionManagerAddRun:
             model="claude-sonnet-4-6",
             mode="agent",
             sdk="claude",
-            output_mode="docs",
             usage={"input_tokens": 100},
             paths={"har": "/path/to/har"},
         )
@@ -87,7 +86,6 @@ class TestSessionManagerAddRun:
         assert run["model"] == "claude-sonnet-4-6"
         assert run["mode"] == "agent"
         assert run["sdk"] == "claude"
-        assert run["output_mode"] == "docs"
         assert run["usage"]["input_tokens"] == 100
         assert run["paths"]["har"] == "/path/to/har"
 

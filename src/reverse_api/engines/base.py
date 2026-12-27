@@ -11,7 +11,7 @@ from typing import Any
 from rich.markup import escape
 
 from ..checks.report import REPORT_FILENAME, RunNotes, read_report, shown_error
-from ..paths import get_base_output_dir, get_docs_dir, get_scripts_dir
+from ..paths import get_base_output_dir, get_scripts_dir
 from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
 from ..ui.opencode import OpenCodeUI
 from ..ui.terminal import THEME_PRIMARY, ClaudeUI
@@ -25,7 +25,7 @@ DEBUG = os.environ.get("DEBUG", "0") == "1"
 
 # What a run can write beside its client, each named by its setting generate_<name>.
 EXTRAS = ("cli", "mcp")
-RECEIPT = "receipt"  # the README's section on permission and limits, in every language and for docs too
+RECEIPT = "receipt"  # the README's section on permission and limits, in every language
 # The languages whose client can be imported by a second program: the others build one program from the client.
 EXTRAS_LANGUAGES = ("python", "javascript", "typescript")
 
@@ -132,7 +132,6 @@ class BaseEngineer(ABC):
         sdk: str = "claude",
         is_fresh: bool = False,
         output_language: str = "python",
-        output_mode: str = "client",
         interactive: bool = True,
         extras: tuple[str, ...] | list[str] = (),
     ) -> None:
@@ -145,16 +144,11 @@ class BaseEngineer(ABC):
         self.prompt = prompt
         self.model = model
         self.additional_instructions = additional_instructions
-        self.output_mode = output_mode
         self.receipt = RECEIPT in extras
-        # What the run writes beside the client: a CLI, an MCP server. A docs run writes a spec only.
-        self._wanted_extras = tuple(e for e in EXTRAS if e in extras) if output_mode != "docs" else ()
+        # What the run writes beside the client: a CLI, an MCP server.
+        self._wanted_extras = tuple(e for e in EXTRAS if e in extras)
 
-        # Select output directory based on mode
-        if output_mode == "docs":
-            self.scripts_dir = get_docs_dir(run_id, output_dir)
-        else:
-            self.scripts_dir = get_scripts_dir(run_id, output_dir)
+        self.scripts_dir = get_scripts_dir(run_id, output_dir)
 
         from ..repl.ledger import active
 
@@ -208,7 +202,7 @@ class BaseEngineer(ABC):
     @property
     def _report_path(self) -> Path | None:
         """Where the agent writes its report on the run, which only a program reads; None when it is not asked for one."""
-        return self.work_dir / REPORT_FILENAME if self.output_mode == "client" and not self.interactive else None
+        return self.work_dir / REPORT_FILENAME if not self.interactive else None
 
     def _has_browser(self) -> bool:
         """Whether the agent can open the site itself; engineer mode only has the capture."""
@@ -349,21 +343,16 @@ class BaseEngineer(ABC):
         }.get(self.output_language, "Python")
 
     def _get_client_filename(self) -> str:
-        """Return the output filename based on mode."""
-        if self.output_mode == "docs":
-            return "openapi.json"
         return f"api_client{self._get_output_extension()}"
 
     def _get_codegen_instructions(self) -> str:
-        """What to write and how to run it, for the run's language or for docs. Common to every engine."""
+        """What to write and how to run it, for the run's language. Common to every engine."""
         from ..prompts import load
 
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
         if self.sandboxed:
             work_dir += load("partials/_sandbox", scripts_dir=str(self.scripts_dir), work_dir=str(self.work_dir))
         receipt = load("partials/_receipt", scripts_dir=str(self.scripts_dir)) if self.receipt else ""
-        if self.output_mode == "docs":
-            return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + receipt + work_dir
 
         instructions = load(
             f"partials/_language_{self.output_language}",
@@ -388,56 +377,12 @@ class BaseEngineer(ABC):
         """
         from ..prompts import load
 
-        is_docs = self.output_mode == "docs"
         language_name = self._get_language_name()
-
-        if is_docs:
-            mode_description = "generate an OpenAPI 3.0 specification documenting"
-            task_description = "OpenAPI documentation"
-        else:
-            mode_description = (
-                f"reverse engineer API calls and generate production-ready "
-                f"{language_name} code that replicates"
-            )
-            task_description = f"{language_name} API client"
-
-        attempt_log_section = (
-            ""
-            if is_docs
-            else (
-                "If your first attempt doesn't work, analyze what went wrong and try again. "
-                "Document each attempt and what you learned.\n\n"
-                "<attempt_log>\n"
-                "For each attempt (up to 5), document:\n"
-                "- Attempt number\n"
-                "- What approach you tried\n"
-                "- What error or issue occurred (if any)\n"
-                "- What you changed for the next attempt\n"
-                "</attempt_log>\n\n"
-            )
-        )
-
-        scratchpad_extra = (
-            ""
-            if is_docs
-            else "- Decide whether `requests` will be sufficient or if Playwright is needed"
-        )
-
         system_prompt = load(
             "engineer/system",
             ask_user=self.ask_user,
-            mode_description=mode_description,
-            task_description=task_description,
+            language_name=language_name,
             codegen_instructions=self._get_codegen_instructions(),
-            scratchpad_extra=scratchpad_extra,
-            attempt_log_section=attempt_log_section,
-            after_verb="documenting" if is_docs else "testing",
-            quality_check=(
-                "The completeness and accuracy of the OpenAPI spec"
-                if is_docs
-                else "Whether the implementation works"
-            ),
-            output_type="spec" if is_docs else "code",
         )
 
         additional_instructions = (
@@ -453,13 +398,10 @@ class BaseEngineer(ABC):
             scripts_dir=str(self.scripts_dir),
             existing_client_guidance=self.existing.guidance(),
             additional_instructions=additional_instructions,
-            tag_mode_label="Documentation" if is_docs else "Re-engineer",
             run_id=self.run_id,
             har_parent=str(self.har_path.parent),
-            existing_label="docs" if is_docs else "scripts",
             messages_path=str(self.message_store.messages_path.parent),
             is_fresh=str(self.is_fresh).lower(),
-            existing_artifact="documentation" if is_docs else "script",
         )
 
         return system_prompt, user_message

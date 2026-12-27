@@ -73,7 +73,6 @@ def run_engineer(
     output_dir: str | None = None,
     additional_instructions: str | None = None,
     is_fresh: bool = False,
-    output_mode: str = "client",
     interactive: bool = True,
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
     resume: dict[str, Any] | None = None,
@@ -97,7 +96,6 @@ def run_engineer(
             additional_instructions=additional_instructions,
             model=model,
             output_dir=output_dir,
-            output_mode=output_mode,
         )
     from ..engines.runner import run_reverse_engineering
 
@@ -112,7 +110,7 @@ def run_engineer(
                 console.print(f" [red]not found:[/red] {escape(run_id)}")
                 return None
             if not prompt:
-                prompt = "Reverse engineer captured APIs" if output_mode == "client" else "Generate OpenAPI documentation"
+                prompt = "Reverse engineer captured APIs"
         else:
             if not prompt:
                 prompt = run_data.get("prompt") or "Reverse engineer captured APIs"
@@ -148,7 +146,7 @@ def run_engineer(
     spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
     spec = sdk_for(sdk)
     session_model = spec.model_for_engineer(context.config_manager, model, resume)
-    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, output_mode, sandboxed=sandboxed)
+    on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, sandboxed=sandboxed)
     options = spec.options(context.config_manager, session_model, resume)
     result = run_reverse_engineering(
         run_id=run_id,
@@ -160,7 +158,6 @@ def run_engineer(
         additional_instructions=additional_instructions,
         is_fresh=is_fresh,
         output_language=output_language,
-        output_mode=output_mode,
         extras=extras,
         interactive=interactive,
         json_event_sink=json_event_sink,
@@ -185,7 +182,6 @@ def run_engineer(
         context.session_manager.update_run(
             run_id=run_id,
             sdk=sdk,
-            output_mode=output_mode,
             usage=run_totals(spent_before, usage),
             paths={} if missing and has_client(run_id) else {"script_path": result.get("script_path")},
         )
@@ -203,42 +199,21 @@ def run_engineer(
             name = generate_folder_name(prompt, sdk=sdk) if max_cost is None else _slugify(prompt)
             base_name = safe_folder_name(name, run_id)
 
-            # Choose base path based on output mode
-            if output_mode == "docs":
-                base_path = Path.cwd() / "docs"
-            else:
-                base_path = Path.cwd() / "scripts"
-
             from .sync import sync_directory_once
 
-            local_dir = sync_directory_once(output_dir_path, base_path / base_name)
+            local_dir = sync_directory_once(output_dir_path, Path.cwd() / "scripts" / base_name)
 
             from ..repl.ledger import active
 
-            # The session's card already names a client; there only docs and the copy are news.
+            # The session's card already names the client; there only the copy is news.
             if (session := active()) is not None:
-                if output_mode == "docs":
-                    session.docs_ready(Path(result["script_path"]))
                 session.copied(local_dir.resolve())
-            elif output_mode == "docs":
-                console.print(" [dim]>[/dim] [white]documentation complete[/white]")
-                console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
-                console.print(f" [dim]>[/dim] [white]copied to ./docs/{local_dir.name}[/white]\n")
             else:
                 console.print(" [dim]>[/dim] [white]decoding complete[/white]")
                 console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]")
                 console.print(f" [dim]>[/dim] [white]copied to ./scripts/{local_dir.name}[/white]\n")
-        elif _in_session():
-            if output_mode == "docs":
-                from ..repl.ledger import active
-
-                if (session := active()) is not None:
-                    session.docs_ready(Path(result["script_path"]))
-        else:
+        elif not _in_session():
             # With sync enabled, just show completion
-            if output_mode == "docs":
-                console.print(" [dim]>[/dim] [white]documentation complete[/white]")
-            else:
-                console.print(" [dim]>[/dim] [white]decoding complete[/white]")
+            console.print(" [dim]>[/dim] [white]decoding complete[/white]")
             console.print(f" [dim]>[/dim] [white]{escape(result['script_path'])}[/white]\n")
     return result

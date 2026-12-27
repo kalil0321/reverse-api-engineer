@@ -174,12 +174,6 @@ class Bridge:
             self.view.plan(items)
             self.invalidate()
 
-    def docs_ready(self, path: Path) -> None:
-        """A documentation run's result, which gets no client card."""
-        self.flush_card()
-        self.view.docs_ready(path)
-        self.invalidate()
-
     def copied(self, folder: Path) -> None:
         """A finished run's copy in the working directory, where the user looks for it."""
         self.flush_card()

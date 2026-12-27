@@ -380,9 +380,6 @@ def test_every_sdks_run_is_told_to_check_values_and_report(tmp_path, sdk):
     eng = build(sdk, tmp_path, "chrome-mcp")
     system, _ = eng._run_prompts()
     assert "Check the values" in system and str(eng.work_dir) in system and str(eng._report_path) in system
-    eng.interactive = False
-    eng.output_mode = "docs"
-    assert eng._report_path is None
 
 
 def test_a_session_run_is_not_asked_for_a_report(tmp_path):

@@ -41,7 +41,7 @@ def resume_point(resume: dict[str, Any]) -> tuple[str, float]:
 
 
 def session_recorder(
-    run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, output_mode: str = "client", headless: bool = False,
+    run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, headless: bool = False,
     sandboxed: bool = False,
 ) -> Callable[[str], None]:
     """Saves an engine's SDK session on its run as soon as the SDK names it, so even a cut-short run can be resumed.
@@ -54,7 +54,6 @@ def session_recorder(
         "sdk": sdk,
         "model": model,
         "output_dir": str(get_base_output_dir(output_dir).resolve()),
-        "output_mode": output_mode,
     }
     if sdk == "opencode":
         session["provider"] = context.config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)

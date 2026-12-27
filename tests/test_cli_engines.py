@@ -64,7 +64,6 @@ COMMON = {
         "enable_sync": False,
         "is_fresh": False,
         "output_language": "go",
-        "output_mode": "client",
         "extras": ("receipt",),
         "interactive": False,
     },

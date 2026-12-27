@@ -54,7 +54,8 @@ def test_history_keeps_listing_when_a_run_folder_is_now_a_file(history, tmp_path
     paths = {"script_path": str(run_dir / file)} if recorded else {}
 
     history.add_run("healthy", "p", paths=saved_run(tmp_path / "healthy", "healthy"))
-    history.add_run("collision", "p", output_mode=mode, paths=paths)
+    history.add_run("collision", "p")
+    history.update_run("collision", output_mode=mode, paths=paths)
 
     runner = CliRunner()
     listed = runner.invoke(cli.main, ["list", "--json"])
@@ -160,12 +161,30 @@ def test_names_and_prompts_show_literally(history, tmp_path, args):
     assert shown in result.output
 
 
-@pytest.mark.parametrize(("mode", "folder", "file"), [("client", "scripts", "api_client.py"), ("docs", "docs", "openapi.json")])
-def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, mode, folder, file):
-    history.add_run("run1", "p", output_mode=mode, paths=saved_run(tmp_path / "custom", "run1", folder, file))
+# The second is how an old version saved a run that wrote a description of the API.
+@pytest.mark.parametrize(("saved", "folder", "file"), [({}, "scripts", "api_client.py"), ({"output_mode": "docs"}, "docs", "openapi.json")])
+def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, saved, folder, file):
+    history.add_run("run1", "p")
+    history.update_run("run1", **saved, paths=saved_run(tmp_path / "custom", "run1", folder, file))
     shown = json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).output)
     assert shown["files"] == [file] and shown["har_entries"] == 1
     assert shown["har_dir_exists"] and shown["messages_path_exists"] and shown["script_dir_exists"]
+
+
+@pytest.mark.parametrize("paths", [{}, {"script_path": "/moved/docs/run1/openapi.json"}], ids=["no path", "moved"])
+def test_the_files_of_an_old_run_that_described_an_api_are_found(history, tmp_path, paths):
+    saved_run(tmp_path / "default", "run1", "docs", "openapi.json")
+    history.add_run("run1", "p")
+    history.update_run("run1", output_mode="docs", paths=paths)
+    assert json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).output)["files"] == ["openapi.json"]
+
+
+def test_a_run_whose_folder_became_a_file_has_nothing_to_run(history, tmp_path):
+    (tmp_path / "default/scripts").mkdir(parents=True)
+    (tmp_path / "default/scripts/run1").write_text("the user's own")
+    history.add_run("run1", "p")
+    result = CliRunner().invoke(cli.main, ["run", "run1", "--ls"])
+    assert result.exit_code == 1 and "No runnable scripts found for run run1" in " ".join(result.output.split())
 
 
 PIP_FAILURES = [subprocess.CalledProcessError(1, ["pip"]), FileNotFoundError(2, "No such file or directory", "pip")]

@@ -29,7 +29,7 @@ class ClientSync:
         self._unopened: str | None = None  # the folder of a run stopped before it wrote anything
 
     def folder_name(self) -> str:
-        """The name of the run's copy under ./scripts or ./docs."""
+        """The name of the run's copy under ./scripts."""
         # A model is asked, outside any budget. Not for a session only opened, which is to cost nothing until it is
         # written to, nor for a run already stopped.
         paid = self.engineer.max_cost is None and not self.engineer.resume_session
@@ -78,7 +78,7 @@ class ClientSync:
             return self._closed
 
     def local_root(self) -> Path:
-        return Path.cwd() / ("docs" if self.engineer.output_mode == "docs" else "scripts")
+        return Path.cwd() / "scripts"
 
     def failed(self, error: Exception) -> None:
         self.engineer.ui.sync_error(f"The run could not be copied to ./scripts: {error}")
