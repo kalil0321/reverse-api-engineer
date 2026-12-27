@@ -1,6 +1,6 @@
 <p align="center"><a href="https://reverseapi.dev"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-banner.png" width="100%" alt="Turn websites into APIs"></a></p>
 
-<p align="center">English · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">简体中文</a></p>
+<p align="center">English · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">简体中文</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.tr.md">Türkçe</a></p>
 
 <p align="center">Say what you want from a website that has no API. Browse it yourself, or let an agent do it.<br>rae reads the requests behind the pages, writes a client in your language and checks that it works.</p>
 

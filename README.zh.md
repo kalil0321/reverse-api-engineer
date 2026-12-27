@@ -1,6 +1,6 @@
 <p align="center"><a href="https://reverseapi.dev"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-banner.png" width="100%" alt="Turn websites into APIs"></a></p>
 
-<p align="center"><a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.md">English</a> · 简体中文</p>
+<p align="center"><a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.md">English</a> · 简体中文 · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.tr.md">Türkçe</a></p>
 
 <p align="center">网站没有公开 API？说出你想要的数据，自己浏览网站，或者让 agent 代劳。<br>rae 会分析网页背后的请求，用你选的编程语言编写 client，并确认它能正常工作。</p>
 
