@@ -240,6 +240,42 @@ class TestLedgerUI:
         assert st.host == "jobs.ashbyhq.com" and st.client_name == "api_client.py"
         assert st.verb == "writing the client"
 
+    @pytest.mark.parametrize(
+        ("leading", "body", "trailing_newline", "hidden"),
+        [
+            (4, 2, False, 4),
+            (21, 2, False, 21),
+            (3, 10, False, 5),
+            (0, 2, False, 0),
+            (0, 8, False, 0),
+            (0, 8, True, 1),
+        ],
+    )
+    def test_written_code_reports_all_hidden_lines(self, session, leading, body, trailing_newline, hidden):
+        st, t, view, b = session
+        prefix = [f"leading_{i} = {i}" for i in range(leading)]
+        definition = ["def sample():", *(f"    body_{i} = {i}" for i in range(1, body))]
+        source = "\n".join(prefix + definition) + ("\n" if trailing_newline else "")
+        LedgerUI(b).tool_start("Write", {"file_path": "sample.py", "content": source})
+        inline = plain(t)
+        assert st.folded == bool(hidden)
+        assert ("⌃o expand" in "".join(text for _, text in view.bar.status())) == bool(hidden)
+        if hidden:
+            assert f"+{hidden} lines · ctrl+o full output" in inline
+        else:
+            assert "ctrl+o full output" not in inline
+        assert "def sample():" in inline
+        assert all(line not in inline for line in prefix)
+        assert all(line in inline for line in definition[:8])
+        assert all(line not in inline for line in definition[8:])
+
+        console = Console(file=io.StringIO(), width=120, color_system=None)
+        for item in t.full:
+            console.print(item)
+        full = console.file.getvalue()
+        assert all(line in full for line in prefix + definition)
+        assert "ctrl+o full output" not in full
+
     def test_agent_text_is_a_message_and_markup_is_literal(self, session):
         _st, t, view, b = session
         LedgerUI(b).thinking("The board uses /lst/<make>/<model> and [/x] in its URLs.")
