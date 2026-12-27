@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -256,9 +257,23 @@ class ConfigManager:
             print(f"warning: {message}", file=sys.stderr)
 
     def save(self, changed: dict[str, Any] | None = None) -> None:
-        """Save configuration to disk: the ``changed`` settings over the file as it is now, so a process that read the
-        file earlier never writes back what another one changed since. The isolation settings are written only when
-        changed here: nothing saved from an older copy turns isolation off."""
+        """Save changed settings over the latest file, serializing the whole read-modify-write across processes.
+
+        The isolation settings are written only when changed here. Without the lock, even an unrelated settings
+        change could overwrite isolation enabled by another process between reading and replacing the file.
+        """
+        from .system.processes import held_lock
+
+        path = self.config_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with held_lock(path.with_name(f".{path.name}.lock")) as held:
+            if not held:
+                self._warn(f"could not lock {path}; the change is kept for this session only")
+                return
+            self._save_locked(changed)
+
+    def _save_locked(self, changed: dict[str, Any] | None) -> None:
+        """Merge and atomically replace the settings while the configuration lock is held."""
         path = self.config_path
         current: dict[str, Any] = {}
         if path.exists() or path.is_symlink():
@@ -274,10 +289,22 @@ class ConfigManager:
         if changed is None:
             changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS}
         current.update(changed)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        temporary.write_text(json.dumps(current, indent=4), encoding="utf-8")
-        os.replace(temporary, path)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                temporary = Path(file.name)
+                json.dump(current, file, indent=4)
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def get(self, key: str, default: Any = None) -> Any:
         """Get a configuration value; an effort chosen for this process comes before the saved one."""
