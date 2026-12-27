@@ -1,6 +1,7 @@
 """Tests for the commands a run waits for before it starts."""
 
 import asyncio
+import os
 import subprocess
 import sys
 import threading
@@ -53,3 +54,11 @@ def test_a_setup_command_gives_what_it_printed(tmp_path):
     done = run_setup([sys.executable, "-X", "utf8", "-c", code], timeout=30, cwd=str(tmp_path))
     assert (done.returncode, done.stderr.strip()) == (3, "err")
     assert done.stdout.startswith("out é") and tmp_path.name in done.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are read with os.getpgid")
+@pytest.mark.parametrize("in_session", [True, False])
+def test_ctrl_c_reaches_a_setup_command_outside_the_session(monkeypatch, in_session):
+    monkeypatch.setattr("reverse_api.repl.ledger._bridge", MagicMock(stopping=False) if in_session else None)
+    done = run_setup([sys.executable, "-c", "import os; print(os.getpgid(0))"], timeout=30)
+    assert (int(done.stdout) != os.getpgid(0)) is in_session

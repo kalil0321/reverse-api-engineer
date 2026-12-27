@@ -19,7 +19,7 @@ function lastModified(filePath?: string) {
 }
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const docs = getAllDocPages().map((page) => ({
+  const docs = getAllDocPages().filter((page) => page.translated).map((page) => ({
     url: absoluteUrl(page.url),
     lastModified: lastModified(page.filePath),
     changeFrequency: 'weekly' as const,

@@ -209,6 +209,7 @@ def test_windows_probe_resolves_cmd_launcher(monkeypatch):
     with patch.object(sys, "platform", "win32"), patch.object(subprocess, "Popen") as popen:
         process = popen.return_value.__enter__.return_value
         process.communicate.return_value, process.returncode = ("usage", ""), 0
+        process.poll.return_value = 0
         assert agent_browser._probe_help_argv(["npx", "-y", "agent-browser@0"]) is None
     assert popen.call_args.args[0] == [launcher, "-y", "agent-browser@0", "--help"]
     assert not popen.call_args.kwargs.get("shell", False)

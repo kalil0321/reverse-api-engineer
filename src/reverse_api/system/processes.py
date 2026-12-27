@@ -151,23 +151,27 @@ def _stop_group(pid: object, grace: float = 3.0) -> None:
 def run_setup(
     argv: list[str], timeout: float, env: dict[str, str] | None = None, cwd: str | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """``subprocess.run`` for a command a run waits for before it starts. The command and what it started end with the
-    run when the session stops it: the run's event loop, held up here, cannot."""
+    """``subprocess.run`` for a command a run waits for before it starts. In the session, the command and what it
+    started end with the run when it is stopped: the run's event loop, held up here, cannot. Outside it, the command
+    stays in the terminal's own process group, where ctrl+c reaches it."""
     from ..repl.ledger import active
 
-    session, deadline = active(), time.monotonic() + timeout
-    pipe = subprocess.PIPE
-    options: dict[str, Any] = {"stdout": pipe, "stderr": pipe, "encoding": "utf-8", "errors": "replace", **NEW_PROCESS_GROUP}
-    if session is not None and session.stopping:
+    session, pipe = active(), subprocess.PIPE
+    options: dict[str, Any] = {"stdout": pipe, "stderr": pipe, "encoding": "utf-8", "errors": "replace", "env": env, "cwd": cwd}
+    if session is None:
+        return subprocess.run(argv, timeout=timeout, **options)
+    options.update(NEW_PROCESS_GROUP)
+    if session.stopping:
         raise asyncio.CancelledError
-    with subprocess.Popen(argv, env=env, cwd=cwd, **options) as process:
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, **options) as process:
         try:
             while True:
                 try:
                     out, err = process.communicate(timeout=0.2)
                     return subprocess.CompletedProcess(argv, process.returncode, out, err)
                 except subprocess.TimeoutExpired:
-                    if session is not None and session.stopping:
+                    if session.stopping:
                         raise asyncio.CancelledError from None
                     if time.monotonic() > deadline:
                         raise subprocess.TimeoutExpired(argv, timeout) from None

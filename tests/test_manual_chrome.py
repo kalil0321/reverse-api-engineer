@@ -1,6 +1,7 @@
 """Manual capture against the installed Chrome, without a window: what a person does in it, over a connection of its own."""
 
 import asyncio
+import base64
 import json
 import os
 import threading
@@ -24,7 +25,10 @@ class Site(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/upload":
+            self.answer(body.hex(), "text/plain")
+            return
         self.answer(json.dumps({"path": self.path, "name": "中文 café"}, ensure_ascii=False), "application/json; charset=utf-8")
 
     def do_GET(self):
@@ -131,6 +135,9 @@ def test_every_tab_of_the_window_is_recorded_and_no_other(tmp_path, monkeypatch,
         assert not done.done(), "closing the first tab ends nothing"
         await person.does(linked, "location.href = '/after'")
         await person.sees("/after")
+        # Chrome gives a Blob through getRequestPostData instead of inline with the request.
+        await person.does(linked, "fetch('/upload', {method: 'POST', body: new Blob([new Uint8Array([0, 255, 128, 1])])})")
+        await until(lambda: any(e.request["url"] == site + "/upload" and e.body for e in recording.recorder.exchanges))
         if own_chrome:
             private = (await person.tabs())["/private"]
             await person.does(private, "fetch('/api/later', {method: 'POST', body: ''})")
@@ -158,6 +165,12 @@ def test_every_tab_of_the_window_is_recorded_and_no_other(tmp_path, monkeypatch,
     assert call["request"]["postData"]["text"] == "q=1" and call["response"]["status"] == 200
     assert json.loads(call["response"]["content"]["text"])["name"] == "中文 café"
     assert "<title>/linked</title>" in seen["/linked"]["response"]["content"]["text"]
+    upload = seen["/upload"]
+    received = bytes.fromhex(upload["response"]["content"]["text"])
+    posted = upload["request"]["postData"]
+    assert posted["encoding"] == "base64"
+    assert base64.b64decode(posted["text"], validate=True) == received == b"\x00\xff\x80\x01"
+    assert upload["request"]["bodySize"] == len(received)
 
 
 @pytest.mark.parametrize("own_chrome", [False, True], ids=["raes", "users"])

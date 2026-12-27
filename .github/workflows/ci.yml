@@ -59,9 +59,16 @@ jobs:
       RAE_REQUIRE_PWSH: "1"
     strategy:
       fail-fast: false
+      # Every system and Python version on main. A pull request takes the oldest and newest Python on Linux, and one on
+      # each of the others.
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
         os: [ubuntu-latest, macos-latest, windows-latest]
+        runs: ["${{ github.event_name == 'pull_request' && 'some' || 'all' }}"]
+        exclude:
+          - {runs: some, python-version: "3.12"}
+          - {runs: some, python-version: "3.11", os: macos-latest}
+          - {runs: some, python-version: "3.13", os: windows-latest}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
@@ -76,7 +83,8 @@ jobs:
           if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7+ required' }
       - run: uv run reverse-api-engineer --version
       - run: uv run reverse-api-engineer --help
-      - run: uv run pytest -q
+      # One process for each core; a file's tests stay in the same one.
+      - run: uv run pytest -q -n auto --dist loadfile --durations 15
 
   live-windows:
     name: Live Windows generation (Chrome already installed)

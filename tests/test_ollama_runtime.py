@@ -124,6 +124,22 @@ async def test_starts_installed_ollama_daemon(monkeypatch: pytest.MonkeyPatch):
     assert status.allocated_context_length == 65_536
 
 
+@pytest.mark.parametrize(
+    ("base_url", "ollama_host"),
+    [
+        ("http://[::1]:11434", "[::1]:11434"),
+        ("http://127.0.0.1:11434", "127.0.0.1:11434"),
+        ("http://localhost:11434", "localhost:11434"),
+    ],
+)
+def test_started_ollama_host_is_bracketed_only_for_ipv6(base_url: str, ollama_host: str):
+    with patch.object(ollama_runtime.shutil, "which", return_value="/usr/local/bin/ollama"):
+        with patch.object(ollama_runtime.subprocess, "Popen", return_value=MagicMock()) as popen:
+            ollama_runtime._start_managed_server(base_url)
+
+    assert popen.call_args.kwargs["env"]["OLLAMA_HOST"] == ollama_host
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "body",

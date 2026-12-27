@@ -1,0 +1,3 @@
+# The French quick start had an address of its own.
+/docs/quick-start.fr /docs/fr/quick-start/ 301
+/docs/quick-start.fr/ /docs/fr/quick-start/ 301

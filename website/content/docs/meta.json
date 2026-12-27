@@ -4,11 +4,11 @@
     "index",
     "installation",
     "quick-start",
-    "quick-start.fr",
     "---Usage---",
     "modes",
     "cli",
     "---Reference---",
-    "configuration"
+    "configuration",
+    "troubleshooting"
   ]
 }
