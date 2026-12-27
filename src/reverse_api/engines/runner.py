@@ -82,6 +82,9 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
     with contextlib.suppress(OSError):  # a run that cannot make it reports its own failure to write
         engineer.work_dir.mkdir(parents=True, exist_ok=True)
     try:
+        fresh = getattr(engineer, "is_fresh", False)
+        if fresh:
+            engineer.existing.remember()
         with _reported_errors(engineer) as errors:
             outcome = _run(engineer, errors)
         outcome = replace(outcome, notes=engineer.run_notes(), usage=dict(engineer.usage_metadata), over_budget=engineer.budget_exceeded)
@@ -91,6 +94,10 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
             outcome = replace(outcome, result=None, failure=engineer._budget_error())
         if outcome.over_budget and (client := engineer.scripts_dir / engineer._get_client_filename()).is_file():
             outcome = replace(outcome, client=str(client))
+        if fresh and outcome.result and not outcome.stopped and not outcome.result.get("error"):
+            if failure := engineer.existing.rewrite_error(outcome.notes):
+                engineer.ui.error(failure)
+                outcome = replace(outcome, result=None, failure=failure, usage=outcome.result.get("usage") or outcome.usage)
         return outcome
     finally:
         engineer._run_ended()

@@ -804,33 +804,12 @@ class TestCommands:
         assert not session.bridge.verified
 
 
-class FakeConfig:
-    """A config_manager over a dict, so settings can be changed and read back."""
-
-    def __init__(self, **values: Any) -> None:
-        from reverse_api.config import DEFAULT_CONFIG
-
-        self.config = {**DEFAULT_CONFIG, **values}
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.config.get(key, default)
-
-    def set(self, key: str, value: Any) -> None:
-        self.config[key] = value
-
-    def update(self, values: dict[str, Any]) -> None:
-        self.config.update(values)
-
-    def load(self) -> None:
-        pass
-
-
 @pytest.fixture
 def settings_session(monkeypatch):
     from reverse_api.repl.app import Session
 
-    config = FakeConfig(sdk="claude", claude_code_model="claude-sonnet-5-5")
-    monkeypatch.setattr(context, "config_manager", config)
+    config = context.config_manager
+    config.update({"sdk": "claude", "claude_code_model": "claude-sonnet-5-5"})
     monkeypatch.setattr(context, "session_manager", MagicMock())
     session = Session()
     session.app = MagicMock()
@@ -1243,6 +1222,25 @@ class TestSettings:
         assert config.get("codex_model") == "gpt-6-astra" and config.get("codex_effort") is None
         assert "gpt-6-astra offers no ultra" in plain(session.transcript)
 
+    def test_a_codex_model_change_only_resets_the_effort_for_this_session(self, settings_session, inline_threads, monkeypatch):
+        import json
+
+        from reverse_api.engines import effort
+
+        monkeypatch.setattr("reverse_api.engines.codex.engineer.codex_models", AsyncMock(return_value=self.CODEX_MODELS))
+        session, cfg = settings_session
+        cfg.update({"sdk": "codex", "codex_effort": "high"})
+        effort.choose("codex", "ultra")
+        session.preferences.reload_settings()
+        session.run_command("/settings")
+        pick(session.st, "codex_model")
+        pick(session.st, "gpt-6-astra")
+        assert session.st.codex_effort is None and cfg.get("codex_effort") is None
+        assert json.loads(cfg.config_path.read_text())["codex_effort"] == "high"
+        pick(session.st, "codex_effort")
+        pick(session.st, "")
+        assert json.loads(cfg.config_path.read_text())["codex_effort"] is None
+
     def test_a_codex_run_shows_its_effort_on_the_card(self, settings_session):
         session, config = settings_session
         config.update({"sdk": "codex", "codex_effort": "xhigh"})
@@ -1501,6 +1499,31 @@ class TestRunLifecycle:
         work.assert_called_once()
         assert "interrupted" not in plain(session.transcript)
         assert session.st.queue == ["add pagination"], "it goes to the session picked last"
+
+    @pytest.mark.parametrize("failure", ["result", "ledger", "exception", "no result"])
+    def test_a_message_queued_during_a_failed_first_turn_goes_back_to_the_bar(self, app_session, failure):
+        session, _history = app_session
+        session.loop = Loop()
+
+        def first():
+            if failure == "no result":
+                session.bridge.ui().header("r1", "jobs")
+            session.submit("add pagination")
+            if failure == "exception":
+                raise RuntimeError("connection lost")
+            if failure == "ledger":
+                session.bridge.ui().error("connection lost")
+            if failure == "result":
+                return {"error": "connection lost"}
+            return None
+
+        with patch.object(session, "start") as start:
+            session.launch("jobs", first)
+            session.worker.join(5)
+        start.assert_not_called()
+        assert session.buf.text == "add pagination" and not session.st.run_open
+        if failure != "no result":
+            assert plain(session.transcript).count("connection lost") == 1
 
     def test_a_message_goes_back_to_the_bar_when_its_session_does_not_open(self, app_session):
         session, _history = app_session

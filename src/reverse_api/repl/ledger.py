@@ -51,7 +51,7 @@ class Bridge:
         self.stopping = False  # the run is already on its way out: stopped once, or ended while it waited
         self.turn = threading.RLock()  # whose turn it is, the user's or the agent's: the app and the run both change it
         self.failed = False  # the engine already said why the run failed
-        self.talking = False  # the run took a message after its first prompt
+        self.talking = False  # the engine has taken a prompt
         self.report: Callable[[str], None] = view.error  # an error to show even once /new left the run
         self.on_stop: Callable[[], None] | None = None  # how esc stops a stretch that has no asyncio task
         self.reset_plan()
@@ -269,6 +269,7 @@ class LedgerUI:
         st = self.st
         if st.leaving:
             return  # /new came while the session opened: the page is no longer this run's
+        self.b.talking = True
         st.run_id, st.step, st.tokens, st.run_cost = run_id, 0, 0, 0.0
         st.running, st.waiting, st.verb, st.kind = True, False, "starting", "other"
         self.b.cost_base = st.cost

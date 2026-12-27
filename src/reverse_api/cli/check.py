@@ -80,6 +80,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
         "checked_at": at,
         "compared_with": None,
         "count": None,
+        "previous_count": None,
         "added": None,
         "removed": None,
         "new_items": [],
@@ -95,9 +96,14 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
         return {**result, "status": why_it_failed(said), "error": error, "error_kind": ran["error_kind"]}
     memory = Memory(ran["run_id"], ran["script_path"], args)
     last = memory.last()
-    items, listed_in = items_of(ran["stdout"] or "", last["shape"] if last else None)
+    output = ran["stdout"] or ""
+    try:
+        items, listed_in = items_of(output, last["shape"] if last else None)
+    except ValueError as e:
+        error = _last_line(str(e), ran["script_path"])
+        return {**result, "status": why_it_failed(output), "error": error, "error_kind": "unknown"}
     if accept and not items:  # the list may have moved to another key
-        found, key = items_of(ran["stdout"] or "")
+        found, key = items_of(output)
         if found and isinstance(found[0], dict):
             items, listed_in = found, key
     if items is None:
@@ -119,6 +125,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
         **news_since(last["shape"], shape, items),
         "status": "changed" if findings and not accept else "ok",
         "compared_with": last["at"],
+        "previous_count": last["shape"]["count"],
         "findings": findings,
     }
 
@@ -129,6 +136,9 @@ def _show(result: dict[str, Any]) -> None:
         line += f"  {result['count']} items"
     if result["added"] is not None:
         line += f", {result['added']} new, {result['removed']} gone since {result['compared_with']}"
+    elif result["previous_count"] is not None and result["count"] < result["previous_count"]:
+        if not any(f["code"] in ("no_items", "fewer_items") for f in result["findings"]):
+            line += f", down from {result['previous_count']}"
     elif result["status"] == "ok" and result["compared_with"] is None:
         line += ", kept as the answer to compare the next check with"
     console.print(line, highlight=False)
@@ -146,6 +156,7 @@ def check(identifier: str, script_args: tuple[str, ...], file_name: str | None, 
             identifier=identifier,
             script_args=script_args,
             file_name=file_name,
+            prefer_recorded=True,
             list_scripts=False,
             auto_install=False,
             emit_event=lambda event, **fields: None,

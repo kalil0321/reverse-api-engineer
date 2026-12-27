@@ -33,6 +33,7 @@ class WindowRecording:
         self.tabs: dict[str, str | None] = {}
         """The recorded tabs still open, with their session once attached."""
         self._recorded: set[str] = set()
+        self._restored: set[str] = set()
         self._gone: set[str] = set()
         self._arriving = 0
         self._one_by_one = asyncio.Lock()  # a popup's own popup is judged after it
@@ -42,7 +43,7 @@ class WindowRecording:
         self._following: dict[str, asyncio.Task[bool]] = {}
         self._recording: set[str] = set()
         """The sessions of the tabs whose traffic Chrome reports."""
-        self._started = False
+        self.started = False
 
     async def record(self, start_url: str | None, har: Path, stop: threading.Event, *, accept_within: float = 15.0) -> bool:
         """Until the window is closed, or ``stop`` is set, which it tells by its result. Writes the HAR either way,
@@ -136,7 +137,7 @@ class WindowRecording:
             for tab, session in self.tabs.items():
                 if session and self._pages.get(tab) in ("", "about:blank"):
                     return tab
-            if tenth >= 20 and self.tabs and not asked:
+            if tenth >= 20 and (self.tabs or self._restored) and not asked:
                 asked, last = True, tenth + 80
                 await self.chrome.call("Target.createTarget", {"url": "about:blank"})
             if tenth == last:
@@ -187,7 +188,12 @@ class WindowRecording:
         if self.tabs.get(target) or target in self._gone:
             return
         self._recorded.add(target)
-        session = (await self.chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
+        try:
+            session = (await self.chrome.call("Target.attachToTarget", {"targetId": target, "flatten": True}))["sessionId"]
+        except DevToolsError:
+            self._recorded.discard(target)
+            await self._warn_unrecorded(target)
+            raise
         if target in self._gone:  # closed while Chrome answered
             return
         if self.own_chrome and not await self._ours(target):  # moved while Chrome answered
@@ -196,6 +202,13 @@ class WindowRecording:
             return
         self.tabs[target] = session
         await self._follow(session, target, late=True)
+
+    async def _warn_unrecorded(self, page: str, session: str | None = None) -> None:
+        if not self.started:
+            return  # the first tab's failure ends the capture
+        await asyncio.sleep(0.5)  # Chrome may still be reporting that the tab closed
+        if page not in self._gone and session == self.tabs.get(page) and not self.chrome.closed.is_set():
+            warn("a tab could not be recorded in full: close it and open it again")
 
     async def _follow(self, session: str | None, page: str, *, late: bool = False) -> None:
         """Records a tab, or a frame or worker in it, and lets it go on when Chrome held it for that."""
@@ -210,14 +223,11 @@ class WindowRecording:
                 self.chrome.call("Runtime.runIfWaitingForDebugger", {}, session),
             )
         except DevToolsError:
-            # The first tab's failure ends the capture. For a later one, unless it only closed, the user is told.
-            await asyncio.sleep(0.5)
-            if self._started and session == self.tabs.get(page) and not self.chrome.closed.is_set():
-                warn("a tab could not be recorded in full: close it and open it again")
+            await self._warn_unrecorded(page, session)
             raise
         if session == self.tabs.get(page):
             self._recording.add(session)
-            self._started = True
+            self.started = True
         if late and (missed := await self.recorder.add_loaded_document(session)):
             # Not reloaded here: that could break a sign-in under way in it.
             print(f"a tab loaded before rae could follow it, reload it to record all of it: {urlsplit(missed).hostname}")
@@ -319,6 +329,12 @@ class WindowRecording:
         return task
 
     def _event(self, method: str, given: dict[str, Any], session: str | None) -> None:
+        # Chrome may announce a restored tab at startup and attach it after recording begins.
+        if not self.own_chrome and not self.started and not session and method in ("Target.targetCreated", "Target.attachedToTarget"):
+            info = given["targetInfo"]
+            if info["type"] == "page" and info["url"] not in ("", "about:blank"):
+                self._restored.add(info["targetId"])
+
         if method.startswith("Network.") and session:
             self.recorder.event(method, given, session)
         elif method == "Target.attachedToTarget":
@@ -328,10 +344,15 @@ class WindowRecording:
                 if page:
                     self._do(self._follow(given["sessionId"], page))
             elif not self.own_chrome:
-                self.tabs[info["targetId"]] = given["sessionId"]
-                self._pages[info["targetId"]] = info["url"]
-                late = not given.get("waitingForDebugger")
-                self._following[info["targetId"]] = self._do(self._follow(given["sessionId"], info["targetId"], late=late))
+                target, attached = info["targetId"], given["sessionId"]
+                if target in self._restored:
+                    if given.get("waitingForDebugger"):
+                        self._do(self.chrome.call("Runtime.runIfWaitingForDebugger", {}, attached))
+                    return
+                self.tabs[target] = attached
+                self._pages[target] = info["url"]
+                late = self.started and not given.get("waitingForDebugger")
+                self._following[target] = self._do(self._follow(attached, target, late=late))
         elif method == "Target.targetCreated" and self.own_chrome and self.windows:
             info = given["targetInfo"]
             if info["type"] == "page" and info["targetId"] not in self._recorded:

@@ -31,6 +31,7 @@ KINDS = {
     "resume": "a resumed run",
     "session": "the interactive session",
     "run": "a generated client",
+    "check": "a client check",
 }
 SUPPORTED: frozenset[str] = frozenset({"engineer"})
 """The kinds of run that hold to the policy end to end. A kind joins only with its own tests of the guarantees.

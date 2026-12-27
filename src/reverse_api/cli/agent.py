@@ -175,7 +175,7 @@ def agent(
         # results, so it implies --json (and therefore --no-interactive).
         with _quiet_consoles_for_json() as real_stdout:
             payload = build_dry_run_payload(
-                prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless
+                prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless, max_cost=max_cost
             )
         real_stdout.write(json.dumps(payload) + "\n")
         real_stdout.flush()

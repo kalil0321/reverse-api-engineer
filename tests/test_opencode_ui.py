@@ -198,6 +198,12 @@ class TestOpenCodeUI:
         assert "5,000" in output
         assert "0.15" in output
 
+    def test_session_summary_keeps_tokens_when_cost_is_unknown(self):
+        ui, console = self._make_ui()
+        ui.session_summary({"input_tokens": 123, "cost": None})
+        output = console.file.getvalue()
+        assert "123" in output and "$" not in output
+
     def test_session_summary_empty(self):
         """Session summary with no usage is silent."""
         ui, console = self._make_ui()

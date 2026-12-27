@@ -23,7 +23,9 @@ rae refuse `check` quand [l’isolation](/docs/configuration/isolated-runs) est 
 reverse-api-engineer run abc123def456 --ls
 ```
 
-Utilisez l’identifiant exact d’une exécution ou un terme de recherche qui ne donne qu’un résultat. Si l’exécution comporte plusieurs fichiers, choisissez-en un avec `-f` ou `--file`. Placez les arguments pris en charge par le client après `--`.
+Utilisez l’identifiant exact d’une exécution ou un terme de recherche qui ne donne qu’un résultat.
+Par défaut, `check` lance le client enregistré pour cette exécution. Choisissez un autre fichier avec `-f` ou `--file`.
+Placez les arguments pris en charge par le client après `--`.
 
 Gardez le même nom de fichier et le même ordre des arguments. Si vous changez un argument, vous démarrez une comparaison distincte. Vous pouvez ainsi suivre deux recherches indépendamment.
 
@@ -49,7 +51,8 @@ reverse-api-engineer check abc123def456 --file api_client.py --json
 | --- | --- |
 | `schema_version`, `status`, `run_id`, `script_path` | Format du résultat, statut et identification du client. |
 | `checked_at`, `compared_with` | Date et heure de la vérification et référence utilisée, le cas échéant. |
-| `count`, `added`, `removed`, `new_items` | Nombre actuel d’éléments, changements par identifiant et jusqu’à 20 nouveaux enregistrements avec leurs données. |
+| `count`, `previous_count` | Nombre actuel d’éléments et nombre de référence en cas de comparaison. |
+| `added`, `removed`, `new_items` | Changements par identifiant et jusqu’à 20 nouveaux enregistrements avec leurs données. |
 | `findings`, `error`, `error_kind` | Chaque anomalie comporte un `code` et un `message`. Les champs d’erreur décrivent les échecs. |
 
 ## Accepter un changement attendu
@@ -70,7 +73,9 @@ L’option `--accept` enregistre toute réponse comparable, même vide. Les anom
 
 ## Précisions
 
-Pour un objet, rae privilégie les listes qui contiennent des enregistrements, puis choisit la plus longue. Un objet sans liste compte pour un élément. Les vérifications suivantes utilisent la même clé.
+Si un objet ne contient qu’une erreur, la vérification échoue même si le client se termine avec le code 0.
+Pour les autres objets, rae privilégie les listes qui contiennent des enregistrements, puis choisit la plus longue.
+Un objet sans liste compte pour un élément. Les vérifications suivantes utilisent la même clé.
 
 ### Qu’est-ce qui déclenche un signalement ?
 
@@ -79,7 +84,7 @@ rae vérifie les champs renseignés dans au moins la moitié des lignes de la r�
 | Code | Déclencheur |
 | --- | --- |
 | `no_items` | Une liste qui contenait des éléments est désormais vide. |
-| `fewer_items` | La liste n’est pas vide, mais son nombre d’éléments a diminué de plus de 50 %. |
+| `fewer_items` | La liste n’est pas vide, mais son nombre d’éléments a diminué d’au moins 50 %. |
 | `field_gone` | Le champ n’a plus aucune valeur. |
 | `field_emptier` | La proportion de lignes où le champ est renseigné est tombée sous la moitié de sa valeur dans la référence. |
 | `field_changed` | Un type qui représentait au moins 90 % des valeurs renseignées en représente désormais moins de la moitié. |

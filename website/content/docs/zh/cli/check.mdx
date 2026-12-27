@@ -23,7 +23,8 @@ reverse-api-engineer check abc123def456 --file api_client.py
 reverse-api-engineer run abc123def456 --ls
 ```
 
-输入完整的运行 ID 或能唯一匹配某次运行的搜索词。如果有多个文件，用 `-f` 或 `--file` 指定一个。把 client 支持的参数放在 `--` 后面。
+输入完整的运行 ID 或能唯一匹配某次运行的搜索词。`check` 默认使用该次运行记录的 client。
+用 `-f` 或 `--file` 指定其他文件。把 client 支持的参数放在 `--` 后面。
 
 请使用相同的文件名，并保持参数顺序一致。改动参数会开始一组新的比较，这样你就能分别跟踪两次不同的搜索。
 
@@ -49,7 +50,8 @@ reverse-api-engineer check abc123def456 --file api_client.py --json
 | --- | --- |
 | `schema_version`、`status`、`run_id`、`script_path` | 结果格式、状态和 client 标识。 |
 | `checked_at`、`compared_with` | 本次检查的时间和使用的基准（如有）。 |
-| `count`、`added`、`removed`、`new_items` | 当前记录数、按标识符统计的增删数量，以及最多 20 条实际新增的记录。 |
+| `count`、`previous_count` | 当前记录数和用于比较的基准记录数（如有）。 |
+| `added`、`removed`、`new_items` | 按标识符统计的增删数量，以及最多 20 条实际新增的记录。 |
 | `findings`、`error`、`error_kind` | 每条检查提示都包含 `code` 和 `message`。错误字段说明失败原因。 |
 
 ## 接受预期内的变化
@@ -70,7 +72,9 @@ reverse-api-engineer check abc123def456 --file api_client.py --accept --json
 
 ## 更多细节
 
-如果返回的是对象，rae 会优先考虑包含记录的列表，再从中选出最长的一个。如果对象里没有列表，整个对象算一条记录。后续检查会查找同一个键。
+如果对象只包含错误信息，即使 client 的退出码为 0，检查也会失败。
+对于其他对象，rae 会优先考虑包含记录的列表，再从中选出最长的一个。
+如果对象里没有列表，整个对象算一条记录。后续检查会查找同一个键。
 
 ### 什么情况会触发提示？
 
@@ -79,7 +83,7 @@ rae 会检查基准结果中至少有一半记录填了值的字段。null、空
 | 代码 | 触发条件 |
 | --- | --- |
 | `no_items` | 原本非空的列表变空了。 |
-| `fewer_items` | 列表仍有记录，但数量不到基准值的一半。 |
+| `fewer_items` | 列表仍有记录，但数量比基准值减少了至少一半。 |
 | `field_gone` | 这个字段在所有记录里都没有值了。 |
 | `field_emptier` | 这个字段有值的记录占比已降至不足基准值的一半。 |
 | `field_changed` | 某种类型在非空值中的占比原先至少为 90%，现在不到一半。 |

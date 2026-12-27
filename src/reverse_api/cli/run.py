@@ -68,6 +68,7 @@ def _run_script_machine_payload(
     list_scripts: bool,
     auto_install: bool,
     emit_event: CliEventEmitter,
+    prefer_recorded: bool = False,
 ) -> dict:
     """Run or list generated scripts without prompts and with JSON-safe stdout."""
     import shutil
@@ -103,6 +104,8 @@ def _run_script_machine_payload(
                 returncode=0,
             )
 
+        if prefer_recorded and file_name is None and (recorded := run.get("paths", {}).get("script_path")):
+            file_name = Path(recorded).name
         try:
             chosen = choose_script(scripts, file_name, run_id)
         except ScriptChoiceError as e:

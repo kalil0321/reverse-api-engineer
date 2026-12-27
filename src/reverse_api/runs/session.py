@@ -27,7 +27,11 @@ def run_output_dir(run: dict[str, Any] | None) -> str | None:
         return saved
     paths = run.get("paths")
     har_dir = paths.get("har_dir") if isinstance(paths, dict) else None  # <base>/har/<run_id>
-    return str(Path(har_dir).parent.parent) if isinstance(har_dir, str) and har_dir else None
+    if isinstance(har_dir, str) and har_dir:
+        folder = Path(har_dir)
+        if folder.parent.name == "har" and folder.name == run.get("run_id", folder.name):
+            return str(folder.parent.parent)
+    return None
 
 
 class SessionManager:

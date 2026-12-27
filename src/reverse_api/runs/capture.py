@@ -28,7 +28,17 @@ from ..ui.terminal import ERROR_CTA
 from . import context
 from .engineering import run_engineer
 from .naming import generate_run_id, get_timestamp
-from .records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
+from .records import (
+    client_paths,
+    default_output,
+    keep_session_cost,
+    output_for_run,
+    resume_point,
+    run_totals,
+    session_recorder,
+    session_sdk,
+    wants_local_copy,
+)
 
 console = Console()
 
@@ -252,7 +262,7 @@ def run_auto_capture(
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
     resume: dict[str, Any] | None = None,
     max_cost: float | None = None,
-    local_copy: bool = True,
+    local_copy: bool | None = None,
 ) -> dict[str, Any] | None:
     """Auto mode: LLM-driven browser automation + real-time reverse engineering.
 
@@ -260,7 +270,8 @@ def run_auto_capture(
     ``max_cost`` stops the run once it has spent that many USD; ``local_copy`` also leaves the client under ./scripts.
     """
     isolation.require("agent")
-    output_dir = output_dir or context.config_manager.get("output_dir")
+    output_dir = output_for_run(resume, output_dir)
+    local_copy = wants_local_copy(resume, local_copy) and (not resume or default_output(output_dir))
     if not prompt:
         raise click.UsageError("a prompt is required")
 
@@ -363,12 +374,13 @@ def run_auto_capture(
         output_language = context.config_manager.get("output_language", "python")
         from ..engines.base import configured_extras
 
+        enable_sync = local_copy and context.config_manager.get("real_time_sync", False)
         engineer = spec.agent_class()(
             run_id=run_id,
             prompt=prompt,
             output_dir=output_dir,
             agent_provider=agent_provider,
-            enable_sync=local_copy and context.config_manager.get("real_time_sync", False),
+            enable_sync=enable_sync,
             sdk=sdk,
             output_language=output_language,
             extras=configured_extras(context.config_manager),
@@ -384,7 +396,9 @@ def run_auto_capture(
         if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
             console.print(f" [red]error:[/red] {escape(refused['error'])}")
             return refused
-        engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed)
+        engineer.on_session = session_recorder(
+            run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed, local_copy=enable_sync
+        )
         if resume:
             engineer.resume_session, engineer.cost_before = resume_point(resume)
             # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
@@ -411,11 +425,10 @@ def run_auto_capture(
         # Update session with results; a resumed run that wrote no client keeps the one that works.
         if result:
             usage = result.get("usage", {})
-            missing = not outcome.stopped and _missing_client_error(result)
             context.session_manager.update_run(
                 run_id=run_id,
                 usage=run_totals(resume.get("usage") or {}, usage) if resume else usage,
-                paths={} if missing and has_client(run_id) else {"script_path": result.get("script_path")},
+                paths=client_paths(run_id, result, failed=bool(outcome.stopped or _missing_client_error(result))),
             )
             keep_session_cost(run_id, engineer.cost_before, usage)
         elif outcome.usage:

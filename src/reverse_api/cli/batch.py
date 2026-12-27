@@ -17,7 +17,7 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -131,10 +131,7 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
 
 
 _UNITS = 10_000  # to the dollar: whole ones, so that the shares of a batch never add up to more than its budget
-
-
-def _units(usd: float, rounding: str) -> int:
-    return int((Decimal(str(usd)) * _UNITS).to_integral_value(rounding))
+_CENT = _UNITS // 100
 
 
 @dataclass
@@ -145,8 +142,21 @@ class Budget:
     total: float | None
     per_run: float | None
     waiting: int
-    _spent: int = 0
+    _spent: Decimal = Decimal(0)
+    _unreported: int = 0
     _held: dict[int, int] = field(default_factory=dict)
+
+    def available_units(self) -> int:
+        remaining = Decimal(str(self.total or 0)) - self._spent
+        return int(remaining * _UNITS) - self._unreported - sum(self._held.values())
+
+    def wait_for_settlement(self) -> bool:
+        return bool(self._held) and self.available_units() < _CENT
+
+    def shortage(self) -> str:
+        if self.total is not None and self._spent >= Decimal(str(self.total)):
+            return "the batch has spent its budget"
+        return "less than one cent is available from the batch budget"
 
     def share(self, index: int) -> float | None:
         """The most run ``index`` may spend: None without a limit, 0 when nothing is left for it."""
@@ -154,18 +164,23 @@ class Budget:
         self.waiting -= 1
         if self.total is None:
             return self.per_run
-        share = max(0, _units(self.total, ROUND_FLOOR) - self._spent - sum(self._held.values())) // max(left, 1)
-        if share < _UNITS // 100:  # under a cent, too little for a model call
+        available = self.available_units()
+        if available < _CENT:
             return 0.0
-        if self.per_run is not None:
-            share = min(share, max(1, _units(self.per_run, ROUND_FLOOR)))
+        share = max(_CENT, available // max(left, 1))
+        if self.per_run is not None and self.per_run < share / _UNITS:
+            self._held[index] = math.ceil(Decimal(str(self.per_run)) * _UNITS)
+            return self.per_run
         self._held[index] = share
         return share / _UNITS
 
     def settle(self, index: int, cost: float | None) -> None:
         """A run that did not say what it cost is taken to have spent its share."""
         held = self._held.pop(index, 0)
-        self._spent += held if cost is None else _units(cost, ROUND_CEILING)
+        if cost is None:
+            self._unreported += held
+        else:
+            self._spent += Decimal(str(cost))
 
 
 @dataclass(frozen=True)
@@ -355,7 +370,9 @@ class Batch:
         job = self.jobs[index]
         share = self.budget.share(index)
         if share == 0.0:
-            self._finish(index, self._failure(job, "not started: the batch has spent its budget", "budget_exceeded"), 0.0, None)
+            payload = self._failure(job, f"not started: {self.budget.shortage()}", "budget_exceeded")
+            payload["usage"] = {"total_cost_usd": 0.0}
+            self._finish(index, payload, 0.0, None)
             return
         env = os.environ.copy()
         if self._own_servers:
@@ -408,7 +425,8 @@ class Batch:
         queue = iter(range(len(self.jobs)))
 
         async def work() -> None:
-            for index in queue:
+            # A worker holding a share will take the next site once it returns the change.
+            while not self.budget.wait_for_settlement() and (index := next(queue, None)) is not None:
                 await self._run(index)
 
         async with asyncio.TaskGroup() as workers:  # stopped, it waits for every run to be stopped too
@@ -427,6 +445,7 @@ class Batch:
     def summary(self, interrupted: bool) -> dict[str, Any]:
         done = list(self.results.values())
         ok = sum(1 for r in done if succeeded(r))
+        unpriced = any(isinstance(usage := r.get("usage"), dict) and usage.get("total_cost_usd", 0) is None for r in done)
         return {
             "event": "summary",
             "schema_version": AGENT_JSON_SCHEMA_VERSION,
@@ -437,7 +456,7 @@ class Batch:
             "not_run": len(self.jobs) - len(done),
             "outcomes": dict(Counter(r["outcome"] for r in done)),
             "with_warnings": sum(1 for r in done if r.get("warnings")),
-            "total_cost_usd": round(sum(_cost(r) or 0.0 for r in done), 4),
+            "total_cost_usd": None if unpriced else round(sum(_cost(r) or 0.0 for r in done), 4),
             "interrupted": interrupted,
             "results_path": str(self.folder / "results.jsonl"),
         }

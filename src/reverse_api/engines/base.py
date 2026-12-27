@@ -45,10 +45,7 @@ NON_INTERACTIVE_ASK_USER_MESSAGE = (
 # For the backends that have the report_client_verified tool: whether the client works is told by the agent, since a shell
 # command cannot say reliably that it ran the client.
 REPORT_CLIENT_VERIFIED_INSTRUCTION = (
-    "\n\nOnce you have confirmed the generated client actually works via a "
-    "real live execution against the target, call the `report_client_verified` "
-    "tool to report that. Call it only after a genuine successful "
-    "run you have actually observed — never before, and never speculatively. "
+    "\n\nCall `report_client_verified` only after you have seen the client succeed on a live read. "
     "If a run report was asked for, write it first: the tool reads it. When the tool "
     "answers that something is left to do, do it and call the tool again."
 )
@@ -191,13 +188,16 @@ class BaseEngineer(ABC):
 
     def _over_budget(self) -> bool:
         """Whether the run has spent its budget, from the cost reported so far."""
-        if self.max_cost is not None and float(self.usage_metadata.get("estimated_cost_usd") or 0) >= self.max_cost:
+        cost = self.usage_metadata.get("estimated_cost_usd", 0)
+        if self.max_cost is not None and (cost is None or float(cost) >= self.max_cost):
             self.budget_exceeded = True
         return self.budget_exceeded
 
     def _budget_error(self) -> str:
-        spent = float(self.usage_metadata.get("estimated_cost_usd") or 0)
-        return f"stopped at the run's budget of ${self.max_cost:g} (spent ${spent:.2f})"
+        spent = self.usage_metadata.get("estimated_cost_usd", 0)
+        if spent is None:
+            return "stopped because the model cost is unknown and --max-cost cannot be enforced"
+        return f"stopped at the run's budget of ${self.max_cost:g} (spent ${float(spent):.2f})"
 
     @property
     def _report_path(self) -> Path | None:
@@ -349,12 +349,13 @@ class BaseEngineer(ABC):
         """What to write and how to run it, for the run's language. Common to every engine."""
         from ..prompts import load
 
+        instructions = load("partials/_writes") + "\n"
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
         if self.sandboxed:
             work_dir += load("partials/_sandbox", scripts_dir=str(self.scripts_dir), work_dir=str(self.work_dir))
         receipt = load("partials/_receipt", scripts_dir=str(self.scripts_dir)) if self.receipt else ""
 
-        instructions = load(
+        instructions += load(
             f"partials/_language_{self.output_language}",
             scripts_dir=str(self.scripts_dir),
             client_filename=self._get_client_filename(),

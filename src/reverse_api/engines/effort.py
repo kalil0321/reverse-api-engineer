@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 SETTINGS = {"claude": "claude_effort", "codex": "codex_effort", "antigravity": "antigravity_thinking_level"}
 """The setting that holds each SDK's effort; the other SDKs take none."""
 LEVELS = {
@@ -10,12 +12,12 @@ LEVELS = {
     "antigravity": ("minimal", "low", "medium", "high", "xhigh"),
 }
 
-_chosen: dict[str, str] = {}
+_chosen: dict[str, str | None] = {}
 """By setting: a session can go on to another SDK, whose levels are not the same."""
 
 
-def choose(sdk: str, level: str) -> None:
-    """The effort of this process's runs on ``sdk``, over the saved one."""
+def choose(sdk: str, level: str | None) -> None:
+    """Use this level for the session, or the model default for None, over the saved one."""
     _chosen[SETTINGS[sdk]] = level
 
 
@@ -25,8 +27,8 @@ def forget(*settings: str) -> None:
         _chosen.pop(setting, None)
 
 
-def chosen_for(setting: str) -> str | None:
-    return _chosen.get(setting)
+def chosen_for(setting: str, default: Any = None) -> Any:
+    return _chosen.get(setting, default)
 
 
 def levels_of(sdk: str, model: str) -> tuple[str, ...]:
@@ -39,6 +41,12 @@ def levels_of(sdk: str, model: str) -> tuple[str, ...]:
     if sdk == "claude" and model.startswith("claude-opus-4-5"):
         return levels[:3]
     return levels
+
+
+def claude_level(model: str | None, level: str) -> str:
+    """Claude uses high when a model with effort lacks the selected level."""
+    levels = levels_of("claude", model or "")
+    return "high" if levels and level not in levels else level
 
 
 def refusal(sdk: str, model: str | None, level: str) -> str | None:

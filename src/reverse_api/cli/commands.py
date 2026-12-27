@@ -245,7 +245,7 @@ Exit codes:
 )
 @click.argument("identifier")
 @click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
-@click.option("--file", "-f", "file_name", default=None, help="Script filename to check (e.g. api_client.py).")
+@click.option("--file", "-f", "file_name", default=None, help="Script to check. Defaults to the client recorded for the run.")
 @click.option("--accept", is_flag=True, help="Take this answer as the good one from now on.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")
 def check_script(identifier: str, script_args: tuple[str, ...], file_name: str | None, accept: bool, as_json: bool) -> None:

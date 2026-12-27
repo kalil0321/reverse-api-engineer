@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -163,14 +164,17 @@ def usage_of(record: dict[str, Any]) -> dict[str, float]:
     def number(value: object) -> float:
         return float(value) if isinstance(value, int | float) else 0.0
 
-    return {
+    usage = {
         "input": number(tokens.get("input")),
         "output": number(tokens.get("output")),
         "reasoning": number(tokens.get("reasoning")),
         "cache_read": number(cache.get("read")),
         "cache_write": number(cache.get("write")),
-        "cost": number(record.get("cost")),
     }
+    cost = record.get("cost")
+    if isinstance(cost, int | float) and not isinstance(cost, bool) and 0 <= cost <= sys.float_info.max:
+        usage["cost"] = float(cost)
+    return usage
 
 
 def content_text(content: object) -> str:

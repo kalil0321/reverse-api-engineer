@@ -311,7 +311,7 @@ class ConfigManager:
 
     def get(self, key: str, default: Any = None) -> Any:
         """Get a configuration value; an effort chosen for this process comes before the saved one."""
-        return effort.chosen_for(key) or self.config.get(key, default)
+        return effort.chosen_for(key, self.config.get(key, default))
 
     def set(self, key: str, value: Any) -> None:
         """Set a configuration value and save."""
