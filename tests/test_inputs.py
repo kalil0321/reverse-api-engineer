@@ -269,7 +269,7 @@ def test_an_address_a_browser_opens(url):
 
 
 NOT_OPENED = ["file:///etc/hosts", "ftp://a.example", "javascript:alert(1)", "https://", "https://a b.example", "https://a.example:99999", "https://--json"]
-NO_HOST = ["https://a|b.example", "https://%20/", "https://a%2fb.example", "https://a b\\@c.example/", "https://a.example/a\nb"]
+NO_HOST = ["https://a|b.example", "https://%20/", "https://a%2fb.example", "https://a b\\@c.example/", "https://\\a%20b.example/", "https://a.example/a\nb"]
 
 
 @pytest.mark.parametrize("url", [*NOT_OPENED, *NO_HOST, "https://a.example:x", "https://a.example:0", "https://[::1", "https://a.example/\0"])
