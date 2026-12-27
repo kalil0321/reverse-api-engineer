@@ -39,6 +39,7 @@ SETTINGS = (
     ("output_language", "output language", "choice"),
     ("generate_cli", "also write a cli", "toggle"),
     ("generate_mcp", "also write an mcp server", "toggle"),
+    ("generate_receipt", "permission and limits in the readme", "toggle"),
     ("output_dir", "output directory", "text"),
     ("real_time_sync", "real-time sync", "toggle"),
     ("editor", "open files with", "choice"),

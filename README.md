@@ -143,6 +143,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
   "real_time_sync": true,
   "generate_cli": false,
   "generate_mcp": false,
+  "generate_receipt": true,
   "sandbox": false,
   "sdk": "claude"
 }
@@ -161,6 +162,7 @@ Settings live in `~/.reverse-api/config.json` and can be edited via `/settings` 
 - **Ollama through OpenCode**: choose provider `ollama` in `/settings`; RAE starts an installed Ollama daemon if needed, lists only installed models with tool calling and 64k+ context, and supplies OpenCode's provider config inline. Models are never downloaded silently. Override with `RAE_OLLAMA_BASE_URL` or `RAE_OLLAMA_AUTO_START=0`.
 - **Output language**: `python`, `javascript`, `typescript`, `go`, `java`, `csharp`, `php`, `ruby`, `c`, or `powershell`. C needs a POSIX toolchain (`cc`, libcurl headers) — macOS/Linux, or WSL/MSYS2 on Windows. PowerShell needs `pwsh` 7+ (PowerShell Core, not Windows PowerShell 5.1). Its runner executes the generated `Example.ps1` beside `api_client.psm1`; argument overrides are not supported. Edit the example or import the module to call its exported functions with your own arguments.
 - **A CLI and an MCP server**: with `generate_cli` and `generate_mcp` (or `/settings`), a Python, JavaScript or TypeScript run also writes `cli.<ext>`, one subcommand per operation with JSON output, and `mcp_server.<ext>`, one tool per operation over stdio with the official MCP SDK, both on top of the client and its `.env`, and tests them. The server only reads unless you set its `<PREFIX>_MCP_ALLOW_WRITES=1`, and the README it writes shows how to register it (`claude mcp add ...`). Run the CLI with `rae run <run_id> --file cli.py -- <subcommand>`. The settings apply to new runs; a resumed conversation keeps the brief it started with.
+- **Permission and limits**: the agent ends each client's README with what it saw and what the client does: the data it reads, what robots.txt says, its pace, when it stops, the User-Agent it sends, what it changes and the personal data it returns. What only you can say, such as whether you have permission, is left for you to confirm. An isolated run, which sees no page, leaves robots.txt to you too. `generate_receipt` (or `/settings`) turns it off for new runs.
 
 ### Isolated runs
 
