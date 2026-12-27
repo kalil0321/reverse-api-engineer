@@ -707,6 +707,22 @@ async def test_answers_still_coming_are_kept(tmp_path):
     assert stream["response"]["content"] == {"size": 2, "mimeType": "x-unknown", "text": "aGk=", "encoding": "base64"}
 
 
+async def test_a_binary_body_is_said_to_be_base64(tmp_path):
+    chrome = FakeChrome({})
+    posted = {"1": {"postData": "/wA=", "base64Encoded": True}, "2": {"postData": "q=1", "base64Encoded": False}}
+
+    async def call(method, params=None, session=None, timeout=0):
+        return posted[params["requestId"]] if method == "Network.getRequestPostData" else {}
+
+    chrome.call = call
+    traffic = await Traffic(chrome).follow("s")
+    for number in posted:
+        traffic.ask(number, request={"hasPostData": True})
+    upload, form = (entry["request"] for entry in await traffic.entries(tmp_path))
+    assert upload["postData"] == {"mimeType": "", "text": "/wA=", "params": [], "encoding": "base64"} and upload["bodySize"] == 2
+    assert form["postData"] == {"mimeType": "", "text": "q=1", "params": []} and form["bodySize"] == 3
+
+
 async def test_a_frame_in_a_process_of_its_own_keeps_its_document(tmp_path):
     chrome = FakeChrome({})
 
