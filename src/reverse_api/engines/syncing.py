@@ -136,8 +136,12 @@ class ClientSync:
         name, self._unopened = self._unopened, None
         if name:
             late = threading.Thread(target=self.open_late, args=(name,), daemon=True)
-            late.start()
-            late.join(timeout=max(0.0, deadline - time.monotonic()))
+            try:
+                late.start()
+            except RuntimeError as e:  # the system has no thread left
+                self.failed(e)
+            else:
+                late.join(timeout=max(0.0, deadline - time.monotonic()))
         with self._lock:
             self._closed = True  # a folder that opens later stops at once
             watcher, self.watcher = self.watcher, None

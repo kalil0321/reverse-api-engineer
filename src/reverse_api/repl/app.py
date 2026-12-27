@@ -77,6 +77,7 @@ class Session:
         self.worker: threading.Thread | None = None
         self.update_checked = False
         self.left_at: float | None = None  # when the user asked to leave
+        self.killed_at: float | None = None  # when a kill or the terminal closing did: nobody may be there since
         self.printed: int | None = None  # how much of the transcript the terminal has, once the user left
         self.buf.on_text_changed += self.menus.reset_palette
         self.buf.on_text_changed += self.screen.drop_selection
@@ -453,22 +454,6 @@ class Session:
         st.cost, st.tokens, st.step, self.bridge.cost_base = 0.0, 0, 0, 0.0
         st.last_client, st.client_name, st.host, st.run_id = None, "", "", None
 
-    def wait_for_run(self, timeout: float = 60, told: Callable[[], Any] = lambda: None) -> None:
-        """After quitting: let a stopped run close its SDK session, sync its files and save its history. ``told`` is
-        called once the user knows what ctrl+c would lose: from then on it stops the wait."""
-        worker = self.worker
-        if worker is None:
-            return
-        now = time.monotonic()
-        worker.join(max(0.0, min(timeout, (self.left_at or now) + 0.5 - now)))
-        if not worker.is_alive():
-            return
-        with contextlib.suppress(OSError, UnicodeError):  # a closed terminal does not cut the run short
-            print(" saving the run… ctrl+c leaves now and can lose it", file=self.real_err, flush=True)
-        with contextlib.suppress(KeyboardInterrupt):  # the transcript still prints
-            told()
-            worker.join(timeout)
-
     def end_worker(self) -> None:
         """Asks the open run to end, whatever it is doing. Asked again, it leaves the run's cleanup alone."""
         self.left_at = self.left_at or time.monotonic()
@@ -480,6 +465,10 @@ class Session:
             if self.st.run_open:
                 self.bridge.stopping = True
                 self.bridge.follow_ups.put(None)  # also when it is not said to wait: a message may never have reached it
+
+    def quit_on_kill(self) -> None:
+        self.killed_at = time.monotonic()
+        self.quit()
 
     def quit(self) -> None:
         self.end_worker()
@@ -499,7 +488,7 @@ class Session:
         for name in ("SIGTERM", "SIGHUP"):
             if hasattr(signal, name):
                 with contextlib.suppress(NotImplementedError, RuntimeError):
-                    self.loop.add_signal_handler(getattr(signal, name), self.quit)
+                    self.loop.add_signal_handler(getattr(signal, name), self.quit_on_kill)
         sys.stdout = sys.stderr = cast(IO[str], self.capture)
         # The SDK warns once that bypassPermissions shadows can_use_tool; it is not for the user.
         warnings.filterwarnings("ignore", message=".*can_use_tool.*")
@@ -516,9 +505,9 @@ class Session:
             self.view.flush_live()
         console = Console(force_terminal=sys.stdout.isatty(), highlight=False, theme=THEME)
         if self.printed is None:
-            self.printed = 0
             for line in self.view.header_text():
                 console.print(line)
+            self.printed = 0
         for item in self.transcript.items[self.printed :]:
             renderable: RenderableType = Text.from_ansi(item.text) if isinstance(item, Raw) else item
             console.print(renderable)
