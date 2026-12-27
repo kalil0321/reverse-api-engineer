@@ -1,6 +1,6 @@
 import { siClaude, siCursor, siGithubcopilot } from 'simple-icons';
 
-/* Real brand logos for the AI coding agents rae can drive. Logos come from
+/* Real brand logos for the coding agents rae can drive. Logos come from
    simple-icons (monochrome single-path silhouettes rendered at currentColor).
    OpenCode isn't in simple-icons, so it gets a small custom-drawn glyph.
 
@@ -31,7 +31,7 @@ export const AGENTS: Agent[] = [
   {
     key: 'cursor',
     name: 'Cursor',
-    note: 'The AI code editor',
+    note: 'The code editor',
     href: 'https://cursor.com',
     hex: '#111111',
     icon: siCursor,
