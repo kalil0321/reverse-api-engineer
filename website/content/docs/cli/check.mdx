@@ -23,7 +23,8 @@ rae refuses `check` when [isolation](/docs/configuration/isolated-runs) is on.
 reverse-api-engineer run abc123def456 --ls
 ```
 
-Use an exact run ID or a unique search term. If the run has several files, choose one with `-f` or `--file`. Put supported client arguments after `--`.
+Use an exact run ID or a unique search term. By default, `check` runs the client recorded for the run.
+Choose another file with `-f` or `--file`. Put supported client arguments after `--`.
 
 Use the same filename and keep the arguments in the same order. Changing an argument starts a separate comparison, so you can track two searches independently.
 
@@ -49,7 +50,8 @@ reverse-api-engineer check abc123def456 --file api_client.py --json
 | --- | --- |
 | `schema_version`, `status`, `run_id`, `script_path` | Result format, status and client identity. |
 | `checked_at`, `compared_with` | Time of this check and the baseline it used, if any. |
-| `count`, `added`, `removed`, `new_items` | Current count, changes by identifier and up to 20 actual new records. |
+| `count`, `previous_count` | Current count and the count from the last good check, if compared. |
+| `added`, `removed`, `new_items` | Changes by identifier and up to 20 actual new records. |
 | `findings`, `error`, `error_kind` | Each finding has a `code` and `message`. The error fields describe failures. |
 
 ## Accept an expected change
@@ -70,7 +72,9 @@ reverse-api-engineer check abc123def456 --file api_client.py --accept --json
 
 ## Details
 
-For an object, rae prefers lists containing records, then picks the longest list. An object without a list counts as one item. Later checks look under the same key.
+An object containing only an error fails the check, even if the client exits with code 0.
+For other objects, rae prefers lists containing records, then picks the longest list.
+An object without a list counts as one item. Later checks look under the same key.
 
 ### What triggers a finding?
 
@@ -79,7 +83,7 @@ rae checks fields that had values in at least half the baseline rows. Nulls, emp
 | Code | Trigger |
 | --- | --- |
 | `no_items` | A nonempty list became empty. |
-| `fewer_items` | The list still has items, but fewer than half as many as before. |
+| `fewer_items` | The list still has items, but the count dropped by at least half. |
 | `field_gone` | No values remain for the field. |
 | `field_emptier` | The share of rows with a value fell below half its share in the baseline. |
 | `field_changed` | A type that made up at least 90% of filled values now makes up less than half. |

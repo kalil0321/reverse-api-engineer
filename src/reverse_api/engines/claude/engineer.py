@@ -269,7 +269,7 @@ class ClaudeEngineer(BaseEngineer):
             elif isinstance(message, ResultMessage):
                 if self.usage_metadata or isinstance(message.total_cost_usd, (int, float)):
                     self._settle_cost(message)
-                if message.subtype == "error_max_budget_usd":
+                if message.subtype == "error_max_budget_usd" or self._over_budget():
                     self.budget_exceeded = True
                     self.ui.error(self._budget_error())
                     self.message_store.save_error(self._budget_error())
@@ -313,7 +313,7 @@ class ClaudeEngineer(BaseEngineer):
 
     async def _missing_report(self, client: ClaudeSDKClient, last_result: dict[str, Any]) -> dict[str, Any]:
         """Asks for the report of a run that stopped without one, as a blocked agent does; its reason is worth the turn."""
-        if self._report_path is None or self._report_path.exists() or self._over_budget():
+        if self._report_path is None or self._report_path.exists():
             return last_result
         ask = _REPORT_MISSING.format(path=self._report_path)
         try:
@@ -381,7 +381,7 @@ class ClaudeEngineer(BaseEngineer):
                     return None
                 last_result = await self._missing_report(client, last_result)
 
-                while True:
+                while not self.budget_exceeded:
                     follow_up = await self._prompt_follow_up()
                     if not follow_up:
                         return last_result
@@ -396,13 +396,12 @@ class ClaudeEngineer(BaseEngineer):
                         return last_result
                     if result is not None:
                         last_result = result
-                    elif self.budget_exceeded:
-                        return last_result
                     elif self._context_overflowed:
                         # The conversation exceeds the context window; every
                         # further query would fail the same way, so end the
                         # follow-up loop instead of offering another turn.
                         return last_result
+                return last_result
 
         except (asyncio.CancelledError, KeyboardInterrupt) as exc:
             # The runner keeps what the run had finished.

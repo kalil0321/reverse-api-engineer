@@ -20,6 +20,7 @@ from ..paths import get_har_dir
 from ..runs.naming import get_timestamp
 from .address import normalize_url
 from .chrome import user_chrome_socket
+from .devtools import DevToolsError
 from .launch import OwnChrome, chrome_program
 from .window import WindowRecording
 
@@ -98,14 +99,27 @@ class ManualBrowser:
             print("Chrome may ask to allow remote debugging: click Allow. Only the new window is recorded")
             socket = user_chrome_socket()
             here = urlsplit(socket).hostname in ("127.0.0.1", "localhost", "::1")  # else the prompt stays on this machine
-            recording = WindowRecording(socket, own_chrome=True, prompt=self.prompt if here else "")
-            return asyncio.run(recording.record(start_url, self.har_path, self._stop, accept_within=ACCEPT_WITHIN))
+            window = WindowRecording(socket, own_chrome=True, prompt=self.prompt if here else "")
+            return asyncio.run(window.record(start_url, self.har_path, self._stop, accept_within=ACCEPT_WITHIN))
+        first_error = None
         if program := chrome_program():
-            with OwnChrome(program, stop=self._stop) as address:
-                return asyncio.run(WindowRecording(address, own_chrome=False, prompt=self.prompt).record(start_url, self.har_path, self._stop))
-        from .chromium import record
+            recording = None
+            try:
+                with OwnChrome(program, stop=self._stop) as address:
+                    recording = WindowRecording(address, own_chrome=False, prompt=self.prompt)
+                    return asyncio.run(recording.record(start_url, self.har_path, self._stop))
+            except (OSError, RuntimeError, DevToolsError) as error:
+                if self._stop.is_set() or (recording and recording.started) or self.har_path.exists():
+                    raise
+                first_error = error
+        try:
+            from .chromium import record
 
-        return record(start_url, self.har_path, self._stop)
+            return record(start_url, self.har_path, self._stop)
+        except Exception as error:
+            if first_error:
+                raise first_error from error
+            raise
 
     def _save_metadata(self) -> None:
         metadata = {

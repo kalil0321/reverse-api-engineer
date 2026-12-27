@@ -160,14 +160,18 @@ def _write_json_stdout(real_stdout: TextIO, payload: dict, *, json_stream: bool)
     real_stdout.flush()
 
 
+def client_error(message: str, report: dict | None) -> str:
+    reason = (report or {}).get("reason")
+    if reason and not names_a_secret_header(reason):  # a cookie could be too short to be masked
+        return f"{message}: {reason}"
+    return message
+
+
 def _missing_client_error(result: dict) -> str | None:
     """A run can end without an SDK error yet write no client, e.g. when the agent stops on a browser it cannot reach."""
     script_path = result.get("script_path")
     if script_path and not Path(script_path).is_file():
-        reason = (result.get("report") or {}).get("reason")
-        if reason and names_a_secret_header(reason):  # what follows could be a cookie too short to be masked
-            reason = None
-        return f"the agent finished without writing a client at {script_path}" + (f": {reason}" if reason else "")
+        return client_error(f"the agent finished without writing a client at {script_path}", result.get("report"))
     return None
 
 

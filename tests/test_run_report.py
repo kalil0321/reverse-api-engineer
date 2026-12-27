@@ -460,6 +460,37 @@ async def test_claude_stops_at_the_budget_and_reports_what_it_spent(tmp_path):
     assert "budget of $0.5" in eng.ui.error.call_args.args[0]
 
 
+@pytest.mark.parametrize("costs,interactive", [([0.5], True), ([0.1, 0.6], True), ([0.1, 0.6], False)])
+async def test_a_successful_claude_result_at_the_limit_stops_further_turns(tmp_path, costs, interactive):
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from claude_agent_sdk import ResultMessage
+
+    eng = ClaudeEngineer(run_id="run1", har_path=tmp_path / "x.har", prompt="p", output_dir=str(tmp_path), interactive=interactive)
+    eng.ui = MagicMock()
+    eng.max_cost = 0.5
+    replies = iter(costs)
+
+    async def answers():
+        yield ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1, session_id="s", total_cost_usd=next(replies)
+        )
+
+    with (
+        patch("reverse_api.engines.claude.engineer.ClaudeSDKClient") as sdk,
+        patch.object(eng, "_run_prompts", return_value=("system", "start")),
+        patch.object(eng, "_prompt_follow_up", new_callable=AsyncMock, side_effect=["again", None]) as follow_up,
+    ):
+        client = sdk.return_value.__aenter__.return_value
+        client.query = AsyncMock()
+        client.receive_response = answers
+        await eng.analyze_and_generate()
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] == costs[-1]
+    assert client.query.await_count == len(costs)
+    assert follow_up.await_count == (len(costs) - 1 if interactive else 0)
+    assert "budget" in eng.ui.error.call_args.args[0]
+
+
 async def test_opencode_is_interrupted_at_the_budget(tmp_path, monkeypatch):
     from tests.fake_opencode import FakeOpenCode, pause, started, succeeded, usage
 
@@ -485,6 +516,35 @@ def test_a_budget_the_sdk_cannot_hold_is_refused_before_the_run(command):
     result = CliRunner().invoke(cli.main, [*command, "--json", "--max-cost", "1"])
     payload = json.loads(result.stdout.splitlines()[-1])
     assert result.exit_code == 2 and payload["error_kind"] == "misuse" and "codex" in payload["error"]
+
+
+@pytest.mark.parametrize("command", [["agent", "-p", "x", "--headless"], ["engineer", "run1"]])
+@pytest.mark.parametrize("sdk", ["cursor", "claude", "opencode"])
+def test_dry_run_checks_the_same_budget_as_the_run(command, sdk, monkeypatch):
+    from unittest.mock import patch
+
+    from click.testing import CliRunner
+
+    from reverse_api.cli import main
+    from reverse_api.engines.registry import budget_refusal
+
+    context.config_manager.set("sdk", sdk)
+    har = get_har_dir("run1", None) / "recording.har"
+    har.parent.mkdir(parents=True, exist_ok=True)
+    har.write_text("{}")
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    with patch("subprocess.run") as node:
+        node.return_value.stdout = "v22"
+        result = CliRunner().invoke(main, [*command, "--dry-run", "--max-cost", "1"])
+    payload = json.loads(result.stdout)
+    check = next(c for c in payload["checks"] if c["name"] == "max_cost")
+    refusal = budget_refusal(sdk, 1)
+    if refusal:
+        assert result.exit_code == 1 and payload["error_kind"] == "misuse"
+        assert check["status"] == payload["status"] == "error"
+        assert check["message"] == refusal["error"] and refusal["error"] in payload["error"]
+    else:
+        assert result.exit_code == 0 and check["status"] == payload["status"] == "ok"
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "x"])

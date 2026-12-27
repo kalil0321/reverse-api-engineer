@@ -190,6 +190,53 @@ def test_budget_holds_what_runs_may_still_spend():
     assert budget.share(3) == 0.0
 
 
+def test_small_shares_go_to_the_first_sites_and_can_be_reused():
+    budget = Budget(total=0.025, per_run=None, waiting=6)
+    assert budget.share(0) == budget.share(1) == 0.01
+    budget.settle(0, 0.005)
+    assert budget.share(2) == 0.01
+    assert budget.share(3) == 0
+
+
+def test_a_share_never_rounds_up_the_per_site_limit():
+    budget = Budget(total=0.01, per_run=0.00001, waiting=2)
+    assert budget.share(0) == 0.00001
+    budget.settle(0, 0)
+    assert budget.share(1) == 0.00001
+
+
+@pytest.mark.parametrize(
+    "total,paid,reason", [(0.005, 0, "cent"), (0.015, 0.01, "cent"), (0.01, 0.00999, "cent"), (0.01, 0.01, "has spent its budget")]
+)
+async def test_only_a_spent_budget_says_so(tmp_path, total, paid, reason, child):
+    jobs = read_jobs("a.example\nb.example", "jobs")
+    runs = batch.Batch(jobs, Options(None, None, True, 1, None, total), tmp_path, lambda _: None, lambda _: None)
+    if paid:
+        assert runs.budget.share(0) == 0.01
+        runs.budget.settle(0, paid)
+    await runs._run(1)
+    assert reason in runs.results[1]["error"]
+    assert runs.results[1]["cost_usd"] == 0
+
+
+def test_a_parallel_batch_reuses_a_cent_held_by_a_free_run(tmp_path, child, monkeypatch):
+    monkeypatch.setenv("CHILD_REPORTED_COST", "0")
+    sites = "badcost.example\nb.example\nc.example"
+    _, lines, _ = run(tmp_path, sites, "-j", "3", "--max-total-cost", "0.01")
+    assert [(url, cost) for what, url, cost, *_ in child() if what == "start"] == [
+        ("https://badcost.example", 0.01), ("https://b.example", 0.01)
+    ]
+    assert lines[2]["index"] == 2 and "has spent its budget" in lines[2]["error"]
+
+
+def test_an_unpriced_run_keeps_its_share_and_the_batch_total_unknown(tmp_path, child, monkeypatch):
+    monkeypatch.setenv("CHILD_REPORTED_COST", "null")
+    _, lines, _ = run(tmp_path, "badcost.example\nb.example", "-j", "1", "--max-total-cost", "0.01")
+    assert [url for what, url, *_ in child() if what == "start"] == ["https://badcost.example"]
+    assert lines[0]["cost_usd"] is None and lines[-1]["total_cost_usd"] is None
+    assert "has spent its budget" not in lines[1]["error"]
+
+
 @pytest.mark.parametrize(("total", "runs"), [(0.03, 3), (0.05, 3), (1.0, 7), (200.0198, 2), (0.07, 7)])
 def test_shares_never_add_up_to_more_than_the_budget(total, runs):
     budget = Budget(total=total, per_run=None, waiting=runs)

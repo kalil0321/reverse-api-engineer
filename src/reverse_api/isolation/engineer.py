@@ -5,8 +5,8 @@ that and the goal to a model on this machine in one request, and checks the file
 writes them. Nothing is run, and nothing is copied to ./scripts. The prompt, the observations and the answer stay in
 memory, and the run's history is left as it was.
 
-The client goes to an ``isolated`` folder of the run's scripts folder, replaced as a whole on each run, so a client
-written earlier without isolation is never touched or mixed with it.
+The client goes to an ``isolated`` folder of the run's scripts folder. A marker beside it identifies the folder
+rae can replace on the next run.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from .. import prompts
+from ..checks.secrets import _is_link, format_findings, scan_output_dir
 from ..engines.ollama.retry import attempts_suffix, request_with_retry, retry_suffix
 from ..engines.ollama.runtime import ollama_base_url
 from ..engines.opencode.client import HTTP_RETRY_ATTEMPTS, is_transient_http_status, retry_backoff_delay
@@ -319,26 +320,32 @@ def _files(answer: str, language: str) -> dict[str, str]:
     return out
 
 
-def _destination(run_id: str, output_dir: str | None) -> Path:
-    """The run's ``isolated`` folder, refused when it or the run's scripts folder is a link that could lead elsewhere."""
-    base = get_base_output_dir(output_dir) / "scripts"
-    scripts = base / run_id
-    for path in (base, scripts, scripts / FOLDER):
-        if path.is_symlink():
+def _marker(folder: Path) -> Path:
+    # A folder moved aside and replaced by another must not pass for ours.
+    info = folder.stat()
+    return folder.with_name(f"{FOLDER}.rae-{info.st_dev}-{info.st_ino}-{info.st_mtime_ns}")
+
+
+def _previous_marker(destination: Path) -> Path | None:
+    """Refuse links and unrecognized folders both before asking the model and before the swap."""
+    for path in (destination.parent.parent, destination.parent, destination):
+        if os.path.lexists(path) and _is_link(path.lstat()):
             raise Refused(f"{path} is a link, so rae does not write through it", "permission_denied")
-    if (scripts / FOLDER).exists() and not (scripts / FOLDER).is_dir():
-        raise Refused(f"{scripts / FOLDER} is not a folder", "permission_denied")
-    return scripts / FOLDER
+    if not destination.exists():
+        return None
+    marker = _marker(destination)
+    if not destination.is_dir() or not marker.is_file() or _is_link(marker.lstat()):
+        raise Refused(f"rae cannot confirm it wrote {destination}, so it will not replace it", "permission_denied")
+    return marker
 
 
 def _write(files: dict[str, str], destination: Path) -> Path:
     """The files in a staging folder beside ``destination``, scanned there alone, then swapped in for it as a whole."""
-    from ..checks.secrets import format_findings, scan_output_dir
-
+    old_marker = _previous_marker(destination)
     created = [d for d in (destination.parent.parent, destination.parent) if not d.exists()]
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".isolated-", dir=destination.parent))
-    previous = destination.parent / f".{FOLDER}-previous-{os.getpid()}"
+    previous = staging.with_suffix(".previous")
     written = False
     try:
         for name, content in files.items():
@@ -347,16 +354,23 @@ def _write(files: dict[str, str], destination: Path) -> Path:
         findings = scan_output_dir(client)
         if findings:
             raise Refused(format_findings(findings), "secret_in_output")
-        if destination.exists():
+        if old_marker != _previous_marker(destination):
+            raise Refused(f"{destination} changed during the run", "permission_denied")
+        if old_marker:
             os.replace(destination, previous)
         try:
             os.replace(staging, destination)
+            _marker(destination).touch(exist_ok=False)
         except OSError:
-            if previous.exists():
+            if not staging.exists():
+                os.replace(destination, staging)
+            if old_marker:
                 os.replace(previous, destination)
             raise
-        shutil.rmtree(previous, ignore_errors=True)
         written = True
+        if old_marker:
+            shutil.rmtree(previous, ignore_errors=True)
+            old_marker.unlink(missing_ok=True)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
@@ -383,7 +397,7 @@ def run(
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Engineers ``run_id`` under ``policy``. Returns the engineer's result, with an ``error`` and its kind when it
-    could not, and changes nothing but the run's ``isolated`` folder.
+    could not, and changes only the run's ``isolated`` folder and its marker.
 
     Every run writes a whole new client from the capture: there is no earlier conversation to continue."""
     emit = json_event_sink or (lambda event: None)
@@ -421,7 +435,8 @@ def _run(
         endpoint = local_endpoint(ollama_base_url())
     except ValueError as e:
         raise Refused(f"ollama_base_url must be an http address on this machine ({e})", "config_invalid") from e
-    destination = _destination(run_id, output_dir)
+    destination = get_base_output_dir(output_dir) / "scripts" / run_id / FOLDER
+    _previous_marker(destination)
     run_data = context.session_manager.get_run(run_id) or {}
     goal = prompt or str(run_data.get("prompt") or "Reverse engineer the captured API")
     language = str(context.config_manager.get("output_language", "python") or "python")

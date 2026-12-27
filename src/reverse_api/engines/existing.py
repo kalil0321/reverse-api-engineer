@@ -5,10 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..output.payload import client_error
 from ..paths import get_history_path
 from ..runs.session import SessionManager
 
 if TYPE_CHECKING:
+    from ..checks.report import RunNotes
     from .base import BaseEngineer
 
 
@@ -17,6 +19,26 @@ class ExistingClient:
 
     def __init__(self, engineer: BaseEngineer) -> None:
         self.engineer = engineer
+        self._before: tuple[int, int, int] | None = None
+
+    def _version(self) -> tuple[int, int, int] | None:
+        path = self.engineer.scripts_dir / self.engineer._get_client_filename()
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_mtime_ns, info.st_size, info.st_ino
+
+    def remember(self) -> None:
+        if self.engineer.is_fresh:
+            self._before = self._version()
+
+    def rewrite_error(self, notes: RunNotes | None = None) -> str | None:
+        """A fresh run must write its own client, even when its target already exists."""
+        if self._before is None or self._version() != self._before:
+            return None
+        path = self.engineer.scripts_dir / self.engineer._get_client_filename()
+        return client_error(f"the agent finished without rewriting {path}", (notes or self.engineer.run_notes()).report)
 
     def candidates(self) -> dict[str, Path]:
         """Return existing API client files keyed by language."""

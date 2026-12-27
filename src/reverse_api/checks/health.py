@@ -29,7 +29,8 @@ _QUOTED_CODE_RE = re.compile(r"(?m)^[ \t]+.*$")
 
 def items_of(output: str, last: dict[str, Any] | None = None) -> tuple[list[Any] | None, str | None]:
     """The items a client printed, and the key that holds them when it printed an object: a JSON list, one JSON value a
-    line, or the object's longest list of records. They are looked for where the ``last`` shape had them. None when it is no JSON."""
+    line, or the object's longest list of records. Look where the ``last`` shape had them. Return None for non-JSON output
+    and raise ValueError when the client reports only an error."""
     try:
         value = json.loads(output)
     except ValueError:
@@ -39,6 +40,8 @@ def items_of(output: str, last: dict[str, Any] | None = None) -> tuple[list[Any]
             return None, None
     if not isinstance(value, dict):
         return (value if isinstance(value, list) else None), None
+    if value.keys() <= {"error", "errors"} and (error := value.get("error") or value.get("errors")):
+        raise ValueError(error if isinstance(error, str) and error.strip() else "the client returned only an error")
     if last is not None:
         if last["listed_in"] is None:  # each object printed was an item
             return [value], None
@@ -124,7 +127,7 @@ def broken_since(before: dict[str, Any], now: dict[str, Any]) -> list[dict[str, 
     if not before["count"]:
         return []
     found = []
-    if now["count"] * 2 < before["count"]:
+    if now["count"] * 2 <= before["count"]:
         found.append(_finding("fewer_items", f"{now['count']} items came back, {before['count']} did before"))
     for name, was in before["fields"].items():
         had = sum(was.values())

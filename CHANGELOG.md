@@ -40,6 +40,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What was left of the documentation mode, which no command had started since `@docs` went. `show` no longer gives `output_mode`; a run it saved is still listed and shown.
 
 ### Fixed
+- If engineering fails or stops, `run` keeps using the last working client's path.
+- `engineer --fresh` reports an error with the agent's reason when it leaves an existing client unchanged.
+- `engineer` uses `-o`, then the run's folder, then `output_dir`. It skips the project copy when it reuses a custom folder.
+- `engineer --isolated` refuses to replace a folder it cannot identify as its own.
+- `check` rejects answers that contain only an error, even when the client exits successfully or you pass `--accept`.
+- `check` flags a loss of half the items or more and shows smaller drops even when items have no IDs.
+- In isolation, `check --json` returns the usual refusal instead of crashing.
+- `check` defaults to the client recorded for the run when several scripts exist. Use `--file` to choose another.
+- `agent --dry-run` and `engineer --dry-run` reject `--max-cost` when the selected SDK cannot enforce it.
+- A small `--max-total-cost` gives one cent to as many sites as it can in input order, reusing unspent shares.
+- `batch` keeps the exact per-site `--max-cost` when sharing a total budget, even below $0.0001.
+- Changing models leaves the saved effort alone, also when the new model does not take it.
+- Claude warns and uses `high` when a model with effort does not support the saved level.
+- OpenCode stops capped runs when spending is unknown and keeps the cost unknown in batch totals and history.
+- Claude stops at `--max-cost` after any result, even when the SDK reports success.
+- If the first request fails, a queued message returns to the input bar instead of starting a new paid run.
+- `/resume` keeps files out of the current project when the run had no local copy.
+- Manual mode tries Playwright's Chromium if rae's Chrome fails to start and shows the Chrome error if neither opens.
+- Manual mode skips pages Chrome restored from an earlier session and records new tabs and windows in rae's browser.
+- Manual mode warns when it cannot attach to a tab in the recording window.
+- In every mode, the agent is told to test site changes against recorded responses without repeating the action.
 - The agent is told to keep your name, email address, company and project out of the requests it makes and the clients it writes.
 - Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
 - The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.

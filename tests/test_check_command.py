@@ -41,6 +41,7 @@ def test_items_are_found_in_what_a_client_prints(output, count):
         (JOBS[:6], []),
         ([{**job, "url": job["url"] + "/new"} for job in JOBS], []),
         ([], ["no_items"]),
+        (JOBS[:5], ["fewer_items"]),
         (JOBS[:4], ["fewer_items"]),
         ([{**job, "salary": None} for job in JOBS], ["field_gone"]),
         ([{"title": job["title"], "url": job["url"]} for job in JOBS], ["field_gone"]),
@@ -127,6 +128,49 @@ def client(tmp_path):
         yield check
 
 
+def test_check_defaults_to_the_recorded_client_and_file_overrides_it(client, tmp_path):
+    folder = tmp_path / "scripts" / RUN
+    recorded = folder / "jobs.py"
+    recorded.write_text("print('[1, 2]')")
+    context.session_manager.update_run(RUN, paths={"script_path": str(recorded)})
+    for name in ("cli.py", "mcp_server.py", "example.py"):
+        (folder / name).write_text("print('[3]')")
+    code, result = client(JOBS)
+    assert (code, result["script_path"], result["count"]) == (0, str(recorded), 2)
+    code, other = client(JOBS, "--file", "example.py")
+    assert (code, other["script_path"], other["count"], other["compared_with"]) == (0, str(folder / "example.py"), 1, None)
+    run = CliRunner().invoke(main, ["run", RUN, "--json"])
+    assert run.exit_code == 1 and "--file" in json.loads(run.stdout)["error"]
+
+
+def test_a_missing_recorded_client_does_not_silently_run_another_file(client, tmp_path):
+    context.session_manager.update_run(RUN, paths={"script_path": str(tmp_path / "scripts" / RUN / "missing.py")})
+    code, result = client(JOBS)
+    assert (code, result["error_kind"]) == (2, "misuse") and "missing.py" in result["error"]
+    assert client(JOBS, "--file", "api_client.py")[0] == 0
+
+
+def test_losing_half_the_items_keeps_the_last_good_count(client):
+    client(JOBS)
+    for _ in range(2):
+        code, result = client(JOBS[:5])
+        assert (code, result["status"], result["removed"]) == (1, "changed", 5)
+        assert [f["code"] for f in result["findings"]] == ["fewer_items"]
+    code, result = client(JOBS[:6])
+    assert (code, result["status"], result["removed"], result["findings"]) == (0, "ok", 4, [])
+    assert client(JOBS[:6])[1]["removed"] == 0
+
+
+@pytest.mark.parametrize(("items", "exit_code"), [([1, 2], 0), (["a", "b"], 1)])
+def test_a_smaller_loss_is_visible_even_without_ids(client, tmp_path, items, exit_code):
+    client([1, 2, 3, 4])
+    code, result = client([1, 2, 3])
+    assert (code, result["status"], result["previous_count"], result["count"], result["removed"]) == (0, "ok", 4, 3, None)
+    (tmp_path / "scripts" / RUN / "api_client.py").write_text(f"print({json.dumps(items)!r})")
+    shown = CliRunner().invoke(main, ["check", RUN])
+    assert shown.exit_code == exit_code and "2 items, down from 3" in shown.stdout
+
+
 def test_a_site_that_changed_stays_changed_until_it_is_accepted(client):
     code, first = client(JOBS)
     assert (code, first["status"], first["compared_with"]) == (0, "ok", None)
@@ -163,6 +207,35 @@ def test_what_is_no_answer_is_never_kept(client, printed, exit_code, stderr, cod
     assert client(JOBS)[1]["compared_with"] is None
 
 
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ({"error": "HTTP 403 forbidden"}, "blocked"),
+        ({"error": "timed out"}, "unreachable"),
+        ({"errors": [{"message": "invalid request"}]}, "failed"),
+    ],
+)
+def test_an_error_alone_is_never_a_reference_even_on_exit_zero(client, answer, status):
+    code, result = client(answer)
+    assert (code, result["status"], result["count"]) == (1, status, None) and result["error"]
+    assert client({"jobs": JOBS})[1]["compared_with"] is None
+    code, result = client(answer, "--accept")
+    assert (code, result["status"]) == (1, status)
+    assert client({"jobs": JOBS})[1]["removed"] == 0
+
+
+def test_a_record_can_have_an_error_field(client):
+    code, result = client({"id": 1, "error": "HTTP 403 forbidden"})
+    assert (code, result["status"], result["count"]) == (0, "ok", 1)
+
+
+def test_a_structured_error_is_classified_without_printing_its_contents(client):
+    secret = fake_secret()
+    code, result = client({"error": {"status": 403, "token": secret}})
+    assert (code, result["status"]) == (1, "blocked")
+    assert result["error"] and secret not in json.dumps(result)
+
+
 def test_the_same_list_is_read_even_when_it_is_empty(client):
     client({"jobs": JOBS[:1], "tags": ["a", "b"]})
     code, result = client({"jobs": [], "tags": ["a", "b"]})
@@ -181,6 +254,10 @@ def test_an_accepted_list_may_have_another_name(client):
 def test_a_single_record_a_line_is_still_a_record(client):
     records = [{"id": n, "tags": ["x"]} for n in range(2)]
     client("\n".join(json.dumps(r) for r in records))
+    code, result = client(json.dumps(records[0]))
+    assert (code, result["status"], result["count"], result["removed"]) == (1, "changed", 1, 1)
+    assert [f["code"] for f in result["findings"]] == ["fewer_items"]
+    client(json.dumps(records[0]), "--accept")
     assert client(json.dumps(records[0]))[1]["findings"] == []
 
 
@@ -191,6 +268,8 @@ def test_a_cookie_in_an_error_is_not_shown(client):
 
 def test_an_address_in_an_error_loses_its_query(client):
     _, result = client("", code=1, stderr=f"HTTP 403 for https://a.example/jobs?token={fake_secret()}")
+    assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
+    _, result = client({"error": f"HTTP 403 for https://a.example/jobs?token={fake_secret()}"})
     assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
 
 

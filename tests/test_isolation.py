@@ -365,6 +365,15 @@ class TestRefusedRuns:
         assert result.exit_code == 1
         assert "cannot tell whether runs must be isolated" in json.loads(result.stdout)["error"]
 
+    def test_a_check_is_refused_before_looking_up_the_client(self, monkeypatch, nothing_starts):
+        monkeypatch.setenv("RAE_ISOLATED", "1")
+        searched = fake_secret()
+        result = invoke(cli.main, "check", searched, "--json")
+        assert result.exit_code == 1 and searched not in result.output
+        payload = json.loads(result.stdout)
+        assert (payload["status"], payload["error_kind"], payload["identifier"]) == ("error", "config_invalid", "")
+        assert "in isolation yet" in payload["error"] and nothing_starts.method_calls == []
+
     def test_a_generated_client_is_not_run_but_can_be_listed(self, monkeypatch):
         configure(isolated=True)
         result = invoke(cli.run_script, "abc123", "--json")

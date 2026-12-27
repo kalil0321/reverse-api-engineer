@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -10,7 +11,7 @@ from unittest.mock import MagicMock
 import click
 import pytest
 
-from reverse_api.browser import launch
+from reverse_api.browser import launch, manual
 from reverse_api.browser.address import typed_address
 from reverse_api.browser.chrome import AutoConnectStatus
 from reverse_api.browser.devtools import DevToolsError, DevToolsTimeout
@@ -270,6 +271,46 @@ async def test_a_page_too_slow_to_answer_leaves_the_form_working(tmp_path):
     asked = [params["expression"] for method, params, _ in chrome.calls if method == "Runtime.evaluate" and "shown" in params["expression"]]
     shown = [json.loads(script[script.index('({"html"') + 1 : -1])["shown"] for script in asked]
     assert shown == [False, True]
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_restored_pages_stay_out_of_the_capture_but_new_windows_and_tabs_are_recorded(tmp_path, waiting):
+    recording = WindowRecording("ws://x", own_chrome=False)
+
+    def attach(name, url, held):
+        info = {"targetId": name, "type": "page", "url": url}
+        recording._event("Target.attachedToTarget", {"targetInfo": info, "sessionId": f"s-{name}", "waitingForDebugger": held}, None)
+
+    class Restoring(FakeChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            if method == "Target.setDiscoverTargets":
+                info = {"targetId": "late", "type": "page", "url": "https://old.example/late"}
+                recording._event("Target.targetCreated", {"targetInfo": info}, None)
+            if method == "Target.setAutoAttach" and session is None:
+                attach("first", "about:blank", False)
+                attach("old", "https://old.example/", waiting)
+            if method == "Page.getFrameTree" and session in ("s-first", "s-old"):
+                return {"frameTree": {"frame": {"id": "f", "url": "https://old.example/"}}}
+            return await super().call(method, params, session, timeout)
+
+    recording.chrome = recording.recorder.chrome = chrome = Restoring({})
+    await recording._open("https://a.example")
+    attach("late", "https://old.example/late", False)
+    attach("window", "https://new.example/", False)
+    attach("tab", "https://new.example/tab", True)
+    await asyncio.gather(*recording._tasks)
+    for name in ("old", "late", "window", "tab"):
+        request = {"url": f"https://{name}.example/", "method": "GET", "headers": {}}
+        recording._event("Network.requestWillBeSent", {"requestId": name, "request": request}, f"s-{name}")
+    har = tmp_path / "recording.har"
+    recording.recorder.save(har)
+    log = json.loads(har.read_text(encoding="utf-8"))["log"]
+    assert {page["id"] for page in log["pages"]} == set(recording.tabs) == {"first", "window", "tab"}
+    assert {entry["pageref"] for entry in log["entries"]} == {"window", "tab"}
+    assert [session for method, _, session in chrome.calls if method == "Page.getFrameTree"] == ["s-window"]
+    assert not any(method == "Network.enable" and session in ("s-old", "s-late") for method, _, session in chrome.calls)
+    if waiting:
+        assert ("Runtime.runIfWaitingForDebugger", {}, "s-old") in chrome.calls
 
 
 async def test_a_tab_that_opens_at_the_last_moment_is_the_one_recorded(monkeypatch):
@@ -552,6 +593,24 @@ async def test_a_tab_opened_by_the_last_one_keeps_the_capture_going(tmp_path):
     assert not capture.har.exists(), "nothing was recorded"
 
 
+@pytest.mark.parametrize("closed", [False, True])
+async def test_an_attach_failure_warns_unless_the_tab_closed(tmp_path, capsys, closed):
+    class Refusing(FakeChrome):
+        async def call(self, method, params=None, session=None, timeout=0):
+            if method == "Target.attachToTarget" and params["targetId"] == "second":
+                if closed:
+                    capture.closes("second")
+                raise DevToolsError("refused")
+            return await super().call(method, params, session, timeout)
+
+    capture = await Capture(tmp_path, Refusing({"ours": 2, "second": 2})).start()
+    await capture.opens(("second", None))
+    await asyncio.gather(*capture.recording._tasks)
+    assert not capture.done.done()
+    await capture.ends()
+    assert capsys.readouterr().out.count("could not be recorded") == (0 if closed else 1)
+
+
 async def test_a_tab_closed_while_chrome_answers_ends_the_capture(tmp_path):
     chrome = FakeChrome({"ours": 2, "brief": 2})
     capture, plain = Capture(tmp_path, chrome), chrome.call
@@ -781,6 +840,65 @@ def test_ctrl_c_is_given_back_after_a_capture(tmp_path, monkeypatch):
     monkeypatch.setattr(ManualBrowser, "_record", lambda self, url: self.har_path.write_text("{}") and False)
     ManualBrowser("r1", "p", output_dir=str(tmp_path)).start()
     assert signal.getsignal(signal.SIGINT) is before
+
+
+@pytest.fixture
+def browsers(monkeypatch):
+    chrome, chromium = MagicMock(), MagicMock()
+    chrome.__enter__.return_value = "ws://x"
+    monkeypatch.setattr(manual, "chrome_program", lambda: "chrome")
+    monkeypatch.setattr(manual, "OwnChrome", lambda *args, **kwargs: chrome)
+    monkeypatch.setitem(sys.modules, "reverse_api.browser.chromium", chromium)
+    return chrome, chromium
+
+
+@pytest.mark.parametrize("failure", [OSError("cannot launch"), RuntimeError("Chrome did not start"), DevToolsError("connection refused")])
+def test_chromium_takes_over_when_chrome_cannot_start(tmp_path, browsers, monkeypatch, failure):
+    chrome, chromium = browsers
+    if isinstance(failure, DevToolsError):
+        async def refuse(self, timeout):
+            raise failure
+
+        monkeypatch.setattr("reverse_api.browser.devtools.DevTools.open", refuse)
+    else:
+        chrome.__enter__.side_effect = failure
+    browser = manual.ManualBrowser("r1", "jobs", str(tmp_path))
+    chromium.record.return_value = False
+    assert browser._record("https://a.example") is False
+    chromium.record.assert_called_once_with("https://a.example", browser.har_path, browser._stop)
+
+
+@pytest.mark.parametrize("missing", ["package", "browser"])
+def test_without_chromium_the_first_error_is_shown(tmp_path, browsers, monkeypatch, missing):
+    chrome, chromium = browsers
+    chrome.__enter__.side_effect = OSError("cannot launch Chrome")
+    if missing == "package":
+        monkeypatch.setitem(sys.modules, "reverse_api.browser.chromium", None)
+    else:
+        chromium.record.side_effect = RuntimeError("no Chromium")
+    with pytest.raises(OSError, match="cannot launch Chrome"):
+        manual.ManualBrowser("r1", "jobs", str(tmp_path))._record(None)
+
+
+@pytest.mark.parametrize("when", ["stopped", "recording", "users"])
+def test_a_stop_or_an_error_in_a_capture_never_starts_another_browser(tmp_path, browsers, monkeypatch, when):
+    chrome, chromium = browsers
+    browser = manual.ManualBrowser("r1", "jobs", str(tmp_path), own_chrome=when == "users")
+    monkeypatch.setattr(manual, "user_chrome_socket", lambda: "ws://x")
+
+    async def fail(recording, *args, **kwargs):
+        if when == "recording":
+            recording.chrome = recording.recorder.chrome = FakeChrome({})
+            recording.tabs["first"] = "s-first"
+            await recording._follow("s-first", "first")
+        elif when == "stopped":
+            browser.stop()
+        raise DevToolsError("lost connection")
+
+    monkeypatch.setattr(WindowRecording, "record", fail)
+    with pytest.raises(DevToolsError, match="lost connection"):
+        browser._record(None)
+    chromium.record.assert_not_called()
 
 
 def test_a_chrome_that_cannot_start_leaves_nothing_behind(tmp_path, monkeypatch):

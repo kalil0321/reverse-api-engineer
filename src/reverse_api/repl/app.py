@@ -261,6 +261,7 @@ class Session:
 
     def start_first(self) -> None:
         """Once the app is up: the run a subcommand handed over, and the check for a newer rae."""
+        self.menus.fit_effort()
         if self.first is not None:
             (prompt, run), self.first = self.first, None
             self.launch(prompt, run)
@@ -291,7 +292,7 @@ class Session:
             except (asyncio.CancelledError, KeyboardInterrupt):
                 result = {"error": "interrupted"}
             except BaseException as exc:  # noqa: BLE001  # the engine thread must never take the app down
-                self.report(str(exc) or type(exc).__name__)
+                result = {"error": str(exc) or type(exc).__name__}
             finally:
                 self.finish(result)
 
@@ -344,8 +345,8 @@ class Session:
                 self.bridge.follow_ups.get_nowait()
             st.waiting = False
             # An engine that fails after a good turn still gives that turn's result.
-            failed = self.bridge.failed or not isinstance(result, dict) or bool(result.get("error"))
-            if (self.continuing or self.bridge.talking) and failed and not self.bridge.stopping:
+            failed = bool(result.get("error")) if isinstance(result, dict) else self.continuing or self.bridge.talking
+            if (self.bridge.failed or failed) and not self.bridge.stopping:
                 self.undelivered, st.queue = [text for text in (st.unanswered, *st.queue) if text], []
             st.unanswered = ""
             if self.after_run is None and not st.queue and not self.undelivered:

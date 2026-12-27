@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from prompt_toolkit.buffer import Buffer
 
+from ..engines import effort
 from ..runs import context, engineering
 from .state import Picker, model_label
 
@@ -139,16 +140,22 @@ class Menus:
     def fit_effort(self) -> None:
         """After a change of model: a level it does not take becomes high, as Claude Code itself would do."""
         st = self.session.st
-        if st.effort and st.has_effort and st.effort not in st.efforts:
-            self.set_effort("high")
+        if st.effort and st.has_effort:
+            level = effort.claude_level(st.model, st.effort)
+            if level != st.effort:
+                self.set_effort(level, save=False)
 
-    def set_effort(self, value: str | None) -> None:
-        if not value or value == self.session.st.effort_label:
+    def set_effort(self, value: str | None, *, save: bool = True) -> None:
+        if not value:
             return
         old = self.session.st.effort_label
         self.session.st.effort = value
-        context.config_manager.set("claude_effort", value)
-        self.session.view.event("effort", old, value, "from the next run" if self.session.st.run_open else "")
+        if save:
+            context.config_manager.set("claude_effort", value)
+        else:
+            effort.choose("claude", value)
+        if old != value:
+            self.session.view.event("effort", old, value, "from the next run" if self.session.st.run_open else "")
 
     def set_mode(self, value: str | None) -> None:
         if value and value != self.session.st.mode:
@@ -194,6 +201,4 @@ class Menus:
             return
         efforts = self.session.st.efforts
         level = efforts.index(self.session.st.effort_label) if self.session.st.effort_label in efforts else 2
-        value = efforts[(level + 1) % len(efforts)]
-        self.session.st.effort = value
-        context.config_manager.set("claude_effort", value)
+        self.set_effort(efforts[(level + 1) % len(efforts)])
