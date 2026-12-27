@@ -76,6 +76,41 @@ def test_the_file_takes_urls_and_objects():
     ]
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r"])
+def test_batch_json_lines_preserve_unicode_separators(separator, line_end):
+    item = {"url": "a.example", "prompt": f"第一段{separator}第二段", "id": f"列{separator}二"}
+    text = line_end.join(["\ufeff# mine", json.dumps(item, ensure_ascii=False), "b.example", ""])
+    assert read_jobs(text, "list") == [
+        Job("https://a.example", item["prompt"], item),
+        Job("https://b.example", "list", {"url": "b.example"}),
+    ]
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r"])
+def test_finished_jobs_preserves_raw_unicode_and_skips_a_partial_line(line_end):
+    item = {"url": "a.example", "id": "列\u2028二\u2029三\u0085四"}
+    job = Job("https://a.example", "第一段\u2028第二段", item)
+    result = {"event": "result", "status": "ok", "url": job.url, "prompt": job.prompt, "input": job.input}
+    text = line_end.join([json.dumps(result, ensure_ascii=False), '{"event": "resu'])
+    assert finished_jobs(text) == {job.key: 1}
+
+
+def test_batch_unicode_metadata_round_trips_and_resumes(tmp_path, child):
+    item = {"url": "a.example", "prompt": "第一段\u2028第二段", "id": "列\u2029二\u0085三"}
+    sites = json.dumps(item, ensure_ascii=False) + "\nhttps://b.example\n"
+    code, first, _ = run(tmp_path, sites, "-j", "1")
+    assert code == 0
+    assert first[0]["input"] == item and first[0]["prompt"] == item["prompt"]
+    results = Path(first[-1]["results_path"])
+    # JSONL written by another tool can contain the same valid, unescaped Unicode characters.
+    rows = [json.loads(line) for line in results.read_text().splitlines()]
+    results.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows) + '{"event": "resu', encoding="utf-8")
+    code, second, _ = run(tmp_path, sites, "--resume", str(results))
+    assert code == 0 and second[-1]["skipped"] == 2 and second[-1]["total"] == 0
+    assert len([event for event in child() if event[0] == "start"]) == 2
+
+
 @pytest.mark.parametrize(
     "text",
     [
