@@ -166,13 +166,14 @@ class RunPrivacy:
         reader = shlex.join([*shell_command(self.vault.path), *options_for(command), "--pipe", str(pipe)])
         run = f"eval {shlex.quote(command)}"
         # Bash background groups inherit even the descriptors saved to restore the shell's output.
-        if ends_session(command) or _background(command):
+        if not persistent and (ends_session(command) or _background(command)):
             run = f"( {run} )"
         # A subshell owns the reader so a bare wait cannot wait for it. Background writers need not close the pipe.
+        # In bash, a job of an earlier command that ends interrupts the wait for the reader.
         return (
             f'( {{ {reader} < {path}; echo $? > {ack}; }} & )\n'
             f"{run} > {path} 2>&1\nrae_status=$?\n/bin/rm -f {path}\n"
-            f"read -r rae_reader < {ack}\n/bin/rm -f {ack}\n"
+            f"until {{ read -r rae_reader < {ack}; }} 2>/dev/null || [ ! -p {ack} ]; do :; done\n/bin/rm -f {ack}\n"
             '[ "$rae_reader" = 0 ] && (exit "$rae_status")'
         )
 

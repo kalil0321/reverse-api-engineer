@@ -86,6 +86,21 @@ def test_the_logs_of_a_batch_go_with_the_runs_it_ran_there(record, project, scop
     assert said["other_files"] == [str(folder)] and not any(p.exists() for p in ours)
 
 
+@pytest.mark.parametrize("batch", [True, False])
+def test_results_copied_to_another_project_do_not_give_its_folder_away(record, project, tmp_path, batch):  # noqa: F811
+    record(A, project)
+    if batch:
+        run = context.session_manager.get_run(A)
+        write(project / "batch" / BATCH / "results.jsonl", json.dumps({"index": 0, "run_id": A}) + "\n")
+        context.session_manager.update_run(A, paths={**run["paths"], "batch_dir": str(project / "batch" / BATCH)})
+    other = tmp_path / "other project"
+    copied = write(other / "batch" / BATCH / "results.jsonl", json.dumps({"index": 0, "run_id": A}) + "\n")
+    age(project)
+    age(other)
+    said = purge("--all", "--yes", "--json", "-o", str(other))
+    assert copied.exists() and said["kept"] == [str(copied.parent)]
+
+
 def test_a_note_in_a_batch_goes_too(record, project):  # noqa: F811
     record(A, project)
     folder = project / "batch" / BATCH

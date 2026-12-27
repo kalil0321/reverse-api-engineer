@@ -9,6 +9,7 @@ import json
 import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote_plus
 
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
 from .judging import (
@@ -19,16 +20,18 @@ from .judging import (
     is_saved_credential,
     is_written_out,
     names_a_credential,
+    names_a_password,
     signs_in,
 )
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
-from .vault import Vault, in_every_text
+from .vault import STAND_IN_RE, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
 _HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
 _COOKIE_HEADERS = frozenset({"cookie", "set-cookie", "set-cookie2"})
 _AUTH_HEADERS = frozenset({"authorization", "proxy-authorization"})
+_SCHEMES = frozenset({"bearer", "basic", "digest", "token", "apikey", "negotiate"})
 
 _HEADER_LINE_RE = re.compile(r"(?m)^(?P<lead>[ \t>*<-]{0,16})(?P<name>[A-Za-z][\w-]{1,63})(?P<sep>[ \t]{0,4}:[ \t]{0,4})(?P<value>\S[^\r\n]*)")
 _HEADER_SOURCE_RE = re.compile(
@@ -45,7 +48,7 @@ _ESCAPE_REST_RE = re.compile(r"^(?:u0022|u0027|(?:25){0,3}(?:2[0267]|3[AaFfDd]|7
 _ASSIGNED_RE = re.compile(
     r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63})(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
 )
-_PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
+_PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]%+-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
 # A tag as HTML has it, in a text of JSON (backslashes, \\u003c) or of another tag (&lt;).
 _OPENS, _CLOSES = r"(?:<|\\{1,7}u003c|&(?:amp;)?lt;)", r"(?:>|\\{1,7}u003e|&(?:amp;)?gt;)"
 _TAG_RE = re.compile(rf"{_OPENS}(?:input|meta)\b(?P<inside>(?:[^<>&\\]|(?!{_OPENS}|{_CLOSES})[&\\]){{1,8192}}+){_CLOSES}", re.I)
@@ -130,6 +133,14 @@ def _as_read(value: str) -> str:
     return value
 
 
+def _as_sent(name: str, value: str) -> str:
+    """A parameter's value as the client gives it to its HTTP library, which encodes it again."""
+    plain = unquote_plus(value)
+    if plain == value or STAND_IN_RE.search(value) or (" " in plain and not names_a_password(name)):
+        return value
+    return plain if value in spellings(plain) else value
+
+
 def _header(name: str) -> bool:
     low = name.lower()
     return low in _COOKIE_HEADERS or low in _AUTH_HEADERS or (low.startswith("x-") and names_a_credential(low))
@@ -191,6 +202,8 @@ class Masker:
             return self.set_cookie(value, literal=literal)
         if low in _AUTH_HEADERS:
             scheme, space, credential = value.strip().partition(" ")
+            if not space and not self._sits(scheme) and (value[-1:].isspace() or scheme.lower() in _SCHEMES):  # "Bearer " + token
+                return value
             credential = credential if space else scheme
             if literal and not any(self._sits(word) for word in _WORD_RE.findall(credential)):
                 return value
@@ -222,6 +235,10 @@ class Masker:
             plain = _unescaped(value)
             return hide(plain, name) if names_a_credential(name) and (self.vault.knows(plain) or is_written_out(name, plain)) else None
 
+        def parameter(m: re.Match[str]) -> str:
+            name, value = m["name"], m["value"]
+            return _put(m, "value", hide(_as_sent(name, value), name)) if signs_in(name, value) else m[0]
+
         def line(m: re.Match[str]) -> str:
             name, value = m["name"], m["value"]
             if not _header(name):
@@ -246,7 +263,7 @@ class Masker:
         text = _HEADER_LINE_RE.sub(line, text)
         if literal:
             text = _in_fields(text, field)
-            text = _PARAMETER_RE.sub(lambda m: _put(m, "value", hide(m["value"], m["name"])) if signs_in(m["name"], m["value"]) else m[0], text)
+            text = _PARAMETER_RE.sub(parameter, text)
         if "ookie" in text or "OOKIE" in text:
             text = _COOKIES_RE.sub(lambda m: _put(m, "value", self.header(m["name"], m["value"], literal=True)), text)
         text = _COOKIE_OPTION_RE.sub(lambda m: _put(m, "value", self.cookies(m["value"], literal=True)), text)
@@ -331,9 +348,9 @@ class Masker:
             return f"{m['name']}{m['sep']}{m['q']}{self.vault.hide(m['value'], m['name'])}{m['q']}"
 
         def parameter(m: re.Match[str]) -> str:
-            name, value = m["name"], m["value"]
+            name, value = unquote_plus(m["name"]), m["value"]
             if signs_in(name, value) or (names_a_credential(name) and holds_value(name, value)):
-                return f"{m['lead']}{name}={self.vault.hide(value, name)}"
+                return _put(m, "value", self.vault.hide(_as_sent(name, value), name))
             return m[0]
 
         text = _in_fields(masked_form(text, self.vault.hide), field)

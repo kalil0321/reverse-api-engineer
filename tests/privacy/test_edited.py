@@ -102,3 +102,8 @@ def test_a_value_the_file_does_not_hold_stays_hidden(vault, edit):
     other = vault.hide(token(), "sid")
     held = f'Cookie: sid={token()}\n'
     assert edit("client.py", held, lambda shown: f"{shown}# {other}\n") == f"{held}# {other}\n"
+
+
+def test_an_encoded_value_and_a_scheme_go_back_as_they_were(edit):
+    held = f'url = "https://a.example/x?sig={token()}%3D%3D"\nheaders = {{"Authorization": "Bearer " + key}}\npage = 1\n'
+    assert edit("client.py", held, lambda shown: shown.replace("page = 1", "page = 2")) == held.replace("page = 1", "page = 2")
