@@ -1146,11 +1146,11 @@ def test_many_distinct_credentials_keep_the_time_linear():
 
     captures = {n: capture(n) for n in (500, 2_000)}  # four times the entries
     best = dict.fromkeys(captures, float("inf"))
-    for _ in range(3):  # alternated, so a busy machine slows both sizes alike
+    for _ in range(3):
         for n, entries in captures.items():
-            start = time.perf_counter()
+            start = time.process_time()  # not the clock: other tests run at the same time
             observe(entries)
-            best[n] = min(best[n], time.perf_counter() - start)
+            best[n] = min(best[n], time.process_time() - start)
     assert best[2_000] < max(best[500] * 8, 0.05)
 
 
