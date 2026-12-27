@@ -25,13 +25,14 @@ DEBUG = os.environ.get("DEBUG", "0") == "1"
 
 # What a run can write beside its client, each named by its setting generate_<name>.
 EXTRAS = ("cli", "mcp")
+RECEIPT = "receipt"  # the README's section on permission and limits, in every language and for docs too
 # The languages whose client can be imported by a second program: the others build one program from the client.
 EXTRAS_LANGUAGES = ("python", "javascript", "typescript")
 
 
 def configured_extras(config: Any) -> tuple[str, ...]:
-    """The extras the settings turn on."""
-    return tuple(name for name in EXTRAS if config.get(f"generate_{name}") is True)
+    """What the settings ask for beside the client."""
+    return tuple(name for name in (*EXTRAS, RECEIPT) if config.get(f"generate_{name}") is True)
 
 
 NON_INTERACTIVE_ASK_USER_MESSAGE = (
@@ -145,6 +146,7 @@ class BaseEngineer(ABC):
         self.model = model
         self.additional_instructions = additional_instructions
         self.output_mode = output_mode
+        self.receipt = RECEIPT in extras
         # What the run writes beside the client: a CLI, an MCP server. A docs run writes a spec only.
         self._wanted_extras = tuple(e for e in EXTRAS if e in extras) if output_mode != "docs" else ()
 
@@ -359,8 +361,9 @@ class BaseEngineer(ABC):
         work_dir = load("partials/_work_dir", work_dir=str(self.work_dir))
         if self.sandboxed:
             work_dir += load("partials/_sandbox", scripts_dir=str(self.scripts_dir), work_dir=str(self.work_dir))
+        receipt = load("partials/_receipt", scripts_dir=str(self.scripts_dir)) if self.receipt else ""
         if self.output_mode == "docs":
-            return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + work_dir
+            return load("partials/_docs_instructions", scripts_dir=str(self.scripts_dir)) + receipt + work_dir
 
         instructions = load(
             f"partials/_language_{self.output_language}",
@@ -372,7 +375,7 @@ class BaseEngineer(ABC):
         extension = Path(self._get_client_filename()).suffix
         for extra in self.extras:
             instructions += load(f"partials/_extra_{extra}", scripts_dir=str(self.scripts_dir), extension=extension)
-        instructions += load("partials/_check_values") + work_dir
+        instructions += receipt + load("partials/_check_values") + work_dir
         if self._report_path:
             instructions += load("partials/_report", report_path=str(self._report_path))
         return instructions
