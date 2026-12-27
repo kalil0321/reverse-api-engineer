@@ -15,8 +15,8 @@ from reverse_api.engines.opencode import client as http_client
 from reverse_api.engines.opencode import managed, redact, urls
 from reverse_api.engines.opencode import server as opencode_server
 from reverse_api.engines.opencode import settings as opencode_settings
-from tests.clock import clock
 from reverse_api.system import processes
+from tests.clock import clock
 from tests.fake_secrets import fake_secret
 
 SECRET, OTHER, MINE, PRINTED = fake_secret(), fake_secret(), fake_secret("m"), fake_secret("p")
