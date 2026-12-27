@@ -11,6 +11,7 @@ import pytest
 from reverse_api.privacy.masking import _COOKIE_PAIR_RE, Masker
 from reverse_api.privacy.vault import STAND_IN_RE, Vault
 from tests.clock import clock
+from tests.fake_secrets import fake_secret
 
 
 @pytest.fixture
@@ -99,6 +100,58 @@ def test_a_page_a_command_printed_gives_nothing_away(masker):
     assert not any(secret in shown for secret in (session, csrf, key)) and 'lang:"en"' in shown
 
 
+@pytest.mark.parametrize("encoded", [False, True])
+@pytest.mark.parametrize("end", ["\r\n--boundary--\r\n", "", "\r\n--wrong--"])
+def test_multipart_values_end_at_the_boundary(masker, encoded, end):
+    parts = [fake_secret() for _ in range(4)]
+    password = f" {parts[0]} {parts[1]}\\{parts[2]}\r\n{parts[3]} "
+    body = (
+        '--boundary\r\nContent-Disposition: form-data; name="city"\r\n\r\nParis\r\n'
+        '--boundary\r\nContent-Disposition: form-data; name="password"\r\nContent-Type: text/plain\r\n\r\n'
+        + password + end
+    )
+    post = {"mimeType": 'multipart/form-data; boundary="boundary"', "params": [], "text": body}
+    if encoded:
+        post.update(encoding="base64", text=base64.b64encode(body.encode()).decode())
+    shown = json.loads(masker.har({"log": {"entries": [{"request": {"postData": post}}]}}))
+    content = shown["log"]["entries"][0]["request"]["postData"]
+    text = base64.b64decode(content["text"]).decode() if encoded else content["text"]
+    assert all(part not in text for part in parts)
+    if end.endswith("\r\n"):
+        assert "Paris" in text and masker.vault.fill(text) == body
+        assert masker.vault.fill(STAND_IN_RE.search(text)[0]) == password
+
+
+@pytest.mark.parametrize("method", ["known", "text"])
+def test_a_multipart_body_in_tool_output(masker, method):
+    password = f"{fake_secret()} {fake_secret()}\\{fake_secret()}"
+    body = f'--b\nContent-Disposition: form-data; name="password"\n\n{password}\n--b--'
+    shown = getattr(masker, method)(body)
+    assert shown == body.replace(password, masker.vault.hide(password, "password"))
+
+
+@pytest.mark.parametrize("opening", ["--b\r\n", ""])
+def test_a_form_in_a_log_never_shows_a_partial_value(masker, opening):
+    first, last = fake_secret(), fake_secret()
+    body = f'{opening}Content-Disposition: form-data; name="password"\r\n\r\n{first} {last}\r\n--b--'
+    shown = masker.known(json.dumps({"text": body}))
+    assert first not in shown and last not in shown
+    if opening:
+        assert masker.vault.fill(json.loads(shown)["text"]) == body
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Set-Cookie: sid={}; Path=/", "Set-Cookie: sid={}; Path=/account/(me)", "< Cookie: a={}; lang=en", "Authorization: Bearer {}", "X-Api-Key: {}"],
+)
+def test_a_fresh_http_header_needs_no_digits(masker, line):
+    value = fake_secret("").translate(str.maketrans("0123456789", "ghijklmnop"))
+    text = line.format(value)
+    shown = masker.known(text)
+    assert value not in shown and masker.vault.fill(shown) == text
+    assert value not in masker.known(value + "\n")
+
+
 @pytest.mark.parametrize(
     "code",
     [
@@ -108,6 +161,9 @@ def test_a_page_a_command_printed_gives_nothing_away(masker):
         'headers = {"x-csrf-token": csrf_token, "x-api-key": "ACME_API_KEY"}',
         "Authorization: Bearer $ACME_TOKEN",
         "Authorization: Bearer <your token>",
+        "Authorization: Bearer {access_token}",
+        "Cookie: sid=$SESSION_ID; lang=en",
+        'header = "Content-Disposition: form-data; name=title"',
         'next_page_token = data["nextPageToken"]\nsort_key = "posted_at_desc_v2"',
         'token = soup.find("meta", {"name": "csrf-token"})["content"]',
         "session = requests.Session()\nsession.cookies.get('shop_session')",
@@ -138,6 +194,13 @@ def test_the_parameters_of_an_address_are_no_cookies(masker):
 def test_a_cookie_that_holds_a_common_value_does_not_hide_it_elsewhere(masker, value):
     masker.header("cookie", f"last={value}")
     assert masker.text(f"see {value} here") == f"see {value} here"
+
+
+def test_a_word_in_a_cookie_stays_in_page_text_and_source_code(masker):
+    masker.header("cookie", "topic=internationalization")
+    page = "a guide to internationalization"
+    code = "def internationalization():\n    return True"
+    assert masker.text(page) == page and masker.known(code) == code
 
 
 def _escaped(value):
@@ -187,7 +250,7 @@ def _least(work):
     return min(times)
 
 
-@pytest.mark.parametrize("run", [*RUNS, secrets.token_urlsafe(3000)], ids=lambda run: repr(run[:10]))
+@pytest.mark.parametrize("run", [*RUNS, pytest.param(secrets.token_urlsafe(3000), id="random")], ids=lambda run: repr(run[:10]))
 def test_an_odd_text_takes_no_longer_than_an_ordinary_one(masker, run):
     ordinary = '{"id": 10492, "title": "Night nurse", "url": "https://a.example/jobs?page=2"},\n'
 

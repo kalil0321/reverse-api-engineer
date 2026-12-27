@@ -19,7 +19,12 @@ def with_session(run: dict[str, Any], session: dict[str, Any]) -> dict[str, Any]
     kept = [one for one in earlier if isinstance(one, dict)] if isinstance(earlier, list) else []
     if isinstance(last, dict) and last.get("id"):
         kept.append({"id": last["id"], "sdk": last.get("sdk") or run_sdk(run) or "claude", "output_dir": last.get("output_dir")})
-    kept = [one for one in kept if (one.get("id"), one.get("sdk")) != (session["id"], session.get("sdk"))]
+        if last.get("store"):
+            kept[-1]["store"] = last["store"]
+    kept = [
+        one for one in kept
+        if (one.get("id"), one.get("sdk"), one.get("store", session.get("store"))) != (session["id"], session.get("sdk"), session.get("store"))
+    ]
     return {"sdk_session": session, **({EARLIER_SESSIONS: kept} if kept or EARLIER_SESSIONS in run else {})}
 
 
@@ -41,7 +46,11 @@ def run_output_dir(run: dict[str, Any] | None) -> str | None:
         return saved
     paths = run.get("paths")
     har_dir = paths.get("har_dir") if isinstance(paths, dict) else None  # <base>/har/<run_id>
-    return str(Path(har_dir).parent.parent) if isinstance(har_dir, str) and har_dir else None
+    if isinstance(har_dir, str) and har_dir:
+        folder = Path(har_dir)
+        if folder.parent.name == "har" and folder.name == run.get("run_id", folder.name):
+            return str(folder.parent.parent)
+    return None
 
 
 class SessionManager:
@@ -187,7 +196,7 @@ class SessionManager:
             for key, value in list(entry["paths"].items()):
                 if not isinstance(value, str):
                     del entry["paths"][key]
-        for key in ("prompt", "timestamp", "model", "mode", "sdk", "output_mode"):
+        for key in ("prompt", "timestamp", "model", "mode", "sdk"):
             if entry.get(key) is not None and not isinstance(entry[key], str):
                 del entry[key]
         if entry.get("prompt") is None:
@@ -215,14 +224,22 @@ class SessionManager:
             self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Another process saving between the read and the replacement would lose its run. Without the lock it saves all
         # the same: some network filesystems have none.
-        with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
-            self._save()
+        from ..repl.ledger import warn  # it reaches back here through the engines
 
-    def _save(self) -> None:
+        warnings: list[str] = []
+        try:
+            with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
+                self._save(warnings)
+        finally:
+            for warning in warnings:  # said once the lock is free: the session may be waiting for it
+                warn(warning, sys.stderr)
+
+    def _save(self, warnings: list[str]) -> None:
         try:
             parses = self._merge_saved()
         except OSError as e:
-            print(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it", file=sys.stderr)
+            unsaved = f" · run {', '.join(sorted(self._added))} is not in it" if self._added else ""
+            warnings.append(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it{unsaved}")
             return
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Close the temporary file before replacement (required on Windows),
@@ -241,7 +258,7 @@ class SessionManager:
                 backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
                 self.history_path.replace(backup)
                 why = "unreadable history" if not parses else "history, part of which cannot be saved back,"
-                print(f"warning: kept the {why} as {backup}", file=sys.stderr)
+                warnings.append(f"warning: kept the {why} as {backup}")
             temp_path.replace(self.history_path)
         finally:
             if temp_path is not None:
@@ -259,9 +276,9 @@ class SessionManager:
             "model": kwargs.get("model"),
             "mode": kwargs.get("mode", "manual"),  # Track which mode was used
             "sdk": kwargs.get("sdk"),
-            "output_mode": kwargs.get("output_mode", "client"),  # Track output format (client/docs)
             "usage": kwargs.get("usage", {}),
             "paths": kwargs.get("paths", {}),
+            **({"artifacts": kwargs["artifacts"]} if "artifacts" in kwargs else {}),
         }
         # Avoid duplicates if updating existing run
         self.history = [r for r in self.history if r["run_id"] != run_id]

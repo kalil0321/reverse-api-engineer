@@ -21,7 +21,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from ..paths import get_config_path
-from ..system.processes import resolve_windows_command
+from ..system.processes import resolve_windows_command, run_setup
 
 _AGENT_BROWSER_TOOLS = frozenset(
     {
@@ -102,15 +102,7 @@ def _probe_help_argv(argv_without_help: list[str]) -> str | None:
     try:
         if sys.platform == "win32":
             argv = resolve_windows_command(argv)
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=240,
-            check=False,
-        )
+        proc = run_setup(argv, timeout=240)
     except subprocess.TimeoutExpired:
         return f"timed out running `{shlex.join(argv_without_help)} --help`."
     except (OSError, ValueError) as e:
@@ -232,16 +224,7 @@ def ensure_agent_browser_runtime() -> AgentBrowserSetup:
         return _finalize_npx_invoker(notices)
 
     try:
-        proc = subprocess.run(
-            resolve_windows_command([npm, "install", "-g", "--yes", pkg]),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=600,
-            check=False,
-            env={**os.environ, "CI": "1"},
-        )
+        proc = run_setup(resolve_windows_command([npm, "install", "-g", "--yes", pkg]), timeout=600, env={**os.environ, "CI": "1"})
     except subprocess.TimeoutExpired:
         notices.append("`npm install -g …` timed out; falling back to `npx -y …` for this session.")
         return _finalize_npx_invoker(notices)

@@ -189,7 +189,7 @@ def test_a_large_recording_is_masked_by_several_processes(masker, tmp_path, monk
         assert json.loads(masker.vault.fill(shown[f"{at}.txt"])) == {"accessToken": secret, "said": early, "n": at}
 
 
-@pytest.mark.parametrize("digits", [21, 10])
+@pytest.mark.parametrize("digits", [21, 18, 10, 6])
 @pytest.mark.parametrize(
     "body",
     ["[{}]", '{{"ids": [1, {}], "sid": {}}}', '{{"said": "[1, {}, 2]", "tokens": [{}]}}', '{{"inner": "{{\\"tokens\\": [{}]}}"}}', " {} "],
@@ -208,8 +208,9 @@ def test_json_in_a_recording_stays_json(masker, digits, body, encoded):
     data = json.loads(held)
     if isinstance(data, dict) and "inner" in data:
         json.loads(data["inner"])
-    if digits > 20:  # a shorter number may be anything else away from a credential's name
-        assert number not in held or (encoded and isinstance(data, int))
+    assert number not in held
+    assert number not in masker.known(text)
+    assert number not in json.dumps(masker.json(json.loads(text)))
     if "{" in body[:1]:
         json.loads(masker.known(text))
 

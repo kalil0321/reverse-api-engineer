@@ -6,7 +6,9 @@ import shutil
 
 import pytest
 
+from reverse_api.cli.batch import finished_jobs, outcome_of
 from reverse_api.engines.runner import run_engine
+from reverse_api.output.payload import _build_agent_payload, _build_engineer_payload
 from tests.fake_secrets import fake_secret
 from tests.privacy.test_engines import build
 
@@ -77,6 +79,39 @@ def test_a_client_left_with_a_stand_in_is_reported(tmp_path):
     warnings = run_engine(build("claude", tmp_path, look)).notes.warnings
     (left,) = [w for w in warnings if w["code"] == "stand_ins_left"]
     assert "api_client.py" in left["message"]
+
+
+@pytest.mark.parametrize("filename", [".env", "api_client.c", "api_client.py"])
+def test_a_client_with_unresolved_credentials_fails_generation(tmp_path, filename):
+    async def look(eng):
+        lost = "hidden_sid_" + fake_secret("")[:10]
+        script = eng.scripts_dir / "api_client.c"
+        script.write_text("int main() { return 0; }\n")
+        line = f'#define SID "{lost}"' if filename.endswith(".c") else f'SID="{lost}"'
+        (eng.scripts_dir / filename).write_text(line + "\n")
+        return {"script_path": str(script)}
+
+    outcome = run_engine(build("claude", tmp_path, look))
+    assert outcome.result is None and outcome.failed()["error_kind"] == "engine_failure"
+    assert "hidden_" not in outcome.failure and filename in outcome.failure
+    info = {"run_id": "one", **outcome.notes.fields()}
+    agent = _build_agent_payload(info, prompt=None, url=None)
+    engineer = _build_engineer_payload(info, run_id="one", prompt=None, fresh=False)
+    assert agent["status"] == engineer["status"] == "error"
+    assert agent["error_kind"] == engineer["error_kind"] == "engine_failure"
+    earlier = {**info, "event": "result", "status": "ok", "input": {}}
+    assert outcome_of(earlier)[0] == "error" and not finished_jobs(json.dumps(earlier))
+
+
+def test_comments_do_not_make_a_client_fail(tmp_path):
+    def look(eng):
+        lost = "hidden_sid_" + fake_secret("")[:10]
+        (eng.scripts_dir / ".env").write_text(f"X=1 # {lost}\n")
+        (eng.scripts_dir / "client.py").write_text(f"x = 1  # {lost}\n")
+        (eng.scripts_dir / "client.c").write_text(f"/* {lost} */\n// {lost}\n")
+
+    outcome = run_engine(build("claude", tmp_path, look))
+    assert outcome.failure is None and all(w["code"] != "stand_ins_left" for w in outcome.notes.warnings)
 
 
 def test_a_number_known_to_be_a_credential_keeps_the_log_readable(tmp_path):

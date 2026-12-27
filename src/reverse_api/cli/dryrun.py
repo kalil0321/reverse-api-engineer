@@ -10,11 +10,12 @@ from typing import Any
 from ..engines import sandbox
 from ..engines.base import BaseEngineer
 from ..engines.models import default_model_for_configured_sdk
-from ..engines.registry import SDKS, sdk_for
+from ..engines.registry import SDKS, budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
 from ..paths import _validate_path_component, get_base_output_dir, get_scripts_dir
 from ..runs import context
+from ..runs.records import output_for_run
 
 
 def build_dry_run_payload(
@@ -24,6 +25,7 @@ def build_dry_run_payload(
     model: str | None,
     output_dir: str | None,
     headless: bool,
+    max_cost: float | None = None,
 ) -> dict:
     """Validate config / env / deps without launching a browser.
 
@@ -70,12 +72,14 @@ def build_dry_run_payload(
     else:
         checks.append({
             "name": "agent_provider",
-            "status": "warn",
+            "status": "error",
             "message": f"unknown agent_provider {saved_provider!r}, so a run uses 'auto'; the others are 'chrome-mcp' and 'agent-browser'",
         })
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
+    if max_cost is not None:
+        checks.append(_budget_check(sdk, max_cost))
     checks.append(_sdk_check(sdk))
 
     held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
@@ -180,17 +184,10 @@ def build_dry_run_payload(
             "message": f"{base}: {e}",
         })
 
-    # Aggregate
-    has_error = any(c["status"] == "error" for c in checks)
-    final_error = None
-    error_kind = None
-    if has_error:
-        first_err = next(c for c in checks if c["status"] == "error")
-        final_error = f"{first_err['name']}: {first_err['message']}"
-        # Misuse for prompt/url; config_invalid otherwise
-        error_kind = "misuse" if first_err["name"] in ("prompt", "url") else "config_invalid"
-        if held and first_err["name"] == "sandbox":
-            error_kind = held["error_kind"]
+    misuse: tuple[str, ...] = ("prompt", "url", "max_cost")
+    if held and held["error_kind"] == "misuse":
+        misuse += ("sandbox",)
+    final_error, error_kind = _outcome(checks, misuse)
 
     # `would_run.model` resolution mirrors the live capture path: each SDK
     # has its own model config key, so picking `claude_code_model` for an
@@ -200,7 +197,7 @@ def build_dry_run_payload(
 
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
-        "status": "error" if has_error else "ok",
+        "status": "error" if final_error else "ok",
         "run_id": None,
         "prompt": prompt,
         "url": url,
@@ -229,6 +226,11 @@ def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) ->
     folder = get_scripts_dir(run_id, output_dir)
     written = [name for name, extension in BaseEngineer._OUTPUT_LANGUAGE_EXTENSIONS.items() if (folder / f"api_client{extension}").exists()]
     return written[0] if len(written) == 1 else setting
+
+
+def _budget_check(sdk: str, max_cost: float) -> dict[str, str]:
+    refused = budget_refusal(sdk, max_cost)
+    return {"name": "max_cost", "status": "error" if refused else "ok", "message": refused["error"] if refused else f"limit of ${max_cost:g}"}
 
 
 def _sandbox_check(refused: dict[str, Any] | None) -> dict[str, str]:
@@ -295,7 +297,7 @@ def _capture_checks(run_id: str | None, output_dir: str | None) -> list[dict[str
     found = [{"name": "run", "status": "ok", "message": run_id}]
     paths = run.get("paths") if isinstance(run, dict) else None
     har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-    har = Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id
+    har = Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(output_dir) / "har" / run_id
     if (har / "recording.har").is_file():
         found.append({"name": "har", "status": "ok", "message": "recording.har"})
     else:
@@ -311,16 +313,21 @@ def _outcome(checks: list[dict[str, str]], misuse: tuple[str, ...]) -> tuple[str
 
 
 def build_engineer_dry_run_payload(
-    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False
+    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False, max_cost: float | None = None
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
+    output_dir = output_for_run(context.session_manager.get_run(run_id) if run_id else None, output_dir)
     sdk = context.config_manager.get("sdk", "claude")
-    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
-    misuse: tuple[str, ...] = ("run", "har")
+    checks = _capture_checks(run_id, output_dir)
+    if max_cost is not None:
+        checks.append(_budget_check(sdk, max_cost))
+    checks.append(_sdk_check(sdk, "engineer"))
+    misuse: tuple[str, ...] = ("run", "har", "max_cost")
     if sandbox.wanted(context.config_manager):
         held = sandbox.refusal(sdk_for(sdk).name, language=_client_language(run_id, output_dir, fresh))
         checks.append(_sandbox_check(held))
-        misuse = ("run", "har", "sandbox") if held and held["error_kind"] == "misuse" else misuse
+        if held and held["error_kind"] == "misuse":
+            misuse += ("sandbox",)
     error, error_kind = _outcome(checks, misuse)
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
     return {

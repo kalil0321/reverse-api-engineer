@@ -5,7 +5,7 @@ import { appName, appTagline, siteUrl, githubUrl, pypiUrl } from '@/lib/shared';
 export const dynamic = 'force-static';
 
 export function GET() {
-  const pages = getAllDocPages();
+  const pages = getAllDocPages().filter((page) => page.language === 'en');
 
   const sections = pages
     .map((p) => {

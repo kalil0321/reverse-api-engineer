@@ -5,7 +5,10 @@ from __future__ import annotations
 import codecs
 import locale
 import re
+import subprocess
+import sys
 from collections.abc import Callable
+from pathlib import Path
 
 _LINE_RE = re.compile(
     r"""(?P<lead>\s{0,64}(?:export\s{1,16})?[A-Za-z_][\w.-]{0,255}\s{0,16}=[ \t]{0,64})"""
@@ -120,3 +123,46 @@ def filled_line(line: str, fill: Callable[[str], str]) -> str:
         return line
     after = " " if match["rest"].startswith("#") else ""  # without quotes, a comment needs a space before it
     return match["lead"] + written(value, quote) + after + match["rest"]
+
+
+# Node takes backticks for quotes, python-dotenv does not.
+_IN_BACKTICKS_RE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*`([^`]*)`")
+
+
+def saved_pairs(text: str) -> list[tuple[str, str]]:
+    """The names and values of a ``.env`` that are long enough to be hidden."""
+    from ..checks.secrets import _parse_dotenv_line
+    from .judging import is_saved_credential
+
+    pairs = []
+    for line in statements(text):
+        if not (pair := _parse_dotenv_line(line)):
+            continue
+        pairs.append(pair)
+        name, value = pair
+        # Node ends a bare value at the first hash, even without a space.
+        if "#" in value and not line.partition("=")[2].lstrip().startswith(("'", '"', "`")):
+            short = value.partition("#")[0].rstrip()
+            if len(short) >= 6 and is_saved_credential(name, short):
+                pairs.append((name, short))
+    pairs += _IN_BACKTICKS_RE.findall(text)
+    return [(name, value) for name, value in pairs if len(value) >= 6]
+
+
+def writer_finished(path: Path) -> bool:
+    """A paused writer can keep writing to the old inode after a rename on POSIX."""
+    if sys.platform == "win32":
+        return True  # replacement itself fails while the file is open
+    if sys.platform == "linux":
+        import fcntl
+
+        # A read lease is refused while any writer has the file open.
+        with path.open("rb") as file:
+            fcntl.fcntl(file, fcntl.F_SETOWN, 0)
+            fcntl.fcntl(file, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+        return True
+    try:
+        check = subprocess.run(["/usr/sbin/lsof", "-nP", "-Fa", "--", str(path)], capture_output=True, timeout=3)
+    except subprocess.TimeoutExpired:
+        return False
+    return check.returncode in (0, 1) and not {b"aw", b"au"}.intersection(check.stdout.splitlines())

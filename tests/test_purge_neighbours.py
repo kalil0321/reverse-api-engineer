@@ -6,7 +6,9 @@ import uuid
 
 import pytest
 
+from reverse_api.checks.health import shape_of
 from reverse_api.runs import context
+from reverse_api.runs.ownership import record_outputs
 from reverse_api.runs.records import session_recorder
 from reverse_api.runs.session import EARLIER_SESSIONS, SessionManager
 from tests.test_purge_command import A, B, age, claude, purge, record, write  # noqa: F401
@@ -41,7 +43,8 @@ def test_folders_of_the_user_that_bear_the_id_of_a_run_stay(record, project):  #
 def test_of_a_mixed_folder_only_the_files_of_rae_go(record, project):  # noqa: F811
     record(A, project)
     checks = project / "checks" / A
-    kept, last = write(checks / "expected.json"), write(checks / "0123456789abcdef.json")
+    check = json.dumps({"at": "2026-01-02T03:04:05", "shape": shape_of([])})
+    kept, last = write(checks / "expected.json"), write(checks / "0123456789abcdef.json", check)
     age(project)
     said = purge(A, "--clients", "--yes", "--json", "-o", str(project))
     assert kept.exists() and not last.exists() and said["kept"] == [str(checks)]
@@ -72,8 +75,8 @@ def test_a_link_there_is_not_removed(record, project, tmp_path):  # noqa: F811
 def test_the_logs_of_a_batch_go_with_the_runs_it_ran_there(record, project, scope):  # noqa: F811
     record(A, project)
     folder = project / "batch" / BATCH
-    ours = [write(folder / name) for name in ("0000.json", "0000.log")]
-    ours.append(write(folder / "results.jsonl", json.dumps({"index": 0, "run_id": A, "log_path": "x"}) + "\n"))
+    ours = [write(folder / "0000.json", json.dumps({"run_id": A, "status": "ok"})), write(folder / "0000.log")]
+    ours.append(write(folder / "results.jsonl", json.dumps({"index": 0, "run_id": A, "log_path": str(ours[1])}) + "\n"))
     other = write(project / "batch" / "20261213-002211-fedcba" / "results.jsonl", json.dumps({"run_id": B}) + "\n")
     age(project)
     options = ["-o", str(project)] if scope else []
@@ -84,7 +87,9 @@ def test_the_logs_of_a_batch_go_with_the_runs_it_ran_there(record, project, scop
 
 def test_a_note_in_a_batch_keeps_its_folder(record, project):  # noqa: F811
     record(A, project)
-    ours, note = write(project / "batch" / BATCH / "results.jsonl", json.dumps({"run_id": A})), write(project / "batch" / BATCH / "notes.md")
+    folder = project / "batch" / BATCH
+    row = {"run_id": A, "index": 0, "log_path": str(folder / "0000.log")}
+    ours, note = write(folder / "results.jsonl", json.dumps(row)), write(folder / "notes.md")
     age(project)
     assert purge("--all", "--yes", "--json")["kept"] == [str(note.parent)] and note.exists() and not ours.exists()
 
@@ -93,7 +98,10 @@ def test_a_note_in_a_batch_keeps_its_folder(record, project):  # noqa: F811
 def test_of_a_batch_only_the_files_of_the_jobs_it_lists_go(record, project, line):  # noqa: F811
     record(A, project)
     folder = project / "batch" / BATCH
-    lines = [{**line, "run_id": A, "log_path": "x"}, {"index": 1, "log_path": "x"}]
+    lines = [
+        {**line, "event": "result", "run_id": A, "log_path": "x"},
+        {"index": 1, "run_id": A, "log_path": str(folder / "0001.log")},
+    ]
     listed = [write(folder / "results.jsonl", "".join(json.dumps(one) + "\n" for one in lines)), write(folder / "0001.log")]
     mine = [write(folder / name) for name in ("2025.json", "2026.log", "00001.json", "0001.txt")]
     age(project)
@@ -103,8 +111,11 @@ def test_of_a_batch_only_the_files_of_the_jobs_it_lists_go(record, project, line
 
 def test_of_a_recording_folder_only_the_files_of_rae_go(record, project):  # noqa: F811
     folder = record(A, project)[0]
-    ours = [folder / "recording.har", write(folder / "metadata.json", json.dumps({"run_id": A, "har_file": "x"}))]
+    har = folder / "recording.har"
+    ours = [har, write(folder / "metadata.json", json.dumps({"run_id": A, "har_file": str(har)}))]
     ours += [write(folder / f"{'0a' * 20}.json"), write(folder / f"{'0b' * 20}.dat")]
+    entries = [{"response": {"content": {"_file": path.name}}} for path in ours[2:]]
+    write(har, json.dumps({"log": {"entries": entries}}))
     mine = [write(folder / name) for name in ("my-notes.md", "page.html", f"{'0c' * 20}/a.json", "copy/recording.har")]
     age(project)
     said = purge("--all", "--clients", "--yes", "--json", "-o", str(project))
@@ -123,11 +134,14 @@ def test_an_empty_recording_folder_goes(project):
 def test_the_question_says_that_the_whole_folder_of_a_client_goes(record, project):  # noqa: F811
     client = record(A, project)[3]
     note = write(client / "notes.md")
+    record_outputs(A, project, [client], {})
+    mine = write(client / "personal.md")
     age(client)
     assert "the whole folders of the clients, with all you put in them" in " ".join(purge(A, "--clients", "--dry-run").split())
     assert "clients, with all" not in " ".join(purge(A, "--dry-run").split())
     purge(A, "--clients", "--yes")
     assert not note.exists()
+    assert mine.exists()
 
 
 @pytest.mark.parametrize("first", [A, B])

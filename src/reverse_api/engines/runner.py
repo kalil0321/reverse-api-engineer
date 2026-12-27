@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from rich.markup import escape
 
 from ..checks.report import RunNotes
+from ..privacy.unresolved import stand_in_error
 from ..ui.markup import markup_to_text
 from .hiding import CannotHide, hide_credentials
 
@@ -81,9 +82,22 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
 
     Engines raise a stop again with ``partial_result``; Ctrl-C is announced here, once.
     """
+    from ..runs import context
+    from ..runs.ownership import outputs, record_outputs
+
+    base = engineer.work_dir.parent
+    folders = [engineer.work_dir]
+    if hasattr(engineer, "scripts_dir"):
+        folders.extend([engineer.scripts_dir, base / "messages" / f"{engineer.run_id}.jsonl"])
+    if hasattr(engineer, "mcp_run_id"):
+        folders.append(base / "har" / engineer.mcp_run_id)
+    before = outputs(engineer.run_id, base, folders) if context.session_manager.get_run(engineer.run_id) else {}
     with contextlib.suppress(OSError):  # a run that cannot make it reports its own failure to write
         engineer.work_dir.mkdir(parents=True, exist_ok=True)
     try:
+        fresh = getattr(engineer, "is_fresh", False)
+        if fresh:
+            engineer.existing.remember()
         with _reported_errors(engineer) as errors:
             outcome = _run(engineer, errors)
         outcome = replace(outcome, notes=engineer.run_notes(), usage=dict(engineer.usage_metadata), over_budget=engineer.budget_exceeded)
@@ -91,11 +105,21 @@ def run_engine(engineer: BaseEngineer) -> RunOutcome:
             outcome = replace(outcome, result={**outcome.result, "usage": outcome.usage})
         if outcome.over_budget and outcome.stopped is None:  # a turn that finished before the budget ran out is no success
             outcome = replace(outcome, result=None, failure=engineer._budget_error())
+        if outcome.result is not None and not outcome.stopped and (error := stand_in_error(outcome.notes.warnings)):
+            engineer.ui.error(error)
+            outcome = replace(outcome, result=None, failure=error, client=outcome.result.get("script_path"))
         if outcome.over_budget and (client := engineer.scripts_dir / engineer._get_client_filename()).is_file():
             outcome = replace(outcome, client=str(client))
+        if fresh and outcome.result and not outcome.stopped and not outcome.result.get("error"):
+            if failure := engineer.existing.rewrite_error(outcome.notes):
+                engineer.ui.error(failure)
+                outcome = replace(outcome, result=None, failure=failure, usage=outcome.result.get("usage") or outcome.usage)
         return outcome
     finally:
-        _clean_up(engineer)
+        try:
+            _clean_up(engineer)
+        finally:
+            record_outputs(engineer.run_id, base, folders, before)
 
 
 def _clean_up(engineer: BaseEngineer) -> None:
@@ -124,6 +148,7 @@ def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
         engineer.ui.error(str(error))
         return RunOutcome(None, failure=str(error))
     except KeyboardInterrupt as exc:
+        engineer.sync.stopped = True
         result = getattr(exc, "partial_result", None)
         # Python 3.11+ Runner translates SIGINT cancellation to KeyboardInterrupt,
         # with the tagged CancelledError as context.
@@ -133,6 +158,7 @@ def _run(engineer: BaseEngineer, errors: list[str]) -> RunOutcome:
         engineer.ui.console.print("\n  [dim]run aborted[/dim]")
         return RunOutcome(result, "interrupted")
     except asyncio.CancelledError as exc:
+        engineer.sync.stopped = True
         return RunOutcome(getattr(exc, "partial_result", None), "cancelled")
     finally:
         try:
@@ -160,7 +186,7 @@ def run_reverse_engineering(
 ) -> dict[str, Any] | None:
     """Engineer a capture on ``sdk``.
 
-    ``options`` go to its engineer: those every engineer takes (output_dir, output_language, output_mode,
+    ``options`` go to its engineer: those every engineer takes (output_dir, output_language,
     interactive...) and the SDK's own, which ``registry.py`` reads from the config. resume_session, cost_before
     and on_session reopen and record the SDK session, see BaseEngineer.
     """
@@ -171,7 +197,7 @@ def run_reverse_engineering(
     engineer.resume_session, engineer.cost_before, engineer.on_session = resume_session, cost_before, on_session
 
     engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
-    if sandboxed and engineer.output_mode == "client" and (refused := sandbox.language_refusal(engineer.output_language)):
+    if sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
         engineer.ui.error(refused["error"])
         return refused
 

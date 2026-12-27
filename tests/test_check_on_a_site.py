@@ -103,12 +103,13 @@ def check(tmp_path, site):
     history = SessionManager(tmp_path / "history.json")
     folder = tmp_path / "scripts" / RUN
     folder.mkdir(parents=True)
-    history.add_run(RUN, "the jobs api", mode="agent", paths={"script_path": str(folder / "api_client.py")})
+    history.add_run(RUN, "the jobs api", mode="agent")
     venv = MagicMock(is_ready=True, python=sys.executable, dir=tmp_path)
 
     def run(template=PLAIN, *args, url=None, name="api_client.py", timeout=10, as_json=True):
         for old in folder.iterdir():
             old.unlink()
+        history.update_run(RUN, paths={"script_path": str(folder / name)})
         (folder / name).write_text(template.format(url=url or site.url, timeout=timeout))
         result = CliRunner().invoke(main, ["check", RUN, *(["--json"] if as_json else []), *args])
         assert result.exception is None or isinstance(result.exception, SystemExit), result.output
@@ -297,31 +298,46 @@ def test_two_checks_at_once_leave_one_whole_past(site, app_dir):
     assert json.loads(past.read_text())["shape"]["count"] == 12
 
 
-def test_a_client_that_never_ends_is_stopped_with_what_it_started(tmp_path):
+@pytest.mark.parametrize(("detached", "wait"), [(False, 60), (True, 60), (True, 2)])
+def test_a_client_that_never_ends_is_stopped_with_what_it_started(tmp_path, detached, wait):
     import os
     import time
 
     from reverse_api.system.processes import run_within
 
     child = tmp_path / "child"
+    options = "creationflags=subprocess.CREATE_NEW_PROCESS_GROUP" if sys.platform == "win32" else "start_new_session=True"
     code = (
         "import subprocess, sys, time\n"
-        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"open({str(child)!r}, 'w').write(str(p.pid)); print('page 1', flush=True); time.sleep(60)\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], {options if detached else ''})\n"
+        f"open({str(child)!r}, 'w').write(str(p.pid)); print('page 1', flush=True); time.sleep({wait})\n"
     )
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired) as stopped:
         run_within([sys.executable, "-c", code], 5, cwd=str(tmp_path), env=dict(os.environ))
     assert stopped.value.output.strip() == b"page 1" and time.monotonic() - started < 40
-    if sys.platform != "win32":
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
+    pid = int(child.read_text())
+    if sys.platform == "win32":
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(0x00100000, False, pid)  # synchronize
+        except OSError as error:
+            assert error.winerror == 87  # the process no longer exists
+        else:
             try:
-                os.kill(int(child.read_text()), 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.1)
-        pytest.fail("the process the client started is still there")
+                assert _winapi.WaitForSingleObject(handle, 10_000) == _winapi.WAIT_OBJECT_0
+            finally:
+                _winapi.CloseHandle(handle)
+        return
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    pytest.fail("the process the client started is still there")
 
 
 @pytest.mark.parametrize(("said", "status"), [("page 3 of 90", "failed"), ("error: HTTP 403, trying again", "blocked")])

@@ -163,7 +163,7 @@ def engineer(
             emit_dry_run(
                 build_isolated_dry_run_payload("engineer", policy, run_id=run_id, model=model, output_dir=output_dir, fresh=fresh)
             )
-        emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir, fresh=fresh))
+        emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir, fresh=fresh, max_cost=max_cost))
     if policy is not None:
         refuse_isolated(
             "engineer",

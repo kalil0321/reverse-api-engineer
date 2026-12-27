@@ -14,8 +14,8 @@ from reverse_api.checks.secrets import format_findings, scan_output_dir
 from reverse_api.cli.agent import agent
 from reverse_api.cli.engineer import engineer
 from reverse_api.output.payload import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
-from tests.clock import clock
 
+from .clock import clock
 from .fake_secrets import fake_secret
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
@@ -233,7 +233,7 @@ def test_a_long_line_of_jwt_prefixes_scans_in_linear_time(tmp_path: Path) -> Non
         clients[size].parent.mkdir()
         clients[size].write_text("eyJ" * (size // 3), encoding="utf-8")
     best = dict.fromkeys(clients, float("inf"))
-    for _ in range(3):  # alternated, so a busy machine slows both sizes alike
+    for _ in range(5):  # alternated, so a busy machine slows both sizes alike
         for size, client in clients.items():
             started = clock()
             assert scan_output_dir(client) == []

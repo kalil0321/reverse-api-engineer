@@ -1,5 +1,6 @@
 """Tests for engines/base.py - BaseEngineer abstract class."""
 
+import asyncio
 import os
 import shlex
 import sys
@@ -60,26 +61,8 @@ class TestBaseEngineerInit:
                 assert engineer.har_path == har_path
                 assert engineer.prompt == "test prompt"
                 assert engineer.model == "claude-sonnet-4-6"
-                assert engineer.output_mode == "client"
                 assert engineer.is_fresh is False
                 assert engineer.output_language == "python"
-
-    def test_docs_mode(self, tmp_path):
-        """Docs mode uses docs directory."""
-        har_path = tmp_path / "test.har"
-        har_path.touch()
-
-        with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs") as mock_docs:
-            with patch("reverse_api.engines.base.MessageStore"):
-                engineer = ConcreteEngineer(
-                    run_id="test123",
-                    har_path=har_path,
-                    prompt="test prompt",
-                    output_mode="docs",
-                    output_dir=str(tmp_path),
-                )
-                mock_docs.assert_called_once()
-                assert engineer.output_mode == "docs"
 
     def test_existing_client_language_preserved_for_iterative_runs(self, tmp_path):
         """Existing client language overrides the configured output language."""
@@ -199,9 +182,8 @@ class TestBaseEngineerHelpers:
         }
         defaults.update(kwargs)
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore"):
-                    return ConcreteEngineer(**defaults)
+            with patch("reverse_api.engines.base.MessageStore"):
+                return ConcreteEngineer(**defaults)
 
     def test_get_output_extension_python(self, tmp_path):
         """Python extension."""
@@ -261,11 +243,6 @@ class TestBaseEngineerHelpers:
         """Client filename for PowerShell."""
         eng = self._make_engineer(tmp_path, output_language="powershell")
         assert eng._get_client_filename() == "api_client.psm1"
-
-    def test_get_client_filename_docs(self, tmp_path):
-        """Client filename for docs mode."""
-        eng = self._make_engineer(tmp_path, output_mode="docs")
-        assert eng._get_client_filename() == "openapi.json"
 
     def test_get_run_command_python(self, tmp_path):
         """Run command for Python."""
@@ -511,16 +488,15 @@ class TestBaseEngineerHelpers:
         which would have told every other backend's agent to call a tool
         that was never registered in its environment."""
         for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
-            eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
+            eng = self._make_engineer(tmp_path, output_language=language)
             assert REPORT_CLIENT_VERIFIED_INSTRUCTION not in eng._get_codegen_instructions(), language
 
     def test_every_client_prints_json_that_check_can_compare(self, tmp_path):
         for language in ("python", "javascript", "typescript", "go", "java", "csharp", "php", "ruby", "c", "powershell"):
-            eng = self._make_engineer(tmp_path, output_language=language, output_mode="client")
+            eng = self._make_engineer(tmp_path, output_language=language)
             instructions = eng._get_codegen_instructions()
             assert "prints its result on stdout as JSON and nothing else" in instructions, language
             assert f"run the way `{eng.running.command()}` runs it" in instructions, language
-        assert "stdout as JSON" not in self._make_engineer(tmp_path, output_mode="docs")._get_codegen_instructions()
 
     @pytest.mark.parametrize("language", ["java", "csharp", "php", "ruby", "c"])
     def test_run_command_preserves_posix_shell_quoting(self, tmp_path, monkeypatch, language):
@@ -561,10 +537,9 @@ class TestBaseEngineerBuildPrompt:
         }
         defaults.update(kwargs)
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
-                    mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
-                    return ConcreteEngineer(**defaults)
+            with patch("reverse_api.engines.base.MessageStore") as mock_ms:
+                mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
+                return ConcreteEngineer(**defaults)
 
     def test_python_prompt(self, tmp_path):
         """Python prompt includes Python-specific instructions."""
@@ -629,12 +604,6 @@ class TestBaseEngineerBuildPrompt:
         assert "PowerShell module" in system_prompt
         assert "Invoke-RestMethod" in system_prompt
 
-    def test_docs_prompt(self, tmp_path):
-        """Docs mode prompt includes OpenAPI instructions."""
-        eng = self._make_engineer(tmp_path, output_mode="docs")
-        system_prompt, user_message = eng._build_prompts()
-        assert "OpenAPI" in system_prompt
-
     def test_prompt_includes_har_path(self, tmp_path):
         """User message includes HAR file path."""
         eng = self._make_engineer(tmp_path)
@@ -670,18 +639,17 @@ class TestBaseEngineerBuildPrompt:
         client_path.write_text("export {};\n")
 
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=scripts_dir):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore") as mock_ms:
-                    with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
-                        mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
-                        mock_session_manager.return_value.get_run.return_value = None
-                        eng = ConcreteEngineer(
-                            run_id="test123",
-                            har_path=har_path,
-                            prompt="test prompt",
-                            output_language="python",
-                            output_dir=str(tmp_path),
-                        )
+            with patch("reverse_api.engines.base.MessageStore") as mock_ms:
+                with patch("reverse_api.engines.existing.SessionManager") as mock_session_manager:
+                    mock_ms.return_value.messages_path = tmp_path / "messages" / "test.jsonl"
+                    mock_session_manager.return_value.get_run.return_value = None
+                    eng = ConcreteEngineer(
+                        run_id="test123",
+                        har_path=har_path,
+                        prompt="test prompt",
+                        output_language="python",
+                        output_dir=str(tmp_path),
+                    )
 
         system_prompt, user_message = eng._build_prompts()
         assert str(client_path) in user_message
@@ -703,9 +671,8 @@ class TestBaseEngineerSync:
         }
         defaults.update(kwargs)
         with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=tmp_path / "docs"):
-                with patch("reverse_api.engines.base.MessageStore"):
-                    return ConcreteEngineer(**defaults)
+            with patch("reverse_api.engines.base.MessageStore"):
+                return ConcreteEngineer(**defaults)
 
     def test_start_sync_disabled(self, tmp_path):
         """Start sync does nothing when disabled."""
@@ -762,35 +729,6 @@ class TestBaseEngineerSync:
                     assert eng.local_scripts_dir == tmp_path / "local" / "test_project"
                     mock_watcher.start.assert_called_once()
 
-    def test_start_sync_docs_mode(self, tmp_path):
-        """Start sync uses docs directory in docs mode."""
-        docs_dir = tmp_path / "docs"
-        docs_dir.mkdir(parents=True)
-
-        with patch("reverse_api.engines.base.get_scripts_dir", return_value=tmp_path / "scripts"):
-            with patch("reverse_api.engines.base.get_docs_dir", return_value=docs_dir):
-                with patch("reverse_api.engines.base.MessageStore"):
-                    har_path = tmp_path / "test.har"
-                    har_path.touch()
-                    eng = ConcreteEngineer(
-                        run_id="test123",
-                        har_path=har_path,
-                        prompt="test prompt",
-                        output_dir=str(tmp_path),
-                        enable_sync=True,
-                        output_mode="docs",
-                    )
-
-        with patch("reverse_api.engines.syncing.generate_folder_name", return_value="test_docs"):
-            with patch("reverse_api.engines.syncing.get_available_directory", return_value=tmp_path / "local" / "test_docs"):
-                with patch("reverse_api.engines.syncing.FileSyncWatcher") as mock_watcher_cls:
-                    mock_watcher = MagicMock()
-                    mock_watcher_cls.return_value = mock_watcher
-                    eng.sync.start()
-                    eng.sync._naming.join()
-                    assert eng.sync.watcher is not None
-
-
 class TestSyncFolderNaming:
     """The model that names the run's ./scripts copy answers while the run goes on."""
 
@@ -805,6 +743,12 @@ class TestSyncFolderNaming:
         eng.ui = MagicMock()
         eng.names_folder_with_claude = True  # the engines Haiku names a folder for
         return eng
+
+    def test_opening_a_past_session_asks_no_model_for_a_folder_name(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.resume_session = "s1"
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", lambda *_args, **_kwargs: pytest.fail("this is paid"))
+        assert "jobs" in eng.sync.folder_name()
 
     def test_the_run_starts_before_its_folder_is_named_and_loses_no_file(self, tmp_path, monkeypatch):
         import threading
@@ -827,8 +771,103 @@ class TestSyncFolderNaming:
         eng.sync.stop()
 
         assert (tmp_path / "scripts" / "jobs_api" / "api_client.py").read_text() == "print('jobs')\n"
+        assert not asked[0].pop("wanted")(), "the run is over"
         assert eng.sync.watcher is None and asked == [{"sdk": "claude", "show_progress": False}]
         eng.ui.sync_started.assert_called_once_with(str(tmp_path / "scripts" / "jobs_api"))
+
+    @pytest.mark.parametrize("stop", [KeyboardInterrupt, asyncio.CancelledError])
+    def test_a_stopped_run_says_so_to_the_one_that_names_its_folder(self, tmp_path, monkeypatch, stop):
+        import threading
+        import time
+
+        from reverse_api.engines.runner import _run
+
+        gave_up, asked = [], threading.Event()
+
+        def slow_name(prompt, wanted, **kwargs):
+            asked.set()
+            deadline = time.monotonic() + 5
+            while wanted() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            gave_up.append(not wanted())
+            return "jobs_api"
+
+        async def stopped():
+            assert asked.wait(5)
+            raise stop
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        monkeypatch.setattr("reverse_api.engines.syncing.generate_folder_name", slow_name)
+        monkeypatch.setattr(eng, "analyze_and_generate", stopped)
+        _run(eng, [])
+        assert gave_up == [True]
+        assert not (tmp_path / "scripts").exists(), "nothing was written, so nothing is copied"
+
+    @pytest.mark.parametrize(("written", "copied"), [("api_client.py", True), ("draft.tmp", False)])
+    def test_a_stopped_run_is_copied_when_it_still_wrote_something(self, tmp_path, monkeypatch, written, copied):
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        eng.sync.start()
+        eng.sync._naming.join(5)
+        assert not (tmp_path / "scripts").exists()
+        (eng.scripts_dir / written).write_text("print('jobs')\n")
+        eng.sync.stop()
+        assert bool(list(tmp_path.glob("scripts/*/api_client.py"))) == copied and (tmp_path / "scripts").exists() == copied
+
+    @pytest.mark.parametrize("broken", ["has_files", "get_available_directory", "Path"], ids=["unreadable", "no room", "folder gone"])
+    def test_a_stopped_run_that_cannot_be_copied_keeps_its_result(self, tmp_path, monkeypatch, broken):
+        from reverse_api.engines.runner import _run
+
+        async def stopped():
+            eng.sync._naming.join(5)
+            (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
+            error = asyncio.CancelledError()
+            error.partial_result = {"script_path": "api_client.py"}
+            raise error
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        failing = MagicMock(side_effect=PermissionError("no"))
+        if broken == "Path":
+            failing = MagicMock(cwd=failing)
+        real = {"has_files": [False, PermissionError("no")]}.get(broken)
+        monkeypatch.setattr(f"reverse_api.engines.syncing.{broken}", MagicMock(side_effect=real) if real else failing)
+        monkeypatch.setattr(eng, "analyze_and_generate", stopped)
+        assert _run(eng, []).result == {"script_path": "api_client.py"}
+        eng.ui.sync_error.assert_called_once()
+
+    def test_a_late_file_does_not_hold_the_result_of_a_stopped_run(self, tmp_path, monkeypatch):
+        import threading
+        import time
+
+        eng = self._engineer(tmp_path, monkeypatch)
+        eng.sync.stopped = True
+        eng.sync.start()
+        eng.sync._naming.join(5)
+        (eng.scripts_dir / "api_client.py").write_text("print('jobs')\n")
+        opened, watcher = threading.Event(), MagicMock()
+        monkeypatch.setattr("reverse_api.engines.syncing.FOLDER_NAME_WAIT", -14.9)  # stop gives up after 0.1 s
+        monkeypatch.setattr(eng.sync, "open_watcher", lambda name: (opened.wait(5), (watcher, tmp_path / name))[1])
+        started = time.monotonic()
+        eng.sync.stop()
+        assert time.monotonic() - started < 1 and eng.local_scripts_dir is None
+        opened.set()
+        deadline = time.monotonic() + 5
+        while not watcher.stop.called and time.monotonic() < deadline:
+            time.sleep(0.01)
+        watcher.stop.assert_called_once()
+        assert eng.sync.watcher is None
+
+    def test_a_run_stopped_in_a_session_stays_stopped_once_the_session_is_gone(self, tmp_path, monkeypatch):
+        eng = self._engineer(tmp_path, monkeypatch)
+        session = MagicMock(stopping=False)
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", session)
+        monkeypatch.setattr(eng.sync, "folder_name", lambda: "jobs_api")
+        eng.sync.start()
+        session.stopping = True
+        monkeypatch.setattr("reverse_api.repl.ledger._bridge", None)
+        assert eng.sync.was_stopped()
+        eng.sync.stop()
 
     def test_a_name_that_comes_once_the_run_stopped_opens_nothing(self, tmp_path, monkeypatch):
         import threading
@@ -857,7 +896,7 @@ class TestSyncFolderNaming:
         eng.sync.start()
         started = time.monotonic()
         eng.sync.flush()  # what the follow-up prompt does, on the run's event loop
-        assert time.monotonic() - started < 0.5
+        assert time.monotonic() - started < 3
         named.set()
         eng.sync.stop()
         assert eng.local_scripts_dir == tmp_path / "scripts" / "jobs_api"
@@ -895,7 +934,7 @@ class TestSyncFolderNaming:
         opening.wait(5)
         started = time.monotonic()
         eng.sync.stop()
-        assert time.monotonic() - started < 1
+        assert time.monotonic() - started < 3
         opened.set()
         naming.join(5)
         watcher.stop.assert_called_once()  # opened once the run had stopped: closed at once

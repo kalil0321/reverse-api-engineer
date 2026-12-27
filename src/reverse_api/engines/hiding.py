@@ -131,9 +131,9 @@ def _start(engineer: BaseEngineer, hidden: RunPrivacy) -> None:
     from ..output.stream import StreamingUIWrapper
 
     engineer.privacy = hidden
-    engineer.message_store.redact = hidden.masker.known
+    engineer.message_store.redact = hidden.redact
     if isinstance(engineer.ui, StreamingUIWrapper):
-        engineer.ui.redact = hidden.masker.known
+        engineer.ui.redact = hidden.redact
     hidden.copy.mkdir(parents=True, exist_ok=True)  # an engine is given the folder before the browser has recorded anything
     if engineer.mode == "engineer":
         if (size := _size(engineer.har_path)) > _SLOW:

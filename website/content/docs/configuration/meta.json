@@ -1,4 +1,12 @@
 {
   "title": "Configuration",
-  "pages": ["models", "agent", "sdks", "output"]
+  "pages": [
+    "agent",
+    "sdks",
+    "models",
+    "output",
+    "sandbox",
+    "isolated-runs",
+    "reference"
+  ]
 }

@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import textwrap
@@ -21,6 +22,7 @@ from reverse_api.cli import batch, main
 from reverse_api.cli.batch import Budget, Job, Options, finished_jobs, outcome_of, read_jobs, succeeded
 from reverse_api.runs import context
 from reverse_api.system import processes
+from tests.fake_secrets import fake_secret
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
 CHILD = """
@@ -75,6 +77,81 @@ def test_the_file_takes_urls_and_objects():
         Job("https://a.example/jobs", "list https://a.example/jobs", {"url": "https://a.example/jobs"}),
         Job("https://b.example", "read https://b.example", {"url": "b.example", "prompt": "read {url}", "id": 12}),
     ]
+
+
+def test_batch_help_explains_what_is_saved_and_when_jobs_share_chrome():
+    help_text = " ".join(CliRunner().invoke(main, ["batch", "--help"]).stdout.split())
+    assert "results.jsonl" in help_text and "full input" in help_text
+    assert "each with its own browser" not in help_text and "all drive your own Chrome" in help_text
+
+
+def test_progress_keeps_credentials_and_queries_in_the_results_only(tmp_path, monkeypatch):
+    user, password, query, fragment = (fake_secret() for _ in range(4))
+    url = f"https://{user}:{password}@jobs.example/list?search={query}#{fragment}"
+    item = {"url": url, "prompt": "list {url}", "id": 7}
+
+    async def fail(*args, **kwargs):
+        raise OSError(f"cannot open {url}")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail)
+    code, (row, summary), progress = run(tmp_path, json.dumps(item))
+    assert code == 1 and "jobs.example" in progress
+    assert all(value not in progress for value in (user, password, query, fragment, "search="))
+    assert row["input"] == item and row["prompt"] == f"list {url}" and row["url"] == url
+    assert json.loads(Path(summary["results_path"]).read_text()) == row
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_new_batch_folders_and_files_are_private(tmp_path, monkeypatch):
+    async def fail(*args, **kwargs):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail)
+    previous = os.umask(0o022)
+    try:
+        _, (_, summary), _ = run(tmp_path, "jobs.example")
+    finally:
+        os.umask(previous)
+    folder = Path(summary["results_path"]).parent
+    for directory in (folder.parent, folder):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    for name in ("results.jsonl", "0000.json", "0000.log"):
+        assert stat.S_IMODE((folder / name).stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r"])
+def test_batch_json_lines_preserve_unicode_separators(separator, line_end):
+    item = {"url": "a.example", "prompt": f"第一段{separator}第二段", "id": f"列{separator}二"}
+    text = line_end.join(["\ufeff# mine", json.dumps(item, ensure_ascii=False), "b.example", ""])
+    assert read_jobs(text, "list") == [
+        Job("https://a.example", item["prompt"], item),
+        Job("https://b.example", "list", {"url": "b.example"}),
+    ]
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r"])
+def test_finished_jobs_preserves_raw_unicode_and_skips_a_partial_line(line_end):
+    item = {"url": "a.example", "id": "列\u2028二\u2029三\u0085四"}
+    job = Job("https://a.example", "第一段\u2028第二段", item)
+    result = {"event": "result", "status": "ok", "url": job.url, "prompt": job.prompt, "input": job.input}
+    text = line_end.join([json.dumps(result, ensure_ascii=False), '{"event": "resu'])
+    assert finished_jobs(text) == {job.key: 1}
+
+
+def test_batch_unicode_metadata_round_trips_and_resumes(tmp_path, child):
+    item = {"url": "a.example", "prompt": "第一段\u2028第二段", "id": "列\u2029二\u0085三"}
+    sites = json.dumps(item, ensure_ascii=False) + "\nhttps://b.example\n"
+    code, first, _ = run(tmp_path, sites, "-j", "1")
+    assert code == 0
+    assert first[0]["input"] == item and first[0]["prompt"] == item["prompt"]
+    results = Path(first[-1]["results_path"])
+    # JSONL written by another tool can contain the same valid, unescaped Unicode characters.
+    rows = [json.loads(line) for line in results.read_text().splitlines()]
+    results.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows) + '{"event": "resu', encoding="utf-8")
+    code, second, _ = run(tmp_path, sites, "--resume", str(results))
+    assert code == 0 and second[-1]["skipped"] == 2 and second[-1]["total"] == 0
+    assert len([event for event in child() if event[0] == "start"]) == 2
 
 
 @pytest.mark.parametrize(
@@ -154,6 +231,53 @@ def test_budget_holds_what_runs_may_still_spend():
     budget.settle(1, None)  # it did not say: its whole share counts
     budget.settle(2, 0.70)
     assert budget.share(3) == 0.0
+
+
+def test_small_shares_go_to_the_first_sites_and_can_be_reused():
+    budget = Budget(total=0.025, per_run=None, waiting=6)
+    assert budget.share(0) == budget.share(1) == 0.01
+    budget.settle(0, 0.005)
+    assert budget.share(2) == 0.01
+    assert budget.share(3) == 0
+
+
+def test_a_share_never_rounds_up_the_per_site_limit():
+    budget = Budget(total=0.01, per_run=0.00001, waiting=2)
+    assert budget.share(0) == 0.00001
+    budget.settle(0, 0)
+    assert budget.share(1) == 0.00001
+
+
+@pytest.mark.parametrize(
+    "total,paid,reason", [(0.005, 0, "cent"), (0.015, 0.01, "cent"), (0.01, 0.00999, "cent"), (0.01, 0.01, "has spent its budget")]
+)
+async def test_only_a_spent_budget_says_so(tmp_path, total, paid, reason, child):
+    jobs = read_jobs("a.example\nb.example", "jobs")
+    runs = batch.Batch(jobs, Options(None, None, True, 1, None, total), tmp_path, lambda _: None, lambda _: None)
+    if paid:
+        assert runs.budget.share(0) == 0.01
+        runs.budget.settle(0, paid)
+    await runs._run(1)
+    assert reason in runs.results[1]["error"]
+    assert runs.results[1]["cost_usd"] == 0
+
+
+def test_a_parallel_batch_reuses_a_cent_held_by_a_free_run(tmp_path, child, monkeypatch):
+    monkeypatch.setenv("CHILD_REPORTED_COST", "0")
+    sites = "badcost.example\nb.example\nc.example"
+    _, lines, _ = run(tmp_path, sites, "-j", "3", "--max-total-cost", "0.01")
+    assert [(url, cost) for what, url, cost, *_ in child() if what == "start"] == [
+        ("https://badcost.example", 0.01), ("https://b.example", 0.01)
+    ]
+    assert lines[2]["index"] == 2 and "has spent its budget" in lines[2]["error"]
+
+
+def test_an_unpriced_run_keeps_its_share_and_the_batch_total_unknown(tmp_path, child, monkeypatch):
+    monkeypatch.setenv("CHILD_REPORTED_COST", "null")
+    _, lines, _ = run(tmp_path, "badcost.example\nb.example", "-j", "1", "--max-total-cost", "0.01")
+    assert [url for what, url, *_ in child() if what == "start"] == ["https://badcost.example"]
+    assert lines[0]["cost_usd"] is None and lines[-1]["total_cost_usd"] is None
+    assert "has spent its budget" not in lines[1]["error"]
 
 
 @pytest.mark.parametrize(("total", "runs"), [(0.03, 3), (0.05, 3), (1.0, 7), (200.0198, 2), (0.07, 7)])

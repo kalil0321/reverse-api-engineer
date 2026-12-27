@@ -11,6 +11,7 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import FrameType
+from urllib.parse import urlsplit
 
 from rich.console import Console
 from rich.markup import escape
@@ -19,12 +20,12 @@ from ..paths import get_har_dir
 from ..runs.naming import get_timestamp
 from .address import normalize_url
 from .chrome import user_chrome_socket
+from .devtools import DevToolsError
 from .launch import OwnChrome, chrome_program
 from .window import WindowRecording
 
 console = Console()
 
-START_PAGE = "https://www.google.com"
 ACCEPT_WITHIN = 90.0
 """Seconds the user has to click Allow, when their Chrome asks."""
 
@@ -83,7 +84,7 @@ class ManualBrowser:
             console.print(f" [dim]recording[/dim]  [white]{self.run_id}[/white]  [dim]{escape(self.prompt)}[/dim]")
             console.print(" [dim]close the window or press ctrl+c when you are done[/dim]\n")
         with contextlib.nullcontext() if in_session else self._signals():
-            self._ended_by_stop = self._record(normalize_url(start_url) if start_url else START_PAGE)
+            self._ended_by_stop = self._record(normalize_url(start_url) if start_url else None)
         if not self.har_path.exists():
             raise RuntimeError("the browser closed before its traffic could be saved")
         self._save_metadata()
@@ -92,18 +93,33 @@ class ManualBrowser:
             sys.exit(0)
         return self.har_path
 
-    def _record(self, start_url: str) -> bool:
+    def _record(self, start_url: str | None) -> bool:
         """Whether the browsing ended by stop()."""
         if self.own_chrome:
             print("Chrome may ask to allow remote debugging: click Allow. Only the new window is recorded")
-            recording = WindowRecording(user_chrome_socket(), own_chrome=True)
-            return asyncio.run(recording.record(start_url, self.har_path, self._stop, accept_within=ACCEPT_WITHIN))
+            socket = user_chrome_socket()
+            here = urlsplit(socket).hostname in ("127.0.0.1", "localhost", "::1")  # else the prompt stays on this machine
+            window = WindowRecording(socket, own_chrome=True, prompt=self.prompt if here else "")
+            return asyncio.run(window.record(start_url, self.har_path, self._stop, accept_within=ACCEPT_WITHIN))
+        first_error = None
         if program := chrome_program():
-            with OwnChrome(program, stop=self._stop) as address:
-                return asyncio.run(WindowRecording(address, own_chrome=False).record(start_url, self.har_path, self._stop))
-        from .chromium import record
+            recording = None
+            try:
+                with OwnChrome(program, stop=self._stop) as address:
+                    recording = WindowRecording(address, own_chrome=False, prompt=self.prompt)
+                    return asyncio.run(recording.record(start_url, self.har_path, self._stop))
+            except (OSError, RuntimeError, DevToolsError) as error:
+                if self._stop.is_set() or (recording and recording.started) or self.har_path.exists():
+                    raise
+                first_error = error
+        try:
+            from .chromium import record
 
-        return record(start_url, self.har_path, self._stop)
+            return record(start_url, self.har_path, self._stop)
+        except Exception as error:
+            if first_error:
+                raise first_error from error
+            raise
 
     def _save_metadata(self) -> None:
         metadata = {

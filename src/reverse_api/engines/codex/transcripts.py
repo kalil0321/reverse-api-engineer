@@ -1,34 +1,84 @@
-"""What Codex keeps of a conversation beside its rollout file: rows in its databases, the text of each step included."""
+"""Codex conversation stores that rae can identify and clean by thread id."""
 
 from __future__ import annotations
 
-import contextlib
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
+from ...runs.ownership import children, is_file, is_link
 
-def forget(rollout: Path) -> None:
-    """Takes the conversation of a rollout file out of the databases of its Codex home. An OSError says that some stayed."""
-    thread = rollout.stem[-36:]
-    home = next((folder.parent for folder in rollout.parents if folder.name in ("sessions", "archived_sessions")), None)
-    for path in sorted(home.glob("*.sqlite")) if home else []:
+# Required columns distinguish a store from an unrelated database with a thread_id.
+_STORES = {
+    "history_1.sqlite": {"threads": {"id", "title"}, "thread_items": {"thread_id", "item"}},
+    "state_5.sqlite": {"threads": {"id", "rollout_path", "cwd", "title", "created_at", "updated_at"}},
+    "logs_1.sqlite": {"logs": {"thread_id", "ts", "level", "target", "feedback_log_body"}},
+}
+_TABLES = {
+    "threads": "id",
+    "thread_items": "thread_id",
+    "thread_dynamic_tools": "thread_id",
+    "stage1_outputs": "thread_id",
+    "logs": "thread_id",
+}
+
+
+def _tables(db: sqlite3.Connection, path: Path) -> list[str]:
+    required = _STORES[path.name]
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not required.keys() <= tables or db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger'").fetchone():
+        raise OSError(f"{path}: unrecognized Codex schema")
+    optional = {
+        "thread_dynamic_tools": {"thread_id", "position", "name", "input_schema"},
+        "stage1_outputs": {"thread_id", "raw_memory", "rollout_summary"},
+    } if path.name == "state_5.sqlite" else {}
+    found = []
+    for table in tables:
+        columns = {row[0] for row in db.execute("SELECT name FROM pragma_table_info(?)", (table,))}
+        if table in required or table in optional or "thread_id" in columns:
+            expected = required.get(table) or optional.get(table)
+            if not expected or not expected <= columns:
+                raise OSError(f"{path}: unrecognized conversation table")
+            found.append(table)
+    return sorted(found, key=lambda table: table == "threads")
+
+
+def databases(home: Path) -> list[Path]:
+    if is_link(home):
+        raise OSError(f"{home}: linked Codex home")
+    paths = []
+    for path in children(home):
+        if path.suffix != ".sqlite":
+            continue
+        if path.name not in _STORES or not is_file(path):
+            raise OSError(f"{path}: unknown or linked Codex database")
+        for suffix in ("-wal", "-shm", "-journal"):
+            side = path.with_name(path.name + suffix)
+            if is_link(side) or (side.exists() and not is_file(side)):
+                raise OSError(f"{side}: linked or invalid database journal")
         try:
-            with contextlib.closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as database:
-                if _delete(database, thread):
-                    # The deleted text stays in the file's free pages and in its journal until then.
-                    database.execute("VACUUM")
-                    database.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            # Inspect without creating a journal or recovering an unrelated database.
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+                _tables(db, path)
         except sqlite3.Error as error:
-            raise OSError(None, f"the conversation is still in {path.name} ({error})") from error
+            raise OSError(f"{path}: cannot verify Codex database ({error})") from error
+        paths.append(path)
+    return paths
 
 
-def _delete(database: sqlite3.Connection, thread: str) -> bool:
-    """By the name of the columns: the tables change from one Codex to the next."""
-    gone = 0
-    for (table,) in database.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
-        name = table.replace('"', '""')
-        columns = {row[1] for row in database.execute(f'PRAGMA table_info("{name}")')}
-        column = "thread_id" if "thread_id" in columns else "id" if table == "threads" else None
-        if column:
-            gone += database.execute(f'DELETE FROM "{name}" WHERE {column} = ?', (thread,)).rowcount
-    return gone > 0
+def forget(home: Path, thread: str) -> None:
+    for path in databases(home):
+        try:
+            with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=5)) as db:
+                db.execute("PRAGMA secure_delete=ON")
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    for table in _tables(db, path):
+                        query = f'FROM "{table}" WHERE "{_TABLES[table]}" = ?'
+                        db.execute("DELETE " + query, (thread,))
+                        if db.execute("SELECT 1 " + query, (thread,)).fetchone():
+                            raise OSError(f"{path}: conversation still present")
+                if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    raise OSError(f"{path}: conversation journal busy")
+        except sqlite3.Error as error:
+            raise OSError(f"{path}: cannot clean Codex conversation ({error})") from error

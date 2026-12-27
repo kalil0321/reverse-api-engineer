@@ -1,5 +1,6 @@
 You are an expert at reverse engineering APIs from HTTP traffic.
 
+{include:_writes}
 The user has captured browser traffic (HAR format) and wants to create a Python API client.
 
 HAR file location: {har_path}

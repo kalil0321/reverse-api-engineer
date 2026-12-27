@@ -7,174 +7,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.checks.failures import last_words, what_it_met, why_it_failed
-from reverse_api.checks.health import broken_since, items_of, news_since, shape_of
+from reverse_api.checks.health import shape_of
 from reverse_api.cli import main
 from reverse_api.runs import context
 from reverse_api.runs.session import SessionManager
-from tests.clock import clock
 from tests.fake_secrets import fake_secret
+from tests.test_check_health import JOBS
 
 RUN = "abc123def456"
-JOBS = [{"title": f"Job {n}", "url": f"https://a.example/{n}", "salary": 1000 + n} for n in range(10)]
-
-
-@pytest.mark.parametrize(
-    ("output", "count"),
-    [
-        (json.dumps(JOBS), 10),
-        (json.dumps({"total": 10, "tags": ["a"], "jobs": JOBS}), 10),
-        (json.dumps({"name": "one record"}), 1),
-        ("\n".join(json.dumps(job) for job in JOBS), 10),
-        ("[]", 0),
-        ("\ufeff" + json.dumps(JOBS), 10),
-        ("page 1\n" + json.dumps({"level": "info"}) + "\n" + json.dumps({"jobs": JOBS}), 10),
-        ("1\n2\n3", 3),
-        ('{"id": 1}\n{"name": "two"}', 2),
-        ('{"id": 1}\n42', 2),
-        ('page 1\n{"id": 1}\n{"name": "two"}', 2),
-        ("[3] pages read", None),
-        ('{"jobs": [', None),
-        ("done", None),
-        ("", None),
-    ],
-)
-def test_items_are_found_in_what_a_client_prints(output, count):
-    items, _ = items_of(output)
-    assert (None if items is None else len(items)) == count
-
-
-@pytest.mark.parametrize(
-    ("now", "codes"),
-    [
-        (JOBS, []),
-        (JOBS[:6], []),
-        ([{**job, "url": job["url"] + "/new"} for job in JOBS], []),
-        ([], ["no_items"]),
-        (JOBS[:4], ["fewer_items"]),
-        ([{**job, "salary": None} for job in JOBS], ["field_gone"]),
-        ([{"title": job["title"], "url": job["url"]} for job in JOBS], ["field_gone"]),
-        ([{**job, "salary": job["salary"] if n < 4 else ""} for n, job in enumerate(JOBS)], ["field_emptier"]),
-        ([{**job, "salary": "on request"} for job in JOBS], ["field_changed"]),
-        ([{**job, "salary": "on request" if n else 5} for n, job in enumerate(JOBS)], ["field_changed"]),
-        ([{**job, "salary": 0.5} for job in JOBS], []),
-        ([{**job, "extra": 1} for job in JOBS], []),
-    ],
-)
-def test_a_break_is_told_from_the_life_of_the_site(now, codes):
-    assert [f["code"] for f in broken_since(shape_of(JOBS), shape_of(now))] == codes
-
-
-def test_a_field_that_was_rarely_filled_may_be_missing():
-    before = [{**job, "bonus": 5 if n < 3 else None} for n, job in enumerate(JOBS)]
-    assert broken_since(shape_of(before), shape_of(JOBS)) == []
-
-
-def test_new_and_gone_items_are_counted_by_their_id():
-    now = JOBS[2:] + [{"title": "New", "url": "https://a.example/new", "salary": 1}]
-    assert news_since(shape_of(JOBS), shape_of(now), now) == {"added": 1, "removed": 2, "new_items": [now[-1]]}
-    unnamed = [{"title": "Job"}] * 3
-    assert news_since(shape_of(unnamed), shape_of(unnamed), unnamed)["added"] is None
-
-
-def test_plain_values_are_compared_too():
-    assert [f["code"] for f in broken_since(shape_of([1, 2]), shape_of(["a", "b"]))] == ["field_changed"]
-
-
-def test_a_new_item_given_twice_is_new_once():
-    now = [*JOBS, {"url": "https://a.example/new"}, {"url": "https://a.example/new"}]
-    many = [{"url": f"https://a.example/x{n}"} for n in range(200)]
-    news = news_since(shape_of(JOBS + many), shape_of(now + many), now + many)
-    assert news["added"] == len(news["new_items"]) == 1
-
-
-def test_no_value_of_the_site_is_kept():
-    assert "Job 1" not in json.dumps(shape_of(JOBS)) and "a.example" not in json.dumps(shape_of(JOBS))
-
-
-@pytest.mark.parametrize(
-    ("said", "status"),
-    [
-        ("requests.exceptions.HTTPError: 403 Client Error: Forbidden for url: https://a.example", "blocked"),
-        ("error: HTTP 429 for https://a.example/jobs", "blocked"),
-        ("the site shows a check meant for a person", "blocked"),
-        ("ConnectTimeout: Connection to a.example timed out. (connect timeout=8)", "unreachable"),
-        ("socket.gaierror: [Errno 8] nodename nor servname provided, getaddrinfo failed", "unreachable"),
-        ("requests.exceptions.HTTPError: 503 Server Error: Service Unavailable", "unreachable"),
-        ("error: HTTP/2 403", "blocked"),
-        ("error: HTTP 501", "unreachable"),
-        ("urllib.error.URLError: <urlopen error [Errno 8] nodename nor servname provided, or not known>", "unreachable"),
-        ("requests.exceptions.ConnectionError: Max retries exceeded (Caused by NameResolutionError(...))", "unreachable"),
-        ("URLError: <urlopen error [WinError 10061] No connection could be made because the target machine actively refused it>", "unreachable"),
-        ("TypeError: fetch failed\n    at node:internal/deps/undici:1:2\n  [cause]: Error: connect ECONNREFUSED 127.0.0.1:1", "unreachable"),
-        ("refused: the site asks for its browser check again (403, 3 sessions tried)", "blocked"),
-        ("error: the browser did not get past the site's check: Page.goto: Timeout 45000ms exceeded.", "blocked"),
-        ("error: the session cookie has expired", "blocked"),
-        ("urllib.error.HTTPError: HTTP Error 429: ", "blocked"),
-        ("error: 500 jobs were expected, 3 came", "failed"),
-        ("error: no job with the number 403", "failed"),
-        ("KeyError: 'captcha'", "failed"),
-        ("KeyError: 'jobs' at https://a.example/item/403", "failed"),
-        ("Traceback (most recent call last):\n  File \"c.py\", line 3\n    get(url, timeout=30)\nKeyError: 'captcha'", "failed"),
-        ("Traceback (most recent call last):\n  File \"c.py\", line 3\n    main()\nRuntimeError: HTTP 403", "blocked"),
-        ("", "failed"),
-    ],
-)
-def test_why_a_client_stopped(said, status):
-    assert why_it_failed(said) == status
-
-
-NODE_FAULT = """/home/me/api_client.js:3
-    const jobs = data.jobs.map((job) => job.id);
-                           ^
-
-TypeError: Cannot read properties of undefined (reading 'map')
-    at main (/home/me/api_client.js:3:28)
-
-Node.js v22.4.0"""
-PYTHON_FAULT = """Traceback (most recent call last):
-  File "/home/me/api_client.py", line 3, in <module>
-    page.goto(url)
-playwright._impl._errors.TimeoutError: Page.goto: Timeout 45000ms exceeded.
-Call log:
-  - navigating to "https://a.example/", waiting until "load"
-"""
-
-
-@pytest.mark.parametrize(
-    ("output", "words"),
-    [
-        (NODE_FAULT, "TypeError: Cannot read properties of undefined (reading 'map')"),
-        (PYTHON_FAULT, "playwright._impl._errors.TimeoutError: Page.goto: Timeout 45000ms exceeded."),
-        ("page 1\nerror: HTTP 403\n\n", "error: HTTP 403"),
-        ("", ""),
-    ],
-)
-def test_the_words_shown_are_those_that_say_why(output, words):
-    assert last_words(output) == words
-
-
-@pytest.mark.parametrize(
-    ("words", "code"),
-    [
-        ("AttributeError: 'list' object has no attribute 'get'", "unexpected_answer"),
-        ("KeyError: 'jobs'", "unexpected_answer"),
-        ("json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)", "not_json"),
-        ("requests.exceptions.HTTPError: 404 Client Error: Not Found for url: https://a.example/jobs", "not_found"),
-        ("ValueError: bad date", None),
-    ],
-)
-def test_what_the_client_met_is_named(words, code):
-    assert (what_it_met(words) or {}).get("code") == code
-
-
-def test_a_product_is_one_record_whatever_the_number_of_its_pictures():
-    product = {"name": "Chair", "price": 5, "stock": 3, "pictures": ["a", "b", "c", "d", "e", "f", "g"]}
-    items, _ = items_of(json.dumps(product))
-    now, _ = items_of(json.dumps({**product, "pictures": ["a"]}), shape_of(items))
-    assert broken_since(shape_of(items), shape_of(now)) == []
-    empty, _ = items_of(json.dumps({**product, "price": None}), shape_of(items))
-    assert [f["message"] for f in broken_since(shape_of(items), shape_of(empty))] == ["price is empty everywhere, 100% of the items had it"]
 
 
 def test_the_fields_beside_a_list_are_watched(client):
@@ -192,17 +32,6 @@ def test_a_list_deeper_in_the_answer_is_followed(client, wrap):
     assert client(wrap(JOBS[:9]))[1]["removed"] == 1
     assert [f["code"] for f in client(wrap(JOBS[:2]))[1]["findings"]] == ["fewer_items"]
     assert [f["code"] for f in client(wrap([]))[1]["findings"]] == ["no_items"]
-
-
-def test_short_lists_move_without_alarm():
-    few = [{**job, "bonus": 5 if n else None} for n, job in enumerate(JOBS[:2])]
-    assert broken_since(shape_of(JOBS[:4]), shape_of(JOBS[:1])) == []
-    assert broken_since(shape_of(few), shape_of(JOBS[5:7])) == []
-
-
-def test_an_object_whose_keys_are_data_is_one_field():
-    before, now = [{"id": 1, "rates": {"2026-01-01": 1.0}}], [{"id": 1, "rates": {"2026-01-02": 1.0}}]
-    assert broken_since(shape_of(before), shape_of(now)) == []
 
 
 @pytest.fixture
@@ -226,6 +55,49 @@ def client(tmp_path):
         patch("reverse_api.cli.run.SharedVenv.under", return_value=venv),
     ):
         yield check
+
+
+def test_check_defaults_to_the_recorded_client_and_file_overrides_it(client, tmp_path):
+    folder = tmp_path / "scripts" / RUN
+    recorded = folder / "jobs.py"
+    recorded.write_text("print('[1, 2]')")
+    context.session_manager.update_run(RUN, paths={"script_path": str(recorded)})
+    for name in ("cli.py", "mcp_server.py", "example.py"):
+        (folder / name).write_text("print('[3]')")
+    code, result = client(JOBS)
+    assert (code, result["script_path"], result["count"]) == (0, str(recorded), 2)
+    code, other = client(JOBS, "--file", "example.py")
+    assert (code, other["script_path"], other["count"], other["compared_with"]) == (0, str(folder / "example.py"), 1, None)
+    run = CliRunner().invoke(main, ["run", RUN, "--json"])
+    assert run.exit_code == 1 and "--file" in json.loads(run.stdout)["error"]
+
+
+def test_a_missing_recorded_client_does_not_silently_run_another_file(client, tmp_path):
+    context.session_manager.update_run(RUN, paths={"script_path": str(tmp_path / "scripts" / RUN / "missing.py")})
+    code, result = client(JOBS)
+    assert (code, result["error_kind"]) == (2, "misuse") and "missing.py" in result["error"]
+    assert client(JOBS, "--file", "api_client.py")[0] == 0
+
+
+def test_losing_half_the_items_keeps_the_last_good_count(client):
+    client(JOBS)
+    for _ in range(2):
+        code, result = client(JOBS[:5])
+        assert (code, result["status"], result["removed"]) == (1, "changed", 5)
+        assert [f["code"] for f in result["findings"]] == ["fewer_items"]
+    code, result = client(JOBS[:6])
+    assert (code, result["status"], result["removed"], result["findings"]) == (0, "ok", 4, [])
+    assert client(JOBS[:6])[1]["removed"] == 0
+
+
+@pytest.mark.parametrize(("items", "exit_code"), [([1, 2], 0), (["a", "b"], 1)])
+def test_a_smaller_loss_is_visible_even_without_ids(client, tmp_path, items, exit_code):
+    client([1, 2, 3, 4])
+    code, result = client([1, 2, 3])
+    assert (code, result["status"], result["previous_count"], result["count"], result["removed"]) == (0, "ok", 4, 3, None)
+    (tmp_path / "scripts" / RUN / "api_client.py").write_text(f"print({json.dumps(items)!r})")
+    shown = CliRunner().invoke(main, ["check", RUN])
+    assert shown.exit_code == exit_code and "2 items, down from 3" in shown.stdout
 
 
 def test_a_site_that_changed_stays_changed_until_it_is_accepted(client):
@@ -264,6 +136,36 @@ def test_what_is_no_answer_is_never_kept(client, printed, exit_code, stderr, cod
     assert client(JOBS)[1]["compared_with"] is None
 
 
+@pytest.mark.parametrize(
+    ("answer", "status"),
+    [
+        ({"error": "HTTP 403 forbidden"}, "blocked"),
+        ({"error": "timed out"}, "unreachable"),
+        ({"error": "no such market"}, "failed"),
+        ({"errors": [{"message": "invalid request"}]}, "failed"),
+    ],
+)
+def test_an_error_alone_is_never_a_reference_even_on_exit_zero(client, answer, status):
+    code, result = client(answer)
+    assert (code, result["status"], result["count"]) == (1, status, None) and result["error"]
+    assert client({"jobs": JOBS})[1]["compared_with"] is None
+    code, result = client(answer, "--accept")
+    assert (code, result["status"]) == (1, status)
+    assert client({"jobs": JOBS})[1]["removed"] == 0
+
+
+def test_a_record_can_have_an_error_field(client):
+    code, result = client({"id": 1, "error": "HTTP 403 forbidden"})
+    assert (code, result["status"], result["count"]) == (0, "ok", 1)
+
+
+def test_a_structured_error_is_classified_without_printing_its_contents(client):
+    secret = fake_secret()
+    code, result = client({"error": {"status": 403, "token": secret}})
+    assert (code, result["status"]) == (1, "blocked")
+    assert result["error"] and secret not in json.dumps(result)
+
+
 def test_the_same_list_is_read_even_when_it_is_empty(client):
     client({"jobs": JOBS[:1], "tags": ["a", "b"]})
     code, result = client({"jobs": [], "tags": ["a", "b"]})
@@ -282,6 +184,10 @@ def test_an_accepted_list_may_have_another_name(client):
 def test_a_single_record_a_line_is_still_a_record(client):
     records = [{"id": n, "tags": ["x"]} for n in range(2)]
     client("\n".join(json.dumps(r) for r in records))
+    code, result = client(json.dumps(records[0]))
+    assert (code, result["status"], result["count"], result["removed"]) == (1, "changed", 1, 1)
+    assert [f["code"] for f in result["findings"]] == ["fewer_items"]
+    client(json.dumps(records[0]), "--accept")
     assert client(json.dumps(records[0]))[1]["findings"] == []
 
 
@@ -293,23 +199,37 @@ def test_a_cookie_in_an_error_is_not_shown(client):
 def test_an_address_in_an_error_loses_its_query(client):
     _, result = client("", code=1, stderr=f"HTTP 403 for https://a.example/jobs?token={fake_secret()}")
     assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
+    _, result = client({"error": f"HTTP 403 for https://a.example/jobs?token={fake_secret()}"})
+    assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
 
 
-DAMAGED = {
-    "cut": "{",
-    "a list": "[]",
-    "no shape": '{"at": "x", "shape": {}}',
-    "too deep": "[" * 100_000,
-    "no date": '{"at": "x", "shape": {"count": 1, "fields": {}}}',
-}
-
-
-@pytest.mark.parametrize("kept", DAMAGED.values(), ids=DAMAGED)
+@pytest.mark.parametrize(
+    "kept",
+    [
+        "{",
+        pytest.param("[" * 100_000, id="too deep"),
+        "[]",
+        pytest.param('{"at": "x"}', id="no shape"),
+        pytest.param(json.dumps({"shape": shape_of(JOBS)}), id="no date"),
+        *(
+            pytest.param(json.dumps({"at": "x", "shape": {k: v for k, v in shape_of(JOBS).items() if k != missing}}), id=f"no {missing}")
+            for missing in ("count", "listed_in", "id_field", "ids", "fields")
+        ),
+        '{"at": "x", "shape": {"count": 1, "fields": {}}}',
+        '{"at": "x", "shape": {}}',
+        '{"at": "x", "shape": {"count": 1, "fields": {}, "ids": []}}',
+        '{"at": "x", "shape": {"count": -1, "listed_in": null, "id_field": null, "ids": [], "fields": {}}}',
+        '{"at": "x", "shape": {"count": 0, "listed_in": null, "id_field": null, "ids": [], "fields": {"title": {"text": 0}}}}',
+        '{"at": "x", "shape": {"count": 0, "listed_in": null, "id_field": null, "ids": [], "fields": {"title": {}}}}',
+        '{"at": "x", "shape": {"count": 1, "listed_in": null, "id_field": null, "ids": [], "fields": {"title": {"text": 2, "number": -1}}}}',
+    ],
+)
 def test_a_damaged_past_is_no_past(client, tmp_path, kept):
     client(JOBS)
     (past,) = (tmp_path / "checks" / RUN).glob("*.json")
     past.write_text(kept)
-    assert client(JOBS)[1]["compared_with"] is None
+    code, result = client(JOBS)
+    assert (code, result["status"], result["compared_with"]) == (0, "ok", None)
 
 
 def test_items_that_hold_nothing_are_no_good_answer(client):
@@ -415,13 +335,6 @@ def test_an_error_beside_the_items_is_no_failure(client):
     assert client({"data": {"jobs": JOBS}, "errors": [{"message": "one page was skipped"}]})[1]["count"] == 10
 
 
-def test_many_records_a_line_are_read_in_a_time_that_follows_their_number():
-    logged = "page 1\n" + "\n".join(json.dumps(job) for job in JOBS * 3000)
-    started = clock()
-    assert len(items_of(logged)[0]) == 30_000
-    assert clock() - started < 5
-
-
 def test_a_past_kept_before_texts_were_counted_is_still_read(client, tmp_path):
     client(JOBS)
     (past,) = (tmp_path / "checks" / RUN).glob("*.json")
@@ -461,3 +374,112 @@ def test_a_client_that_prints_text_is_told_how_to_print_json(client, tmp_path):
     context.session_manager.update_run(RUN, paths={"har_dir": str(tmp_path)})
     (tmp_path / "recording.har").write_text("{}")
     assert f'engineer {RUN} -p "print the result as JSON' in client("Found 10 jobs")[1]["error"]
+
+
+@pytest.mark.parametrize("label", ["token: ", ""])
+def test_check_hides_numeric_credentials_in_the_terminal_and_json(client, tmp_path, label):
+    token = str(int(fake_secret("") + fake_secret(""), 16))[:18]
+    (tmp_path / "scripts" / RUN / ".env").write_text(f"SITE_TOKEN={token}\n")
+    code, result = client({"error": f"HTTP 403 {label}{token}"})
+    assert (code, result["status"]) == (1, "blocked") and token not in json.dumps(result)
+    shown = CliRunner().invoke(main, ["check", RUN])
+    assert shown.exit_code == 1 and "blocked" in shown.stdout and token not in shown.stdout
+    assert token not in json.dumps(client("", code=1, stderr=f"access denied {token}")[1])
+
+
+def test_a_site_error_cannot_echo_an_unknown_credential(client):
+    secret = fake_secret()
+    for words in (f"HTTP 403 token: {secret}", f"HTTP 403 {secret}", {"status": 403, "detail": f"HTTP 403 {secret}"}):
+        code, result = client({"error": words})
+        assert (code, result["status"]) == (1, "blocked") and secret not in json.dumps(result)
+
+
+def test_a_session_key_is_neither_kept_nor_named_in_a_finding(client, tmp_path):
+    secret = "".join(chr(97 + int(c, 16)) for c in fake_secret("") + fake_secret(""))
+    assert client([{"sessions": {secret: True}}])[0] == 0
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    assert secret not in past.read_text()
+    assert client([{"sessions": {fake_secret(): True}}])[0] == 0
+    entry = json.loads(past.read_text())
+    entry["shape"]["fields"] = {f"sessions.{secret}": {"boolean": 1}}
+    past.write_text(json.dumps(entry))
+    code, result = client([{"id": 1}])
+    assert code == 1 and result["findings"] and secret not in json.dumps(result)
+
+
+@pytest.mark.parametrize("accept", [(), ("--accept",)])
+def test_an_empty_alternative_does_not_hide_the_answer(client, accept):
+    answer = {"data": [{"id": 1}], "hits": []}
+    code, result = client(answer, *accept)
+    assert (code, result["count"]) == (0, 1)
+    assert client({"data": [{"id": 2}], "hits": []})[1]["added"] == 1
+
+
+def test_even_a_short_list_keeps_its_baseline_after_a_large_loss(client):
+    client(JOBS[:4])
+    for size in (1, 2):
+        code, result = client(JOBS[:size])
+        assert (code, result["status"], result["previous_count"]) == (1, "changed", 4)
+        assert [f["code"] for f in result["findings"]] == ["fewer_items"]
+
+
+@pytest.mark.parametrize("compilation", [3, 6])
+def test_compiling_and_running_share_one_timeout(client, tmp_path, monkeypatch, compilation):
+    import subprocess
+
+    now = 0
+    budgets = []
+
+    def step(cmd, seconds, **kwargs):
+        nonlocal now
+        budgets.append(seconds)
+        now += compilation
+        return subprocess.CompletedProcess(cmd, 0, b"[1]", b"")
+
+    (tmp_path / "scripts" / RUN / "api_client.c").touch()
+    monkeypatch.setattr("shutil.which", lambda name: name)
+    monkeypatch.setattr("reverse_api.system.processes.run_within", step)
+    with patch("reverse_api.cli.run.time") as time:
+        time.monotonic = lambda: now
+        code, result = client([], "--file", "api_client.c", "--timeout", "6")
+    if compilation < 6:
+        assert code == 0 and budgets == [6, 3]
+    else:
+        assert code == 1 and budgets == [6] and "6 s" in result["error"]
+
+
+def test_unreadable_credentials_suppress_the_clients_words(client, tmp_path):
+    (tmp_path / "scripts" / RUN / ".env").mkdir()
+    secret = fake_secret()
+    code, result = client("", code=1, stderr=f"HTTP 403 {secret}")
+    assert (code, result["status"]) == (1, "blocked") and secret not in json.dumps(result)
+
+
+def test_untrusted_field_names_are_hidden_but_can_still_be_compared(client, tmp_path):
+    secret = fake_secret() + fake_secret()
+    answer = {secret: [{secret: 1}], "total": 1, f"other_{secret}": "x"}
+    assert client(answer)[0] == client(answer)[0] == 0
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    assert secret not in past.read_text()
+    code, result = client({secret: [{"title": "x"}]})
+    assert code == 1 and result["findings"] and secret not in json.dumps(result)
+
+
+def test_a_check_can_compare_and_replace_old_unmasked_names(client, tmp_path):
+    key = fake_secret() + fake_secret()
+    answer = {key: [{key: 1}]}
+    client(answer)
+    (past,) = (tmp_path / "checks" / RUN).glob("*.json")
+    entry = json.loads(past.read_text())
+    entry["shape"].update(listed_in=key, fields={key: {"number": 1}})
+    past.write_text(json.dumps(entry))
+    code, result = client(answer)
+    assert (code, result["count"], result["findings"]) == (0, 1, [])
+    assert key not in past.read_text()
+
+
+def test_a_new_item_does_not_print_the_keys_of_a_session_map(client):
+    secret = fake_secret()
+    client([{"id": 1}])
+    code, result = client([{"id": 2, "account": {"sessions": {secret: True}}}])
+    assert code == 0 and result["new_items"][0]["id"] == 2 and secret not in json.dumps(result)

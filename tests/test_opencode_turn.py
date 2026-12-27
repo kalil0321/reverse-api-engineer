@@ -139,6 +139,76 @@ async def test_a_paid_model_reporting_no_cost_is_priced_from_its_tokens(tmp_path
     assert eng.usage_metadata["estimated_cost_usd"] == eng.usage_metadata["cost"]
 
 
+async def test_a_priced_model_can_start_at_zero_and_be_charged_for_cache_reads(tmp_path, monkeypatch):
+    FakeOpenCode(turn=[usage(), usage(cache_read=1_000_000), succeeded()]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_provider="anthropic", opencode_model="claude-opus-4-6")
+    eng.max_cost = 1
+    assert await eng.analyze_and_generate()
+    assert eng.usage_metadata["estimated_cost_usd"] == 0.5
+
+
+@pytest.mark.parametrize("record", [{}, {"cost": None}, {"cost": False}, {"cost": "0"}, {"cost": -1}, {"cost": float("nan")}, {"cost": float("inf")}])
+def test_missing_or_invalid_opencode_cost_is_unknown(record):
+    assert opencode_events.usage_of(record).get("cost") is None
+    assert opencode_events.usage_of({"cost": 0})["cost"] == 0
+
+
+@pytest.mark.parametrize("reported", [None, 0, 0.25])
+@pytest.mark.parametrize("limit", [None, 1])
+async def test_an_unpriced_model_needs_a_reported_cost_to_run_with_a_limit(tmp_path, monkeypatch, limit, reported):
+    update = usage(input=100)
+    update["data"]["cost"] = reported
+    model = {"providerID": "gateway", "id": "unpriced"}
+    fake = FakeOpenCode(models=[model], turn=[started(), update, succeeded()]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_provider="gateway", opencode_model="unpriced")
+    eng.max_cost = limit
+    result = await eng.analyze_and_generate()
+    assert eng.usage_metadata["input_tokens"] == 100
+    assert eng.usage_metadata["estimated_cost_usd"] == eng.usage_metadata["cost"] == (reported or None)
+    if limit and not reported:
+        assert result is None and eng.budget_exceeded
+        assert "--max-cost" in errors(eng)[-1] and "unknown" in errors(eng)[-1]
+        assert fake.sent("POST", f"/api/session/{SESSION}/interrupt")
+    else:
+        assert result and not errors(eng)
+
+
+@pytest.mark.parametrize("provider,model", [("opencode", "big-pickle"), ("opencode", "another"), ("ollama", "claude-opus-4-6")])
+async def test_free_and_local_models_keep_zero_cost_under_a_limit(tmp_path, monkeypatch, provider, model):
+    entry = {"providerID": provider, "id": model, "cost": [{"input": 0, "output": 0}] if provider == "opencode" else []}
+    FakeOpenCode(models=[entry], turn=[usage(input=1_000_000), succeeded()]).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_provider=provider, opencode_model=model)
+    eng.BASE_URL = "https://opencode.example.com"
+    eng.max_cost = 0.01
+    assert await eng.analyze_and_generate()
+    assert eng.usage_metadata["cost"] == eng.usage_metadata["estimated_cost_usd"] == 0
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_a_missing_final_cost_also_stops_a_capped_run(tmp_path, monkeypatch, unavailable):
+    model = {"providerID": "gateway", "id": "unpriced"}
+    routes = {("GET", f"/api/session/{SESSION}"): httpx.Response(404)} if unavailable else {}
+    FakeOpenCode(models=[model], session_info={"id": SESSION, "tokens": {"output": 10}}, routes=routes).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_provider="gateway", opencode_model="unpriced")
+    eng.max_cost = 1
+    assert await eng.analyze_and_generate() is None
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] is None
+    assert "--max-cost" in errors(eng)[-1]
+
+
+async def test_a_paid_session_does_not_hide_an_unpriced_subagent(tmp_path, monkeypatch):
+    model = {"providerID": "gateway", "id": "unpriced"}
+    child = "child"
+    created = event("session.created", parentID=SESSION, sessionID=child)
+    turn = [started(), usage(input=100, cost=0.1), created, usage(input=5, sid=child), succeeded()]
+    FakeOpenCode(models=[model], turn=turn, sessions={child: {"id": child, "parentID": SESSION}}).install(monkeypatch)
+    eng = make(tmp_path, monkeypatch, opencode_provider="gateway", opencode_model="unpriced")
+    eng.max_cost = 1
+    assert await eng.analyze_and_generate() is None
+    assert eng.budget_exceeded and eng.usage_metadata["estimated_cost_usd"] is None
+    assert eng.usage_metadata["input_tokens"] == 105
+
+
 async def test_usage_events_are_totals_and_are_not_added_up(tmp_path, monkeypatch):
     FakeOpenCode(turn=[usage(input=100, cost=0.5), usage(input=300, cost=1.5), succeeded()]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -367,7 +437,7 @@ async def test_an_answer_the_form_refuses_cancels_it(tmp_path, monkeypatch):
 
 
 async def test_a_silent_server_ends_the_turn_and_stops_the_session(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     fake = FakeOpenCode(turn=[], hold=True).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -379,11 +449,11 @@ async def test_a_silent_server_ends_the_turn_and_stops_the_session(tmp_path, mon
 
 
 async def test_the_silence_limit_can_be_configured_with_the_environment(tmp_path, monkeypatch):
-    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "0.2")
+    monkeypatch.setenv("RAE_OPENCODE_SILENCE_LIMIT", "1")
     FakeOpenCode(turn=[], hold=True).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
-    assert eng.silence_limit == 0.2
+    assert eng.silence_limit == 1
     assert await asyncio.wait_for(eng.analyze_and_generate(), 5) is None
 
     assert len(errors(eng)) == 1
@@ -391,7 +461,7 @@ async def test_the_silence_limit_can_be_configured_with_the_environment(tmp_path
 
 
 async def test_the_silence_timeout_reports_the_provider_retry_attempt(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     retry = event(
         "session.retry.scheduled",
         sessionID=SESSION,
@@ -410,7 +480,7 @@ async def test_the_silence_timeout_reports_the_provider_retry_attempt(tmp_path, 
 
 
 async def test_the_silence_timeout_reports_the_stream_attempts(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.2)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     counts = {"stream": 0}
     fake: FakeOpenCode
 
@@ -666,7 +736,7 @@ async def test_a_model_without_tools_is_refused(tmp_path, monkeypatch):
 
 
 async def test_heartbeats_do_not_count_as_the_run_working(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     fake = FakeOpenCode(turn=[started()], heartbeat=0.05).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
@@ -678,7 +748,7 @@ async def test_heartbeats_do_not_count_as_the_run_working(tmp_path, monkeypatch)
 
 
 async def test_another_sessions_events_do_not_count_as_the_run_working(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     other = event("session.text.delta", sessionID="ses_other", assistantMessageID="m", ordinal=0, delta="x")
     FakeOpenCode(turn=[started(), *[item for _ in range(200) for item in (pause(0.005), other)]]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
@@ -846,9 +916,9 @@ def test_a_multiselect_label_with_a_comma_is_one_choice():
 
 
 async def test_reasoning_counts_as_the_run_working(tmp_path, monkeypatch):
-    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 0.3)
+    monkeypatch.setattr(opencode_engineer, "SILENCE_LIMIT", 1.0)
     thinking = event("session.reasoning.delta", sessionID=SESSION, assistantMessageID="m", ordinal=0, delta="hmm")
-    FakeOpenCode(turn=[started(), *[item for _ in range(8) for item in (pause(0.1), thinking)], succeeded()]).install(monkeypatch)
+    FakeOpenCode(turn=[started(), *[item for _ in range(15) for item in (pause(0.1), thinking)], succeeded()]).install(monkeypatch)
     eng = make(tmp_path, monkeypatch)
 
     assert await eng.analyze_and_generate() is not None

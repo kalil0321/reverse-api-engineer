@@ -215,7 +215,11 @@ def main(args: list[str]) -> int:
         from .vault import Vault
 
         masker = Masker(Vault.open(Path(options[options.index("--vault") + 1])))
-        mask = mask_for(masker, [*options, *options_for(program[-1])])
+        hide = mask_for(masker, [*options, *options_for(program[-1])])
+
+        def mask(text: str) -> str:
+            masker.vault.refresh()
+            return hide(text)
     except Exception as error:
         print(f"{_NOT_RUN} ({type(error).__name__})", file=sys.stderr)
         return 1

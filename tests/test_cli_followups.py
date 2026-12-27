@@ -421,7 +421,8 @@ class TestAgentDryRun:
             payload = build_dry_run_payload(prompt="fetch jobs", url=None, model=None, output_dir=None, headless=False)
         check = next(c for c in payload["checks"] if c["name"] == "agent_provider")
         assert payload["would_run"]["agent_provider"] == "auto"
-        assert check["status"] == "warn" and "old-one" in check["message"] and "auto" in check["message"]
+        assert (payload["status"], payload["error_kind"]) == ("error", "config_invalid")
+        assert check["status"] == "error" and "old-one" in check["message"] and "auto" in check["message"]
 
     def test_dry_run_missing_prompt_is_misuse(self, tmp_path):
         """Missing --prompt → error_kind=misuse, exit 1, no browser launched."""

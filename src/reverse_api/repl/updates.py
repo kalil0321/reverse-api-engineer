@@ -42,4 +42,6 @@ def version_key(version: str) -> tuple[int, ...]:
     # dev, then a, b and rc pre-releases, then the release itself and its post-releases
     rank = {"a": 1, "b": 2, "rc": 3}.get(stage or "", 0 if (dev is not None and post is None) else 4)
     dev_rank = (0, int(dev)) if dev is not None else (1, 0)
-    return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), int(post or 0), *dev_rank)
+    # A post-release numbered zero still follows the release without a post segment.
+    post_rank = int(post) if post is not None else -1
+    return (int(major), int(minor), int(micro or 0), rank, int(stage_n or 0), post_rank, *dev_rank)

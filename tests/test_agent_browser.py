@@ -36,7 +36,7 @@ def test_global_binary_short_circuits_npm():
         return "/fake/agent-browser" if name == "agent-browser" else None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=help_ok) as run:
+        with patch.object(agent_browser, "run_setup", return_value=help_ok) as run:
             st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
     assert st.notices == ()
@@ -54,7 +54,7 @@ def test_global_help_failure():
         return "/broken/ab" if name == "agent-browser" else None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=proc):
+        with patch.object(agent_browser, "run_setup", return_value=proc):
             st = agent_browser.ensure_agent_browser_runtime()
     assert not st.ok
     assert st.error and "failed" in st.error.lower()
@@ -80,7 +80,7 @@ def test_npm_global_install_then_help():
         return help_ok
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_fn):
-        with patch.object(agent_browser.subprocess, "run", side_effect=npm_then_help) as run:
+        with patch.object(agent_browser, "run_setup", side_effect=npm_then_help) as run:
             with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@test"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
@@ -106,7 +106,7 @@ def test_npm_missing_falls_back_npx():
         return None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=help_ok):
+        with patch.object(agent_browser, "run_setup", return_value=help_ok):
             with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@x"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
@@ -151,7 +151,7 @@ def test_global_install_missing_path_falls_back_npx():
         return None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", side_effect=[MagicMock(returncode=0), help_ok]) as run:
+        with patch.object(agent_browser, "run_setup", side_effect=[MagicMock(returncode=0), help_ok]) as run:
             with patch("reverse_api.browser.agentbrowser.agent_browser_npx_package", return_value="agent-browser@pin"):
                 st = agent_browser.ensure_agent_browser_runtime()
     assert st.ok
@@ -175,7 +175,7 @@ def test_check_only_skips_npm_install():
         return None
 
     with patch.object(agent_browser.shutil, "which", side_effect=which_side):
-        with patch.object(agent_browser.subprocess, "run", return_value=help_ok) as run:
+        with patch.object(agent_browser, "run_setup", return_value=help_ok) as run:
             st = agent_browser.check_agent_browser_runtime()
     assert st.ok
     assert any("npm install -g" in n for n in st.notices)

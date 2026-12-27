@@ -13,6 +13,7 @@ from typing import Any
 from rich.console import Console
 from rich.markup import escape
 
+from ..checks.envelope import Failure
 from ..checks.failures import last_words, tells_an_error, wants_arguments, what_it_met, why_it_failed
 from ..checks.health import (
     SHAPE_VERSION,
@@ -28,7 +29,7 @@ from ..checks.health import (
     version_of,
 )
 from ..checks.report import names_a_secret_header
-from ..checks.secrets import text_holds_secret, without_secrets
+from ..checks.secrets import mask_diagnostic, reads_as_credential, text_holds_secret
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _quiet_consoles_for_json, _write_json_stdout
 from ..paths import get_base_output_dir
 from ..runs import context
@@ -69,19 +70,26 @@ class Memory:
         staged = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
         staged.write_text(json.dumps({"at": at, "shape": shape}), encoding="utf-8")
         os.replace(staged, self.path)
+        from ..runs.ownership import record_outputs
+
+        record_outputs(self.path.parent.name, self.path.parents[2], [self.path], {})
 
 
-def _said(text: str, script: str) -> str:
-    """Why the client stopped, in its own words, without the credentials they may hold."""
-    words = last_words(text)
+def _said(text: str, script: str, *, from_site: bool = False) -> str:
+    """Keep the status of a site error without repeating an arbitrary response body."""
+    folder = Path(script).parent
+    words = last_words(mask_diagnostic(text, folder))
     if not words:
         return ""
-    folder = Path(script).parent
-    said = re.sub(r"(https?://[^\s?'\"]+)\?[^\s'\"]+", r"\1?...", without_secrets(words, folder))
-    said = re.sub(r"(?i)(\w*(?:cookie|token|session|password|passwd|secret|api_?key|auth)\w*=)[^\s&;,'\"]+", r"\1...", said)
-    if names_a_secret_header(said) or text_holds_secret(said, folder):
+    said = re.sub(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]+", r"\1?...", words)
+    if from_site or said.startswith(("{", "[")):
+        status = re.search(r"\bHTTP [45]\d\d\b", said)
+        if not re.fullmatch(r"HTTP [45]\d\d for https?://[\w.:-]+/[\w./-]*\?\.\.\.", said):
+            return status[0] if status else ""
+    assigned = re.findall(r"""([\w.-]{1,128})["']?\s*[:=]""", said)
+    if names_a_secret_header(said) or any(map(reads_as_credential, assigned)):
         return "the client's last words hold a credential, so they are not shown"
-    return said[:300]
+    return "" if text_holds_secret(said, folder) else said[:300]
 
 
 def _stopped(result: dict[str, Any], ran: dict[str, Any], last: dict[str, Any] | None) -> dict[str, Any]:
@@ -101,14 +109,18 @@ def _stopped(result: dict[str, Any], ran: dict[str, Any], last: dict[str, Any] |
     return result
 
 
-def _nothing_came(result: dict[str, Any], ran: dict[str, Any], last: dict[str, Any] | None, why: str) -> dict[str, Any] | None:
+def _nothing_came(
+    result: dict[str, Any], ran: dict[str, Any], last: dict[str, Any] | None, why: str, failure: Failure | None,
+) -> dict[str, Any] | None:
     """The result when the client ended well without an item, and told on the side that the site gave it none."""
-    failure = failure_in(ran["stdout"] or "")
     told = [*([failure.words] if failure else []), ran["stderr"] or ""]
     noted = next((words for words in told if why_it_failed(words) != "failed"), told[0])
-    status, said = why_it_failed(noted), _said(noted, ran["script_path"])
+    status = why_it_failed(noted)
+    said = _said(noted, ran["script_path"], from_site=bool(failure and noted == failure.words))
     if status == "failed" and last is not None and result["count"] is not None:
         return None  # compared as any answer
+    if failure and failure.explicit:
+        return {**result, "status": status, "error": said or why, "error_kind": "unknown"}
     return {**result, "status": status, "error": f"{why}; it said: {said}" if said else why}
 
 
@@ -137,6 +149,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
         "checked_at": at,
         "compared_with": None,
         "count": None,
+        "previous_count": None,
         "added": None,
         "removed": None,
         "new_items": [],
@@ -150,13 +163,14 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
     last = memory.last()
     if last is not None:
         result["compared_with"] = last["at"]
+        result["previous_count"] = last["shape"]["count"]
     if ran["returncode"] != 0:
         return _stopped(result, ran, last)
     printed = ran["stdout"] or ""
     failure, noted = failure_in(printed), ran["stderr"] or ""
     if failure and (failure.explicit or not (accept or last)):
         why = "the client answered with an error" if failure.explicit else "this reads like an error: if it is the answer, add --accept"
-        return _nothing_came(result, ran, last, why) or result
+        return _nothing_came(result, ran, last, why, failure) or result
     items, listed_in = items_of(printed, last["shape"] if last else None)
     if accept and not items:  # the list may have moved to another key
         found, key = items_of(printed)
@@ -164,7 +178,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
             items, listed_in = found, key
     if items is None:
         result["error_kind"] = "misuse" if last is None else "engine_failure"
-        return _nothing_came(result, ran, last, _no_json(ran, args)) or result
+        return _nothing_came(result, ran, last, _no_json(ran, args), failure) or result
     shape = shape_of(items, listed_in, fields_around(printed) if listed_in else ())
     result["count"] = shape["count"]
     troubled, refused = tells_an_error(noted), why_it_failed(noted) != "failed"
@@ -175,7 +189,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
             why += " after an error, which --accept does not take"
         elif not last and not items:
             why += ", and no earlier check says it ever did: if the site has none, add --accept"
-        if nothing := _nothing_came(result, ran, None if accept else last, why):
+        if nothing := _nothing_came(result, ran, None if accept else last, why, failure):
             return nothing
     now = shape
     if last and (version := version_of(last["shape"])) < SHAPE_VERSION:  # compared as it was kept, then kept as answers are now
@@ -184,7 +198,7 @@ def _judge(ran: dict[str, Any], args: tuple[str, ...], accept: bool) -> dict[str
         if listed_in is None and found:
             shape = shape_of(found, key, fields_around(printed) if key else ())
     findings = broken_since(last["shape"], now) if last else []
-    if failure and findings and not accept and (nothing := _nothing_came(result, ran, last, "the client answered with an error")):
+    if failure and findings and not accept and (nothing := _nothing_came(result, ran, last, "the client answered with an error", failure)):
         return nothing
     if last:
         result |= news_since(last["shape"], now, items)
@@ -205,6 +219,9 @@ def _show(result: dict[str, Any]) -> None:
         line += f"  {result['count']} item{'' if result['count'] == 1 else 's'}"
     if result["added"] is not None:
         line += f", {result['added']} new, {result['removed']} gone since {result['compared_with']}"
+    elif result["count"] is not None and result["previous_count"] is not None and result["count"] < result["previous_count"]:
+        if not any(f["code"] in ("no_items", "fewer_items") for f in result["findings"]):
+            line += f", down from {result['previous_count']}"
     elif result["status"] == "ok" and result["compared_with"] is None and not result["error"]:
         line += ", kept as the answer to compare the next check with"
     console.print(line, highlight=False)
@@ -224,6 +241,7 @@ def check(identifier: str, script_args: tuple[str, ...], file_name: str | None, 
             identifier=identifier,
             script_args=script_args,
             file_name=file_name,
+            prefer_recorded=True,
             list_scripts=False,
             auto_install=False,
             emit_event=lambda event, **fields: None,

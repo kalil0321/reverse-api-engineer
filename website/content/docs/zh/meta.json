@@ -1,0 +1,18 @@
+{
+  "title": "文档",
+  "pages": [
+    "index",
+    "installation",
+    "quick-start",
+    "---Usage---",
+    "modes",
+    "cli",
+    "---Reference---",
+    "configuration",
+    "troubleshooting"
+  ],
+  "labels": {
+    "Usage": "使用指南",
+    "Reference": "参考"
+  }
+}

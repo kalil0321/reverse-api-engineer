@@ -190,6 +190,7 @@ class OpenCodeEngineer(BaseEngineer):
                 self._location,
                 wait=MODEL_WAIT * (3 if server.started else 1),
                 aliases=self.MODEL_MAP,
+                model_info=self.sessions.model_info,
             )
             if self.opencode_provider == "ollama" and ollama_setup is None:
                 self.opencode_ui.compatibility_warning(

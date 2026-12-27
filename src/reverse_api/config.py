@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -76,9 +77,11 @@ _CONFIG_TYPES: dict[str, tuple[type, ...]] = {
     "copilot_silence_limit": (int, float, type(None)),
     "opencode_silence_limit": (int, float, type(None)),
     "manual_browser": (str, type(None)),
+    "editor": (str, type(None)),
     "output_dir": (str, type(None)),
     "generate_cli": (bool,),
     "generate_mcp": (bool,),
+    "generate_receipt": (bool,),
 }
 
 _TYPE_NAMES: dict[type, str] = {str: "a string", bool: "a boolean", int: "an integer", float: "a decimal", list: "a list", type(None): "null"}
@@ -119,6 +122,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "chrome_browser_url": None,
     # What manual capture records: "rae" (a Chrome of rae's own) or "mine" (a new window of yours). None asks the first time.
     "manual_browser": None,
+    # What opens a folder or a file clicked in the session: "cursor", "vscode", "windsurf" or "zed". None is the system's own.
+    "editor": None,
     "agent_browser_notes": "",  # extra instructions merged into agent-browser prompt / RAE_AGENT_BROWSER_NOTES env
     "agent_browser_npx_package": "agent-browser@0.45.1",
     "antigravity_model": "gemini-4-hydrogen",  # Model for Google Antigravity SDK (Gemini)
@@ -173,6 +178,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "real_time_sync": True,  # Enable real-time file sync during engineering
     "generate_cli": False,  # also write a CLI over the client
     "generate_mcp": False,  # also write an MCP server over the client
+    "generate_receipt": True,  # end the client's README with a section on permission and limits
     "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
 }
 
@@ -196,6 +202,7 @@ class ConfigManager:
     def __init__(self, config_path: Path, *, warn: bool = True) -> None:
         self.config_path = config_path
         self.config = copy.deepcopy(DEFAULT_CONFIG)  # list defaults must not be shared between instances
+        self._session_only: set[str] = set()
         self.warn = warn
         self.isolation_unknown: str | None = None
         """Set when the file exists but cannot be read: rae cannot know whether runs must be isolated, so none starts."""
@@ -237,9 +244,7 @@ class ConfigManager:
                     )
                     del user_config[key]
 
-            # Only keep valid keys
-            valid_config = {k: v for k, v in user_config.items() if k in self.config}
-            self.config.update(valid_config)
+            self.config.update({k: v for k, v in user_config.items() if k in self.config and k not in self._session_only})
 
     def _unreadable(self, why: str) -> None:
         # Fall back to defaults, but say so: otherwise the user's settings vanish without a trace.
@@ -254,9 +259,26 @@ class ConfigManager:
             print(f"warning: {message}", file=sys.stderr)
 
     def save(self, changed: dict[str, Any] | None = None) -> None:
-        """Save configuration to disk: the ``changed`` settings over the file as it is now, so a process that read the
-        file earlier never writes back what another one changed since. The isolation settings are written only when
-        changed here: nothing saved from an older copy turns isolation off."""
+        """Save changed settings over the latest file, serializing the whole read-modify-write across processes.
+
+        The isolation settings are written only when changed here. Without the lock, even an unrelated settings
+        change could overwrite isolation enabled by another process between reading and replacing the file.
+        """
+        from .system.processes import held_lock
+
+        path = self.config_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with held_lock(path.with_name(f".{path.name}.lock")) as held:
+            if not held:
+                if changed:
+                    # A session choice must never hide isolation enabled on disk.
+                    self._session_only.update(changed.keys() - _POLICY_KEYS)
+                self._warn(f"could not lock {path}; the change is kept for this session only")
+                return
+            self._save_locked(changed)
+
+    def _save_locked(self, changed: dict[str, Any] | None) -> None:
+        """Merge and atomically replace the settings while the configuration lock is held."""
         path = self.config_path
         current: dict[str, Any] = {}
         if path.exists() or path.is_symlink():
@@ -270,16 +292,29 @@ class ConfigManager:
                 return
             current = found
         if changed is None:
-            changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS}
+            changed = {k: v for k, v in self.config.items() if k not in _POLICY_KEYS and k not in self._session_only}
         current.update(changed)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        temporary.write_text(json.dumps(current, indent=4), encoding="utf-8")
-        os.replace(temporary, path)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as file:
+                temporary = Path(file.name)
+                json.dump(current, file, indent=4)
+            os.replace(temporary, path)
+            self._session_only.difference_update(changed)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def get(self, key: str, default: Any = None) -> Any:
         """Get a configuration value; an effort chosen for this process comes before the saved one."""
-        return effort.chosen_for(key) or self.config.get(key, default)
+        return effort.chosen_for(key, self.config.get(key, default))
 
     def set(self, key: str, value: Any) -> None:
         """Set a configuration value and save."""

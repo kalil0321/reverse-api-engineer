@@ -38,6 +38,7 @@ from ..base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
 from ..hiding import masked_answer
 from .options import build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
 from .sandbox import Sandbox, outside_env
+from .stopping import interrupted_first
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
@@ -142,10 +143,7 @@ class ClaudeEngineer(BaseEngineer):
 
     def _get_codegen_instructions(self) -> str:
         """The shared instructions, plus the one to call the verification tool, which not every engine has."""
-        instructions = super()._get_codegen_instructions()
-        if self.output_mode == "docs":
-            return instructions
-        return instructions + REPORT_CLIENT_VERIFIED_INSTRUCTION
+        return super()._get_codegen_instructions() + REPORT_CLIENT_VERIFIED_INSTRUCTION
 
     _USAGE_ACCUMULATE_KEYS = {
         "input_tokens",
@@ -173,6 +171,8 @@ class ClaudeEngineer(BaseEngineer):
                     else str(output or "")
                 )
                 name = self._tool_names.get(block.tool_use_id, "Tool")
+                if self.privacy:
+                    text = self.privacy.redact(text)
                 saved = text if len(text) <= 20000 else f"{text[:20000]}\n[{len(text) - 20000} more characters not saved]"
                 self.message_store.save_tool_result(name, bool(block.is_error), saved, call_id=block.tool_use_id)
                 if self.ui.shows_tool_results:
@@ -212,6 +212,8 @@ class ClaudeEngineer(BaseEngineer):
                     )
                 else:
                     output_text = str(output) if output is not None else None
+                if self.privacy and output_text:
+                    output_text = self.privacy.redact(output_text)
                 self.ui.tool_result(tool_name, is_error, output_text, call_id=getattr(block, "tool_use_id", None))
                 self.message_store.save_tool_result(tool_name, is_error, output_text, call_id=getattr(block, "tool_use_id", None))
             elif isinstance(block, TextBlock) and message.error:
@@ -277,7 +279,7 @@ class ClaudeEngineer(BaseEngineer):
             elif isinstance(message, ResultMessage):
                 if self.usage_metadata or isinstance(message.total_cost_usd, (int, float)):
                     self._settle_cost(message)
-                if message.subtype == "error_max_budget_usd":
+                if message.subtype == "error_max_budget_usd" or self._over_budget():
                     self.budget_exceeded = True
                     self.ui.error(self._budget_error())
                     self.message_store.save_error(self._budget_error())
@@ -317,9 +319,11 @@ class ClaudeEngineer(BaseEngineer):
 
     async def _show_its_code(self, given: Any, _tool_use_id: str | None, _context: Any) -> Any:
         asked = given["tool_input"]
-        if not isinstance(command := asked.get("command"), str):
+        if not self.privacy or not isinstance(command := asked.get("command"), str):
             return {}
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {**asked, "command": ending_well(command)}}}
+        # The sandbox cannot read the vault.
+        changed = ending_well(command) if self.sandboxed else self.privacy.shell_command(command)
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": {**asked, "command": changed}}}
 
     # Engineer runs accept the agent's edits; agent runs also drive a browser, so nothing waits for approval.
     permission_mode: Literal["acceptEdits", "bypassPermissions"] = "acceptEdits"
@@ -334,7 +338,7 @@ class ClaudeEngineer(BaseEngineer):
 
     async def _missing_report(self, client: ClaudeSDKClient, last_result: dict[str, Any]) -> dict[str, Any]:
         """Asks for the report of a run that stopped without one, as a blocked agent does; its reason is worth the turn."""
-        if self._report_path is None or self._report_path.exists() or self._over_budget():
+        if self._report_path is None or self._report_path.exists():
             return last_result
         ask = _REPORT_MISSING.format(path=self._report_path)
         try:
@@ -396,7 +400,7 @@ class ClaudeEngineer(BaseEngineer):
         last_result: dict[str, Any] | None = None
 
         try:
-            async with ClaudeSDKClient(options=options) as client:
+            async with ClaudeSDKClient(options=options) as client, interrupted_first(client):
                 opening = await self._opening_message(user_message)
                 if not opening:
                     return {}
@@ -408,7 +412,7 @@ class ClaudeEngineer(BaseEngineer):
                     return None
                 last_result = await self._missing_report(client, last_result)
 
-                while True:
+                while not self.budget_exceeded:
                     follow_up = await self._prompt_follow_up()
                     if not follow_up:
                         return last_result
@@ -423,13 +427,12 @@ class ClaudeEngineer(BaseEngineer):
                         return last_result
                     if result is not None:
                         last_result = result
-                    elif self.budget_exceeded:
-                        return last_result
                     elif self._context_overflowed:
                         # The conversation exceeds the context window; every
                         # further query would fail the same way, so end the
                         # follow-up loop instead of offering another turn.
                         return last_result
+                return last_result
 
         except (asyncio.CancelledError, KeyboardInterrupt) as exc:
             # The runner keeps what the run had finished.

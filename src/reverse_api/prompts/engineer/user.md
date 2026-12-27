@@ -16,15 +16,15 @@ Here is the output directory where you should save your generated files:
 {additional_instructions}
 ## Run Context
 
-- Mode: {tag_mode_label}
+- Mode: Re-engineer
 - Target run: {run_id}
 - HAR location: {har_parent}
-- Existing {existing_label}: {scripts_dir}
+- Existing scripts: {scripts_dir}
 - Message history: {messages_path} (available for reference if needed)
 - Fresh mode: {is_fresh}
 
 By default, treat this as an iterative refinement. The user's prompt describes
-changes or improvements to make to the existing {existing_artifact}. If fresh mode is enabled,
+changes or improvements to make to the existing script. If fresh mode is enabled,
 ignore previous implementation and start from scratch.
 
 Note: Full message history is available at the messages path above if you need

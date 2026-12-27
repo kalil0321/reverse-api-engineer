@@ -45,7 +45,10 @@ _SINGLE_QUOTED_RE = re.compile(r"'([^']{0,65536})'")
 _INLINE_COMMENT_RE = re.compile(r"\s#")
 _COOKIE_PAIR_RE = re.compile(r"\s{0,16}[A-Za-z0-9_.-]{1,128}=(?!=)")
 _WORD_SPLIT_RE = re.compile(r"[\s,]+")
-_URL_RE = re.compile(r"\bhttps?://[^\s\"'`<>]{1,4096}", re.IGNORECASE)
+_URL_PATTERN = r"\bhttps?://[^\s\"'`<>]"
+_URL_RE = re.compile(_URL_PATTERN + "{1,4096}", re.IGNORECASE)
+# Mask the entire address so a long token cannot leave its end visible.
+_BODY_URL_RE = re.compile(_URL_PATTERN + "+", re.IGNORECASE)
 _BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]{0,4096}$")
 _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]{1,128}$")
 
@@ -307,18 +310,33 @@ def _is_dotenv_style(name: str) -> bool:
     return name.startswith(".env") or name.endswith(".env")
 
 
-def _load_env_secrets(scripts_dir: Path) -> list[tuple[str, str]]:
+def _load_env_secrets(scripts_dir: Path, *, diagnostic: bool = False) -> list[tuple[str, str]]:
     """Return ``(var_name, value)`` pairs from ``scripts_dir/.env`` worth scanning for."""
+    path = scripts_dir / ".env"
     try:
-        content = readable(_read_bounded(str(scripts_dir / ".env"))[:_MAX_FILE_BYTES])
+        if diagnostic:
+            path.lstat()
+        raw = _read_bounded(str(path))
+        if diagnostic and len(raw) > _MAX_FILE_BYTES:
+            raise _Unscannable("over 2 MiB")
+        content = readable(raw[:_MAX_FILE_BYTES])
+    except FileNotFoundError:
+        return []
     except _Unscannable:
+        if diagnostic:
+            raise
         return []
 
     secrets: list[tuple[str, str]] = []
     for line in statements(content):
         pair = _parse_dotenv_line(line)
         # Only credentials: a setting such as ACME_ENV=production is meant to appear in the code too.
-        if pair and (_url_secret(pair[1]) if _is_url(pair[1]) else reads_as_credential(pair[0]) and _is_nontrivial_env_value(pair[1])):
+        if not pair or not pair[1]:
+            continue
+        key, value = pair
+        if diagnostic and reads_as_credential(key):
+            secrets.append(pair)
+        elif _url_secret(value) if _is_url(value) else reads_as_credential(key) and _is_nontrivial_env_value(value):
             secrets.append(pair)
     # Match longest values first so a more specific key name is reported.
     secrets.sort(key=lambda item: len(item[1]), reverse=True)
@@ -460,44 +478,81 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     ]
 
 
-def _fields_masked(text: str) -> str:
+def _fields_masked(text: str, secrets: set[str]) -> str:
     """A request's body or address with the value of each field named like a credential replaced."""
-    address, mark, query = text.partition("?") if "://" in text.partition("?")[0] else ("", "", text)
+    # A JSON body quoting a URL is still JSON, not an address.
+    is_url = "://" in text.partition("?")[0] and text.lstrip()[:1] not in ("{", "[", '"')
+    # A URL's fragment can hold credentials too (OAuth implicit flow): mask its pairs like the query's.
+    text, hashmark, fragment = text.partition("#") if is_url else (text, "", "")
+    address, mark, query = text.partition("?") if is_url else ("", "", text)
+
+    def pairs_masked(pairs_text: str) -> str:
+        pairs = []
+        for part in pairs_text.split("&"):
+            name, _, value = part.partition("=")
+            if value and reads_as_credential(name):
+                secrets.add(value)
+                part = f"{name}=***"
+            pairs.append(part)
+        return "&".join(pairs)
+
+    tail = hashmark + pairs_masked(fragment) if hashmark else ""
     try:
         data = json.loads(query)
     except ValueError:
-        pairs = [part.partition("=") for part in query.split("&")]
-        return address + mark + "&".join(
-            f"{name}{eq}***" if eq and reads_as_credential(name) and value else f"{name}{eq}{value}" for name, eq, value in pairs
-        )
+        return address + mark + pairs_masked(query) + tail
 
-    def masked(value: Any) -> Any:
+    def masked(value: Any, credential: bool = False) -> Any:
         if isinstance(value, dict):
-            return {
-                key: "***" if isinstance(item, (str, int)) and item and reads_as_credential(str(key)) else masked(item)
-                for key, item in value.items()
-            }
-        return [masked(item) for item in value] if isinstance(value, list) else value
+            value = {key: masked(item, credential or reads_as_credential(key)) for key, item in value.items()}
+        elif isinstance(value, list):
+            value = [masked(item, credential) for item in value]
+        elif isinstance(value, str):
+            if credential and value:
+                secrets.add(value)
+            value = _BODY_URL_RE.sub(lambda match: _fields_masked(match[0], secrets), value)
+        # Collect the contents before hiding the whole credential field.
+        return "***" if credential and value else value
 
     hidden = masked(data)
-    return address + mark + json.dumps(hidden, ensure_ascii=False) if hidden != data else text
+    return address + mark + (json.dumps(hidden, ensure_ascii=False) if hidden != data else query) + tail
 
 
 def without_secrets(value: Any, scripts_dir: Path) -> Any:
-    """JSON data with the values of ``scripts_dir/.env`` replaced in every text, and those of credential fields in the
-    requests it quotes (its ``url``, ``body`` and ``request`` texts)."""
-    secrets = [secret for _, secret in _load_env_secrets(scripts_dir)]
+    """JSON data with credentials from ``scripts_dir/.env`` and example requests replaced in every text."""
+    found: set[str] = set()
 
-    def clean(item: Any, name: str = "") -> Any:
-        if isinstance(item, str):
-            for secret in secrets:
-                item = item.replace(secret, "***")
-            return _fields_masked(item) if name in ("url", "body", "request") else item
+    def mask_requests(item: Any, name: str = "") -> Any:
+        if isinstance(item, str) and name in ("url", "body", "request"):
+            return _fields_masked(item, found)
         if isinstance(item, dict):
-            return {clean(key): clean(inner, key) for key, inner in item.items()}
+            return {key: mask_requests(inner, key) for key, inner in item.items()}
+        return [mask_requests(inner) for inner in item] if isinstance(item, list) else item
+
+    # A note can quote a credential before the request that identifies it.
+    masked = mask_requests(value)
+    # A short value, such as token=1, is masked in its request only: it would match all over the report.
+    secrets = {secret for _, secret in _load_env_secrets(scripts_dir)} | {secret for secret in found if _is_nontrivial_env_value(secret)}
+    ordered = sorted(secrets, key=len, reverse=True)
+
+    def clean(item: Any) -> Any:
+        if isinstance(item, str):
+            for secret in ordered:
+                item = item.replace(secret, "***")
+            return item
+        if isinstance(item, dict):
+            return {clean(key): clean(inner) for key, inner in item.items()}
         return [clean(inner) for inner in item] if isinstance(item, list) else item
 
-    return clean(value)
+    return clean(masked)
+
+
+def mask_diagnostic(text: str, scripts_dir: Path) -> str:
+    """Hide even short or numeric credentials before taking excerpts from client output."""
+    try:
+        return _Masker(_load_env_secrets(scripts_dir, diagnostic=True))(text)
+    except (OSError, _Unscannable):
+        return ""
 
 
 def text_holds_secret(text: str, scripts_dir: Path) -> bool:

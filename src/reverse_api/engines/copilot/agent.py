@@ -21,6 +21,6 @@ class CopilotAutoEngineer(AgentMode, CopilotEngineer):
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():
             self.ui.console.print("\n[yellow]Screenshot too large (exceeds 1MB limit)[/yellow]")
-            self.ui.console.print("[dim]Tip: The AI should take element-specific screenshots instead of full-page screenshots.[/dim]")
+            self.ui.console.print("[dim]Tip: The agent should take element-specific screenshots instead of full-page screenshots.[/dim]")
         else:
             super()._failure_hint(message)

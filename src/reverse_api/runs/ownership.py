@@ -1,9 +1,13 @@
-"""Which files outside rae's own folder are a run's: those the history names, and no other, whatever they hold."""
+"""Evidence that an output belongs to a particular run."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import stat
+from collections.abc import Iterable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,100 +15,208 @@ from .sync import _is_link
 
 _MADE_BY_RAE_RE = re.compile(r"[0-9a-f]{12}|crx-[0-9a-f]{8}")
 _LATER_TURN_RE = re.compile(r"(?P<run>[a-zA-Z0-9_-]{1,64})-\d{10}-[0-9a-f]{6}")
-"""The recording of a reopened run, kept beside the first one."""
+WORK_DIR_RE = re.compile(r"tmp-(?P<run>[a-zA-Z0-9_-]{1,64})-[0-9a-f]{8}")
+BATCH_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 
 
 def is_link(path: Path) -> bool:
     try:
         return _is_link(path.lstat())
-    except OSError:
+    except FileNotFoundError:
         return False
 
 
 def children(folder: Path) -> list[Path]:
-    """What a folder of rae's holds; nothing when it is a link, which leads out of rae's folders."""
     try:
         return [] if is_link(folder) else sorted(folder.iterdir())
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as error:
+        raise OSError(f"{folder}: {error.strerror or error}") from error
+
+
+def is_file(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and not _is_link(info) and info.st_nlink == 1
+
+
+def files_in(folder: Path) -> Iterator[Path]:
+    for path in children(folder):
+        if not is_link(path) and stat.S_ISDIR(path.lstat().st_mode):
+            yield from files_in(path)
+        else:
+            yield path
 
 
 def run_of(name: str, runs: dict[str, dict[str, Any]]) -> str:
-    """The run a recording's folder is of: the one of that very name, else the reopened one it is named after."""
     later = _LATER_TURN_RE.fullmatch(name)
     return later["run"] if later and name not in runs else name
 
 
 def named_folders(run: dict[str, Any]) -> dict[str, Path]:
-    """The folders of its own that a run's line in the history names, by kind: <base>/<kind>/<run_id>."""
-    paths, found = run.get("paths"), {}
-    given = paths if isinstance(paths, dict) else {}
-    script = given.get("script_path")
-    for path in (given.get("har_dir"), str(Path(script).parent) if isinstance(script, str) and script else None):
-        if isinstance(path, str) and Path(path).is_absolute() and Path(path).name == run["run_id"]:
-            kind = Path(path).parent.name
-            if kind in ("har", "scripts", "docs"):
-                found[kind] = Path(path).parent.parent.resolve() / kind / run["run_id"]
+    paths = run.get("paths") or {}
+    found = {}
+    for key, kinds in (("har_dir", ("har",)), ("client_dir", ("scripts",)), ("script_path", ("scripts", "docs"))):
+        value = paths.get(key)
+        if not isinstance(value, str) or not Path(value).is_absolute() or ".." in Path(value).parts:
+            continue
+        folder = Path(value).parent if key == "script_path" else Path(value)
+        if folder.name == run["run_id"] and folder.parent.name in kinds:
+            found[folder.parent.name] = folder.parent.parent.resolve() / folder.parent.name / folder.name
     return found
 
 
-_WRITTEN = {
-    "har": re.compile(r"recording\.har|metadata\.json|[0-9a-f]{40}\.\w+"),  # metadata.json is a common name: see below
-    "checks": re.compile(r"[0-9a-f]{16}\.json(?:\.\d+\.tmp)?"),
-    "work": re.compile(r"report\.json"),
-}
+def _artifact(run_id: str, kind: str, base: Path, path: Path) -> dict[str, Any]:
+    info = path.lstat()
+    with path.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    return {"run_id": run_id, "kind": kind, "base": str(base), "device": info.st_dev, "inode": info.st_ino, "sha256": digest}
 
 
-def is_file(path: Path) -> bool:
-    return path.is_file() and not is_link(path)
+def outputs(run_id: str, base: Path, folders: Iterable[Path]) -> dict[str, Any]:
+    """Take a manifest at the writer, without following links or claiming neighbouring files."""
+    result: dict[str, Any] = {}
+    for folder in folders:
+        if is_link(folder.parent) or is_link(folder):
+            continue
+        kind = "work" if folder.parent == base else folder.parent.name
+        if folder.parent.parent == base / "checks":
+            kind = "checks"
+        if kind in ("messages", "checks"):
+            paths: Iterable[Path] = [folder]
+        elif kind == "work":
+            paths = [folder / "report.json"]
+        elif kind == "har":
+            paths = [folder / name for name in _recording(folder, run_id, True)]
+        else:
+            paths = files_in(folder)
+        for path in paths:
+            if is_file(path):
+                result[str(path)] = _artifact(run_id, kind, base, path)
+    return result
 
 
-def written_by_rae(kind: str, folder: Path) -> list[Path]:
-    """The files of a folder that bear the names rae gives there."""
-    found = [path for path in children(folder) if _WRITTEN[kind].fullmatch(path.name) and is_file(path)]
-    return [path for path in found if path.name != "metadata.json" or _tells_of_a_recording(path)]
+def record_outputs(run_id: str, base: Path, folders: list[Path], before: dict[str, Any]) -> None:
+    from . import context
+
+    run = context.session_manager.get_run(run_id)
+    if not run:
+        return
+    saved = run.get("artifacts", {})
+    if not isinstance(saved, dict):
+        return
+    written = outputs(run_id, base, folders)
+    # A pre-existing file that was never ours does not become ours by appending to it.
+    added = {key: value for key, value in written.items() if key not in before or (key in saved and saved[key] == before[key] != value)}
+    if added:
+        context.session_manager.update_run(run_id, artifacts={**saved, **added}, legacy_outputs=run.get("legacy_outputs", "artifacts" not in run))
 
 
-def _tells_of_a_recording(path: Path) -> bool:
+def _json(path: Path) -> dict[str, Any]:
+    if not is_file(path):
+        return {}
     try:
-        held = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        data = json.loads(path.read_bytes())
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _messages(path: Path, run: dict[str, Any]) -> bool:
+    matched = False
+    try:
+        with path.open("rb") as lines:
+            for line in lines:
+                row = json.loads(line)
+                if not isinstance(row, dict) or not isinstance(row.get("type"), str) or "content" not in row:
+                    return False
+                datetime.fromisoformat(str(row.get("timestamp")))
+                if row.get("run_id", run["run_id"]) != run["run_id"]:
+                    return False
+                if row.get("run_id") or (row["type"] == "prompt" and run.get("prompt") and row["content"] == run["prompt"]):
+                    matched = True
+    except (ValueError, RecursionError):
         return False
-    return isinstance(held, dict) and {"run_id", "har_file"} <= held.keys()
+    return matched
+
+
+def _recording(folder: Path, run_id: str, named: bool) -> set[str]:
+    har = folder / "recording.har"
+    metadata = _json(folder / "metadata.json")
+    found: set[str] = set()
+    if metadata.get("run_id") == run_id and metadata.get("har_file") == str(har):
+        found.add("metadata.json")
+    if named or found:
+        found.add(har.name)
+    if found and not any(re.fullmatch(r"[0-9a-f]{40}\.\w+", path.name) for path in children(folder)):
+        return found
+    log = _json(har).get("log")
+    if not isinstance(log, dict):
+        return found
+    creator = log.get("creator")
+    if not found and not (isinstance(creator, dict) and creator.get("name") in ("reverse-api-engineer", "Playwright")):
+        return found
+    found.add(har.name)
+    entries = log.get("entries")
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict):
+            for side, key in (("request", "postData"), ("response", "content")):
+                message = entry.get(side)
+                body = message.get(key) if isinstance(message, dict) else None
+                name = body.get("_file") if isinstance(body, dict) else None
+                if isinstance(name, str) and re.fullmatch(r"[0-9a-f]{40}\.\w+", name):
+                    found.add(name)
+    return found
 
 
 class Named:
-    """What the history places in a folder that is not rae's own: the client it names goes whole, and of
-    the recording and what lies next to them under the run's id, the files that bear rae's names."""
-
     def __init__(self, base: Path, runs: dict[str, dict[str, Any]]) -> None:
-        self.runs = runs
-        self._here = {run_id: {k for k, path in named_folders(run).items() if path.parent.parent == base} for run_id, run in runs.items()}
+        self.base, self.runs = base, runs
+        self.recordings: dict[Path, set[str]] = {}
+        self.here = {rid: {k: p for k, p in named_folders(run).items() if p.parent.parent == base} for rid, run in runs.items()}
 
-    def whole(self, run_id: str, kind: str, path: Path) -> bool:
-        here = self._here.get(run_id, set())
+    def owns(self, run_id: str, kind: str, path: Path) -> bool:
+        run = self.runs.get(run_id)
+        if not run or not is_file(path):
+            return False
+        manifest = run.get("artifacts", {})
+        if not isinstance(manifest, dict):
+            return False
+        if str(path) in manifest:
+            return bool(manifest[str(path)] == _artifact(run_id, kind, self.base, path))
+        if "artifacts" in run and not run.get("legacy_outputs"):
+            return False
+        here = self.here.get(run_id)
+        if not here:
+            return False
         if kind == "messages":
-            return bool(here) and is_file(path)
-        return kind in ("scripts", "docs") and kind in here
+            return _messages(path, run)
+        if kind == "har":
+            if path.parent not in self.recordings:
+                self.recordings[path.parent] = _recording(path.parent, run_id, here.get("har") == path.parent)
+            return path.name in self.recordings[path.parent]
+        if kind in ("scripts", "docs"):
+            return here.get(kind) == path.parent and path.name == Path(run["paths"].get("script_path", "")).name
+        if kind == "checks" and re.fullmatch(r"[0-9a-f]{16}\.json(?:\.\d+\.tmp)?", path.name):
+            from ..checks.health import is_shape
 
-    def files(self, run_id: str, kind: str, path: Path) -> list[Path] | None:
-        """The files of a folder that go one by one, and the folder with them once empty; None when it is not the run's."""
-        return written_by_rae(kind, path) if self._here.get(run_id) and kind in _WRITTEN and path.is_dir() and not is_link(path) else None
+            entry = _json(path)
+            try:
+                datetime.fromisoformat(str(entry.get("at")))
+            except ValueError:
+                return False
+            return "scripts" in here and is_shape(entry.get("shape")) and entry.get("run_id", run_id) == run_id
+        if kind == "work" and path.name == "report.json":
+            from ..checks.report import REPORT_OUTCOMES
 
-    def batch(self, folder: Path) -> list[Path]:
-        """The results of a batch that ran a run placed here, and the files of the jobs they list; nothing of any other."""
-        results = folder / "results.jsonl"
-        try:
-            lines = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()] if is_file(results) else []
-        except (OSError, ValueError, RecursionError):
-            return []
-        jobs = [line for line in lines if isinstance(line, dict)]
-        if not any(self._here.get(str(job.get("run_id"))) for job in jobs):
-            return []
-        started = [job["index"] for job in jobs if type(job.get("index")) is int and job.get("log_path")]
-        names = {f"{index:04d}{ending}" for index in started for ending in (".json", ".log")}
-        return [path for path in children(folder) if path.name in {results.name, *names} and is_file(path)]
+            report = _json(path)
+            if report.get("outcome") not in REPORT_OUTCOMES or report.get("run_id", run_id) != run_id:
+                return False
+            return bool(report.get("run_id") or {"blocked_by", "endpoints", "items", "reason", "platform", "access"} <= report.keys())
+        return False
 
     def looks_like_a_run(self, run_id: str) -> bool:
-        """Whether the user should hear that it was kept."""
         return run_id in self.runs or _MADE_BY_RAE_RE.fullmatch(run_id) is not None

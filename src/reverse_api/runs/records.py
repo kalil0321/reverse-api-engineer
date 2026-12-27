@@ -8,17 +8,33 @@ from typing import Any
 
 from ..config import DEFAULT_OPENCODE_PROVIDER
 from ..engines.claude.options import build_sdk_effort, predates_effort
+from ..output.payload import _secret_in_output_error
 from ..paths import get_base_output_dir
 from . import context
-from .session import with_session
+from .session import run_output_dir, with_session
 
 
-def has_client(run_id: str) -> bool:
-    """Whether the run's recorded client exists, which a later attempt that wrote none must not replace."""
+def output_for_run(run: dict[str, Any] | None, output_dir: str | None) -> str | None:
+    return output_dir or run_output_dir(run) or context.config_manager.get("output_dir")
+
+
+def default_output(output_dir: str | None) -> bool:
+    """Only the default folder may be copied implicitly. A project copy includes even a private .env."""
+    return not output_dir or get_base_output_dir(output_dir) == get_base_output_dir().resolve()
+
+
+def client_paths(run_id: str, result: dict[str, Any], *, failed: bool) -> dict[str, str]:
+    """Keep a first attempt discoverable by `run --ls`, but never replace a working client with a failed attempt."""
+    script = result.get("script_path")
+    if not script:
+        return {}
     run = context.session_manager.get_run(run_id) or {}
     paths = run.get("paths")
     recorded = paths.get("script_path") if isinstance(paths, dict) else None
-    return isinstance(recorded, str) and Path(recorded).is_file()
+    if isinstance(recorded, str) and recorded != script and Path(recorded).is_file():
+        if failed or result.get("error") or _secret_in_output_error(result):
+            return {}
+    return {"script_path": script}
 
 
 def resumable(run: dict[str, Any] | None) -> bool:
@@ -33,6 +49,13 @@ def session_sdk(resume: dict[str, Any] | None) -> str | None:
     return str(resume["sdk_session"].get("sdk") or "claude")
 
 
+def wants_local_copy(resume: dict[str, Any] | None, local_copy: bool | None) -> bool:
+    """Only copy a past run into this project if the caller or the saved session asks for it."""
+    if local_copy is not None:
+        return local_copy
+    return not resume or resume["sdk_session"].get("local_copy") is True
+
+
 def resume_point(resume: dict[str, Any]) -> tuple[str, float]:
     """The session to reopen and what that session (not the whole run) had cost so far."""
     session = resume["sdk_session"]
@@ -42,22 +65,25 @@ def resume_point(resume: dict[str, Any]) -> tuple[str, float]:
 
 
 def session_recorder(
-    run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, output_mode: str = "client", headless: bool = False,
-    sandboxed: bool = False, options: dict[str, Any] | None = None,
+    run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, headless: bool = False,
+    sandboxed: bool = False, local_copy: bool | None = None, options: dict[str, Any] | None = None,
 ) -> Callable[[str], None]:
     """Saves an engine's SDK session on its run as soon as the SDK names it, so even a cut-short run can be resumed.
 
     The session keeps what reopening it needs: its SDK and model, and the output folder, which fixes the
     workspace the SDK filed the session under. ``options`` are those the registry gave the engine.
     """
+    from .conversations import store_for
+
     given = options or {}
     session: dict[str, Any] = {
         "mode": mode,
         "sdk": sdk,
         "model": model,
         "output_dir": str(get_base_output_dir(output_dir).resolve()),
-        "output_mode": output_mode,
     }
+    if store := store_for(sdk, given.get("codex_home")):
+        session["store"] = str(store)
     if sdk == "opencode":
         session["provider"] = given.get("opencode_provider") or context.config_manager.get("opencode_provider", DEFAULT_OPENCODE_PROVIDER)
     if sdk == "claude" and not predates_effort(model):
@@ -71,6 +97,8 @@ def session_recorder(
         session["in_run_folder"] = given.get("in_run_folder", True)  # where Cursor keeps the agent, see CursorEngineer
     if sandboxed:
         session["sandbox"] = True  # reopened in one too
+    if local_copy is not None:
+        session["local_copy"] = local_copy
     if headless:
         session["headless"] = True  # a resume keeps its own browser rather than attaching to the user's Chrome
 
@@ -85,7 +113,8 @@ def keep_session_cost(run_id: str, cost_before: float, usage: dict[str, Any]) ->
     """Stores the session's own running cost: what a later resume takes off the SDK's whole-session total."""
     session = (context.session_manager.get_run(run_id) or {}).get("sdk_session")
     if isinstance(session, dict) and session:
-        cost = cost_before + float(usage.get("estimated_cost_usd") or 0)
+        spent = usage.get("estimated_cost_usd", 0)
+        cost = None if spent is None or session.get("cost", 0) is None else cost_before + float(spent)
         context.session_manager.update_run(run_id=run_id, sdk_session={**session, "cost": cost})
 
 
@@ -97,6 +126,8 @@ def run_totals(before: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """A resumed run's usage: every counter of this stretch (tokens, costs, whatever the SDK reports) added to the run's."""
     totals = {**before, **now}
     for key, value in now.items():
-        if _counter(value) and _counter(before.get(key)):
+        if key in ("cost", "estimated_cost_usd") and before.get(key, 0) is None:
+            totals[key] = None
+        elif _counter(value) and _counter(before.get(key)):
             totals[key] = before[key] + value
     return totals

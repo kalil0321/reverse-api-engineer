@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import stat
 import sys
 from pathlib import Path
 
@@ -10,13 +12,16 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
+from ..checks.secrets import _is_link
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _classify_error, _normalize_usage
 from ..paths import get_base_output_dir, get_messages_path
 from ..runs import context
+from ..runs.clients import skip_sync_path
 from ..runs.session import run_output_dir, run_sdk
 from ..runs.usage import recorded_cost
 
 console = Console()
+LocalCopies = dict[frozenset[tuple[str, bytes]], Path | None]
 
 
 def _text(value: object) -> str:
@@ -24,16 +29,47 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _local_copies() -> dict[frozenset[str], str]:
-    """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
-    copies: dict[frozenset[str], str] = {}
-    local_scripts = Path.cwd() / "scripts"
-    if local_scripts.is_dir():
+def _copy_key(folder: Path) -> frozenset[tuple[str, bytes]]:
+    """Match relative names and file contents, even when two runs wrote the same filenames."""
+    files = set()
+    pending = [folder]
+    while pending:
+        for path in pending.pop().iterdir():
+            relative = path.relative_to(folder)
+            if skip_sync_path(relative):
+                continue
+            info = path.lstat()
+            if _is_link(info):
+                return frozenset()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                with path.open("rb") as f:
+                    files.add((str(relative), hashlib.file_digest(f, "sha256").digest()))
+    return frozenset(files)
+
+
+def _local_copies() -> LocalCopies:
+    """Only a unique matching folder identifies a local copy."""
+    copies: LocalCopies = {}
+    try:
+        local_scripts = Path.cwd() / "scripts"
+    except OSError:
+        click.echo("warning: could not read local scripts because the working directory is unavailable", err=True)
+        return copies
+
+    try:
+        if not local_scripts.is_dir():
+            return copies
         for subdir in local_scripts.iterdir():
-            if subdir.is_dir():
-                names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
-                if names:
-                    copies.setdefault(names, f"./scripts/{subdir.name}/")
+            try:
+                if subdir.is_dir() and not _is_link(subdir.lstat()) and (key := _copy_key(subdir)):
+                    copies[key] = None if key in copies else subdir
+            except OSError:
+                click.echo(f"warning: could not read local scripts folder {subdir}", err=True)
+    except OSError:
+        # Keep copies already found if the scan stops partway through.
+        click.echo(f"warning: could not read local scripts folder {local_scripts}", err=True)
     return copies
 
 
@@ -42,29 +78,34 @@ def _run_dir(recorded: Path | None, default: Path) -> Path:
     return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
 
 
-def _get_run_details(
-    run: dict, base_dir: Path | None = None, local_copies: dict[frozenset[str], str] | None = None
-) -> dict:
+def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: LocalCopies | None = None) -> dict:
     """Enrich a history entry with filesystem info."""
     run_id = run.get("run_id", "")
     if base_dir is None:
         base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
-    # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
     paths = run.get("paths")
     script_path = paths.get("script_path") if isinstance(paths, dict) else None
     if not isinstance(script_path, str):
         script_path = None
     run_base = Path(run_output_dir(run) or base_dir)
-    folder = "docs" if run.get("output_mode") == "docs" else "scripts"
+    folder = "docs" if run.get("output_mode") == "docs" else "scripts"  # an old version's runs that described an API
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
-    if script_dir.exists():
+    if script_dir.is_dir():
         files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
 
     local_path = None
-    if files:
-        local_path = (_local_copies() if local_copies is None else local_copies).get(frozenset(files))
+    session = run.get("sdk_session")
+    if files and not (isinstance(session, dict) and session.get("local_copy") is False):
+        copies = _local_copies() if local_copies is None else local_copies
+        if copies:
+            try:
+                copy = copies.get(_copy_key(script_dir))
+                if copy and not copy.samefile(script_dir):
+                    local_path = f"./scripts/{copy.name}/"
+            except OSError:
+                click.echo(f"warning: could not compare scripts in {script_dir}", err=True)
 
     cost = recorded_cost(run.get("usage"))
 
@@ -205,7 +246,6 @@ def show_run(
 
     # Extra fields
     details["url"] = run.get("url")
-    details["output_mode"] = run.get("output_mode", "client")
 
     # Each SDK names its cache counts differently; the keys of show --json stay Claude's.
     usage = _normalize_usage(run.get("usage"))
@@ -227,7 +267,7 @@ def show_run(
     details["har_dir_exists"] = har_dir.exists()
     details["messages_path"] = str(messages_path)
     details["messages_path_exists"] = messages_path.exists()
-    details["script_dir_exists"] = script_dir.exists()
+    details["script_dir_exists"] = script_dir.is_dir()
 
     # HAR entry count
     har_entries = None
@@ -265,7 +305,6 @@ def show_run(
         ("model", details["model"]),
         ("mode", details["mode"]),
         ("sdk", details["sdk"]),
-        ("output_mode", details["output_mode"]),
         ("url", details.get("url")),
         ("cost", f"${details['cost']:.2f}" if details["cost"] is not None else None),
         ("input_tokens", str(details["input_tokens"])),

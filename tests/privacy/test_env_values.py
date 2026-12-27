@@ -1,17 +1,24 @@
 """What the filler writes in a client's .env is what the client reads, and nothing the agent wrote is lost."""
 
+import asyncio
 import json
+import os
 import secrets
 import shutil
 import subprocess
+import time
+from functools import cache
+from urllib.parse import quote as urlquote
 
 import pytest
 
 from reverse_api.checks.secrets import _parse_dotenv_line
+from reverse_api.engines.hiding import masked_answer
 from reverse_api.privacy import vault as module
 from reverse_api.privacy.env_lines import statements
 from reverse_api.privacy.run import RunPrivacy
 from reverse_api.privacy.vault import MISREAD, NOT_KEPT, EnvFiller, Vault
+from tests.fake_secrets import fake_secret
 
 
 @pytest.fixture
@@ -80,11 +87,8 @@ def test_the_client_reads_back_the_value(vault, fill, tmp_path, kind, quote):
     lines = text.split("\n")
     assert len(lines) == 4 and lines[0] == "A=1" and lines[2] == "B=two # note"
     assert _parse_dotenv_line(lines[1]) == ("SITE_VALUE", value)
-    if node := shutil.which("node"):
-        script = "process.stdout.write(JSON.stringify(require('util').parseEnv(require('fs').readFileSync(process.argv[1], 'utf8'))))"
-        done = subprocess.run([node, "-e", script, str(tmp_path / ".env")], capture_output=True, text=True, timeout=60)
-        if done.returncode == 0:
-            assert json.loads(done.stdout) == {"A": "1", "SITE_VALUE": value, "B": "two"}
+    if _node_with_parse_env():
+        assert _read_by_node(tmp_path / ".env") == {"A": "1", "SITE_VALUE": value, "B": "two"}
 
 
 NODE = "process.stdout.write(JSON.stringify(require('util').parseEnv(require('fs').readFileSync(process.argv[1], 'utf8'))))"
@@ -103,13 +107,67 @@ NO_FORM = {
 }
 
 
-def _read_by_node(path):
+@cache
+def _node_with_parse_env():
     if not (node := shutil.which("node")):
-        pytest.skip("no node here")
-    done = subprocess.run([node, "-e", NODE, str(path)], capture_output=True, text=True, timeout=60)
-    if done.returncode:
+        return None
+    probe = subprocess.run([node, "-p", "typeof require('util').parseEnv"], capture_output=True, text=True, check=True, timeout=60)
+    return node if probe.stdout.strip() == "function" else None
+
+
+def _read_by_node(path):
+    if not (node := _node_with_parse_env()):
         pytest.skip("this node has no parseEnv")
+    done = subprocess.run([node, "-e", NODE, str(path)], capture_output=True, text=True, check=True, timeout=60)
     return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("extra", ["+v", " a word"])
+def test_a_tool_rewriting_an_env_keeps_each_spelling(tmp_path, reverse, extra):
+    raw = fake_secret("a7Q") + extra
+    lines = [f"ACME_TOKEN={raw}\n", f"ACME_ESCAPED={urlquote(raw)}\n"]
+    original = "".join(reversed(lines) if reverse else lines)
+    env = tmp_path / ".env"
+    env.write_text(original)
+    run = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "recording.har")
+    try:
+        shown = asyncio.run(masked_answer(run, "Read", {"file_path": str(env)}, original))
+        assert raw not in shown and urlquote(raw) not in shown
+        env.write_text(shown)
+    finally:
+        run.close()
+    assert env.read_text() == original
+
+
+def test_a_writer_can_pause_between_assignments(tmp_path, vault):
+    env, value = tmp_path / ".env", fake_secret()
+    filler = EnvFiller(vault, env)
+    filler.start()
+    try:
+        with env.open("w") as writer:
+            writer.write(f"ACME_TOKEN={vault.hide(value, 'sid')}\n")
+            writer.flush()
+            time.sleep(0.6)
+            assert os.path.samestat(os.fstat(writer.fileno()), env.stat())
+            writer.write("CITY=Paris\n")
+    finally:
+        filler.stop()
+    assert env.read_text() == f"ACME_TOKEN={value}\nCITY=Paris\n"
+
+
+def test_an_immediately_printed_credential_is_masked(tmp_path):
+    env = tmp_path / ".env"
+    run = RunPrivacy(tmp_path, tmp_path / "work", tmp_path / "recording.har")
+    try:
+        for _ in range(2):
+            value = fake_secret("a7Q")
+            env.write_text(f"ACME_TOKEN={value}\n")
+            os.utime(env, (1000, 1000))
+            shown = asyncio.run(masked_answer(run, "Bash", {"command": "make"}, {"stdout": value}))
+            assert value not in str(shown) and run.vault.fill(shown["stdout"]) == value
+    finally:
+        run.close()
 
 
 @pytest.mark.parametrize("quote", ["", '"', "'"])
@@ -186,6 +244,28 @@ def test_what_the_agent_adds_meanwhile_is_not_lost(vault, tmp_path, monkeypatch)
     monkeypatch.setattr(vault, "fill", slow)
     assert not filler.fill()
     assert filler.stop() == [] and env.read_text() == f"A={value}\nEXTRA=live\n"
+
+
+def test_a_replacement_with_the_same_contents_is_checked_again(vault, tmp_path, monkeypatch):
+    env, other = tmp_path / ".env", tmp_path / "other"
+    text = f"A={vault.hide(fake_secret(), 'sid')}\n"
+    env.write_text(text)
+    other.write_text(text)
+    real = vault.fill
+
+    def replace(value):
+        other.replace(env)
+        return real(value)
+
+    monkeypatch.setattr(vault, "fill", replace)
+    assert not EnvFiller(vault, env).fill() and env.read_text() == text
+
+
+def test_an_unresolved_value_in_a_wide_env_is_reported(vault, tmp_path):
+    env = tmp_path / ".env"
+    lost = "hidden_sid_" + fake_secret("")[:10]
+    env.write_bytes(f"A={lost}\n".encode("utf-16"))
+    assert EnvFiller(vault, env).stop() == [(env, lost)]
 
 
 def test_an_earlier_stand_in_works_under_the_name_it_had(vault, fill):

@@ -11,20 +11,18 @@ import sys
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ..paths import get_app_dir, get_base_output_dir
-from .ownership import Named, children, is_link, named_folders, run_of
-from .session import EARLIER_SESSIONS, SessionManager, run_sdk
+from .conversations import SESSION_ID, conversations, sessions_of, store_for
+from .ownership import WORK_DIR_RE, Named, children, files_in, is_file, is_link, named_folders, run_of
+from .session import SessionManager
 
 _RUN_ID_RE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
-_UUID_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-_WORK_DIR_RE = re.compile(r"tmp-(?P<run>[a-zA-Z0-9_-]{1,64})-[0-9a-f]{8}")
-_BATCH_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
 _STILL_WRITTEN, _MAY_BE_WAITING, _NOT_PUT_AWAY = 120.0, 3600.0, 86_400.0
 """Seconds since its last change during which a run may still be going: any run, one that has recorded nothing yet, and one
 whose work or vault was not put away, which may wait for its user."""
@@ -43,7 +41,7 @@ class Trace:
     """Whether the history has a line of it."""
     whole: bool = True
     """Whether nothing of it is outside the folder the purge is limited to."""
-    forgets: set[str] = field(default_factory=set)
+    forgets: set[tuple[str, str, str | None]] = field(default_factory=set)
     """The ids of its sessions with an engine that go with it."""
     shells: list[Path] = field(default_factory=list)
     """Folders that go once empty, when only some of their files do."""
@@ -53,30 +51,39 @@ class Trace:
     claimed: dict[Path, set[str]] = field(default_factory=dict)
     """The other runs of the whole history that have the same conversation, by its files."""
 
+    threads: dict[tuple[Path, str], set[str]] = field(default_factory=dict)
+    snapshots: dict[Path, Snapshot] = field(default_factory=dict)
+
+    def plan(self, client: bool) -> None:
+        self.snapshots = {path: snapshot(path) for path in [*self.recorded, *self.shells, *(self.client if client else [])]}
+
     def measure(self) -> None:
         self.changed = max((_measure(path)[1] for path in self._traffic()), default=self.changed)
         self.client_changed = max((_measure(path)[1] for path in self.client), default=0.0)
 
     def _traffic(self) -> list[Path]:
-        return [*self.recorded, *(path for path in self.shells if path.parent.name != "checks")]
+        return [*self.recorded, *(path for path in self.shells if path.parent.name not in ("checks", "scripts", "docs"))]
 
     def going(self) -> bool:
         quiet, lasts = time.time() - self.changed, _STILL_WRITTEN
         # A conversation that went on after the browser opened: some browsers record nothing.
         said = max((_measure(path)[1] for path in self.recorded if path.parent.name == "messages"), default=0.0)
-        if any(_WORK_DIR_RE.fullmatch(path.name) for path in self._traffic()):
+        if any(WORK_DIR_RE.fullmatch(path.name) for path in self._traffic()):
             lasts = _NOT_PUT_AWAY
         elif any(path.parent.name == "har" and not children(path) and _measure(path)[1] > said for path in self._traffic()):
             lasts = _MAY_BE_WAITING
         return -_STILL_WRITTEN < quiet < lasts
 
-    def went_on(self, days: float | None, client: bool) -> bool:
+    def went_on(self, days: float | None, client: bool, current: Trace | None) -> bool:
         """Looks at the disk once more: whether the run, or a client that is to go, changed since it was chosen."""
-        known = {*self._traffic(), *self.kept}
-        for base in self.bases:
-            for path in children(base):
-                if (match := _WORK_DIR_RE.fullmatch(path.name)) and match["run"] == self.run_id and path not in known:
-                    return True
+        if current is None or self.recorded != current.recorded or self.kept != current.kept or self.claimed != current.claimed:
+            return True
+        if self.shells != current.shells or (client and self.client != current.client) or self.threads != current.threads:
+            return True
+        if self.forgets != current.forgets or self.whole != current.whole:
+            return True
+        if any(snapshot(path) != saved for path, saved in self.snapshots.items()):
+            return True
         self.measure()
         return self.going() or (days is not None and not self.older_than(days, client))
 
@@ -91,8 +98,17 @@ class Trace:
         return [*recorded, *(self.client if client else [])]
 
     def removable(self, client: bool) -> bool:
-        emptied = any(not children(path) for path in self.shells if path.parent.name != "checks")
-        return bool(self.recorded) or emptied or (client and (bool(self.client) or (self.listed and self.whole)))
+        emptied = any(not children(path) for path in self.shells if client or path.parent.name not in ("checks", "scripts", "docs"))
+        return bool(self.recorded or self.threads) or emptied or (client and (bool(self.client) or (self.listed and self.whole and not self.kept)))
+
+    def prune(self, paths: list[Path], client: bool) -> None:
+        for folder in self.shells:
+            if client or folder.parent.name not in ("checks", "scripts", "docs"):
+                saved = self.snapshots[folder]
+                nested = {p for path in paths if folder in path.parents for p in path.parents if folder in p.parents}
+                for child in sorted(nested, reverse=True):
+                    remove_empty(child, saved, mixed=True)
+                remove_empty(folder, saved, mixed=folder in self.kept)
 
     def older_than(self, days: float, client: bool) -> bool:
         """A client that is to go too counts by its own last change and last check."""
@@ -100,73 +116,58 @@ class Trace:
         return time.time() - last > days * 86_400
 
 
+Snapshot = dict[Path, tuple[int, ...]]
+
+
+def snapshot(path: Path) -> Snapshot:
+    """Parent identities and the entire tree the user is being asked to remove."""
+    result: Snapshot = {}
+    for parent in reversed(path.parents):
+        info = parent.lstat()
+        if is_link(parent):
+            raise OSError(f"{parent}: linked parent")
+        result[parent] = (info.st_dev, info.st_ino, info.st_mode)
+
+    def visit(one: Path) -> None:
+        info = one.lstat()
+        result[one] = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        if stat.S_ISDIR(info.st_mode) and not is_link(one):
+            for child in children(one):
+                visit(child)
+
+    visit(path)
+    return result
+
+
 def _measure(path: Path) -> tuple[int, float]:
-    """Bytes and last change of a file or a folder, links counted as themselves."""
     try:
-        first = os.lstat(path)
-    except OSError:
+        info = path.lstat()
+    except FileNotFoundError:
         return 0, 0.0
-    size, changed = first.st_size, first.st_mtime
-    if stat.S_ISDIR(first.st_mode):
-        size = 0
-        for folder, _, names in os.walk(path):
-            for name in names:
-                try:
-                    found = os.lstat(os.path.join(folder, name))
-                except OSError:
-                    continue
-                size, changed = size + found.st_size, max(changed, found.st_mtime)
+    if not stat.S_ISDIR(info.st_mode) or is_link(path):
+        return info.st_size, info.st_mtime
+    size, changed = 0, info.st_mtime
+    for child in children(path):
+        if is_link(child):
+            continue
+        count, when = _measure(child)
+        size, changed = size + count, max(changed, when)
     return size, changed
-
-
-class _Conversations:
-    """The copies of the conversations that the engines keep, by the id of their session."""
-
-    def __init__(self) -> None:
-        self._claude: dict[str, list[Path]] | None = None
-        self._codex: dict[str, list[Path]] | None = None
-
-    def of(self, session_id: str, sdk: str) -> list[Path]:
-        if not (_UUID_RE.fullmatch(session_id) or re.fullmatch(r"[0-9a-f]{32}", session_id)):  # what else a history holds could name other files
-            return []
-        if sdk == "claude":
-            if self._claude is None:
-                projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-                self._claude = self._by_id(path for project in children(projects.resolve()) for path in children(project))
-            return self._claude.get(session_id, [])
-        if sdk == "codex":
-            if self._codex is None:
-                self._codex = self._by_id((get_app_dir() / "codex" / "sessions").rglob("rollout-*.jsonl"))
-            return self._codex.get(session_id, [])
-        return [path for path in children(get_app_dir() / "antigravity_sessions") if session_id in path.name] if sdk == "antigravity" else []
-
-    @staticmethod
-    def _by_id(paths: Iterable[Path]) -> dict[str, list[Path]]:
-        found: dict[str, list[Path]] = {}
-        for path in paths:
-            name = path.name.removesuffix(".jsonl")
-            if _UUID_RE.fullmatch(name[-36:]) and (len(name) == 36 or name.startswith("rollout-")):
-                found.setdefault(name[-36:], []).append(path)
-        return found
-
-
-def sessions_of(run: dict[str, Any]) -> list[tuple[str, str, Path | None]]:
-    """The sessions a run had with its engines, the last one first: the id, the SDK and the folder it ran in."""
-    last, earlier = run.get("sdk_session"), run.get(EARLIER_SESSIONS)
-    found = []
-    for n, session in enumerate([last, *(earlier if isinstance(earlier, list) else [])]):
-        if isinstance(session, dict) and isinstance(session.get("id"), str) and session["id"]:
-            sdk, folder = session.get("sdk") or (None if n else run_sdk(run)) or "claude", session.get("output_dir")
-            found.append((session["id"], str(sdk), Path(folder).resolve() if isinstance(folder, str) and Path(folder).is_absolute() else None))
-    return found
 
 
 def _bases_of(run: dict[str, Any]) -> set[Path]:
     """Every folder a run says it has files in: only where to look."""
     session = run.get("sdk_session")
     saved = session.get("output_dir") if isinstance(session, dict) else None
-    named = {Path(saved).resolve()} if isinstance(saved, str) and Path(saved).is_absolute() else set()
-    return {path.parent.parent for path in named_folders(run).values()} | {folder for *_, folder in sessions_of(run) if folder} | named
+    named = {Path(saved)} if isinstance(saved, str) and Path(saved).is_absolute() else set()
+    manifest = run.get("artifacts")
+    if isinstance(manifest, dict):
+        for artifact in manifest.values():
+            if isinstance(artifact, dict) and artifact.get("run_id") == run["run_id"]:
+                base = artifact.get("base")
+                if isinstance(base, str) and Path(base).is_absolute() and ".." not in Path(base).parts:
+                    named.add(Path(base))
+    return {path.parent.parent for path in named_folders(run).values()} | {folder for _, _, folder, _ in sessions_of(run) if folder} | named
 
 
 def _when(run: dict[str, Any]) -> float:
@@ -180,7 +181,7 @@ def _scope(runs: Iterable[dict[str, Any]], output_dir: str | None, only: bool) -
     """The folders to look in: the one asked for alone, or with rae's own and those the history names."""
     asked, own = get_base_output_dir(output_dir).resolve(), get_base_output_dir(None).resolve()
     named = {base for run in runs for base in _bases_of(run)}
-    return [asked] if only else [asked, *sorted({own, *named} - {asked})]
+    return [asked] if only else [asked, *sorted({own, *(base.resolve() for base in named)} - {asked})]
 
 
 def _own_folder() -> Path | None:
@@ -189,17 +190,50 @@ def _own_folder() -> Path | None:
     return None if is_link(folder) else folder.resolve()
 
 
-def _entries(base: Path, runs: dict[str, dict[str, Any]]) -> Iterator[tuple[str, str, Path]]:
+def _entries(named: Named) -> Iterator[tuple[str, str, Path]]:
     """What a folder holds under the names of runs: the run, the kind of thing and its path."""
+    base, runs = named.base, named.runs
     for kind in ("har", "messages", "scripts", "docs", "checks"):
+        if is_link(base / kind):
+            for rid, run in runs.items():
+                if base in _bases_of(run) and (kind in named.here[rid] or kind in ("messages", "checks") or "artifacts" in run):
+                    yield rid, "linked", base / kind
+            continue
         for path in children(base / kind):
             if kind == "messages" and path.suffix == ".jsonl":
                 yield path.stem, kind, path
-            elif kind != "messages" and path.is_dir():
+            elif kind != "messages" and (is_link(path) or stat.S_ISDIR(path.lstat().st_mode)):
                 yield (run_of(path.name, runs) if kind == "har" else path.name), kind, path
     for path in children(base):
-        if match := _WORK_DIR_RE.fullmatch(path.name):
+        if match := WORK_DIR_RE.fullmatch(path.name):
             yield match["run"], "work", path
+
+
+def _add_entry(trace: Trace, named: Named, kind: str, path: Path, legacy_home: bool) -> None:
+    run_id, base = trace.run_id, named.base
+    target = trace.client if kind in ("scripts", "docs", "checks") else trace.recorded
+    if kind == "linked":
+        trace.kept.append(path)
+        return
+    if legacy_home:
+        target.append(path)
+    elif is_link(path) or kind == "messages" or not stat.S_ISDIR(path.lstat().st_mode):
+        if kind == "messages" and named.owns(run_id, kind, path):
+            target.append(path)
+        else:
+            trace.kept.append(path)
+            return
+    else:
+        entries = list(files_in(path)) if kind in ("scripts", "docs") else children(path)
+        files = [one for one in entries if named.owns(run_id, kind, one)]
+        if len(files) != len(entries) or (not entries and path != named.here.get(run_id, {}).get(kind)):
+            trace.kept.append(path)
+        if not files and path != named.here.get(run_id, {}).get(kind):
+            return
+        target.extend(files)
+        trace.shells.append(path)
+    if base not in trace.bases:
+        trace.bases.append(base)
 
 
 def traces(history: SessionManager, output_dir: str | None, *, only: bool = False) -> dict[str, Trace]:
@@ -214,29 +248,30 @@ def traces(history: SessionManager, output_dir: str | None, *, only: bool = Fals
         return found.setdefault(run_id, Trace(run_id))
 
     for base in scope:
-        named = None if base == own else Named(base, runs)
-        for run_id, kind, path in _entries(base, runs):
+        named = Named(base, runs)
+        for run_id, kind, path in _entries(named):
             if not _RUN_ID_RE.fullmatch(run_id):
                 continue
-            whole = named is None or named.whole(run_id, kind, path)
-            files = [path] if whole or named is None else named.files(run_id, kind, path)
-            if files is not None:
-                trace = of(run_id)
-                (trace.client if kind in ("scripts", "docs", "checks") else trace.recorded).extend(files)
-                if not whole:
-                    trace.shells.append(path)
-                    if len(files) < len(children(path)):
-                        trace.kept.append(path)
-                if base not in trace.bases:
-                    trace.bases.append(base)
-            elif named and named.looks_like_a_run(run_id):
-                of(run_id).kept.append(path)
-    engines, claims = _Conversations(), defaultdict[Path, set[str]](set)
-    said = {run_id: [(*session, engines.of(*session[:2])) for session in sessions_of(run)] for run_id, run in runs.items()}
-    for run_id, sessions in said.items():
-        for *_, paths in sessions:
-            for path in paths:
-                claims[path].add(run_id)
+            legacy_home = base == own and "artifacts" not in runs.get(run_id, {})
+            if not legacy_home and not named.looks_like_a_run(run_id):
+                continue
+            trace = of(run_id)
+            _add_entry(trace, named, kind, path, legacy_home)
+    stores: dict[tuple[str, Path], dict[str, list[Path]]] = {}
+    claims: dict[Path, set[str]] = defaultdict(set)
+    threads: dict[tuple[Path, str], set[str]] = defaultdict(set)
+    said = {rid: sessions_of(run) for rid, run in runs.items()}
+    for rid, sessions in said.items():
+        for sid, sdk, _, saved in sessions:
+            store = saved or store_for(sdk)
+            if store is None or not SESSION_ID.fullmatch(sid):
+                continue
+            if (sdk, store) not in stores:
+                stores[sdk, store] = conversations(sdk, store)
+            for path in stores[sdk, store].get(sid, []):
+                claims[path].add(rid)
+            if sdk == "codex":
+                threads[store, sid].add(rid)
     for run_id, run in runs.items():
         bases = _bases_of(run)
         here = not only or scope[0] in (bases or {home})
@@ -245,11 +280,25 @@ def traces(history: SessionManager, output_dir: str | None, *, only: bool = Fals
         trace = of(run_id)
         trace.listed, trace.changed = True, _when(run)
         trace.whole = not only or (bases or {home}) <= {scope[0]}
-        for session_id, _, folder, paths in said[run_id]:
+        for sid, sdk, folder, saved in said[run_id]:
+            store = saved or store_for(sdk)
             if not only or scope[0] in ({folder} if folder else bases or {home}):
-                trace.forgets.add(session_id)
+                if store is not None and not SESSION_ID.fullmatch(sid):
+                    trace.whole = False
+                    continue
+                trace.forgets.add((sid, sdk, str(store) if store else None))
+                if store is None:
+                    continue
+                paths = stores[sdk, store].get(sid, [])
                 trace.recorded += [path for path in paths if path not in trace.recorded]
                 trace.claimed |= {path: claims[path] - {run_id} for path in paths}
+                if sdk == "codex":
+                    trace.threads[store, sid] = threads[store, sid] - {run_id}
+                if sdk == "claude" and not paths and saved is None:
+                    trace.whole = False
+                    if named_folders(run):
+                        trace.kept.append(store / "projects" / f"{sid}.jsonl")
+                    trace.forgets.discard((sid, sdk, str(store)))
     for path in children(get_app_dir() / "sandbox"):
         if not only or (path.name in found and (found[path.name].forgets or found[path.name].whole)):
             of(path.name).recorded.append(path)
@@ -258,42 +307,12 @@ def traces(history: SessionManager, output_dir: str | None, *, only: bool = Fals
     return found
 
 
-def batches(runs: dict[str, dict[str, Any]], output_dir: str | None, *, only: bool = False) -> tuple[dict[Path, list[Path]], list[Path]]:
-    """The folders of the batches with what goes of each, and those of which something stays."""
-    goes: dict[Path, list[Path]] = {}
-    stays: list[Path] = []
-    for base in _scope(runs.values(), output_dir, only):
-        named = None if base == _own_folder() else Named(base, runs)
-        for folder in children(base / "batch"):
-            if _BATCH_RE.fullmatch(folder.name):
-                goes[folder] = [folder] if named is None else named.batch(folder)
-                if named and len(goes[folder]) < len(children(folder)):
-                    stays.append(folder)
-    return goes, stays
-
-
-def of_no_run(
-    history: SessionManager, runs: dict[str, dict[str, Any]], output_dir: str | None, days: float | None, client: bool, *, only: bool = False
-) -> list[Path]:
-    """What belongs to no single run: the logs of the batches, the credentials a killed run left, and with the clients
-    the damaged histories set aside, which hold the prompts. ``runs`` are those of the history before any was removed."""
-    least = (days or 0) * 86_400
-    goes = batches(runs, output_dir, only=only)[0]
-    aged = [(path, _MAY_BE_WAITING) for path in goes]
-    if not only:
-        aged += [(path, _NOT_PUT_AWAY) for path in children(get_app_dir() / "vaults") if re.fullmatch(r"[0-9a-f]{32}", path.name)]
-    if client and not only:
-        backup = re.compile(re.escape(history.history_path.name) + r"\.corrupt-[\d-]+")
-        aged += [(path, 0.0) for path in children(history.history_path.parent) if backup.fullmatch(path.name)]
-    return [one for path, lives in aged if time.time() - _measure(path)[1] > max(lives, least) for one in goes.get(path, [path])]
-
-
 def size_of(paths: Iterable[Path]) -> int:
     return sum(_measure(path)[0] for path in paths)
 
 
 def _writable(path: str) -> None:
-    if not os.path.islink(path):
+    if not is_link(Path(path)) and (os.path.isdir(path) or os.lstat(path).st_nlink == 1):
         os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | (stat.S_IRWXU if os.path.isdir(path) else stat.S_IWUSR | stat.S_IRUSR))
 
 
@@ -323,10 +342,20 @@ def _rmtree(folder: Path) -> list[str]:
     return stayed if os.path.lexists(folder) else []
 
 
-def remove_empty(folders: Iterable[Path]) -> None:
-    for folder in folders:
-        with suppress(OSError):  # something is still in it
-            folder.rmdir()
+def remove_empty(folder: Path, saved: Snapshot, mixed: bool = False) -> None:
+    """Only prune directories that contained planned files, deepest first."""
+    for parent in folder.parents:
+        info = parent.lstat()
+        if (info.st_dev, info.st_ino, info.st_mode) != saved[parent][:3]:
+            raise OSError(f"{parent}: changed meanwhile")
+    info = folder.lstat()
+    if (info.st_dev, info.st_ino, info.st_mode) != saved[folder][:3]:
+        raise OSError(f"{folder}: changed meanwhile")
+    try:
+        folder.rmdir()
+    except OSError as error:
+        if not mixed or error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
 
 
 def remove(paths: Iterable[Path]) -> list[str]:
@@ -336,12 +365,19 @@ def remove(paths: Iterable[Path]) -> list[str]:
     stayed = []
     for path in paths:
         try:
-            if path.is_dir() and not is_link(path):
+            if isinstance(paths, dict) and snapshot(path) != paths[path]:
+                raise OSError("changed meanwhile")
+            if not is_link(path) and path.is_dir():
                 stayed += _rmtree(path)
             else:
-                if path.name.startswith("rollout-"):  # first, since the file's name is what leads to the rest
-                    forget(path)
+                if not isinstance(paths, dict) and path.name.startswith("rollout-") and SESSION_ID.fullmatch(path.stem[-36:]):
+                    for folder in path.parents:
+                        if folder.name in ("sessions", "archived_sessions"):
+                            forget(folder.parent, path.stem[-36:])
+                            break
                 path.unlink(missing_ok=True)
+            if os.path.lexists(path) and not any(str(path) in line for line in stayed):
+                stayed.append(f"{path}: still present")
         except OSError as error:
             stayed.append(f"{path}: {error.strerror or error}")
     return stayed
@@ -361,13 +397,15 @@ def held_chrome() -> Iterator[bool]:
     """Keeps captures out of the profile of rae's own Chrome meanwhile; yields False when one has it open."""
     from ..system.processes import try_lock
 
+    folder = get_app_dir() / "chrome"
+    lock = folder / _LOCK
+    if is_link(folder) or is_link(lock) or (lock.exists() and not is_file(lock)):
+        raise OSError(f"{lock}: linked or invalid profile lock")
     try:
-        handle = open(get_app_dir() / "chrome" / _LOCK, "a+b")
+        handle = open(lock, "a+b")
     except FileNotFoundError:
         yield True  # there is no profile
         return
-    except OSError:
-        yield False
-        return
     with handle:
+        handle.seek(0)
         yield try_lock(handle)

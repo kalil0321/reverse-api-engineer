@@ -1,5 +1,6 @@
 """`rae purge` in the folders of the user: only what is shown to be rae's goes, and only from where it was asked."""
 
+import json
 import os
 import stat
 import uuid
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
+from reverse_api.checks.health import shape_of
 from reverse_api.cli import main
 from reverse_api.cli import purge as command
 from reverse_api.runs import context
@@ -58,9 +60,10 @@ def test_a_folder_named_in_the_history_proves_nothing_of_the_clients_in_it(proje
 
 def test_what_the_history_names_there_goes_with_what_is_next_to_it(record, project):  # noqa: F811
     files = record(A, project)
-    checked = write(project / "checks" / A / "0123456789abcdef.json", '{"at": "x", "shape": {}}').parent
-    later = write(project / "har" / LATER / "recording.har").parent
-    work = write(project / f"tmp-{A}-01234567" / "report.json").parent
+    check = json.dumps({"at": "2026-01-02T03:04:05", "shape": shape_of([])})
+    checked = write(project / "checks" / A / "0123456789abcdef.json", check).parent
+    later = write(project / "har" / LATER / "recording.har", RECORDED).parent
+    work = write(project / f"tmp-{A}-01234567" / "report.json", json.dumps({"run_id": A, "outcome": "ok"})).parent
     for path in (checked, later, work):
         age(path)
     said = purge("--all", "--clients", "--yes", "--json", "-o", str(project))

@@ -2,11 +2,34 @@
 
 from __future__ import annotations
 
+import re
+from urllib.parse import quote_plus
+
+
+def has_scheme(url: str) -> bool:
+    return bool(re.match(r"(?i)[a-z][a-z0-9+.-]*://", url))
+
 
 def normalize_url(url: str) -> str:
     """Prepend https:// when the user typed a bare host (e.g.
     ``jobs.example.com/x``); Playwright's goto rejects scheme-less URLs."""
     url = url.strip()
-    if url and "://" not in url:
-        return "https://" + url
-    return url
+    return url if not url or has_scheme(url) else "https://" + url
+
+
+def typed_address(text: str) -> str:
+    """What the address bar would open for these words: the address they give, else a search on Google.
+    Only plain words are searched, with at most a last question mark or a name like C#. Anything else can be private:
+    Chrome refuses what is no address after all, and the page asks again."""
+    text = text.strip()
+    if has_scheme(text):
+        return re.sub(r"\s", "%20", text)
+    if re.match(r"/(?!/[^/])|~[/\\]|\\|[a-zA-Z]:[/\\]", text):  # a file's path, whose first folder is no site
+        return "http://%20" + re.sub(r"\s", "%20", text)
+    words = re.sub(r"(?i)(?<!\S)[cfjq]#(?!\S)", "", text.rstrip("?"))
+    if not re.search(r"[/\\?#=@:\[]", words) and (re.search(r"\s", words) or "." not in words and words.lower() != "localhost"):
+        return f"https://www.google.com/search?q={quote_plus(text)}"
+    text = re.sub(r"\s", "%20", text.lstrip("/"))
+    host = re.split(r"[/?#]", text)[0].rsplit("@", 1)[-1]
+    local = host.startswith("[") or "." not in host or re.fullmatch(r"[\d.]+(?::\d+)?", host)
+    return f"http://{text}" if local else normalize_url(text)

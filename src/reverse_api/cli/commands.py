@@ -10,7 +10,7 @@ from .. import __version__
 from . import start
 from .agent import agent
 from .engineer import engineer
-from .options import LazyModelChoice, Usd
+from .options import Count, LazyModelChoice, Usd
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -74,7 +74,7 @@ Examples:
 FILE holds one site a line, a URL or a JSON object:
   https://example.com/jobs
   {"url": "https://example.org", "prompt": "list the news", "id": "row 12"}
-A line's object comes back whole as `input` in its result.
+Results on stdout and in batch/<id>/results.jsonl keep the full input, URL and prompt.
 
 \b
 Output: NDJSON on stdout, in the order runs finish, progress on stderr.
@@ -92,7 +92,7 @@ Exit codes:
 )
 @click.argument("file", type=click.File("r", encoding="utf-8"))
 @click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
-@click.option("--parallel", "-j", type=click.IntRange(1, 16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
+@click.option("--parallel", "-j", type=Count(16), default=2, show_default=True, help="Runs at the same time.")
 @click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
@@ -189,7 +189,7 @@ JSON output (--json) is always a flat array (possibly empty []).
 )
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
 @click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
-@click.option("--limit", "-n", type=click.IntRange(min=0), default=None, help="Limit number of results.")
+@click.option("--limit", "-n", type=Count(), default=None, help="Limit number of results.")
 @click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
@@ -242,7 +242,7 @@ Exit codes:
 @click.option("--all", "every", is_flag=True, help="Every run, with the logs of batches and what killed runs left.")
 @click.option("--older-than", "days", type=click.FloatRange(min=0), default=None, metavar="DAYS", help="Runs that have not changed for this long.")
 @click.option("--clients", is_flag=True, help=(
-    "Remove the whole folders of the clients too, with their .env and all you put in them, and the runs' lines in the history. "
+    "Remove generated clients and their history too. For older runs in rae's own folder this includes the whole client folder. "
     "Copies synced into your projects stay."
 ))
 @click.option("--sign-ins", is_flag=True, help=(
@@ -259,7 +259,7 @@ def purge_runs(
     """Remove what rae recorded: the traffic of the runs and their conversations with the model.
 
     The clients stay unless --clients is given. Nothing goes before you confirm. In a folder other than rae's own, only
-    files that rae wrote for the runs of its history go, and with --clients the folders of their clients; the rest is shown and kept.
+    files that rae can identify as its own go. The rest are shown and kept.
     """
     from . import purge
 
@@ -291,7 +291,7 @@ Exit codes:
 )
 @click.argument("identifier")
 @click.argument("script_args", nargs=-1, type=click.UNPROCESSED)
-@click.option("--file", "-f", "file_name", default=None, help="Script filename to check (e.g. api_client.py).")
+@click.option("--file", "-f", "file_name", default=None, help="Script to check. Defaults to the client recorded for the run.")
 @click.option("--accept", is_flag=True, help="Take this answer as the good one from now on, unless it is an error or a refusal.")
 @click.option("--timeout", "seconds", type=click.FloatRange(min=1), default=600, show_default=True, help="Seconds before the client is stopped.")
 @click.option("--json", "as_json", is_flag=True, help="Emit one JSON result on stdout.")

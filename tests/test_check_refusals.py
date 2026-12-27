@@ -43,7 +43,7 @@ def test_an_explicit_refusal_is_never_a_good_answer(client, answer, accept):  # 
     ({"error": "HTTP 403", "alternatives": [{"id": 1, "name": "x"}]}, "blocked"),
     ({"error": "HTTP 403 on page 3", "jobs": JOBS}, "blocked"),
     ({"success": False, "message": "no such market"}, "failed"),
-    ({"error": "no such market"}, "failed"),
+    ({"error": "no such market", "request_id": "x"}, "failed"),
     ({"ok": False}, "failed"),
     ({"status": "failed"}, "failed"),
     ({"status": 404, "message": "Not Found"}, "failed"),

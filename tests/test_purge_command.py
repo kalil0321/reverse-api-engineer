@@ -15,6 +15,7 @@ from click.testing import CliRunner
 from reverse_api.cli import main
 from reverse_api.cli.runs import resume_run
 from reverse_api.runs import context
+from reverse_api.runs.ownership import record_outputs
 from tests.fake_secrets import fake_secret
 
 A, B, C = "aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"
@@ -64,8 +65,13 @@ def record(app_dir, claude):
         for path in files:
             age(path, days)
         if history:
+            if base.resolve() != app_dir / "runs":
+                row = {"timestamp": "2026-01-02T03:04:05", "type": "prompt", "content": f"jobs of {run_id}"}
+                age(write(files[1], json.dumps(row) + "\n"), days)
             paths = {"har_dir": str(base / "har" / run_id), **({"script_path": str(base / "scripts" / run_id / "api_client.py")} if client else {})}
             context.session_manager.add_run(run_id, f"jobs of {run_id}", mode="agent", sdk=sdk, paths=paths)
+            if client and base.resolve() != app_dir / "runs":
+                record_outputs(run_id, base.resolve(), [files[3].resolve()], {})
             context.session_manager.update_run(run_id, sdk_session={"id": session, "sdk": sdk, "output_dir": str(base)})
         return files
 
@@ -354,7 +360,7 @@ def test_many_runs_go_with_one_write_of_the_history(record, monkeypatch):
         record(run_id)
     writes = []
     save = type(context.session_manager)._save
-    monkeypatch.setattr(type(context.session_manager), "_save", lambda self: (writes.append(1), save(self))[1])
+    monkeypatch.setattr(type(context.session_manager), "_save", lambda self, warnings: (writes.append(1), save(self, warnings))[1])
     assert len(purge("--all", "--clients", "--yes", "--json")["runs"]) == 8
     assert writes == [1] and json.loads(context.session_manager.history_path.read_text()) == []
 

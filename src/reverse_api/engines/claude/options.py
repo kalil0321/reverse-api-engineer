@@ -7,6 +7,7 @@ import warnings
 from typing import Any
 
 from ...paths import get_config_path
+from ..effort import LEVELS, claude_level, levels_of
 
 # Compact early: a large read of the capture can otherwise jump past the context limit, after which every request
 # fails, the compaction itself included. The percentage only counts when a window is set, and the window is capped at
@@ -41,12 +42,11 @@ def build_sdk_env() -> dict[str, str]:
 
 
 _CLAUDE_SETTING_SOURCES = ("user", "project", "local")
-_CLAUDE_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 
 def predates_effort(model: str | None) -> bool:
     """Haiku 4.5 came before the effort setting, so it never gets one."""
-    return (model or "").startswith("claude-haiku-4")
+    return not levels_of("claude", model or "")
 
 
 def build_sdk_effort(model: str | None = None) -> dict[str, Any]:
@@ -59,11 +59,14 @@ def build_sdk_effort(model: str | None = None) -> dict[str, Any]:
         effort = ConfigManager(get_config_path()).get("claude_effort")
     except Exception:
         effort = None
-    if effort in _CLAUDE_EFFORT_LEVELS:
-        return {"effort": effort}
+    if effort in LEVELS["claude"]:
+        level = claude_level(model, effort)
+        if level != effort:
+            warnings.warn(f"claude_effort {effort} does not work with {model}, using {level}", stacklevel=2)
+        return {"effort": level}
     if effort is not None:
         warnings.warn(
-            f"claude_effort must be one of {list(_CLAUDE_EFFORT_LEVELS)}, got {effort!r}; using the model default",
+            f"claude_effort must be one of {list(LEVELS['claude'])}, got {effort!r}, using the model default",
             stacklevel=2,
         )
     return {}

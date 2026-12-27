@@ -208,7 +208,7 @@ def test_the_stream_reports_progress_and_the_result_without_the_prompt(ollama, r
 
 def test_in_a_terminal_it_says_what_it_does_and_never_opens_the_session(ollama, run, monkeypatch):
     monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
-    monkeypatch.setattr("reverse_api.repl.app.Session", lambda *a, **k: pytest.fail("the session opened"))
+    monkeypatch.setattr("reverse_api.repl.entry.Session", lambda *a, **k: pytest.fail("the session opened"))
     result = CliRunner().invoke(cli.main, ["engineer", run[0]])
     output = " ".join((result.output + result.stderr).split())
     assert result.exit_code == 0, output
@@ -306,6 +306,45 @@ def test_a_client_with_a_hardcoded_secret_is_not_written(ollama, run):
     assert tree(home() / "runs") == before
 
 
+@pytest.mark.parametrize("name", ["README.md", ".env.example"])
+@pytest.mark.parametrize("blank", [False, True])
+def test_an_incomplete_answer_keeps_the_previous_isolated_client(ollama, run, name, blank):
+    assert engineer(run[0], "--json").exit_code == 0
+    before = tree(scripts(run[0]))
+    files = ollama.answer["files"]
+    if blank:
+        next(f for f in files if f["name"] == name)["content"] = " \n"
+    else:
+        ollama.answer["files"] = [f for f in files if f["name"] != name]
+    result = engineer(run[0], "--json")
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 1 and payload["error_kind"] == "engine_failure" and name in payload["error"]
+    assert tree(scripts(run[0])) == before
+
+
+@pytest.mark.parametrize(
+    "language,read",
+    [
+        ("python", 'os.getenv("SHOP_TOKEN")'), ("python", 'os.environ.get("SHOP_KEY")'),
+        ("javascript", "process.env.SHOP_TOKEN"), ("typescript", 'process.env["SHOP_COOKIE"]'),
+        ("powershell", "$env:SHOP_PASSWORD"), ("php", '$_ENV["SHOP_SECRET"]'), ("ruby", 'ENV.fetch("SHOP_AUTH")'),
+        ("go", 'os.LookupEnv("SHOP_KEY")'), ("java", 'System.getenv("SHOP_TOKEN")'),
+        ("csharp", 'Environment.GetEnvironmentVariable("SHOP_TOKEN")'), ("c", 'getenv("SHOP_TOKEN")'),
+    ],
+)
+def test_credential_reads_need_an_example(ollama, run, language, read):
+    context.config_manager.set("output_language", language)
+    name = isolated_engineer._client_filename(language)
+    ollama.answer["files"] = [{"name": name, "content": read}, {"name": "README.md", "content": "Usage"}]
+    result = engineer(run[0], "--json")
+    assert result.exit_code == 1 and ".env.example" in json.loads(result.stdout)["error"]
+
+
+def test_public_client_needs_no_example(ollama, run):
+    ollama.answer["files"] = [{"name": "api_client.py", "content": 'os.getenv("SHOP_REGION")'}, {"name": "README.md", "content": "Usage"}]
+    assert engineer(run[0], "--json").exit_code == 0
+
+
 def test_a_linked_scripts_folder_is_not_written_through(ollama, run, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -317,6 +356,53 @@ def test_a_linked_scripts_folder_is_not_written_through(ollama, run, tmp_path):
     payload = json.loads(engineer(run[0], "--json").stdout)
     assert payload["error_kind"] == "permission_denied"
     assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.parametrize("after_run", [False, True])
+def test_an_isolated_run_leaves_a_folder_it_did_not_write_alone(ollama, run, tmp_path, after_run):
+    args = (run[0], "-o", str(tmp_path), "--json")
+    folder = tmp_path / "scripts" / run[0] / "isolated"
+    if after_run:
+        assert engineer(*args).exit_code == 0
+        folder.rename(tmp_path / "saved")
+        ollama.requests.clear()
+    folder.mkdir(parents=True)
+    (folder / "api_client.py").write_text("mine")
+    before = tree(folder.parent)
+    result = engineer(*args)
+    assert result.exit_code == 1 and json.loads(result.stdout)["error_kind"] == "permission_denied"
+    assert tree(folder.parent) == before and ollama.requests == []
+
+
+def test_an_isolated_run_rechecks_the_folder_after_the_model_answers(ollama, run, monkeypatch):
+    folder = scripts(run[0]) / "isolated"
+
+    def handle(request):
+        if request.url.path == "/api/chat":
+            folder.mkdir(parents=True)
+            (folder / "mine.txt").write_text("mine")
+        return ollama.handle(request)
+
+    monkeypatch.setattr(isolated_engineer, "_transport", httpx.MockTransport(handle))
+    result = engineer(run[0], "--json")
+    assert json.loads(result.stdout)["error_kind"] == "permission_denied"
+    assert tree(folder) == {"mine.txt": b"mine"}
+
+
+def test_a_failed_marker_write_restores_the_previous_isolated_client(ollama, run, monkeypatch):
+    assert engineer(run[0], "--json").exit_code == 0
+    before = tree(scripts(run[0]))
+    ollama.answer["files"][0]["content"] = "print('replacement')"
+    touch = Path.touch
+
+    def refuse_marker(path, *args, **kwargs):
+        if path.name.startswith("isolated.rae-"):
+            raise PermissionError
+        return touch(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "touch", refuse_marker)
+    assert engineer(run[0], "--json").exit_code == 1
+    assert tree(scripts(run[0])) == before
 
 
 def test_only_the_files_asked_for_are_written(ollama, run):

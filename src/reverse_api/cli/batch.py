@@ -16,13 +16,15 @@ import uuid
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from .. import __version__
 from ..browser.address import normalize_url
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _build_agent_payload
+from ..privacy.unresolved import stand_in_error
+from ..runs.leftovers import created, writer
 from ..system.processes import NEW_PROCESS_GROUP, descendants, still_running, stop_process_tree
 
 # How long an interrupted run has to save what it did and print its result.
@@ -42,12 +44,17 @@ class Job:
         return self.url, self.prompt, json.dumps(self.input, sort_keys=True)
 
 
+def _physical_lines(text: str) -> list[str]:
+    """Split on file line endings, not Unicode separators that are allowed inside a JSON string."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def read_jobs(text: str, prompt: str | None) -> list[Job]:
     """The sites of a batch file: a URL a line, or a JSON object with ``url``, its own ``prompt`` if it has one, and
     whatever else its result should repeat. Blank lines and those starting with # are skipped; ``{url}`` in a prompt
     is the site's address."""
     jobs = []
-    for number, raw in enumerate(text.lstrip("\ufeff").splitlines(), start=1):
+    for number, raw in enumerate(_physical_lines(text.lstrip("\ufeff")), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -80,14 +87,15 @@ UNREACHABLE = ("dns", "timeout", "site_down")
 
 def succeeded(row: dict[str, Any]) -> bool:
     """Whether a result brought something: a client can be left by a run the site kept out."""
-    nothing = any(isinstance(w, dict) and w.get("code") == "no_items" for w in row.get("warnings") or [])
+    warnings = row.get("warnings") or []
+    nothing = stand_in_error(warnings) or any(isinstance(w, dict) and w.get("code") == "no_items" for w in warnings)
     return row.get("status") == "ok" and not nothing and row.get("outcome") not in ("blocked", "unreachable", "not_found", "empty")
 
 
 def finished_jobs(results: str) -> Counter[tuple[str, str, str]]:
     """The jobs an earlier batch succeeded on, with how often; those that failed or never started are not among them."""
     done: Counter[tuple[str, str, str]] = Counter()
-    for line in results.splitlines():
+    for line in _physical_lines(results):
         try:
             row = json.loads(line)
         except ValueError:  # cut short when its batch was killed
@@ -101,6 +109,8 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
     """A run's result in one word, with why when it is not ok: the agent's own word, unless the numbers say otherwise."""
     report = payload.get("report") or {}
     said, reason = report.get("outcome"), report.get("reason")
+    if error := stand_in_error(payload.get("warnings") or []):
+        return "error", error
     if payload["status"] == "error":
         if payload.get("error_kind") == "budget_exceeded":
             return "budget", payload.get("error")
@@ -125,10 +135,7 @@ def outcome_of(payload: dict[str, Any]) -> tuple[str, str | None]:
 
 
 _UNITS = 10_000  # to the dollar: whole ones, so that the shares of a batch never add up to more than its budget
-
-
-def _units(usd: float, rounding: str) -> int:
-    return int((Decimal(str(usd)) * _UNITS).to_integral_value(rounding))
+_CENT = _UNITS // 100
 
 
 @dataclass
@@ -139,8 +146,21 @@ class Budget:
     total: float | None
     per_run: float | None
     waiting: int
-    _spent: int = 0
+    _spent: Decimal = Decimal(0)
+    _unreported: int = 0
     _held: dict[int, int] = field(default_factory=dict)
+
+    def available_units(self) -> int:
+        remaining = Decimal(str(self.total or 0)) - self._spent
+        return int(remaining * _UNITS) - self._unreported - sum(self._held.values())
+
+    def wait_for_settlement(self) -> bool:
+        return bool(self._held) and self.available_units() < _CENT
+
+    def shortage(self) -> str:
+        if self.total is not None and self._spent >= Decimal(str(self.total)):
+            return "the batch has spent its budget"
+        return "less than one cent is available from the batch budget"
 
     def share(self, index: int) -> float | None:
         """The most run ``index`` may spend: None without a limit, 0 when nothing is left for it."""
@@ -148,18 +168,23 @@ class Budget:
         self.waiting -= 1
         if self.total is None:
             return self.per_run
-        share = max(0, _units(self.total, ROUND_FLOOR) - self._spent - sum(self._held.values())) // max(left, 1)
-        if share < _UNITS // 100:  # under a cent, too little for a model call
+        available = self.available_units()
+        if available < _CENT:
             return 0.0
-        if self.per_run is not None:
-            share = min(share, max(1, _units(self.per_run, ROUND_FLOOR)))
+        share = max(_CENT, available // max(left, 1))
+        if self.per_run is not None and self.per_run < share / _UNITS:
+            self._held[index] = math.ceil(Decimal(str(self.per_run)) * _UNITS)
+            return self.per_run
         self._held[index] = share
         return share / _UNITS
 
     def settle(self, index: int, cost: float | None) -> None:
         """A run that did not say what it cost is taken to have spent its share."""
         held = self._held.pop(index, 0)
-        self._spent += held if cost is None else _units(cost, ROUND_CEILING)
+        if cost is None:
+            self._unreported += held
+        else:
+            self._spent += Decimal(str(cost))
 
 
 @dataclass(frozen=True)
@@ -271,7 +296,13 @@ def _own_opencode_url() -> str | None:
         return f"http://127.0.0.1:{free.getsockname()[1]}"
 
 
+def _private_file(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
 class Batch:
+    owner: BinaryIO
+
     def __init__(self, jobs: list[Job], options: Options, folder: Path, emit: Callable[[dict[str, Any]], None], log: Callable[[str], None]) -> None:
         self.jobs = jobs
         self.options = options
@@ -312,12 +343,16 @@ class Batch:
             "log_path": str(log_path) if log_path else None,
         }
         self.results[index] = line
-        with open(self.folder / "results.jsonl", "a", encoding="utf-8") as f:
+        with open(self.folder / "results.jsonl", "a", encoding="utf-8", opener=_private_file) as f:
             f.write(json.dumps(line) + "\n")
         self.emit(line)
         cost = _cost(payload)
-        said = payload["error"] if payload["status"] == "error" else payload.get("script_path")
-        self.log(f"[{len(self.results)}/{len(self.jobs)}] {outcome} {job.url} {'' if cost is None else f'${cost:.2f} '}{said or ''}")
+        site = f"job {index}"
+        with contextlib.suppress(ValueError):
+            site = urllib.parse.urlsplit(job.url).hostname or site
+        # A child's error can repeat the full address or prompt.
+        said = payload.get("error_kind") if payload["status"] == "error" else payload.get("script_path")
+        self.log(f"[{len(self.results)}/{len(self.jobs)}] {outcome} {site} {'' if cost is None else f'${cost:.2f} '}{said or ''}")
 
     def _failure(self, job: Job, error: str | BaseException, kind: str) -> dict[str, Any]:
         payload = _build_agent_payload({}, prompt=job.prompt, url=job.url, output_dir=self.options.output_dir, error=error)
@@ -327,9 +362,12 @@ class Batch:
         job = self.jobs[index]
         share = self.budget.share(index)
         if share == 0.0:
-            self._finish(index, self._failure(job, "not started: the batch has spent its budget", "budget_exceeded"), 0.0, None)
+            payload = self._failure(job, f"not started: {self.budget.shortage()}", "budget_exceeded")
+            payload["usage"] = {"total_cost_usd": 0.0}
+            self._finish(index, payload, 0.0, None)
             return
         env = os.environ.copy()
+        env["RAE_BATCH_DIR"] = str(self.folder)
         if self._own_servers:
             # A port is free again until the run's server takes it: no other run gets the same one meanwhile.
             while (url := _own_opencode_url()) in self._addresses:
@@ -341,7 +379,8 @@ class Batch:
         started = time.monotonic()
         code: int | None = None
         try:
-            with open(out, "wb") as stdout, open(log_path, "wb") as stderr:
+            with open(out, "xb", opener=_private_file) as stdout, open(log_path, "xb", opener=_private_file) as stderr:
+                created(self.owner, out, log_path)
                 proc = await asyncio.create_subprocess_exec(
                     *_command(job, self.options, share),
                     stdin=asyncio.subprocess.DEVNULL,
@@ -380,7 +419,8 @@ class Batch:
         queue = iter(range(len(self.jobs)))
 
         async def work() -> None:
-            for index in queue:
+            # A worker holding a share will take the next site once it returns the change.
+            while not self.budget.wait_for_settlement() and (index := next(queue, None)) is not None:
                 await self._run(index)
 
         async with asyncio.TaskGroup() as workers:  # stopped, it waits for every run to be stopped too
@@ -399,6 +439,7 @@ class Batch:
     def summary(self, interrupted: bool) -> dict[str, Any]:
         done = list(self.results.values())
         ok = sum(1 for r in done if succeeded(r))
+        unpriced = any(isinstance(usage := r.get("usage"), dict) and usage.get("total_cost_usd", 0) is None for r in done)
         return {
             "event": "summary",
             "schema_version": AGENT_JSON_SCHEMA_VERSION,
@@ -409,7 +450,7 @@ class Batch:
             "not_run": len(self.jobs) - len(done),
             "outcomes": dict(Counter(r["outcome"] for r in done)),
             "with_warnings": sum(1 for r in done if r.get("warnings")),
-            "total_cost_usd": round(sum(_cost(r) or 0.0 for r in done), 4),
+            "total_cost_usd": None if unpriced else round(sum(_cost(r) or 0.0 for r in done), 4),
             "interrupted": interrupted,
             "results_path": str(self.folder / "results.jsonl"),
         }
@@ -420,9 +461,16 @@ def run_batch(
 ) -> dict[str, Any]:
     """Runs every job and returns the summary, which it also emits last. Ctrl-C stops the runs and keeps their results."""
     folder = base / "batch" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    folder.mkdir(parents=True)
-    (folder / "results.jsonl").touch()
+    folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700)
     batch = Batch(jobs, options, folder, emit, log)
+    with writer(folder) as batch.owner:
+        (folder / "results.jsonl").touch(mode=0o600, exist_ok=False)
+        created(batch.owner, folder / "results.jsonl")
+        return _run_batch(batch, skipped)
+
+
+def _run_batch(batch: Batch, skipped: int) -> dict[str, Any]:
     interrupted = False
     # A shell starts a background job with SIGINT ignored, and children inherit that: they could not be asked to stop.
     inherited = signal.getsignal(signal.SIGINT)
@@ -437,5 +485,5 @@ def run_batch(
         if inherited is signal.SIG_IGN:
             signal.signal(signal.SIGINT, inherited)
     summary = {**batch.summary(interrupted), "skipped": skipped}
-    emit(summary)
+    batch.emit(summary)
     return summary

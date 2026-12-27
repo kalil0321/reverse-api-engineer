@@ -198,7 +198,7 @@ class OpenCodeUI(LiveHooks):
         reasoning_tokens = usage_metadata.get("reasoning_tokens", 0)
         cache_read = usage_metadata.get("cache_read_tokens", 0)
         cache_write = usage_metadata.get("cache_creation_tokens", 0)
-        total_cost = usage_metadata.get("cost", 0)
+        total_cost = usage_metadata.get("cost") or 0
 
         if input_tokens > 0 or output_tokens > 0 or total_cost > 0:
             self.console.print()

@@ -1,5 +1,6 @@
-"""An SDK gives its model what a failed command printed without letting rae mask it: the command says its code and ends with 0."""
+"""Shell status, session state and masking when a command fails."""
 
+import shlex
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,97 @@ def test_copilots_shell_command_is_changed_so_that_its_failure_is_masked(tmp_pat
     changed = seen["done"]["modifiedArgs"]
     assert changed["description"] == "try" and _run("bash", changed["command"]).stdout == "a\nExit code 3\n"
     assert "rae_code" not in seen["shown"] and given["toolArgs"]["command"] == "echo a; exit 3"
+
+
+@posix
+@pytest.mark.parametrize("sdk", ["claude", "copilot"])
+def test_a_failed_shell_command_keeps_its_status_and_masks_both_streams(tmp_path, sdk):
+    secret = fake_secret("a7Q")
+
+    async def look(eng):
+        args = {"command": 'echo "$VALUE"; echo "$VALUE" >&2; false'}
+        if sdk == "claude":
+            hook = await eng._show_its_code({"tool_input": args}, None, None)
+            command = hook["hookSpecificOutput"]["updatedInput"]["command"]
+        else:
+            hook = await eng._tool_hooks()["on_pre_tool_use"]({"toolName": "bash", "toolArgs": args}, {})
+            command = hook["modifiedArgs"]["command"]
+        done = _run("bash", f"export VALUE={secret}\n{command}")
+        assert done.returncode == 1 and secret not in done.stdout + done.stderr
+        assert done.stdout.count("hidden_") == 2
+
+    run_engine(build(sdk, tmp_path, look, secret=secret))
+
+
+@posix
+def test_copilot_runs_two_commands_in_the_same_session(tmp_path):
+    async def look(eng):
+        before = eng._tool_hooks()["on_pre_tool_use"]
+        commands = []
+        for line in ("cd tests && export CHECK_DIR=$PWD", 'test "$CHECK_DIR" = "$PWD" && pwd'):
+            changed = await before({"toolName": "bash", "toolArgs": {"command": line}}, {})
+            commands.append(changed["modifiedArgs"]["command"])
+        done = _run("bash", "\n".join(commands))
+        assert done.returncode == 0 and done.stdout.strip() == str(tmp_path.cwd() / "tests")
+
+    run_engine(build("copilot", tmp_path, look))
+
+
+def test_copilot_marks_an_explicit_exit_as_a_failure(tmp_path):
+    async def look(eng):
+        after = eng._tool_hooks()["on_post_tool_use"]
+        result = {"resultType": "success", "textResultForLlm": "Exit code 3\n"}
+        changed = await after({"toolName": "bash", "toolArgs": {"command": "exit 3"}, "toolResult": result}, {})
+        assert changed["modifiedResult"]["resultType"] == "failure"
+        assert "Exit code 3" in changed["modifiedResult"]["textResultForLlm"]
+        assert await after({"toolName": "bash", "toolArgs": {"command": "echo Exit code 3"}, "toolResult": result}, {}) == {}
+
+    run_engine(build("copilot", tmp_path, look))
+
+
+@posix
+def test_a_shell_learns_new_env_credentials_before_its_first_output(tmp_path):
+    secret = fake_secret("a7Q")
+
+    async def look(eng):
+        env = shlex.quote(str(eng.scripts_dir / ".env"))
+        command = eng.privacy.shell_command(f'echo "ACME_TOKEN=$VALUE" > {env}; echo "$VALUE"; false')
+        done = _run("bash", f"export VALUE={secret}\n{command}")
+        assert done.returncode == 1 and secret not in done.stdout + done.stderr
+        assert eng.privacy.vault.fill(done.stdout) == secret + "\n"
+
+    run_engine(build("claude", tmp_path, look))
+
+
+def test_a_failed_tool_never_displays_or_logs_a_fresh_cookie(tmp_path):
+    value = fake_secret("").translate(str.maketrans("0123456789", "ghijklmnop")) * 2
+
+    async def look(eng):
+        seen = []
+        eng.ui.tool_result = lambda *_, **kwargs: seen.append(kwargs["output"])
+        message = {"toolName": "view", "error": f"Set-Cookie: sid={value}; Path=/"}
+        await eng._tool_hooks()["on_post_tool_use_failure"](message, {})
+        assert seen and value not in str(seen) and value not in eng.message_store.messages_path.read_text()
+
+    run_engine(build("copilot", tmp_path, look))
+
+
+def test_claude_masks_the_whole_result_before_logging_or_showing_it(tmp_path):
+    from claude_agent_sdk import ToolResultBlock
+
+    secret = fake_secret("a7Q")
+    cookie = fake_secret("").translate(str.maketrans("0123456789", "ghijklmnop")) * 2
+
+    def look(eng):
+        seen = []
+        eng.ui.shows_tool_results = True
+        eng.ui.tool_result = lambda name, error, text, **_: seen.append(text)
+        (eng.scripts_dir / ".env").write_text(f"ACME_TOKEN={secret}\n")
+        text = f"{secret}\nSet-Cookie: sid={cookie}; Path=/\n"
+        eng._record_tool_results([ToolResultBlock(tool_use_id="one", content=text)])
+        assert seen and all(value not in str(seen) + eng.message_store.messages_path.read_text() for value in (secret, cookie))
+
+    run_engine(build("claude", tmp_path, look))
 
 
 @pytest.mark.parametrize("tool", ["view", "powershell"])

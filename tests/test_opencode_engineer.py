@@ -207,6 +207,7 @@ class TestRunOpenCodeEngineering:
                             prompt="test prompt",
                         )
                         mock_run.assert_called_once()
+                        mock_run.call_args.args[0].close()
                         assert result == {"test": True}
 
 

@@ -35,7 +35,7 @@ def opencode_model_is_free(provider_id: str, model_id: str, model: dict[str, Any
     tiers = model.get("cost")
     tiers = [tiers] if isinstance(tiers, dict) else tiers
     if not isinstance(tiers, list) or not tiers or not all(isinstance(tier, dict) for tier in tiers):
-        return model_id.casefold().endswith("-free")
+        return (provider_id == "opencode" and model_id == "big-pickle") or model_id.casefold().endswith("-free")
     no_cost = all(tier.get("input") == 0 and tier.get("output") == 0 for tier in tiers)
     return no_cost and (provider_id == "opencode" or model_id.casefold().endswith("-free"))
 
@@ -164,10 +164,12 @@ async def validate_opencode_model(
     *,
     wait: float = 0.0,
     aliases: Mapping[str, str] | None = None,
+    model_info: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
     """Validate the configured pair before creating a session or starting agent work, and return the pair to use.
 
     ``wait`` gives a server that just started time to list the models of its slower providers.
+    ``model_info`` receives the selected catalog entry for pricing.
     """
 
     payload = await get_opencode_model_catalog(client, location)
@@ -204,6 +206,8 @@ async def validate_opencode_model(
             f"OpenCode model {provider_id}/{model_id} does not support tool calling, which RAE requires."
             f"{_hints(suggestions, free_models)}"
         )
+    if model_info is not None:
+        model_info.update(model)
     return provider_id, model_id
 
 

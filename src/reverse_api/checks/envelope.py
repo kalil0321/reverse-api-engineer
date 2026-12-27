@@ -89,7 +89,7 @@ def failure_of(value: Any, lists: dict[str, list[Any]], depth: int = 0) -> Failu
     explicit = False
     if error := next((full[name] for name in ERRORS if full.get(name)), None):
         words = said or "an error" if error is True else _words(error)
-        explicit = _refuses(words)
+        explicit = value.keys() <= set(ERRORS) or _refuses(words)
     elif number:
         words = f"status {number}{f': {said}' if said else ''}"
         explicit = _refuses(words) and "id" not in value and bool(said or not own)
