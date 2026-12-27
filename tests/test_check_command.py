@@ -26,7 +26,16 @@ def test_the_fields_beside_a_list_are_watched(client):
     assert [f["message"] for f in result["findings"]] == ["brand, price are empty beside the list"]
 
 
-@pytest.mark.parametrize("wrap", [lambda jobs: {"data": {"jobs": jobs}}, lambda jobs: {"by": {str(n): job for n, job in enumerate(jobs)}}])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda jobs: {"data": {"jobs": jobs}},
+        lambda jobs: {"by": {str(n): job for n, job in enumerate(jobs)}},
+        lambda jobs: {"数据": {"items": jobs}},
+        lambda jobs: {"結果": {"商品": jobs}},
+        lambda jobs: {"بيانات": {"items": jobs}},
+    ],
+)
 def test_a_list_deeper_in_the_answer_is_followed(client, wrap):
     assert client(wrap(JOBS))[1]["count"] == 10
     assert client(wrap(JOBS[:9]))[1]["removed"] == 1

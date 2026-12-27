@@ -22,6 +22,7 @@ ENVELOPE = {"data": [], "count": 0, "offset": 0, "limit": 10}
     {"status": 403, "message": "Forbidden"},
     {"status": 403, "message": "Forbidden", "error_code": "E1", "request_path": "/jobs"},
     {"status": 403, "message": "Forbidden", "region": "eu", "attempts": 3, "node": "a"},
+    {"status": 403, "错误": "无权访问"},
     {"statusCode": "403", "message": "no"},
     {"title": "Forbidden", "status": 403, "type": "about:blank", "instance": "/jobs"},
     {"response": {"status": 403, "message": "Forbidden"}},
