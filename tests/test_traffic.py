@@ -22,6 +22,7 @@ from reverse_api.isolation import traffic
 from reverse_api.isolation.names import merge
 from reverse_api.isolation.shaper import Shaper, kind
 from reverse_api.isolation.traffic import observe
+from tests.clock import clock
 from tests.fake_secrets import fake_secret
 
 
@@ -1146,11 +1147,11 @@ def test_many_distinct_credentials_keep_the_time_linear():
 
     captures = {n: capture(n) for n in (500, 2_000)}  # four times the entries
     best = dict.fromkeys(captures, float("inf"))
-    for _ in range(3):
+    for _ in range(5):
         for n, entries in captures.items():
-            start = time.process_time()  # not the clock: other tests run at the same time
+            start = clock()
             observe(entries)
-            best[n] = min(best[n], time.process_time() - start)
+            best[n] = min(best[n], clock() - start)
     assert best[2_000] < max(best[500] * 8, 0.05)
 
 
