@@ -3,6 +3,7 @@ the warnings rae draws from both."""
 
 from __future__ import annotations
 
+import codecs
 import json
 import math
 import re
@@ -438,7 +439,9 @@ def read_report(
             content = f.read(_MAX_REPORT_BYTES + 1)
         if len(content) > _MAX_REPORT_BYTES:
             raise ValueError("too large")
-        raw = json.loads(content.decode("utf-8-sig"))
+        # PowerShell 5 redirection writes UTF-16 with a byte order mark.
+        encoding = "utf-16" if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+        raw = json.loads(content.decode(encoding))
         if not isinstance(raw, dict):
             raise ValueError("not an object")
         report = _normalized(without_secrets(raw, scripts_dir), page_seen, own_chrome)  # before any text is cut, which could hide part of one
