@@ -1,6 +1,8 @@
 """Tests for config.py - ConfigManager."""
 
 import json
+from pathlib import Path
+from typing import IO, Any
 
 import pytest
 
@@ -400,3 +402,83 @@ class TestSavesAgainstTheFileAsItIs:
         path.write_text('{"isolated": true,')
         manager.set("claude_effort", "high")
         assert path.read_text() == '{"isolated": true,' and manager.get("claude_effort") == "high"
+
+    def test_overlapping_saves_preserve_isolation_and_other_settings(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A settings write based on an older read must not undo isolation enabled by a concurrent writer."""
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        from reverse_api.system import processes
+
+        path = tmp_path / "config.json"
+        path.write_text('{"isolated": false}', encoding="utf-8")
+        isolation = ConfigManager(path)
+        preferences = ConfigManager(path)
+        first_read, second_attempt, release_first = Event(), Event(), Event()
+        read_bytes = Path.read_bytes
+        try_lock = processes.try_lock
+
+        def pause_first_read(file: Path) -> bytes:
+            data = read_bytes(file)
+            if file == path:
+                if not first_read.is_set():
+                    first_read.set()
+                    assert release_first.wait(10)
+                else:
+                    second_attempt.set()
+            return data
+
+        def observe_contention(handle: IO[Any]) -> bool:
+            acquired = try_lock(handle)
+            if not acquired:
+                second_attempt.set()
+            return acquired
+
+        monkeypatch.setattr(Path, "read_bytes", pause_first_read)
+        monkeypatch.setattr(processes, "try_lock", observe_contention)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(isolation.set, "isolated", True)
+            try:
+                assert first_read.wait(10)
+                second = pool.submit(preferences.set, "claude_effort", "high")
+                assert second_attempt.wait(10)
+            finally:
+                release_first.set()
+            first.result(timeout=15)
+            second.result(timeout=15)
+
+        assert json.loads(path.read_text(encoding="utf-8")) == {"isolated": True, "claude_effort": "high"}
+
+    def test_save_without_lock_does_not_overwrite_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """If the file cannot be locked, do not risk losing another process's settings."""
+        from contextlib import nullcontext
+
+        from reverse_api.system import processes
+
+        path = tmp_path / "config.json"
+        path.write_text('{"isolated": true}', encoding="utf-8")
+        manager = ConfigManager(path)
+        monkeypatch.setattr(processes, "held_lock", lambda _path: nullcontext(False))
+        manager.set("claude_effort", "high")
+        assert path.read_text(encoding="utf-8") == '{"isolated": true}'
+        assert manager.get("claude_effort") == "high"
+        assert "could not lock" in capsys.readouterr().err
+
+    def test_failed_replace_removes_temporary_config(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An interrupted atomic replacement keeps the old settings and removes the temporary file."""
+        import os
+
+        path = tmp_path / "config.json"
+        path.write_text('{"isolated": true}', encoding="utf-8")
+        manager = ConfigManager(path)
+
+        def fail_replace(*args: object) -> None:
+            raise OSError("replace failed")
+
+        monkeypatch.setattr(os, "replace", fail_replace)
+        with pytest.raises(OSError, match="replace failed"):
+            manager.set("claude_effort", "high")
+        assert path.read_text(encoding="utf-8") == '{"isolated": true}'
+        assert not list(tmp_path.glob(".config.json.*.tmp"))
