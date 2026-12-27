@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.checks.health import broken_since, items_of, news_since, shape_of, why_it_failed
+from reverse_api.checks.health import broken_since, is_shape, items_of, news_since, shape_of, why_it_failed
 from reverse_api.cli import main
 from reverse_api.runs import context
 from reverse_api.runs.session import SessionManager
@@ -194,12 +194,38 @@ def test_an_address_in_an_error_loses_its_query(client):
     assert result["status"] == "blocked" and result["error"] == "HTTP 403 for https://a.example/jobs?..."
 
 
-@pytest.mark.parametrize("kept", ["{", "[]", '{"at": "x", "shape": {}}', '{"at": "x", "shape": {"count": 1, "fields": {}, "ids": []}}'])
+@pytest.mark.parametrize(
+    "kept",
+    [
+        "{",
+        "[]",
+        '{"at": "x", "shape": {}}',
+        '{"at": "x", "shape": {"count": 1, "fields": {}, "ids": []}}',
+        '{"at": "x", "shape": {"count": -1, "listed_in": null, "id_field": null, "ids": [], "fields": {}}}',
+        '{"at": "x", "shape": {"count": 0, "listed_in": null, "id_field": null, "ids": [], "fields": {"title": {"text": 0}}}}',
+        '{"at": "x", "shape": {"count": 0, "listed_in": null, "id_field": null, "ids": [], "fields": {"title": {}}}}',
+        '{"at": "x", "shape": {"count": 1, "listed_in": null, "id_field": null, "ids": [], "fields": {"title": {"text": 2, "number": -1}}}}',
+    ],
+)
 def test_a_damaged_past_is_no_past(client, tmp_path, kept):
     client(JOBS)
     (past,) = (tmp_path / "checks" / RUN).glob("*.json")
     past.write_text(kept)
-    assert client(JOBS)[1]["compared_with"] is None
+    code, result = client(JOBS)
+    assert (code, result["status"], result["compared_with"]) == (0, "ok", None)
+
+
+def test_is_shape_rejects_invalid_counts_and_broken_since_handles_zero_before_count():
+    assert is_shape(shape_of(JOBS))
+    assert is_shape(shape_of([]))
+    assert is_shape(shape_of([{"title": None}]))
+    base = {"listed_in": None, "id_field": None, "ids": []}
+    assert not is_shape({**base, "count": -1, "fields": {}})
+    assert not is_shape({**base, "count": 0, "fields": {"title": {}}})
+    assert not is_shape({**base, "count": 1, "fields": {"title": {"text": 2, "number": -1}}})
+    assert not is_shape({**base, "count": 1, "fields": {1: {"text": 1}}})
+    assert not is_shape({**base, "count": 1, "fields": {"title": {1: 1}}})
+    assert broken_since({**base, "count": 0, "fields": {"title": {"text": 0}}}, shape_of(JOBS)) == []
 
 
 def test_a_run_that_does_not_exist_is_misuse(client):
