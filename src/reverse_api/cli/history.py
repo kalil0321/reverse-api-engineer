@@ -28,12 +28,19 @@ def _local_copies() -> dict[frozenset[str], str]:
     """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
     copies: dict[frozenset[str], str] = {}
     local_scripts = Path.cwd() / "scripts"
-    if local_scripts.is_dir():
-        for subdir in local_scripts.iterdir():
-            if subdir.is_dir():
-                names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
-                if names:
-                    copies.setdefault(names, f"./scripts/{subdir.name}/")
+    try:
+        for subdir in local_scripts.iterdir() if local_scripts.is_dir() else ():
+            try:
+                if subdir.is_dir():
+                    names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
+                    if names:
+                        copies.setdefault(names, f"./scripts/{subdir.name}/")
+            except OSError as exc:
+                # Finding a local copy is optional; one unreadable folder must not hide the run or other copies.
+                click.echo(f"warning: could not read local scripts folder {subdir}: {exc}", err=True)
+    except OSError as exc:
+        # Keep copies already found if reading the root stops partway through.
+        click.echo(f"warning: could not read local scripts folder {local_scripts}: {exc}", err=True)
     return copies
 
 

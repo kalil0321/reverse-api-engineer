@@ -78,6 +78,50 @@ def test_history_keeps_listing_when_a_run_folder_is_now_a_file(history, tmp_path
     assert run_dir.read_text() == "local file"
 
 
+@pytest.mark.parametrize("denied", ["root", "child", "late_root"])
+def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, monkeypatch, denied):
+    monkeypatch.chdir(tmp_path)
+    history.add_run("run1", "p", paths=saved_run(tmp_path / "default", "run1"))
+    healthy = tmp_path / "scripts" / "healthy"
+    healthy.mkdir(parents=True)
+    (healthy / "api_client.py").write_text("local copy")
+    blocked = tmp_path / "scripts" / "blocked"
+    blocked.mkdir()
+    (blocked / "other.py").write_text("other file")
+    denied_dir = blocked if denied == "child" else blocked.parent
+    real_iterdir = Path.iterdir
+
+    def partial_root():
+        yield healthy
+        raise OSError("interrupted local scripts enumeration")
+
+    def iterdir(path):
+        if denied == "late_root" and path == denied_dir:
+            return partial_root()
+        if path == denied_dir:
+            raise PermissionError("unreadable local scripts")
+        return real_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    runner = CliRunner()
+    listed = runner.invoke(cli.main, ["list", "--json"])
+    assert listed.exit_code == 0, listed.exception
+    entry = json.loads(listed.stdout)[0]
+    assert entry["run_id"] == "run1"
+    assert entry["files"] == ["api_client.py"]
+    assert entry["local_path"] == (None if denied == "root" else "./scripts/healthy/")
+    assert "could not read local scripts" in listed.stderr
+    shown = runner.invoke(cli.main, ["show", "run1", "--json"])
+    assert shown.exit_code == 0, shown.exception
+    detail = json.loads(shown.stdout)
+    assert detail["status"] == "ok"
+    assert detail["files"] == entry["files"]
+    assert detail["local_path"] == entry["local_path"]
+    assert "could not read local scripts" in shown.stderr
+    assert (healthy / "api_client.py").read_text() == "local copy"
+    assert (blocked / "other.py").read_text() == "other file"
+
+
 @pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["show"], ["run", "run1", "--ls"]])
 def test_a_prompt_with_brackets_shows_as_typed(history, tmp_path, args):
     history.add_run("run1", PROMPT, timestamp="2026-01-01", paths=saved_run(tmp_path / "default", "run1"))
