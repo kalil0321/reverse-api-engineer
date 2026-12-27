@@ -99,7 +99,9 @@ def test_history_without_a_working_directory(history, tmp_path, error):
 @pytest.mark.parametrize("denied", ["root", "child", "late_root"])
 def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, monkeypatch, denied):
     monkeypatch.chdir(tmp_path)
-    history.add_run("run1", "p", paths=saved_run(tmp_path / "default", "run1"))
+    paths = saved_run(tmp_path / "default", "run1")
+    Path(paths["script_path"]).write_text("local copy")
+    history.add_run("run1", "p", paths=paths)
     healthy = tmp_path / "scripts" / "healthy"
     healthy.mkdir(parents=True)
     (healthy / "api_client.py").write_text("local copy")
@@ -140,6 +142,86 @@ def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, m
     assert shown.stderr == listed.stderr
     assert (healthy / "api_client.py").read_text() == "local copy"
     assert (blocked / "other.py").read_text() == "other file"
+
+
+def test_history_matches_the_contents_of_each_copy(history, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for run_id in ("one", "two", "three"):
+        paths = saved_run(tmp_path / run_id, run_id)
+        script = Path(paths["script_path"])
+        script.write_text("print([])")
+        (script.parent / "README.md").write_text(run_id)
+        history.add_run(run_id, "jobs", paths=paths)
+    for name in ("one", "two"):
+        copy = tmp_path / "scripts" / name
+        copy.mkdir(parents=True)
+        (copy / "api_client.py").write_text("print([])")
+        (copy / "README.md").write_text(name)
+
+    runner = CliRunner()
+    rows = json.loads(runner.invoke(cli.main, ["list", "--json"]).stdout)
+    assert {r["run_id"]: r["local_path"] for r in rows} == {"one": "./scripts/one/", "two": "./scripts/two/", "three": None}
+    (tmp_path / "scripts/one/api_client.py").write_text("print({})")
+    assert json.loads(runner.invoke(cli.main, ["show", "one", "--json"]).stdout)["local_path"] is None
+
+
+def test_history_honours_a_session_that_skipped_the_copy(history, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    history.add_run("run1", "jobs", paths=saved_run(tmp_path / "default", "run1"))
+    history.update_run("run1", sdk_session={"id": "session", "local_copy": False})
+    other = tmp_path / "scripts/other"
+    other.mkdir(parents=True)
+    (other / "api_client.py").write_text("")
+    assert json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).stdout)["local_path"] is None
+
+
+def test_history_requires_one_matching_copy_including_nested_files(history, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = saved_run(tmp_path / "default", "run1")
+    history.add_run("run1", "jobs", paths=paths)
+    source = Path(paths["script_path"]).parent
+    (source / "scratch.tmp").write_text("ignored by sync")
+    for folder in (source, tmp_path / "scripts/a", tmp_path / "scripts/b"):
+        (folder / "lib").mkdir(parents=True)
+        (folder / "lib/helper.py").write_text("one")
+        (folder / "api_client.py").write_text("")
+
+    def local_path():
+        return json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).stdout)["local_path"]
+
+    assert local_path() is None
+    (tmp_path / "scripts/a/lib/helper.py").write_text("two")
+    assert local_path() == "./scripts/b/"
+    (tmp_path / "scripts/b/lib/helper.py").write_text("two")
+    assert local_path() is None
+
+
+def test_history_does_not_count_the_output_folder_as_a_copy(history, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    history.add_run("run1", "jobs", paths=saved_run(tmp_path, "run1"))
+    assert json.loads(CliRunner().invoke(cli.main, ["show", "run1", "--json"]).stdout)["local_path"] is None
+
+
+@pytest.mark.parametrize("denied", ["source", "copy"])
+def test_history_does_not_guess_when_a_file_cannot_be_read(history, tmp_path, monkeypatch, denied):
+    monkeypatch.chdir(tmp_path)
+    paths = saved_run(tmp_path / "default", "run1")
+    history.add_run("run1", "jobs", paths=paths)
+    copy = tmp_path / "scripts/other/api_client.py"
+    copy.parent.mkdir(parents=True)
+    copy.write_text("")
+    blocked = copy if denied == "copy" else Path(paths["script_path"])
+    original = Path.open
+
+    def read(path, *args, **kwargs):
+        if path == blocked:
+            raise PermissionError
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read)
+    result = CliRunner().invoke(cli.main, ["list", "--json"])
+    assert result.exit_code == 0 and json.loads(result.stdout)[0]["local_path"] is None
+    assert "warning:" in result.stderr
 
 
 @pytest.mark.parametrize("args", [["list"], ["list", "--full"], ["show"], ["run", "run1", "--ls"]])

@@ -10,9 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **`check` command**: runs a generated client again and says whether its site has changed since the last good check (missing items or fields, values of another kind), refuses the client or does not answer, with the new items. `--json` for scripts, `--accept` when the site is right.
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
+- `batch` keeps the full inputs, prompts, results and logs under `batch/` in the output folder. With `--headed`, Chrome MCP jobs share your own Chrome.
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
 - **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
 - **Manual mode in your own Chrome**: the first capture asks whether to open a separate Chrome or a new window of yours, already signed in, of which only that window is recorded. `manual_browser` in `/settings` changes it.
+- Manual capture in installed Chrome records WebSocket frames and server-sent events.
+- Manual capture in installed Chrome saves the HAR with owner-only permissions on macOS and Linux.
 - **A start page for manual mode**: without an address, Chrome opens on a page that recalls what you asked for and asks which site to go to. Plain words are searched on Google; anything that looks like an address is not. On a machine without Chrome, manual mode still opens Google.
 - **Open files in your editor**: a full path the agent names, such as the client's folder, opens with a click. `/settings`, then "open files with", picks Cursor, VS Code, Windsurf or Zed; without it the system's own app opens them, or their folder is shown when it would run them, as a `.py` on Windows. A link in an answer that is neither a web page nor a file of this machine does not open.
 - **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` and `opencode` SDKs on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
@@ -30,9 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
 - Leaving a session is quicker: `ctrl+c` quits at once when the agent is not working, the conversation is in the terminal right away, and stopping Claude in the middle of its work takes about a second instead of five.
-- `list --limit` takes a number from 1: `--limit 0` is refused, as `-1` was.
+- `list --limit` now rejects both zero and negative numbers.
+- The agent is asked to make clients print JSON on stdout and progress on stderr by default.
+- Playwright and Chrome MCP agents try plain HTTP, published feeds and known product APIs first when the task allows it.
 - Reopening a past session no longer looks like a run at work: nothing is asked of the model until your next message.
 - Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
+- If another manual capture is using rae's Chrome profile, the next one gets a temporary profile without saved sign-ins.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
@@ -40,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - What was left of the documentation mode, which no command had started since `@docs` went. `show` no longer gives `output_mode`; a run it saved is still listed and shown.
 
 ### Fixed
+- Sandboxed runs name project folders locally, including the final copy when sync is off.
+- `batch` keeps URL credentials and queries out of progress and creates owner-only folders and files on macOS and Linux.
+- `list` and `show` report a local copy only when one folder matches the run's filenames and contents.
+- `engineer --isolated` requires a README and, when the client reads credentials, a `.env.example` before replacing the folder.
+- Runs saved at the same time no longer overwrite each other's history entries on systems with file locking.
 - If engineering fails or stops, `run` keeps using the last working client's path.
 - `engineer --fresh` reports an error with the agent's reason when it leaves an existing client unchanged.
 - `engineer` uses `-o`, then the run's folder, then `output_dir`. It skips the project copy when it reuses a custom folder.

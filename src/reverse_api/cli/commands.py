@@ -74,7 +74,7 @@ Examples:
 FILE holds one site a line, a URL or a JSON object:
   https://example.com/jobs
   {"url": "https://example.org", "prompt": "list the news", "id": "row 12"}
-A line's object comes back whole as `input` in its result.
+Results on stdout and in batch/<id>/results.jsonl keep the full input, URL and prompt.
 
 \b
 Output: NDJSON on stdout, in the order runs finish, progress on stderr.
@@ -92,7 +92,7 @@ Exit codes:
 )
 @click.argument("file", type=click.File("r", encoding="utf-8"))
 @click.option("--prompt", "-p", default=None, help="Instruction for every site without its own; {url} is replaced by the site's address.")
-@click.option("--parallel", "-j", type=Count(16), default=2, show_default=True, help="Runs at the same time, each with its own browser.")
+@click.option("--parallel", "-j", type=Count(16), default=2, show_default=True, help="Runs at the same time.")
 @click.option("--max-cost", type=Usd(), default=None, help="Most USD one run may spend (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
 @click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")

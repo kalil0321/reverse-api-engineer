@@ -306,6 +306,45 @@ def test_a_client_with_a_hardcoded_secret_is_not_written(ollama, run):
     assert tree(home() / "runs") == before
 
 
+@pytest.mark.parametrize("name", ["README.md", ".env.example"])
+@pytest.mark.parametrize("blank", [False, True])
+def test_an_incomplete_answer_keeps_the_previous_isolated_client(ollama, run, name, blank):
+    assert engineer(run[0], "--json").exit_code == 0
+    before = tree(scripts(run[0]))
+    files = ollama.answer["files"]
+    if blank:
+        next(f for f in files if f["name"] == name)["content"] = " \n"
+    else:
+        ollama.answer["files"] = [f for f in files if f["name"] != name]
+    result = engineer(run[0], "--json")
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 1 and payload["error_kind"] == "engine_failure" and name in payload["error"]
+    assert tree(scripts(run[0])) == before
+
+
+@pytest.mark.parametrize(
+    "language,read",
+    [
+        ("python", 'os.getenv("SHOP_TOKEN")'), ("python", 'os.environ.get("SHOP_KEY")'),
+        ("javascript", "process.env.SHOP_TOKEN"), ("typescript", 'process.env["SHOP_COOKIE"]'),
+        ("powershell", "$env:SHOP_PASSWORD"), ("php", '$_ENV["SHOP_SECRET"]'), ("ruby", 'ENV.fetch("SHOP_AUTH")'),
+        ("go", 'os.LookupEnv("SHOP_KEY")'), ("java", 'System.getenv("SHOP_TOKEN")'),
+        ("csharp", 'Environment.GetEnvironmentVariable("SHOP_TOKEN")'), ("c", 'getenv("SHOP_TOKEN")'),
+    ],
+)
+def test_credential_reads_need_an_example(ollama, run, language, read):
+    context.config_manager.set("output_language", language)
+    name = isolated_engineer._client_filename(language)
+    ollama.answer["files"] = [{"name": name, "content": read}, {"name": "README.md", "content": "Usage"}]
+    result = engineer(run[0], "--json")
+    assert result.exit_code == 1 and ".env.example" in json.loads(result.stdout)["error"]
+
+
+def test_public_client_needs_no_example(ollama, run):
+    ollama.answer["files"] = [{"name": "api_client.py", "content": 'os.getenv("SHOP_REGION")'}, {"name": "README.md", "content": "Usage"}]
+    assert engineer(run[0], "--json").exit_code == 0
+
+
 def test_a_linked_scripts_folder_is_not_written_through(ollama, run, tmp_path):
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()

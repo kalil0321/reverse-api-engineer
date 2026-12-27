@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import textwrap
@@ -20,6 +21,7 @@ from click.testing import CliRunner
 from reverse_api.cli import batch, main
 from reverse_api.cli.batch import Budget, Job, Options, finished_jobs, outcome_of, read_jobs, succeeded
 from reverse_api.runs import context
+from tests.fake_secrets import fake_secret
 
 # Stands in for `agent --json`: logs its start and end, then answers as its URL says.
 CHILD = """
@@ -74,6 +76,46 @@ def test_the_file_takes_urls_and_objects():
         Job("https://a.example/jobs", "list https://a.example/jobs", {"url": "https://a.example/jobs"}),
         Job("https://b.example", "read https://b.example", {"url": "b.example", "prompt": "read {url}", "id": 12}),
     ]
+
+
+def test_batch_help_explains_what_is_saved_and_when_jobs_share_chrome():
+    help_text = " ".join(CliRunner().invoke(main, ["batch", "--help"]).stdout.split())
+    assert "results.jsonl" in help_text and "full input" in help_text
+    assert "each with its own browser" not in help_text and "all drive your own Chrome" in help_text
+
+
+def test_progress_keeps_credentials_and_queries_in_the_results_only(tmp_path, monkeypatch):
+    user, password, query, fragment = (fake_secret() for _ in range(4))
+    url = f"https://{user}:{password}@jobs.example/list?search={query}#{fragment}"
+    item = {"url": url, "prompt": "list {url}", "id": 7}
+
+    async def fail(*args, **kwargs):
+        raise OSError(f"cannot open {url}")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail)
+    code, (row, summary), progress = run(tmp_path, json.dumps(item))
+    assert code == 1 and "jobs.example" in progress
+    assert all(value not in progress for value in (user, password, query, fragment, "search="))
+    assert row["input"] == item and row["prompt"] == f"list {url}" and row["url"] == url
+    assert json.loads(Path(summary["results_path"]).read_text()) == row
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+def test_new_batch_folders_and_files_are_private(tmp_path, monkeypatch):
+    async def fail(*args, **kwargs):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail)
+    previous = os.umask(0o022)
+    try:
+        _, (_, summary), _ = run(tmp_path, "jobs.example")
+    finally:
+        os.umask(previous)
+    folder = Path(summary["results_path"]).parent
+    for directory in (folder.parent, folder):
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    for name in ("results.jsonl", "0000.json", "0000.log"):
+        assert stat.S_IMODE((folder / name).stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])

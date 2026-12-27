@@ -27,7 +27,10 @@ reverse-api-engineer show --json
 | `-m`, `--mode` | Match the stored mode exactly, such as `manual`, `auto`, `chrome-mcp` or `agent-browser`. Here `-m` means mode. |
 | `-n`, `--limit` | Keep up to this many entries after filtering. Use a positive integer. |
 
-Each `list --json` entry includes `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`, `script_dir`, `files`, `file_count` and `local_path`. Look at `script_dir` and `files` to see what the run actually produced. rae matches project copies by filename, so `local_path` can be ambiguous.
+`list --json` returns `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`,
+`script_dir`, `files`, `file_count` and `local_path` for each run.
+Look at `script_dir` and `files` for the original output. `list` and `show` report `local_path` only for a single matching project copy.
+If names or contents differ, or rae cannot identify the copy, the value is `null`.
 
 On success, `show --json` adds these fields.
 

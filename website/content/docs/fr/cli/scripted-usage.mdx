@@ -27,7 +27,10 @@ La commande `show` affiche la dernière entrée de l’historique. Pour retrouve
 | `-m`, `--mode` | Rechercher le mode exact enregistré, par exemple `manual`, `auto`, `chrome-mcp` ou `agent-browser`. Ici, `-m` désigne le mode. |
 | `-n`, `--limit` | Limiter le nombre d’entrées après filtrage. Utilisez un entier supérieur à zéro. |
 
-Chaque entrée de `list --json` contient `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`, `script_dir`, `files`, `file_count` et `local_path`. Consultez `script_dir` et `files` pour savoir ce que l’exécution a réellement produit. rae repère les copies dans le projet par nom de fichier, ce qui peut rendre `local_path` ambigu.
+`list --json` donne pour chaque exécution `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`,
+`script_dir`, `files`, `file_count` et `local_path`.
+Consultez `script_dir` et `files` pour retrouver les fichiers d’origine. `list` et `show` indiquent `local_path` si une seule copie correspond.
+Si les noms ou les contenus diffèrent, ou si rae ne peut pas identifier la copie, la valeur est `null`.
 
 En cas de succès, `show --json` ajoute les champs suivants.
 

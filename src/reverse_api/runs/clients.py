@@ -30,6 +30,14 @@ OUTPUT_LANGUAGE_EXTENSIONS = {
 SCRIPT_EXTENSIONS = frozenset(OUTPUT_LANGUAGE_EXTENSIONS.values())
 
 
+def skip_sync_path(relative_path: Path) -> bool:
+    """Files and folders left out of the project copy."""
+    name = relative_path.name
+    if {"node_modules", "__pycache__", ".cc-writes"} & set(relative_path.parts):
+        return True
+    return name.endswith(".tmp") or ".tmp." in name or (name.startswith(".") and name.endswith(".swp")) or name.startswith("~")
+
+
 def resolve_run(identifier: str, session_manager: SessionManager, *, interactive: bool = True) -> dict:
     """The run with this ID, or the one whose prompt or folder name matches. Raises a ClickException when none does,
     or when several do and nobody can be asked."""

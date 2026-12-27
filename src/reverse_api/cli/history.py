@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import stat
 import sys
 from pathlib import Path
 
@@ -10,13 +12,16 @@ import click
 from rich.console import Console
 from rich.markup import escape
 
+from ..checks.secrets import _is_link
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _classify_error, _normalize_usage
 from ..paths import get_base_output_dir, get_messages_path
 from ..runs import context
+from ..runs.clients import skip_sync_path
 from ..runs.session import run_output_dir, run_sdk
 from ..runs.usage import recorded_cost
 
 console = Console()
+LocalCopies = dict[frozenset[tuple[str, bytes]], Path | None]
 
 
 def _text(value: object) -> str:
@@ -24,9 +29,29 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _local_copies() -> dict[frozenset[str], str]:
-    """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
-    copies: dict[frozenset[str], str] = {}
+def _copy_key(folder: Path) -> frozenset[tuple[str, bytes]]:
+    """Match relative names and file contents, even when two runs wrote the same filenames."""
+    files = set()
+    pending = [folder]
+    while pending:
+        for path in pending.pop().iterdir():
+            relative = path.relative_to(folder)
+            if skip_sync_path(relative):
+                continue
+            info = path.lstat()
+            if _is_link(info):
+                return frozenset()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                with path.open("rb") as f:
+                    files.add((str(relative), hashlib.file_digest(f, "sha256").digest()))
+    return frozenset(files)
+
+
+def _local_copies() -> LocalCopies:
+    """Only a unique matching folder identifies a local copy."""
+    copies: LocalCopies = {}
     try:
         local_scripts = Path.cwd() / "scripts"
     except OSError:
@@ -38,10 +63,8 @@ def _local_copies() -> dict[frozenset[str], str]:
             return copies
         for subdir in local_scripts.iterdir():
             try:
-                if subdir.is_dir():
-                    names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
-                    if names:
-                        copies.setdefault(names, f"./scripts/{subdir.name}/")
+                if subdir.is_dir() and not _is_link(subdir.lstat()) and (key := _copy_key(subdir)):
+                    copies[key] = None if key in copies else subdir
             except OSError:
                 click.echo(f"warning: could not read local scripts folder {subdir}", err=True)
     except OSError:
@@ -55,9 +78,7 @@ def _run_dir(recorded: Path | None, default: Path) -> Path:
     return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
 
 
-def _get_run_details(
-    run: dict, base_dir: Path | None = None, local_copies: dict[frozenset[str], str] | None = None
-) -> dict:
+def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: LocalCopies | None = None) -> dict:
     """Enrich a history entry with filesystem info."""
     run_id = run.get("run_id", "")
     if base_dir is None:
@@ -75,8 +96,16 @@ def _get_run_details(
         files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
 
     local_path = None
-    if files:
-        local_path = (_local_copies() if local_copies is None else local_copies).get(frozenset(files))
+    session = run.get("sdk_session")
+    if files and not (isinstance(session, dict) and session.get("local_copy") is False):
+        copies = _local_copies() if local_copies is None else local_copies
+        if copies:
+            try:
+                copy = copies.get(_copy_key(script_dir))
+                if copy and not copy.samefile(script_dir):
+                    local_path = f"./scripts/{copy.name}/"
+            except OSError:
+                click.echo(f"warning: could not compare scripts in {script_dir}", err=True)
 
     cost = recorded_cost(run.get("usage"))
 

@@ -48,13 +48,17 @@ reverse-api-engineer batch sites.txt -p "Liste les intitulés de poste et les li
   --max-cost 0.50 --max-total-cost 1 > results.ndjson
 ```
 
-Avant de lancer une tâche, rae répartit le budget encore disponible entre toutes les tâches en attente, y compris celle-ci. Si sa part est inférieure à un centime de dollar, la tâche reçoit le résultat `budget_exceeded` sans démarrer. Sinon, `--max-cost` peut encore réduire sa part.
+rae partage le budget disponible entre les tâches en attente. Si la part de chacune tombe sous un centime de dollar,
+rae répartit les centimes restants dans l’ordre du fichier. `--max-cost` peut réduire chaque part.
+S’il reste moins d’un centime après la fin des tâches en cours, les tâches en attente reçoivent `budget_exceeded`.
 
-Les sommes inutilisées retournent au budget commun. Si une tâche ne signale aucun coût, rae déduit la totalité de la somme réservée pour planifier les tâches suivantes. Le récapitulatif additionne uniquement les coûts déclarés. Les appels en cours peuvent dépasser leur plafond avant que les chiffres de consommation ne soient disponibles.
+Les sommes inutilisées retournent au budget commun. Si le coût d’une tâche est inconnu, rae compte toute sa part comme dépensée pour la suite.
+Les appels en cours peuvent dépasser leur plafond avant que les chiffres de consommation ne soient disponibles.
 
 ## Lire les résultats
 
-rae indique la progression sur la sortie d’erreur standard. La sortie standard contient un `result` par ligne, dans l’ordre où les tâches se terminent, puis un `summary`.
+Sur la sortie d’erreur, rae n’affiche que le nom d’hôte de l’URL. La sortie standard donne un `result` par tâche terminée, puis un `summary`.
+Gardez ces résultats privés. La sortie standard et `results.jsonl` conservent l’entrée complète, l’URL avec ses paramètres et le prompt final.
 
 Chaque résultat reprend les [champs de la commande agent](/docs/cli/scripted-usage) et ajoute les champs suivants.
 
@@ -91,13 +95,15 @@ Chaque succès précédent permet de sauter une occurrence correspondante. rae c
 
 ## Précisions
 
-À la racine du dossier de sortie, `batch/<timestamp>-<suffix>/results.jsonl` contient les lignes de résultats. Chaque tâche lancée dispose aussi de fichiers numérotés comme `0000.json` et `0000.log`.
+À la racine du dossier de sortie, `batch/<timestamp>-<suffix>/results.jsonl` contient les résultats.
+Chaque tâche lancée a aussi ses fichiers numérotés, comme `0000.json` et `0000.log`.
+Sous macOS et Linux, rae crée les dossiers du lot avec les droits `0700` et les fichiers avec les droits `0600`.
 
 | Champs du récapitulatif | Signification |
 | --- | --- |
 | `schema_version`, `status`, `interrupted` | Format, résultat global et indication d’un éventuel arrêt anticipé du lot. Vérifiez `interrupted` même en cas de succès. |
 | `total`, `skipped`, `ok`, `failed`, `not_run` | Le champ `total` exclut les tâches ignorées. Un refus pour dépassement de budget qui produit un résultat compte comme un échec. Le champ `not_run` compte les tâches sans résultat. |
 | `outcomes`, `with_warnings` | Nombre de tâches par résultat et nombre de résultats avec avertissements. |
-| `total_cost_usd`, `results_path` | Somme des coûts déclarés et emplacement des lignes de résultats enregistrées. |
+| `total_cost_usd`, `results_path` | Somme des coûts déclarés (`null` si une tâche indique un coût `null`) et chemin des résultats. |
 
 Si rae produit un récapitulatif, le code de sortie vaut `0` si toutes les tâches restantes ont réussi et `1` sinon. Une entrée ou des options invalides donnent `2`. Une règle de sécurité peut bloquer la commande avant le récapitulatif.

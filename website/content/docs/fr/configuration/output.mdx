@@ -69,7 +69,7 @@ Lancez une nouvelle tâche. Si vous reprenez une conversation, elle conserve ses
 
 ## Autorisation et limites
 
-Le README de chaque nouveau client se termine par cette section, intitulée « Permission and limits ». L’agent l’écrit d’après ce qu’il a vu et ce que fait le code.
+Par défaut, rae demande à l’agent de terminer le README par « Permission and limits », d’après ce qu’il a vu et ce que fait le code.
 
 | Ligne | Ce qu’elle vous apprend |
 | --- | --- |
@@ -87,7 +87,7 @@ Par défaut, le dossier de données est `~/.reverse-api`. La variable `RAE_HOME`
 | Tâche | Où rae écrit les fichiers |
 | --- | --- |
 | Mode agent, capture manuelle et traitement par lot | `output_dir` si ce paramètre est défini, sinon `runs/` dans le dossier de données. |
-| Commande `engineer` lancée directement | Le dossier par défaut `runs/` même si `output_dir` est défini. Passez `--output-dir` pour choisir un autre dossier. rae peut toujours lire le HAR d’origine depuis l’historique. |
+| `engineer` | Le dossier de l’exécution, puis `output_dir`, puis `runs/`. En [mode isolé](/docs/configuration/isolated-runs), `runs/` par défaut. |
 | Commandes avec `-o` ou `--output-dir` | Le dossier indiqué est prioritaire. Les chemins relatifs partent du dossier où vous avez lancé rae. |
 
 ### Dossier de données
@@ -114,11 +114,13 @@ Par défaut, le dossier de données est `~/.reverse-api`. La variable `RAE_HOME`
 
 ## Retrouver la copie dans le projet
 
-Si `real_time_sync` est activé, rae peut aussi enregistrer les fichiers d’une tâche interactive classique dans `./scripts/<name>/` à partir du dossier où vous avez lancé rae. Si le nom est déjà pris, rae ajoute un suffixe. Lors d’une exécution avec Claude sans plafond de dépenses, rae peut demander à Claude de nommer le dossier.
+Avec `real_time_sync`, rae peut aussi copier les fichiers dans `./scripts/<name>/` dans le projet. Si le nom est pris, rae ajoute un suffixe.
+rae peut demander un nom à Claude. Avec le sandbox ou un plafond de dépenses, rae choisit toujours le nom localement.
 
 | Situation | Comportement |
 | --- | --- |
-| Vous passez `--json`, `--json-stream` ou `--output-dir` explicitement à `agent` ou `engineer` | rae ne copie rien dans le projet. Si vous définissez seulement `output_dir` dans la configuration, la copie reste possible. |
+| Vous passez `--json`, `--json-stream` ou `--output-dir` à `agent` ou `engineer` | rae ne copie rien dans le projet. |
+| Vous configurez `output_dir` | `agent` peut encore copier les fichiers. `engineer` ne les copie pas s’il réutilise un dossier personnalisé. |
 | Vous désactivez la synchronisation | Les fichiers principaux restent en place. En mode engineer classique, y compris après une capture manuelle, rae peut encore copier les fichiers à la fin. En mode agent, la capture se termine sans copie finale. |
 | Vous interrompez une exécution | Une copie partielle peut subsister. |
 

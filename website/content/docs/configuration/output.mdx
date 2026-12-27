@@ -69,7 +69,7 @@ Start a new task. A resumed conversation keeps its original instructions. rae as
 
 ## Permission and limits
 
-The README of each new client ends with this section. The agent writes it from what it saw and what the code does.
+By default, rae asks the agent to end the README with this section, based on what it saw and what the code does.
 
 | Line | What it tells you |
 | --- | --- |
@@ -87,7 +87,7 @@ The data directory defaults to `~/.reverse-api`. `RAE_HOME` moves that directory
 | Task | Where rae writes |
 | --- | --- |
 | Agent, manual capture and batch | `output_dir` if set, otherwise `runs/` in the data directory. |
-| Direct `engineer` command | The default `runs/` folder even with `output_dir` set. Pass `--output-dir` to choose another folder. rae can still read the source HAR from history. |
+| `engineer` | The run’s saved root, then `output_dir`, then `runs/`. [Isolated runs](/docs/configuration/isolated-runs) default to `runs/`. |
 | Commands with `-o` or `--output-dir` | The directory you pass takes priority. Relative paths start where you launched rae. |
 
 ### Data directory
@@ -114,11 +114,13 @@ The data directory defaults to `~/.reverse-api`. `RAE_HOME` moves that directory
 
 ## Find the project copy
 
-With `real_time_sync` on, ordinary interactive work can also write to `./scripts/<name>/` in the directory where you started rae. If the name is taken, rae adds a suffix. A Claude run without a budget can ask Claude to name the folder.
+With `real_time_sync` on, rae can also copy files to `./scripts/<name>/` in the project. If the name is taken, rae adds a suffix.
+A Claude run can ask Claude for a name. Sandboxed runs and runs with a budget always name the folder locally.
 
 | When | What happens |
 | --- | --- |
-| You use `--json`, `--json-stream` or an explicit `--output-dir` with `agent` or `engineer` | rae skips the project copy. A saved `output_dir` alone still allows it. |
+| You pass `--json`, `--json-stream` or `--output-dir` to `agent` or `engineer` | rae skips the project copy. |
+| You set `output_dir` in the settings | `agent` can still copy. `engineer` skips the copy when it reuses a custom output folder. |
 | You turn off sync | The main files stay in place. Ordinary engineering, including after manual capture, can still copy on completion. Agent capture skips the final copy. |
 | You interrupt a run | A partial copy may remain. |
 

@@ -69,7 +69,7 @@ Java 和 PowerShell 都不接受运行器传入的额外参数。
 
 ## 许可和限制
 
-每个新 client 的 README 都以这一节结尾，标题是 “Permission and limits”。agent 会根据它看到的内容和代码的实际行为来写。
+默认情况下，rae 会要求 agent 根据观察结果和代码行为，在 README 末尾写一节 “Permission and limits”。
 
 | 条目 | 说明什么 |
 | --- | --- |
@@ -87,7 +87,7 @@ Java 和 PowerShell 都不接受运行器传入的额外参数。
 | 任务 | 写入位置 |
 | --- | --- |
 | agent 录制、手动录制和批量运行 | 如果设置了 `output_dir`，就用该目录，否则用数据目录下的 `runs/`。 |
-| 直接执行 `engineer` 命令 | 即使设置了 `output_dir`，也会使用默认的 `runs/` 目录。要换目录，请传入 `--output-dir`。rae 仍然可以从历史记录里读取原始 HAR。 |
+| `engineer` | 依次使用原运行的输出目录、`output_dir`、`runs/`。[隔离模式](/docs/configuration/isolated-runs) 默认使用 `runs/`。 |
 | 带 `-o` 或 `--output-dir` 的命令 | 优先使用你传入的目录。相对路径以启动 rae 时所在的目录为起点。 |
 
 ### 数据目录
@@ -114,11 +114,13 @@ Java 和 PowerShell 都不接受运行器传入的额外参数。
 
 ## 查找项目里的副本
 
-开启 `real_time_sync` 后，普通交互式任务还可能在你启动 rae 的目录下写入 `./scripts/<name>/`。如果名称已被占用，rae 会加上后缀。使用 Claude 且没设预算时，rae 可以让 Claude 给文件夹取名。
+开启 `real_time_sync` 后，rae 还可以把文件复制到项目下的 `./scripts/<name>/`。如果名称已被占用，rae 会加上后缀。
+使用 Claude 时，rae 可以请 Claude 给文件夹取名。开启沙箱或设置预算上限后，rae 始终在本地命名。
 
 | 情况 | 结果 |
 | --- | --- |
-| 给 `agent` 或 `engineer` 加上 `--json`、`--json-stream` 或显式指定 `--output-dir` | rae 会跳过项目副本。如果只在设置里保存了 `output_dir`，仍然可以生成副本。 |
+| 给 `agent` 或 `engineer` 加上 `--json`、`--json-stream` 或 `--output-dir` | rae 会跳过项目副本。 |
+| 在设置里指定 `output_dir` | `agent` 仍可生成项目副本。`engineer` 复用自定义输出目录时会跳过复制。 |
 | 关闭同步 | 主文件保留在原处。普通的 engineer 任务（包括手动录制后的生成任务）仍可能在完成时复制文件。agent 录制会跳过最后的复制步骤。 |
 | 中断运行 | 可能留下不完整的副本。 |
 
