@@ -61,7 +61,7 @@ KEYS = (
     ("drag", "select text, copied when you let go"),
     ("option+delete", "delete a word, with Option as Meta · or ctrl+w"),
     ("ctrl+u", "delete to the start of the bar"),
-    ("ctrl+c", "stop the run, again to quit · clear the bar · quit"),
+    ("ctrl+c", "stop the agent, again to quit · clear the bar · quit"),
     ("ctrl+d", "quit"),
 )
 

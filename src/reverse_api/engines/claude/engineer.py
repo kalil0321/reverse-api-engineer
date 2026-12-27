@@ -35,6 +35,7 @@ from ...system.processes import SDK_MAX_BUFFER_SIZE
 from ..base import REPORT_CLIENT_VERIFIED_INSTRUCTION, BaseEngineer
 from .options import build_sdk_effort, build_sdk_env, build_sdk_settings, is_context_overflow_error
 from .sandbox import Sandbox, outside_env
+from .stopping import interrupted_first
 
 # Suppress claude_agent_sdk logs
 logging.getLogger("claude_agent_sdk").setLevel(logging.WARNING)
@@ -371,7 +372,7 @@ class ClaudeEngineer(BaseEngineer):
         last_result: dict[str, Any] | None = None
 
         try:
-            async with ClaudeSDKClient(options=options) as client:
+            async with ClaudeSDKClient(options=options) as client, interrupted_first(client):
                 opening = await self._opening_message(user_message)
                 if not opening:
                     return {}
