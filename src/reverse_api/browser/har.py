@@ -26,6 +26,8 @@ class Exchange:
     page: str
     kind: str = "Other"
     request: dict[str, Any] = field(default_factory=dict)
+    posted_encoded: bool = False
+    """Whether the request's body is in base64, as Chrome gives one that is not text."""
     response: dict[str, Any] | None = None
     sent: list[tuple[str, str]] | None = None
     """The headers really sent and received, cookies included, which Chrome reports apart from the exchange."""
@@ -271,10 +273,11 @@ class Recorder:
 
     async def _post_data(self, key: tuple[str, str], exchange: Exchange) -> None:
         try:
-            whole = (await self.chrome.call("Network.getRequestPostData", {"requestId": key[1]}, key[0])).get("postData")
+            answer = await self.chrome.call("Network.getRequestPostData", {"requestId": key[1]}, key[0])
         except DevToolsError:
             return
-        exchange.request["postData"] = whole or exchange.request["postData"]
+        if whole := answer.get("postData"):
+            exchange.request["postData"], exchange.posted_encoded = whole, bool(answer.get("base64Encoded"))
 
     def unread(self) -> int:
         """How many answers a client could need came without what they held."""
@@ -334,7 +337,7 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
             "cookies": _cookies(sent, "cookie"),
             "queryString": _named(parse_qsl(urlsplit(url).query, keep_blank_values=True)),
             "headersSize": -1,
-            "bodySize": len(str(request.get("postData") or "").encode()),
+            "bodySize": _size(str(request.get("postData") or ""), exchange.posted_encoded),
         },
         "response": {
             "status": response.get("status", -1),
@@ -353,6 +356,8 @@ def _entry(exchange: Exchange) -> dict[str, Any]:
     }
     if request.get("postData") is not None:
         entry["request"]["postData"] = {"mimeType": _header(sent, "content-type"), "text": request["postData"], "params": []}
+        if exchange.posted_encoded:
+            entry["request"]["postData"]["encoding"] = "base64"
     if body is not None:
         entry["response"]["content"]["text"] = body
         if exchange.encoded:
