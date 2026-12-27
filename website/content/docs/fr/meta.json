@@ -1,0 +1,18 @@
+{
+  "title": "Documentation",
+  "pages": [
+    "index",
+    "installation",
+    "quick-start",
+    "---Usage---",
+    "modes",
+    "cli",
+    "---Reference---",
+    "configuration",
+    "troubleshooting"
+  ],
+  "labels": {
+    "Usage": "Utilisation",
+    "Reference": "Référence"
+  }
+}

@@ -5,15 +5,17 @@ import { usePathname } from 'next/navigation';
 import { ChevronRightIcon } from 'lucide-react';
 import { useState, useMemo } from 'react';
 import type { TreeNode } from '@/lib/docs';
+import { languages, splitDocsPath, type Language } from '@/lib/languages';
 
-export function DocsSidebar({ tree }: { tree: TreeNode[] }) {
+export function DocsSidebar({ trees }: { trees: Record<Language, TreeNode[]> }) {
   const pathname = usePathname();
+  const { language } = splitDocsPath(pathname);
 
   return (
-    <nav aria-label="Documentation">
+    <nav aria-label={languages[language].documentation} lang={language}>
       <ul className="flex flex-col gap-0.5 text-sm">
-        {tree.map((node, i) => (
-          <Render key={i} node={node} pathname={pathname} depth={0} />
+        {trees[language].map((node, i) => (
+          <Render key={`${language}-${i}`} node={node} pathname={pathname} depth={0} />
         ))}
       </ul>
     </nav>

@@ -1,0 +1,91 @@
+---
+title: Check a client
+description: Spot missing items, empty fields and changes in the JSON a saved client returns.
+---
+
+Use `check` to find out whether a saved client still works. On a job board, new listings are routine, but a missing title on every job deserves a look.
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py
+```
+
+Replace the example ID with one from [history](/docs/cli/scripted-usage). The first successful, nonempty answer becomes your baseline. Run the same command later to compare the answers.
+
+<Callout type="warn" title="Choose a read-only operation">
+`check` runs the client outside the generation sandbox. It can contact the site and install declared Python requirements. It uses the non-interactive runner without retrying missing packages.
+</Callout>
+
+rae refuses `check` when [isolation](/docs/configuration/isolated-runs) is on.
+
+## Choose what to compare
+
+```bash
+reverse-api-engineer run abc123def456 --ls
+```
+
+Use an exact run ID or a unique search term. If the run has several files, choose one with `-f` or `--file`. Put supported client arguments after `--`.
+
+Use the same filename and keep the arguments in the same order. Changing an argument starts a separate comparison, so you can track two searches independently.
+
+Your client should print only JSON to standard output. rae accepts an array, several lines with one JSON value per line, or an object.
+
+## Read the result
+
+| Status | What happened |
+| --- | --- |
+| `ok` | rae saved the first answer, the comparison passed or you accepted the change. The latest answer becomes the baseline. |
+| `changed` | rae found a difference worth checking and kept the previous baseline. |
+| `blocked` | The client failed and its last output suggests a refusal. |
+| `unreachable` | The client failed and its last output suggests a connection, timeout or server problem. |
+| `failed` | Setup failed, the first answer was empty, the output was unusable or another error occurred. |
+
+A different set of items alone doesn't trigger `changed`. For a script, add `--json` and read `findings` for the reason behind a change.
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py --json
+```
+
+| JSON fields | What you get |
+| --- | --- |
+| `schema_version`, `status`, `run_id`, `script_path` | Result format, status and client identity. |
+| `checked_at`, `compared_with` | Time of this check and the baseline it used, if any. |
+| `count`, `added`, `removed`, `new_items` | Current count, changes by identifier and up to 20 actual new records. |
+| `findings`, `error`, `error_kind` | Each finding has a `code` and `message`. The error fields describe failures. |
+
+## Accept an expected change
+
+If the board has closed for the season and an empty list is correct, save it as the new baseline.
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py --accept --json
+```
+
+`--accept` saves a comparable answer even when it's empty. You still see findings with `ok`. A failed execution stays a failure.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | `ok` |
+| `1` | An unaccepted change or other failure |
+| `2` | Misuse or a configuration error during comparison, such as an unknown ID or non-JSON output |
+
+## Details
+
+For an object, rae prefers lists containing records, then picks the longest list. An object without a list counts as one item. Later checks look under the same key.
+
+### What triggers a finding?
+
+rae checks fields that had values in at least half the baseline rows. Nulls, empty strings, empty lists and empty objects count as empty.
+
+| Code | Trigger |
+| --- | --- |
+| `no_items` | A nonempty list became empty. |
+| `fewer_items` | The list still has items, but fewer than half as many as before. |
+| `field_gone` | No values remain for the field. |
+| `field_emptier` | The share of rows with a value fell below half its share in the baseline. |
+| `field_changed` | A type that made up at least 90% of filled values now makes up less than half. |
+
+### How rae matches records
+
+rae tries `id`, `url`, `link`, `href`, `slug`, `key` and `sku` in order. The first field with distinct, nonempty string or integer values for at least 98% of rows wins. Unless rae picks the same field for both answers, `added` and `removed` are null.
+
+Under the [output root](/docs/configuration/output), `checks/<run_id>/<hash>.json` stores the time, list key, counts, field names, value types and hashes of identifiers. The filename hash comes from the client filename and ordered arguments.

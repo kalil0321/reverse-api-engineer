@@ -102,7 +102,7 @@ with sync_playwright() as playwright:
                     # Exercise real mobile navigation and theme switching after scroll.
                     page.goto(base_url + "/docs/", wait_until="domcontentloaded")
                     if width < 1024:
-                        page.locator("summary").click()
+                        page.locator("summary", has_text="Documentation").click()
                         page.get_by_role("link", name="Installation", exact=True).click()
                         page.wait_for_url("**/docs/installation/")
                     theme = page.get_by_role("button", name="Switch to", exact=False)
