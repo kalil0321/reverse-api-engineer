@@ -93,19 +93,20 @@ def test_the_env_gets_the_values_themselves(masker, tmp_path, password, held):
     assert env.read_text() == held.format(quote(email)) + f"SITE_EMAIL={email}\nSITE_PASSWORD={password}\n"
 
 
-@pytest.mark.parametrize("already", ["", "LOGIN_JSON=\n", "LOGIN_JSON='{}'\n"])
-def test_a_new_json_setting_is_not_written_as_an_address_was(masker, tmp_path, already):
-    email, env = address(), tmp_path / ".env"
-    env.write_text(f"LINK=https://site.example/of/{quote(email)}\n{already}")
+@pytest.mark.parametrize("already", ["", "LOGIN_JSON=\n", "LOGIN_JSON='{}'\n", """LOGIN_JSON='{"email": "", "password": "%s"}'\n"""])
+def test_a_new_value_is_not_written_as_another_line_has_it(masker, tmp_path, already):
+    email, password, env = address(), word(5), tmp_path / ".env"
+    link = f"LINK=https://site.example/of/{quote(email)}\n"
+    env.write_text(link + already.replace("%s", password) + "PATH_2=/orders\n")
     masker.vault.env_file = env
     masker.vault.refresh()
-    hidden = json.loads(shown(masker, posted(json.dumps({"email": email, "password": word(5)})))[0]["request"]["postData"]["text"])
-    link = f"LINK=https://site.example/of/{quote(email)}\n"
-    env.write_text(f"{link}LOGIN_JSON='{json.dumps(hidden)}'\nLINK_2=https://site.example/?email={hidden['email']}\n")
+    hidden = json.loads(shown(masker, posted(json.dumps({"email": email, "password": password})))[0]["request"]["postData"]["text"])
+    where = {"LINK_2": "https://site.example/?email=", "PATH_2": "/orders?of="}
+    env.write_text(f"{link}LOGIN_JSON='{json.dumps(hidden)}'\n" + "".join(f"{key}={text}{hidden['email']}\n" for key, text in where.items()))
     assert EnvFiller(masker.vault, env).stop() == []
     lines = dict(line.split("=", 1) for line in env.read_text().splitlines())
-    assert json.loads(lines["LOGIN_JSON"].strip("'"))["email"] == email
-    assert lines["LINK_2"] == f"https://site.example/?email={quote(email)}"
+    assert json.loads(lines["LOGIN_JSON"].strip("'")) == {"email": email, "password": password}
+    assert {key: lines[key] for key in where} == {key: text + quote(email) for key, text in where.items()}
 
 
 def test_a_request_kept_in_base64_teaches_too(masker):
@@ -143,8 +144,10 @@ def test_other_addresses_stay_after_a_sign_in(masker):
 def test_a_common_password_is_hidden_in_its_own_place_only(masker, password):
     signed_in(masker, password=password)
     data = json.dumps({"id": password, "sku": f"ABC-{password}-L", "created": f"{password}-12-01"})
-    for text in (data, f"a {password} day"):
-        assert masker.known(text) == masker.text(text) == text
+    prose = f"a {password} day"
+    assert masker.text(data) == data and masker.known(prose) == masker.text(prose) == prose
+    for text in (f'"{password}"', f"password: {password} (old)", f"password: {password} [ok]"):  # as jq prints it, as a log has it
+        assert masker.vault.hide(password, "password") in masker.known(text)
     for name in ("SITE_PASSWORD", "SITE_PW", "ACME_LOGIN"):
         assert masker.known(f"{name}={password}") == f"{name}={masker.vault.hide(password, 'password')}"
 
@@ -158,6 +161,11 @@ def test_a_common_password_is_hidden_in_its_own_place_only(masker, password):
 def test_code_stays_as_it_is(masker, source):
     signed_in(masker)
     assert masker.known(source) == source
+
+
+def test_a_common_password_is_hidden_before_a_new_section(masker):
+    signed_in(masker, password="sunshine")
+    assert "sunshine" not in masker.known("[auth]\npassword = sunshine\n\n[http]\ntimeout = 15\n")
 
 
 @pytest.mark.parametrize("password, source", [

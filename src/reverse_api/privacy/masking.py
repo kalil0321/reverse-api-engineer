@@ -70,7 +70,7 @@ _NEAR_RE = re.compile(
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
 _VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
 # What follows a variable or a function of a program.
-_CODE_RE = re.compile(r"\s{0,8}(?:=(?!=)|\(|\[|\.[A-Za-z_])")
+_CODE_RE = re.compile(r"[ \t]{1,8}=(?!=)|[(\[]|\.[A-Za-z_]")
 _COOKIES_RE = re.compile(
     rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
@@ -160,6 +160,11 @@ def _is_code(name: re.Match[str], end: int) -> bool:
     return ")" in name[0] or text[start:end] == last_name(name["name"]) or _CODE_RE.match(text, end) is not None
 
 
+@lru_cache(maxsize=8)
+def _any_of(words: tuple[str, ...]) -> re.Pattern[str]:
+    return re.compile("|".join(map(re.escape, words)))
+
+
 @lru_cache(maxsize=4096)
 def _may_name(name: str) -> bool:
     """Also ``pass``, which is a ticket elsewhere, and ``user[pass]``."""
@@ -242,9 +247,6 @@ class Masker:
         bare = text.strip()
         if bare and self.vault.knows(bare):
             return text.replace(bare, self.vault.hide(bare, "printed"), 1)
-        return self._printed(text)
-
-    def _printed(self, text: str) -> str:
         if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
             return shown
         text = masked_form(text, self.vault.hide)
@@ -305,7 +307,7 @@ class Masker:
 
     def without_known(self, value: Any) -> Any:
         """A text or decoded JSON without the values known from elsewhere, found late or early."""
-        plain = re.compile("|".join(map(re.escape, words))).search if (words := self.vault.plain) else None
+        plain = _any_of(words).search if (words := self.vault.plain) else None
 
         def change(text: str) -> str:
             if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
@@ -441,7 +443,7 @@ class Masker:
                 return self.vault.hide(value, name)
             if literal and (self.vault.knows(value) or is_written_out(name, value) or is_generated(value)):
                 return self.vault.hide(value, name)
-        return self._printed(value) if literal else self._recognized(value, cookies=cookies)
+        return self.known(value) if literal else self._recognized(value, cookies=cookies)
 
     def _message(self, message: dict[str, Any]) -> None:
         for key in message.keys() - _HAR_KEYS:

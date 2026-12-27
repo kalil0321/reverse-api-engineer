@@ -14,7 +14,7 @@ from .vault import STAND_IN_RE, Vault, spellings
 # With its quotes: a number in JSON gets them with its stand-in.
 _PLACE_RE = re.compile(rf"""(?P<q>\\{{0,7}}["'])(?P<quoted>{STAND_IN_RE.pattern})(?P=q)|(?P<bare>{STAND_IN_RE.pattern})""")
 _AROUND = 200
-_IN_AN_ADDRESS_RE = re.compile(r"""://[^\s"'<>]{0,8192}\Z""")
+_IN_AN_ADDRESS_RE = re.compile(r"""(?:://|(?<![\w/])/|[?&])[^\s"'<>]{0,8192}\Z""")
 
 
 @dataclass
@@ -58,13 +58,14 @@ def _alike(one: str, other: str) -> int:
     return len(os.path.commonprefix([one, other]))
 
 
-def _filler(vault: Vault, held: str, shown: str, *, anew: bool = False) -> Callable[[str], str]:
+def _filler(vault: Vault, held: str, shown: str) -> Callable[..., str]:
     """What replaces the stand-ins of a text by what stood at the place most like theirs.
 
-    ``anew`` for a text the file did not hold: with nothing around it alike, a value is written as it is."""
+    ``earlier`` is what the text was, when that is known: a value it did not hold, with nothing around it alike,
+    is written as it is."""
     places = _places(vault, held, shown)
 
-    def written(match: re.Match[str]) -> str:
+    def written(match: re.Match[str], earlier: str | None) -> str:
         text, quote, stand_in = match.string, match["q"] or "", match["quoted"] or match["bare"]
         before, after = text[max(match.start() - _AROUND, 0) : match.start()][::-1], text[match.end() : match.end() + _AROUND]
 
@@ -73,14 +74,15 @@ def _filler(vault: Vault, held: str, shown: str, *, anew: bool = False) -> Calla
             return _alike(before, shown[max(start - _AROUND, 0) : start][::-1]) + _alike(after, shown[end : end + _AROUND])
 
         place = max(places.get(stand_in, []), key=likeness, default=None)
-        if place and anew and not likeness(place) and not _IN_AN_ADDRESS_RE.search(text, 0, match.start()):
+        is_new = earlier is not None and stand_in not in earlier and not _IN_AN_ADDRESS_RE.search(text, 0, match.start())
+        if place and is_new and not likeness(place):
             return quote + vault.fill(stand_in) + quote
         if place:
             return place.held if place.alone else quote + place.held + quote
         value, ways = vault.fill(stand_in), [way for way in _ways(vault, stand_in) if len(way) > 3]  # a shorter one is anywhere
         return quote + next(way for way in [value, *ways, stand_in] if way in held or way == stand_in) + quote
 
-    return lambda text: _PLACE_RE.sub(written, text)
+    return lambda text, earlier=None: _PLACE_RE.sub(lambda match: written(match, earlier), text)
 
 
 def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, text: str) -> str:
@@ -93,7 +95,7 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
     kept = {mask(line): line for line in statements(held)}
     pairs = [pair for line in statements(held) if (pair := _parse_dotenv_line(line))]
     values = "".join(f"\n{key}={value}" for key, value in pairs)
-    fill, fill_anew = (_filler(vault, values, mask(values), anew=anew) for anew in (False, True))
+    fill = _filler(vault, values, mask(values))
     earlier = {key: mask(value) for key, value in pairs}
     whole = {(key, mask(f"{key}={value}").removeprefix(f"{key}=")) for key, value in pairs}
 
@@ -103,8 +105,7 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
         pair = _parse_dotenv_line(text)
         if pair and STAND_IN_RE.fullmatch(pair[1]) and pair not in whole:  # another line may hold it as an address writes it
             return filled_line(text, vault.fill) if pair[1] in shown else text
-        lead = f"\n{pair[0]}=" if pair else ""
-        put = fill_anew if pair and not any(one in earlier.get(pair[0], "") for one in STAND_IN_RE.findall(pair[1])) else fill
-        return filled_line(text, lambda value: put(lead + value)[len(lead) :])
+        lead, was = (f"\n{pair[0]}=", earlier.get(pair[0], "")) if pair else ("", None)
+        return filled_line(text, lambda value: fill(lead + value, was)[len(lead) :])
 
     return each_statement(text, line)
