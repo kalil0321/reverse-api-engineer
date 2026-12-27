@@ -67,6 +67,19 @@ Java 和 PowerShell 都不接受运行器传入的额外参数。
   </Tab>
 </Tabs>
 
+## 许可和限制
+
+每个新 client 的 README 都以这一节结尾，标题是 “Permission and limits”。agent 会根据它看到的内容和代码的实际行为来写。
+
+| 条目 | 说明什么 |
+| --- | --- |
+| 许可、条款和 robots.txt | client 读取哪些内容，网站的 robots.txt 对此有什么规定。 |
+| 频率和停止条件 | 请求之间的间隔、每次运行的请求上限，以及网站拒绝时会怎样。 |
+| 身份和改动 | 发送的 User-Agent，以及会在网站上写入数据的请求。 |
+| 个人数据 | 结果中与个人有关的字段。 |
+
+运行 client 前请先读一遍。除非你告诉过 agent，否则它无法知道你是否已获得许可，你需要对照网站条款自行确认。如果不想要这一节，在 `/settings` 里关闭 **permission and limits in the readme**，或把 `generate_receipt` 设为 `false`。
+
 ## 选择文件保存位置
 
 数据目录默认为 `~/.reverse-api`。设置 `RAE_HOME` 可以更改数据目录的位置，设置和历史记录也会随之改用新目录。单独配置的输出目录保持不变。
@@ -93,7 +106,6 @@ Java 和 PowerShell 都不接受运行器传入的额外参数。
 | --- | --- |
 | `har/<run_id>/recording.har` | 原始录制文件（如有）。手动模式还会写入 `metadata.json`。 |
 | `scripts/<run_id>/` | 生成的 client 和相关文件。[隔离模式生成的 client](/docs/configuration/isolated-runs) 放在其中的 `isolated/` 子目录里。 |
-| `docs/<run_id>/openapi.json` | 历史记录中 `output_mode` 为 `docs` 时预期生成的文件。CLI 没有提供请求这种格式的选项。 |
 | `messages/<run_id>.jsonl` | 记录下来的会话消息和工具调用情况。 |
 | `checks/<run_id>/` | [比较基准](/docs/cli/check)。 |
 | `batch/` | [批量运行结果和日志](/docs/cli/batch)。 |
@@ -121,7 +133,7 @@ reverse-api-engineer show abc123def456 --json
 ```
 
 1. 停止正在进行的任务，查出准确的运行 ID。通过 `har_dir`、`script_dir` 和 `messages_path` 找到文件。先备份你想保留的内容。
-2. 在文件管理器中，删除 `har/`、`scripts/`、`checks/` 和 `docs/` 下属于这次运行的文件夹（如有）。再单独删除对应的 `messages/<run_id>.jsonl`。
+2. 在文件管理器中，删除 `har/`、`scripts/` 和 `checks/` 下属于这次运行的文件夹（如有）。再单独删除对应的 `messages/<run_id>.jsonl`。
 3. 另外删除不需要的项目副本和批量运行日志。保留共用的浏览器用户配置和运行环境。
 
 删除 client 后，历史记录和浏览器用户配置仍会保留。临时任务可以用单独的 `RAE_HOME`，并记下保存在该目录之外的输出文件。

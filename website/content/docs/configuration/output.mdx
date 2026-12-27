@@ -67,6 +67,19 @@ Start a new task. A resumed conversation keeps its original instructions. rae as
   </Tab>
 </Tabs>
 
+## Permission and limits
+
+The README of each new client ends with this section. The agent writes it from what it saw and what the code does.
+
+| Line | What it tells you |
+| --- | --- |
+| Permission, terms and robots.txt | What the client reads, and what the site's robots.txt says about it. |
+| Pace, when it stops | The delay between requests, the most a run makes, and what happens when the site refuses. |
+| How it presents itself, what it changes | The User-Agent it sends, and any request that writes on the site. |
+| Personal data | The fields about people in the results. |
+
+Read it before you run the client. Unless you told it, the agent cannot know whether you are allowed to: that is for you to confirm, with the site's terms. To leave the section out, turn off **permission and limits in the readme** in `/settings`, or set `generate_receipt` to `false`.
+
 ## Choose where files go
 
 The data directory defaults to `~/.reverse-api`. `RAE_HOME` moves that directory, including settings and history. A separately configured output directory stays where it is.
@@ -93,7 +106,6 @@ The data directory defaults to `~/.reverse-api`. `RAE_HOME` moves that directory
 | --- | --- |
 | `har/<run_id>/recording.har` | Raw capture when available. Manual mode also writes `metadata.json`. |
 | `scripts/<run_id>/` | Generated client and related files. [Isolated clients](/docs/configuration/isolated-runs) go in its `isolated/` subfolder. |
-| `docs/<run_id>/openapi.json` | Expected file for history entries with `output_mode` set to `docs`. The CLI has no switch to request this format. |
 | `messages/<run_id>.jsonl` | Recorded session messages and tool activity. |
 | `checks/<run_id>/` | [Comparison baselines](/docs/cli/check). |
 | `batch/` | [Batch results and logs](/docs/cli/batch). |
@@ -121,7 +133,7 @@ reverse-api-engineer show abc123def456 --json
 ```
 
 1. Stop active work and look up the exact run ID. Use `har_dir`, `script_dir` and `messages_path` to locate the files. Back up anything you want to keep.
-2. In your file manager, delete that run's folders under `har/`, `scripts/`, `checks/` and `docs/` where present. Delete the matching `messages/<run_id>.jsonl` separately.
+2. In your file manager, delete that run's folders under `har/`, `scripts/` and `checks/` where present. Delete the matching `messages/<run_id>.jsonl` separately.
 3. Remove any unwanted project copy and batch logs separately. Leave shared browser profiles and environments in place.
 
 Deleting a client leaves the history entry and browser profile intact. For disposable work, use a separate `RAE_HOME` and track any output you put outside it.
