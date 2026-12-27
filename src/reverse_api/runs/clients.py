@@ -72,16 +72,17 @@ def resolve_run(identifier: str, session_manager: SessionManager, *, interactive
         return run
 
     # 2. Fuzzy match against prompt and folder names
-    identifier_lower = identifier.lower()
+    identifier_lower = identifier.lower()  # Keep the existing ASCII run_id match.
+    needle = identifier.casefold()
     matches = []
     for run in session_manager.history:
-        prompt = (run.get("prompt") or "").lower()
+        prompt = (run.get("prompt") or "").casefold()
         run_id = run.get("run_id", "")
         # Also check the script folder name from paths
         script_path = run.get("paths", {}).get("script_path", "")
         folder_name = Path(script_path).parent.name if script_path else ""
 
-        if identifier_lower in prompt or identifier_lower in folder_name.lower() or identifier_lower in run_id:
+        if needle in prompt or needle in folder_name.casefold() or identifier_lower in run_id:
             matches.append(run)
 
     if not matches:

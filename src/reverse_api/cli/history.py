@@ -185,9 +185,11 @@ def list_runs(
     if mode:
         runs = [r for r in runs if r.get("mode", "") == mode]
     if model:
-        runs = [r for r in runs if model.lower() in _text(r.get("model")).lower()]
+        needle = model.casefold()
+        runs = [r for r in runs if needle in _text(r.get("model")).casefold()]
     if search:
-        runs = [r for r in runs if search.lower() in _text(r.get("prompt")).lower()]
+        needle = search.casefold()
+        runs = [r for r in runs if needle in _text(r.get("prompt")).casefold()]
     if limit is not None:
         runs = runs[:limit]
 
