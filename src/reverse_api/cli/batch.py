@@ -43,12 +43,17 @@ class Job:
         return self.url, self.prompt, json.dumps(self.input, sort_keys=True)
 
 
+def _physical_lines(text: str) -> list[str]:
+    """Split on file line endings, not Unicode separators that are allowed inside a JSON string."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def read_jobs(text: str, prompt: str | None) -> list[Job]:
     """The sites of a batch file: a URL a line, or a JSON object with ``url``, its own ``prompt`` if it has one, and
     whatever else its result should repeat. Blank lines and those starting with # are skipped; ``{url}`` in a prompt
     is the site's address."""
     jobs = []
-    for number, raw in enumerate(text.lstrip("\ufeff").splitlines(), start=1):
+    for number, raw in enumerate(_physical_lines(text.lstrip("\ufeff")), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -88,7 +93,7 @@ def succeeded(row: dict[str, Any]) -> bool:
 def finished_jobs(results: str) -> Counter[tuple[str, str, str]]:
     """The jobs an earlier batch succeeded on, with how often; those that failed or never started are not among them."""
     done: Counter[tuple[str, str, str]] = Counter()
-    for line in results.splitlines():
+    for line in _physical_lines(results):
         try:
             row = json.loads(line)
         except ValueError:  # cut short when its batch was killed
