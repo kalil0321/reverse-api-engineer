@@ -472,6 +472,37 @@ class TestFileSyncWatcher:
         assert not (dest / "old.py").exists()
         assert (dest / "notes.txt").read_text() == "the user's own"
 
+    def test_flush_removes_a_copy_when_no_deletion_event_has_arrived(self, tmp_path: Path) -> None:
+        """Flush removes stale copies before the observer reports the deletion, without touching user files."""
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        package = source / "package"
+        package.mkdir(parents=True)
+        (package / "old.py").write_text("old", encoding="utf-8")
+        (package / "edited.py").write_text("orig", encoding="utf-8")
+        dest.mkdir()
+        (dest / "notes.txt").write_text("the user's own", encoding="utf-8")
+        watcher = FileSyncWatcher(source, dest, debounce_ms=60_000)
+        watcher.flush()
+        copy = dest / "package" / "old.py"
+        edited = dest / "package" / "edited.py"
+        assert copy.exists()
+        edited.write_text("user edit", encoding="utf-8")
+
+        shutil.rmtree(package)
+        watcher.handler._queue_sync(str(package / "old.py"), is_delete=True)
+        watcher.flush()
+
+        assert not copy.exists()
+        assert edited.read_text(encoding="utf-8") == "user edit"
+        assert (dest / "notes.txt").read_text(encoding="utf-8") == "the user's own"
+
+        # Recreating the file after flush must not be wiped by a stale debounced deletion.
+        package.mkdir()
+        (package / "old.py").write_text("recreated", encoding="utf-8")
+        watcher.flush()
+        watcher.handler.process_pending(everything=True)
+        assert copy.read_text(encoding="utf-8") == "recreated"
+
     def test_a_watch_that_never_stops_does_not_hold_the_run(self, tmp_path, monkeypatch):
         source, dest = tmp_path / "source", tmp_path / "dest"
         source.mkdir()

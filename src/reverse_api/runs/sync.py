@@ -286,9 +286,10 @@ class FileSyncWatcher:
         self._drop_deleted()
 
     def flush(self) -> None:
-        """Flush pending events and perform a full sync without stopping the watcher."""
-        self.handler.process_pending()
+        """Process pending events and reconcile existing and deleted files without stopping the watcher."""
+        self.handler.process_pending(everything=True)
         self._final_sync()
+        self._drop_deleted()
 
     def _process_loop(self) -> None:
         """Background loop to process pending sync events."""
@@ -320,8 +321,7 @@ class FileSyncWatcher:
                     pass
 
     def _drop_deleted(self) -> None:
-        """Removes the copies of files the agent deleted, whose events the observer may not have delivered before it
-        stopped. Only this watcher's own copies: anything else in the destination is left alone."""
+        """Remove unchanged copies of deleted files even if the observer has yet to report them."""
         with self.handler._lock:
             for relative in sorted(self.handler.copied):
                 if not (self.source_dir / relative).exists():
