@@ -65,7 +65,8 @@ def run_session(
             left = True
         finally:
             signal.signal(signal.SIGINT, hurried)  # also when the session broke before it ran
-            leaving.wrap_up(session, left, told=lambda: signal.signal(signal.SIGINT, on_ctrl_c))
+            # Not the handler from before the session: a shell can start the command with ctrl+c ignored.
+            leaving.wrap_up(session, left, told=lambda: signal.signal(signal.SIGINT, signal.default_int_handler))
     finally:
         signal.signal(signal.SIGINT, on_ctrl_c)
         activate(None)  # not before: a run stopped while it started has yet to learn it from the session

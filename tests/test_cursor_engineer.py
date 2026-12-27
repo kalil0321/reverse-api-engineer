@@ -1,6 +1,7 @@
 """Tests for Cursor SDK bridge integration (mocked, no real API calls)."""
 
 import hashlib
+import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -201,6 +202,17 @@ def test_ensure_bridge_reinstalls_when_lock_stamp_is_not_current(
     run.assert_called_once_with(["/usr/bin/npm", "install", "--no-fund", "--no-audit"], timeout=600, cwd=str(bridge))
     expected = hashlib.sha256((bridge / "package-lock.json").read_bytes()).hexdigest()
     assert stamp.read_text().strip() == expected
+
+
+def test_a_failed_install_is_reported_and_tried_again_next_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bridge, stamp = _mock_bridge_paths(tmp_path, monkeypatch)
+    monkeypatch.setattr("reverse_api.engines.cursor.engineer.shutil.which", lambda _: "/usr/bin/npm")
+    failed = subprocess.CompletedProcess(["npm"], 1, "", "npm error network")
+
+    with patch("reverse_api.engines.cursor.bridge.run_setup", return_value=failed):
+        assert "npm error network" in str(ensure_cursor_bridge_deps())
+
+    assert not stamp.exists()
 
 
 def test_cursor_stream_buffers_merge_assistant(tmp_path: Path) -> None:

@@ -1,6 +1,5 @@
 """Tests for what happens between leaving the session and the command ending."""
 
-import os
 import signal
 import threading
 import time
@@ -16,6 +15,7 @@ class Leaving:
 
     def __init__(self, session, monkeypatch, saving: float) -> None:
         self.session, self.order, self.at = session, [], {}
+        self.on_ctrl_c = signal.default_int_handler  # what the shell left: ignored when the tests run in the background
         self.err = MagicMock(isatty=lambda: True, write=lambda text: self.happens("told") if text.strip() else None)
         self.out = MagicMock(isatty=lambda: False)
         end_worker = session.end_worker
@@ -52,10 +52,10 @@ class Leaving:
     def leave(self) -> list[str]:
         names = [signal.SIGINT, signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])]
         before = {signum: signal.getsignal(signum) for signum in names}
-        signal.signal(signal.SIGINT, signal.default_int_handler)  # ignored when the tests run in the background
+        signal.signal(signal.SIGINT, self.on_ctrl_c)
         try:
             entry.run_session()
-            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+            assert signal.getsignal(signal.SIGINT) is self.on_ctrl_c
             assert signal.getsignal(signal.SIGTERM) is leaving.exit_on_signal
         finally:
             for signum, handler in before.items():
@@ -103,16 +103,27 @@ def test_the_wait_has_no_limit_while_the_user_can_end_it(leaver, monkeypatch):
     assert user.leave() == ["told", "saved", "over"]
 
 
-@pytest.mark.parametrize("gone", ["not a terminal", "broken"])
+def test_ctrl_c_stops_the_wait_even_when_the_shell_had_it_ignored(leaver):
+    user = leaver(20)
+    user.on_ctrl_c = signal.SIG_IGN
+    user.at["told"] = lambda: user.at.update(waiting=user.presses(signal.SIGINT))
+    started = time.monotonic()
+    assert user.leave() == ["told", "pressed", "over"] and time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("gone", ["not a terminal", "broken", "closed", "missing"])
 def test_ctrl_c_changes_nothing_when_the_user_could_not_be_told(leaver, gone):
     user = leaver(1.2)
     if gone == "broken":
         user.err.write = MagicMock(side_effect=OSError("no space left on device"))
+    elif gone == "closed":
+        user.err.isatty = user.err.write = MagicMock(side_effect=ValueError("I/O operation on closed file"))
+    elif gone == "missing":
+        user.session.real_err = None
     else:
         user.err.isatty = lambda: False
         user.err.write = lambda text: None
-    timer = threading.Timer(0.8, lambda: (user.order.append("pressed"), os.kill(os.getpid(), signal.SIGINT)))
-    timer.start()
+    user.at["waiting"] = lambda: user.at.update(waiting=lambda: user.at.update(waiting=user.presses(signal.SIGINT)))
     assert user.leave() == ["pressed", "saved", "over"]
 
 

@@ -58,12 +58,20 @@ def wait_for_run(session: Session, told: Callable[[], Any], limit: float = 60) -
 
 def warn(session: Session, text: str) -> bool:
     """Whether the user can see it: stderr can go to a file, and the terminal can be gone."""
-    streams = [stream for stream in (session.real_err, session.real_out) if stream.isatty()]
+    streams = [stream for stream in (session.real_err, session.real_out) if is_terminal(stream)]
     for stream in streams or [session.real_err]:
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
             print(text, file=stream, flush=True)
             return bool(streams)
     return False
+
+
+def is_terminal(stream: Any) -> bool:
+    """False too for a stream that is closed, or None since the command was started without it."""
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
 
 
 def exit_on_signal(signum: int, _frame: Any) -> None:
