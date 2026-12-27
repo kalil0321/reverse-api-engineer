@@ -147,6 +147,61 @@ def test_history_relative_output_dir_with_working_directory(history, tmp_path, m
     assert json.loads(shown.stdout)["messages_path_exists"] is True
 
 
+@pytest.mark.parametrize("failure", ["root", "late_root", "child"])
+def test_history_keeps_readable_files_when_saved_folder_scan_fails(history, tmp_path, monkeypatch, failure):
+    monkeypatch.chdir(tmp_path)
+    healthy = saved_run(tmp_path / "healthy", "healthy")
+    blocked = saved_run(tmp_path / "blocked", "blocked")
+    # The saved artifact directory is not the optional local ./scripts copy.
+    source = Path(blocked["script_path"]).parent
+    readable = source / "api_client.py"
+    denied = source / "document.txt"
+    denied.write_text("synthetic")
+    local = tmp_path / "scripts" / "copy"
+    local.mkdir(parents=True)
+    (local / readable.name).write_text("")
+    (local / denied.name).write_text("synthetic")
+    history.add_run("healthy", "p", paths=healthy)
+    history.add_run("blocked", "p", paths=blocked)
+    iterdir, is_file = Path.iterdir, Path.is_file
+
+    def partial_root():
+        yield readable
+        raise OSError("interrupted saved folder enumeration")
+
+    def scan(path):
+        if path == source:
+            if failure == "root":
+                raise PermissionError(13, "Permission denied", str(path))
+            if failure == "late_root":
+                return partial_root()
+        return iterdir(path)
+
+    def check_file(path):
+        if failure == "child" and path == denied:
+            raise PermissionError(13, "Permission denied", str(path))
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "iterdir", scan)
+    monkeypatch.setattr(Path, "is_file", check_file)
+    runner = CliRunner()
+    listed = runner.invoke(cli.main, ["list", "--json"])
+    shown = runner.invoke(cli.main, ["show", "blocked", "--json"])
+    assert listed.exit_code == shown.exit_code == 0
+    by_id = {entry["run_id"]: entry for entry in json.loads(listed.stdout)}
+    assert by_id["healthy"]["files"] == ["api_client.py"]
+    for entry in (by_id["blocked"], json.loads(shown.stdout)):
+        assert entry["script_dir"] == str(source)
+        assert entry["files"] == ([] if failure == "root" else ["api_client.py"])
+        assert entry["file_count"] == len(entry["files"])
+        assert entry["local_path"] is None
+    assert listed.stderr == shown.stderr == f"warning: could not read all saved scripts in {source}\n"
+    assert json.loads(shown.stdout)["script_dir_exists"] is True
+    assert runner.invoke(cli.main, ["list", "--full"]).exit_code == 0
+    assert runner.invoke(cli.main, ["show", "blocked"]).exit_code == 0
+    assert denied.read_text() == "synthetic"
+
+
 @pytest.mark.parametrize("denied", ["root", "child", "late_root"])
 def test_history_local_copy_access_failure_still_lists_runs(history, tmp_path, monkeypatch, denied):
     monkeypatch.chdir(tmp_path)

@@ -107,12 +107,24 @@ def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: Loca
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
-    if script_dir.is_dir():
-        files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
+    complete = True
+    try:
+        if script_dir.is_dir():
+            for file in script_dir.iterdir():
+                try:
+                    if file.is_file():
+                        files.append(file.name)
+                except OSError:
+                    complete = False
+    except OSError:
+        complete = False
+    files.sort()
+    if not complete:
+        click.echo(f"warning: could not read all saved scripts in {script_dir}", err=True)
 
     local_path = None
     session = run.get("sdk_session")
-    if files and not (isinstance(session, dict) and session.get("local_copy") is False):
+    if complete and files and not (isinstance(session, dict) and session.get("local_copy") is False):
         copies = _local_copies() if local_copies is None else local_copies
         if copies:
             try:
