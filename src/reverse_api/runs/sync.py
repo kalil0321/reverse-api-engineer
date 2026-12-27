@@ -37,6 +37,15 @@ def _fingerprint(path: Path) -> tuple[int, int, str]:
         return info.st_size, info.st_mtime_ns, hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _source_missing(path: Path) -> bool:
+    # Path.exists() can also return False for an unreadable folder on Python 3.14.
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
+
+
 def _resolves_within(path: Path, root: Path) -> bool:
     """Whether ``path`` resolves inside ``root``; one that cannot be resolved, through a symlink loop for one, does
     not."""
@@ -144,7 +153,7 @@ class SyncHandler(FileSystemEventHandler):
             # Sync the files
             for file_path, is_delete in to_sync:
                 try:
-                    self._sync_file(file_path, is_delete)
+                    self._sync_file(file_path, is_delete and _source_missing(Path(file_path)))
                 except Exception as e:
                     if self.on_error:
                         self.on_error(f"Error syncing {Path(file_path).name}: {str(e)}")
@@ -195,15 +204,17 @@ class SyncHandler(FileSystemEventHandler):
     def remove_copy(self, relative: Path) -> bool:
         """Removes this handler's copy at ``relative``, unless the file there is no longer it: another file, a changed
         one, or one reached through a link out of the destination is left alone."""
+        removed = False
         try:
-            if not self._is_own_copy(relative):
-                return False
-            (self.dest_dir / relative).unlink()
+            if self._is_own_copy(relative):
+                (self.dest_dir / relative).unlink()
+                removed = True
+        except FileNotFoundError:
+            pass
         except OSError:
             return False
-        finally:
-            self.copied.pop(relative, None)
-        return True
+        self.copied.pop(relative, None)
+        return removed
 
     def _sync_file(self, source_path: str, is_delete: bool = False) -> None:
         """Sync a single file from source to destination."""
@@ -324,7 +335,13 @@ class FileSyncWatcher:
         """Remove unchanged copies of deleted files even if the observer has yet to report them."""
         with self.handler._lock:
             for relative in sorted(self.handler.copied):
-                if not (self.source_dir / relative).exists():
+                try:
+                    missing = _source_missing(self.source_dir / relative)
+                except OSError as e:
+                    if self.handler.on_error:
+                        self.handler.on_error(f"Error checking {relative}: {e}")
+                    continue
+                if missing:
                     self.handler.remove_copy(relative)
 
     def get_status(self) -> dict:
