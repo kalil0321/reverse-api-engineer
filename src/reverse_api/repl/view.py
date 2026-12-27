@@ -292,7 +292,10 @@ class LedgerView:
         tint = KIND_TINT.get(kind, PASTEL_OTHER)
         # One line per step: a target that wrapped would start again at the left edge, under the numbers.
         room = max(10, width() - INDENT - 2)
-        target = target if len(target) <= room else target[: room - 1] + "…"
+        # Rich renders in terminal cells, so wide characters must count as more than one.
+        preview = Text(target)
+        preview.truncate(room, overflow="ellipsis")
+        target = preview.plain
         shown = link(target, path) if path else link(target, url) if url else escape(target)
         self.out(f" [{tint}]*[/] [{DIM}]{st.step:02d}[/]  [bold {tint}]{escape(verb):<{VERB_COL}}[/] [{INK_SOFT}]{shown}[/]")
 

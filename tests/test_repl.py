@@ -1462,6 +1462,44 @@ def test_a_long_step_stays_on_one_line_at_any_width(session, monkeypatch):
         assert len(lines) == 1 and len(lines[0]) <= cols, (cols, lines)
 
 
+@pytest.mark.parametrize("cols", [60, 80, 140])
+@pytest.mark.parametrize("pattern", ["中文搜索" * 20, "find " + "中文搜索" * 18])
+def test_wide_tool_step_stays_on_one_line(session, monkeypatch, cols, pattern):
+    from rich.cells import cell_len
+
+    from reverse_api.repl import transcript, view
+
+    _st, t, _view, b = session
+    monkeypatch.setattr(view, "width", lambda: cols)
+    monkeypatch.setattr(transcript, "width", lambda: cols)
+    LedgerUI(b).tool_start("Grep", {"pattern": pattern})
+    lines = [line for line in plain(t).splitlines() if line.strip()]
+    assert len(lines) == 1 and cell_len(lines[0]) <= cols, (cols, lines)
+    assert "中文搜索" in lines[0] and lines[0].endswith("…")
+
+
+def test_short_step_and_truncated_wide_step_link(session, tmp_path, monkeypatch):
+    from rich.cells import cell_len
+
+    from reverse_api.repl import transcript, view
+
+    _st, t, ledger, b = session
+    monkeypatch.setattr(view, "width", lambda: 60)
+    monkeypatch.setattr(transcript, "width", lambda: 60)
+    LedgerUI(b).tool_start("Grep", {"pattern": "中文搜索"})
+    assert plain(t).rstrip().endswith("中文搜索")
+    t.clear()
+    opened = []
+    t.on_link = opened.append
+    path = tmp_path / ("中文文件" * 15 + ".py")
+    ledger.step("read", path.name, "read", path=path)
+    rows = [line for line in plain(t).splitlines() if line.strip()]
+    assert len(rows) == 1 and cell_len(rows[0]) <= 60 and rows[0].endswith("…")
+    handler = next(fragment[2] for line in t.lines() for fragment in line if len(fragment) == 3)
+    handler(MagicMock(event_type=MouseEventType.MOUSE_UP))
+    assert opened == [path.as_uri()]
+
+
 def test_an_engineer_run_in_the_session_names_only_its_copy(session, tmp_path, monkeypatch):
 
     _st, t, _view, b = session
