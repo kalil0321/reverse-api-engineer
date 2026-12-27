@@ -12,6 +12,8 @@
 
 # Reverse API Engineer
 
+> 🌐 **English** · [Türkçe](README.tr.md)
+
 > **Turn websites into APIs.** Browse (or let an agent browse), and get a clean, typed client for the endpoints the site actually uses.
 
 <p align="center">
