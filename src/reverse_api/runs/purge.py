@@ -130,6 +130,7 @@ class Plan:
     runs: dict[str, Trace] = field(default_factory=dict)
     others: dict[Path, set[str]] = field(default_factory=dict)
     kept: set[Path] = field(default_factory=set)
+    missing: set[Path] = field(default_factory=set)
     going: set[str] = field(default_factory=set)
     known: set[str] = field(default_factory=set)
     saved: dict[Path, Identity] = field(default_factory=dict)
@@ -246,7 +247,13 @@ def discover(runs: Runs, ids: tuple[str, ...], only: Path | None, clients: bool,
         if not only:
             roots.update(bases)
     for root in roots - {home}:
-        checked(root)
+        try:
+            checked(root)
+        except (FileNotFoundError, NotADirectoryError):
+            if root == only:
+                raise
+            plan.missing.add(root)
+    roots -= plan.missing
     if not only and not ids and (configured := context.config_manager.get("output_dir")):
         roots.add(real(configured))
     for root in roots:
