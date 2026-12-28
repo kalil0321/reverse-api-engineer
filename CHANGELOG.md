@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-28
+
 ### Added
 - `check --timeout SECONDS` limits how long a client may compile and run: 600 seconds by default.
 - `check` follows nested fields and flags text that becomes identical across a list.
@@ -133,6 +135,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The terminal now recognizes `.post0` and `.post0.dev1` as newer than the release they follow (#324).
 - `list` and `show` still display saved runs when the working directory or a local scripts folder is missing or unreadable.
 - Sync retries failed deletions, updates copies of recreated files and keeps the local copy if it cannot check the source (#314).
+- Closing the terminal, a kill or a hurried second `ctrl+c` no longer loses a run that is being saved, and leaving ends an `agent-browser` installation instead of waiting for it.
+- Two processes that work on the same run at once both keep what they add to its cost, tokens and conversations (#353, #356).
+- `list` and `show` no longer fail when a run's folder has become a file (#318), nor does `run`, and keep a run's details when its files cannot be listed (#344).
+- `list --search`, `--model` and `run` match text whatever its case, in any alphabet (#347). `list --mode` takes every mode the history holds and names them when it is given another (#352), and `list` says so when its filters leave no run (#310).
+- Captures made with Playwright's browser are readable by your user alone too (#304), and an oversized DevTools message can no longer fill the memory (#303).
+- The secret scan catches a credential written with escaped quotes (#277) or under a percent-encoded name (#351).
+- Reports read totals with thousands separators (#325), the count of pages on Chinese sites (#294) and files that PowerShell saves in UTF-16 (#349).
+- `check` recognizes field names in other languages (#345) and refuses a damaged count kept from an earlier check (#328).
+- `batch` reads a line that holds Unicode line separators (#322), and treats an invalid cost as unknown (#296).
+- In a session, wide characters no longer break the lines (#343), the model stays visible beside a long target (#348), a cut preview counts every hidden line (#340), code keeps its spaces after a flag (#341), a run's duration survives timestamps of several time zones (#350), and a link with a space opens (#354).
+- Square brackets in a name or a message no longer break the terminal's status lines (#305).
+- Ollama on an IPv6 address of this machine is reached (#323).
+- Cursor errors no longer carry a stack trace (#306).
+- `--json-stream` no longer fails with an SDK whose interface shows no reasoning (#274).
+- A silence limit too large to be a number falls back to its default (#295), and a run id ending in a line break is refused (#309).
 
 ## [0.19.0] - 2026-12-23
 
