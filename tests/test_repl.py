@@ -2721,6 +2721,44 @@ class TestEngineerTarget:
         runs.menus.set_mode("agent")
         assert "jobs1" not in self.seam(runs) and runs.menus.placeholder().startswith("describe the API")
 
+    @pytest.mark.parametrize("cols", [60, 80, 120])
+    @pytest.mark.parametrize(
+        "prompt", ["列出所有公开岗位" * 22, "jobs 岗位 Tokyo 東京 " * 20, "list local metadata " * 20], ids=["Chinese", "mixed", "ASCII"]
+    )
+    @pytest.mark.parametrize("run_id", ["jobs1", "jobs1-" + "x" * 58], ids=["short-id", "long-id"])
+    def test_wide_target_prompt_keeps_model_on_the_visible_seam(self, runs, monkeypatch, cols, prompt, run_id):
+        from prompt_toolkit.application import Application
+        from prompt_toolkit.application.current import set_app
+        from prompt_toolkit.input.base import DummyInput
+        from prompt_toolkit.layout import FormattedTextControl, Layout, Window
+        from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+        from prompt_toolkit.layout.screen import Screen, WritePosition
+        from prompt_toolkit.output.base import DummyOutput
+        from prompt_toolkit.utils import get_cwidth
+
+        from reverse_api.paths import is_run_id
+        from reverse_api.repl import bar
+
+        assert is_run_id(run_id)
+        runs.menus.set_mode("engineer")
+        runs.st.engineer_target = (run_id, prompt)
+        monkeypatch.setattr(bar, "width", lambda: cols)
+        window = Window(FormattedTextControl(runs.view.bar.seam), height=1, wrap_lines=False)
+        app = Application(layout=Layout(window), input=DummyInput(), output=DummyOutput())
+        screen = Screen()
+        with set_app(app):
+            window.write_to_screen(screen, MouseHandlers(), WritePosition(0, 0, cols, 1), "", False, None)
+        visible = "".join(screen.data_buffer[0][x].char for x in range(cols))
+        assert "engineer · jobs1" in visible
+        if run_id == "jobs1" or cols == 120:
+            assert f"engineer · {run_id} " in visible
+        else:
+            assert run_id not in visible
+        assert "sonnet 5.5" in visible
+        assert runs.st.engineer_target == (run_id, prompt)
+        assert "…" in visible
+        assert get_cwidth(self.seam(runs)) < cols
+
     def test_engineer_lists_the_runs_with_a_har_and_the_choice_holds_until_a_new_capture(self, runs):
         runs.run_command("/engineer")
         assert runs.st.picker is not None and [v for v, _, _ in runs.st.picker.items] == ["jobs1", "nba1"]

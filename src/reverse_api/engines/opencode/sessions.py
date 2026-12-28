@@ -227,21 +227,23 @@ class SessionTracker:
         elif kind == "session.tool.called":
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             tool_input = _dict(data.get("input"))
+            shown = self.engineer._redacted(tool_input)
             if self.engineer._sandbox:
                 self.engineer._tool_inputs[str(data.get("id"))] = tool_input
-            self.engineer.opencode_ui.tool_start(name, tool_input, call_id=str(data.get("id")))
-            self.engineer.message_store.save_tool_start(name, tool_input)
+            self.engineer.opencode_ui.tool_start(name, shown, call_id=str(data.get("id")))
+            self.engineer.message_store.save_tool_start(name, shown)
         elif kind == "session.tool.success":
             if self.engineer._sandbox:
                 self.engineer._sandbox.saved({"content": data.get("content"), "metadata": data.get("metadata")})
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
-            output = content_text(data.get("content"))
+            output = self.engineer._redacted(content_text(data.get("content")))
             self.engineer.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))
             self.engineer.message_store.save_tool_result(name, False, output)
         elif kind == "session.tool.failed":
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             error = _dict(data.get("error"))
             output = redact_urls(str(error.get("message") or content_text(data.get("content")) or "Tool error"))
+            output = self.engineer._redacted(output)
             self.engineer.opencode_ui.tool_result(name, True, output, call_id=str(data.get("id")))
             self.engineer.message_store.save_tool_result(name, True, output)
         elif kind == "session.usage.updated":

@@ -184,7 +184,7 @@ class HermesEngineer(BaseEngineer):
     # ------------------------------------------------------------------ render
 
     def _flush_narrative(self) -> None:
-        text = "".join(self._narrative).strip()
+        text = self._redacted("".join(self._narrative)).strip()
         self._narrative = []
         if not text:
             return
@@ -209,14 +209,14 @@ class HermesEngineer(BaseEngineer):
         if kind == "tool_use":
             self._flush_narrative()
             name = str(event.get("name") or "tool")
-            raw_input = event.get("input")
+            raw_input = self._redacted(event.get("input"))
             self.ui.tool_start(name, raw_input if isinstance(raw_input, dict) else {})
             self.message_store.save_tool_start(name, raw_input if isinstance(raw_input, dict) else {})
             return False, None
         if kind == "tool_result":
             name = str(event.get("name") or "tool")
             output = event.get("output")
-            text = output if isinstance(output, str) else None
+            text = self._redacted(output) if isinstance(output, str) else None
             is_error = bool(event.get("is_error"))
             self.ui.tool_result(name, is_error=is_error, output=text)
             self.message_store.save_tool_result(name, is_error=is_error, output=text)
@@ -324,8 +324,9 @@ class HermesEngineer(BaseEngineer):
                 except asyncio.CancelledError:
                     pass
 
-        extra = stderr_acc.decode("utf-8", errors="replace").strip()
+        extra = self._redacted(stderr_acc.decode("utf-8", errors="replace")).strip()
         if error:
+            error = self._redacted(error)
             return {"error": f"{error}\n{extra}" if extra else error}
         if not saw_result and "unrecognized arguments" in extra:
             return {"error": outdated_hermes_message()}

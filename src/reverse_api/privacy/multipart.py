@@ -31,8 +31,8 @@ def unfinished(text: str) -> re.Pattern[str] | None:
     return None
 
 
-def masked_form(text: str, hide: Callable[[str, str], str], mime: str = "") -> str:
-    """Use the declared boundary in a recording, or the first delimiter in a printed form."""
+def masked_form(text: str, hide: Callable[[str, str], str], mime: str = "", fields: list[tuple[str, str]] | None = None) -> str:
+    """Use the declared boundary in a recording, or the first delimiter in a printed form. ``fields`` gets each name and value."""
     if not mime and ("form-data" not in text.lower() or not _DISPOSITION.search(text) or ("\n" not in text and r"\n" not in text)):
         return text
     try:
@@ -68,6 +68,8 @@ def masked_form(text: str, hide: Callable[[str, str], str], mime: str = "") -> s
             ):
                 return WITHHELD
             value = text[sep.end() : end]
+            if fields is not None:
+                fields.append((name, value))
             if names_a_credential(name) or signs_in(name, value):
                 parts.extend((text[kept : sep.end()], hide(value, name)))
                 kept = end

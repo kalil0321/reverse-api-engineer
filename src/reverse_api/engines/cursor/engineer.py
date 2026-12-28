@@ -194,7 +194,7 @@ class CursorEngineer(BaseEngineer):
             status = event.get("status")
             call_id = event.get("callId") or event.get("call_id")
             if status == "running":
-                args = self._cursor_coerce_args(event.get("args"))
+                args = self._redacted(self._cursor_coerce_args(event.get("args")))
                 # Live todo board reflects the latest snapshot on every delta;
                 # this is a TUI-only render and never reaches the json-stream.
                 self._cursor_emit_todo_ui(name, args)
@@ -222,7 +222,7 @@ class CursorEngineer(BaseEngineer):
                 name = self._cursor_mcp_names.pop(call_id, name) if call_id else name
                 res = event.get("result")
                 is_err = status == "error" or call_failed(res)
-                out = str(res) if res is not None else None
+                out = self._redacted(str(res)) if res is not None else None
                 self.ui.tool_result(name, is_err, out, call_id=call_id)
                 self.message_store.save_tool_result(name, is_err, out)
                 if call_id:

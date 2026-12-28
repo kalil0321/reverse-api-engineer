@@ -6,6 +6,8 @@ import time
 from typing import TYPE_CHECKING
 
 from prompt_toolkit.formatted_text import FormattedText
+from rich.cells import cell_len
+from rich.text import Text
 
 from .state import EFFORTS
 from .style import (
@@ -25,7 +27,7 @@ from .style import (
     PINK,
     width,
 )
-from .text import first_words, money
+from .text import money
 
 if TYPE_CHECKING:
     from .view import LedgerView
@@ -75,20 +77,31 @@ class InputBar:
         In engineer mode the run it works on follows the mode, unless another run is open.
         """
         st = self.view.st
+        columns = width()
         left = [(f"fg:{HAIRLINE}", " ┄┄ "), (f"fg:{st.accent} italic", st.mode), ("", " ")]
         right = [("", " "), (f"fg:{INK_SOFT}", st.live_model_label), (f"fg:{HAIRLINE}", " ┄┄")]
-        used = sum(len(t) for _, t in left) + sum(len(t) for _, t in right)
+        used = sum(cell_len(t) for _, t in left + right)
         target = st.engineer_target
         other_run_open = st.run_open and st.run_id is not None and st.run_id != (target[0] if target else None)
         if st.mode == "engineer" and not other_run_open:
             if target is None:
                 about = [(f"fg:{DIM}", "· no run with a HAR yet ")]
             else:
-                room = width() - used - len(target[0]) - 8
-                prompt = first_words(target[1], room) if room >= 12 else ""
-                about = [(f"fg:{DIM}", f"· {target[0]} "), (f"fg:{INK_SOFT}", f"{prompt} " if prompt else "")]
-            left, used = left + about, used + sum(len(t) for _, t in about)
-        return left + [(f"fg:{HAIRLINE}", "┄" * max(1, width() - used - 1))] + right
+                # Reserve the target separator, a hairline cell and the final unused column.
+                id_room = columns - used - 5
+                about = []
+                if id_room > 0:
+                    run_id = Text(target[0])
+                    run_id.truncate(id_room, overflow="ellipsis")
+                    room = columns - used - cell_len(run_id.plain) - 8
+                    prompt = ""
+                    if room >= 12:
+                        preview = Text(" ".join(target[1].split()))
+                        preview.truncate(room, overflow="ellipsis")
+                        prompt = preview.plain
+                    about = [(f"fg:{DIM}", f"· {run_id.plain} "), (f"fg:{INK_SOFT}", f"{prompt} " if prompt else "")]
+            left, used = left + about, used + sum(cell_len(t) for _, t in about)
+        return left + [(f"fg:{HAIRLINE}", "┄" * max(1, columns - used - 1))] + right
 
     def seam_under(self) -> list[tuple[str, str]]:
         return [(f"fg:{HAIRLINE}", " " + "┄" * (width() - 2))]

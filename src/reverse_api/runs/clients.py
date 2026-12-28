@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -61,6 +62,11 @@ def skip_sync_path(relative_path: Path) -> bool:
     return name.endswith(".tmp") or ".tmp." in name or (name.startswith(".") and name.endswith(".swp")) or name.startswith("~")
 
 
+def history_search_key(value: str) -> str:
+    """Match canonical Unicode spellings without changing the saved text or paths."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+
+
 def resolve_run(identifier: str, session_manager: SessionManager, *, interactive: bool = True) -> dict:
     """The run with this ID, or the one whose prompt or folder name matches. Raises a ClickException when none does,
     or when several do and nobody can be asked."""
@@ -72,16 +78,17 @@ def resolve_run(identifier: str, session_manager: SessionManager, *, interactive
         return run
 
     # 2. Fuzzy match against prompt and folder names
-    identifier_lower = identifier.lower()
+    identifier_lower = identifier.lower()  # Keep the existing ASCII run_id match.
+    needle = history_search_key(identifier)
     matches = []
     for run in session_manager.history:
-        prompt = (run.get("prompt") or "").lower()
+        prompt = history_search_key(run.get("prompt") or "")
         run_id = run.get("run_id", "")
         # Also check the script folder name from paths
         script_path = run.get("paths", {}).get("script_path", "")
         folder_name = Path(script_path).parent.name if script_path else ""
 
-        if identifier_lower in prompt or identifier_lower in folder_name.lower() or identifier_lower in run_id:
+        if needle in prompt or needle in history_search_key(folder_name) or identifier_lower in run_id:
             matches.append(run)
 
     if not matches:
