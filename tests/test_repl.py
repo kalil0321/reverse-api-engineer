@@ -3172,6 +3172,46 @@ class TestReviewedSession:
         view.out(markup)
         assert "jobs" in plain(t) and "]=open" not in plain(t)
 
+    @pytest.mark.parametrize(
+        ("url", "expected_target"),
+        [
+            ("https://example.com/search?q=hello world", "https://example.com/search?q=hello%20world"),
+            ("https://example.com/a on red", "https://example.com/a%20on%20red"),
+            ("https://example.com/a\nb", "https://example.com/a%0Ab"),
+            ("https://example.com/a\u00a0bold", "https://example.com/a%C2%A0bold"),
+        ],
+    )
+    def test_links_with_whitespace_stay_clickable_and_unformatted(self, url, expected_target):
+        import io
+
+        from rich.console import Console
+        from rich.text import Text
+
+        from reverse_api.repl.text import link
+
+        buf = io.StringIO()
+        Console(file=buf, force_terminal=True, color_system="truecolor").print(Text.from_markup(link("click", url)), end="")
+        rendered = buf.getvalue()
+        assert f";{expected_target}\x1b\\click\x1b]8;;\x1b\\" in rendered
+        assert "\x1b[1m" not in rendered and "\x1b[41m" not in rendered
+
+    def test_links_encode_control_characters_without_double_encoding(self):
+        import io
+
+        from rich.console import Console
+        from rich.text import Text
+
+        from reverse_api.repl.text import link
+
+        url = "https://example.com/p?a=1%202&x=\x1b\\ok\x07\x9c#top"
+        markup = link("click", url)
+        assert "%1B" in markup and "%07" in markup and "%C2%9C" in markup
+        assert "a=1%202&x=" in markup
+        buf = io.StringIO()
+        Console(file=buf, force_terminal=True, color_system="truecolor").print(Text.from_markup(markup), end="")
+        rendered = buf.getvalue()
+        assert ";https://example.com/p?a=1%202&x=%1B\\ok%07%C2%9C#top\x1b\\click\x1b]8;;\x1b\\" in rendered
+
     def test_reasoning_keeps_dunder_names(self):
         from reverse_api.repl.text import strip_markdown
 

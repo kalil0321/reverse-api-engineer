@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from rich.markup import escape
 from rich.table import Table
@@ -47,13 +48,17 @@ def escape_partial(text: str) -> str:
     return text + "\n```" if text.count("```") % 2 else text
 
 
+_LINK_UNSAFE = re.compile(r"[\x00-\x20\x7f-\x9f\[\]\s]")
+
+
 def link(text: str, target: Path | str) -> str:
     """Clickable text; a relative path has no file URI, so it stays plain."""
     if isinstance(target, Path):
         if not target.is_absolute():
             return escape(text)
         target = target.as_uri()
-    return f"[link={target.replace('[', '%5B').replace(']', '%5D')}]{escape(text)}[/link]"
+    safe = _LINK_UNSAFE.sub(lambda m: quote(m.group(0), safe=""), target)
+    return f"[link={safe}]{escape(text)}[/link]"
 
 
 def hanging(mark: Text, body: Text, margin: int) -> Table:
