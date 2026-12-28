@@ -119,7 +119,7 @@ def _describe(plan: Plan, profiles: list[Path], clients: bool, dry_run: bool, co
     for path in sorted(plan.kept):
         console.print(f"kept, may still be in use or the history does not say it is all rae's: {escape(str(path))}", soft_wrap=True)
     for path in sorted(plan.missing):
-        console.print(f"folder not found, nothing to remove there: {escape(str(path))}", soft_wrap=True)
+        console.print(f"folder not found, its runs stay: {escape(str(path))}", soft_wrap=True)
     for sdk in copies:
         if " in " in sdk:
             console.print(f"a copy stays with {escape(sdk)}", soft_wrap=True)
