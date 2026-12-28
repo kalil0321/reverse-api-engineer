@@ -66,7 +66,7 @@ export function ContactForm() {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const message = String(data.get('message')).trim();
-    if (!message) return setError('Please describe what you’d like to run.');
+    if (!message) return setError('Please name the website and describe the task.');
     setSending(true);
     setError('');
     try {
@@ -108,7 +108,7 @@ export function ContactForm() {
       <label className="block font-medium">
         Your use case
         <textarea name="message" required maxLength={2000} rows={4} aria-describedby="privacy"
-          placeholder="I’d like to sync our inventory every morning and know if the sync fails."
+          placeholder="I’d like to sync stock levels from supplier.example to our store every morning."
           className={`${fields} min-h-24 resize-y`} />
       </label>
       <p id="privacy" className="-mt-3 text-xs leading-relaxed text-ink-soft">
