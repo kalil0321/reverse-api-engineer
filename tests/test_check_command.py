@@ -376,6 +376,17 @@ def test_a_client_that_prints_a_table_is_pointed_to_its_json_option(tmp_path):
     assert hint not in _judge(ran, (), False)["error"]
 
 
+@pytest.mark.parametrize("tag", ["[1/3]", "[*]", "[+]", "[page 1]", "[INFO]:", "[2026-12-28 10:00:00,123]", "[12:00:01] [INFO]"])
+def test_progress_after_a_tag_in_brackets_does_not_hide_the_answer(client, tag):
+    answer = json.dumps(JOBS, indent=2)
+    code, result = client(f"{tag} Fetching jobs\n{answer}\n{tag} Done")
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+    # A list cut short, or with more behind it, is no log line.
+    for broken in (f"{tag} Fetching jobs\n{answer[:-1]}", f"{tag} Fetching jobs\n[1, 2]\n[3, 4] trailing"):
+        code, result = client(broken)
+        assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")
+
+
 def test_a_client_that_prints_text_is_told_how_to_print_json(client, tmp_path):
     code, result = client("Found 10 jobs")
     assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")

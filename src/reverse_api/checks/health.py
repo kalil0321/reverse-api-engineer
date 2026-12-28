@@ -18,6 +18,8 @@ _ID_KEYS = ("id", "url", "link", "href", "slug", "key", "sku")
 _MAX_NEW = 20
 SHAPE_VERSION = 3
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z_-]*\d?")
+# What a log line starts with, and some of its text: "[1/3] Fetching", "[*] Done", "[2026-01-01 10:00:00]: Started".
+_LOG_TAG_RE = re.compile(r"""\[[^\[\]{}"\n]+\]:?[ \t]+[^\s,\]}]""")
 
 
 @lru_cache(maxsize=1)  # the same output is read for its items, its errors and what stands beside the items
@@ -38,6 +40,8 @@ def _json_in(output: str) -> Any:
         try:
             value, end = decoder.raw_decode(output, start.end())
         except (ValueError, RecursionError):
+            if _LOG_TAG_RE.match(output, start.end()):
+                continue
             return None
         if not line_end.match(output, end):
             return None
