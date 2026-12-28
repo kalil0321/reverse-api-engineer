@@ -15,6 +15,8 @@ _PASSWORD_NAME_RE = re.compile(
     rf"{_COMMON_NAME_RE.pattern}|(?:^|[_-]|user|login|txt)(?:pass|pwd|pw|psw|pswd|mdp|clave|senha|has[lł]o|heslo|passord|parola|[sş]ifre)$"
     r"|mot[_-]?de[_-]?passe|passwort|kennwort|contrase[nñ]a|wachtwoord|adgangskode|l[oö]senord|salasana|jelsz[oó]"
 )
+# Also a key, a word or a cipher in their languages.
+_AMBIGUOUS_NAME_RE = re.compile(r"(?i)(?:clave|parola|has[lł]o|heslo|[sş]ifre)$")
 # Where a list goes on, and what tells one record from another: the client needs to see how these work.
 _PAGING_RE = re.compile(r"(?i)(?:next|prev|previous|page|paging|continuation|cursor|scroll|sync|resume|after|before)[_-]?\w{0,16}(?:token|key)$")
 # What a file, a record or a style is filed under.
@@ -149,6 +151,11 @@ def names_a_password(name: str) -> bool:
 def commonly_names_a_password(name: str) -> bool:
     """Whether the name alone tells it, with nothing of a sign-in beside it."""
     return _COMMON_NAME_RE.search(name) is not None
+
+
+def may_name_a_key(name: str) -> bool:
+    """Whether the name of a password is as often that of something else: ``clave`` is a key too."""
+    return _AMBIGUOUS_NAME_RE.search(name) is not None
 
 
 def last_name(name: str) -> str:

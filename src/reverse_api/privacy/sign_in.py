@@ -8,15 +8,16 @@ import json
 import re
 from collections.abc import Iterable, Iterator
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote_plus
 
-from .judging import commonly_names_a_password, holds_value, in_words, last_name, names_a_credential, names_a_password
+from .judging import commonly_names_a_password, holds_value, in_words, last_name, may_name_a_key, names_a_credential, names_a_password
 from .multipart import masked_form
 from .vault import EMAIL_RE, Vault
 
 Pairs = list[tuple[str, str]]
 
 _LONGEST = 100_000
+_MOST_ADDRESSES = 20  # more is an import of other people's accounts
 _FLAG_RE = re.compile(r"(?:has|is|no|show|hide|save|use|forgot|remember|change|reset|needs|requires?)(?=[A-Z_-])")
 _NOT_ONE = frozenset({"", "true", "false", "null", "undefined", "0", "1", "on", "off"})
 _FORM_RE = re.compile(r"[^\s=&]{1,256}=\S*")
@@ -35,6 +36,12 @@ _SIGNS_IN_RE = re.compile(
     r"|magic[_-]?link|otp|connexion|anmeld\w{0,4}|einloggen|inloggen|iniciar[_-]?sesion|acceder|accedi|entrar))(?![a-z])"
 )
 _USER_RE = re.compile(r"(?i)user|login|ident|mail|benutzer|usuario|utente|gebruiker|compte|konto|cuenta|client")
+# Not usuarioId, which any request may carry.
+_USER_NAME_RE = re.compile(r"(?i)(?:user|login|mail|benutzer|usuario|utente|identifiant|uzytkownik|kullanici)(?!.*id$)")
+# The name a value stands under, right before it: ``"plan": "``, ``plan: "``, ``plan="``, ``<plan>``.
+_NAMED_RE = re.compile(
+    r"""([\w$.\[\]-]{1,64})\\{0,7}["']?\s{0,8}[:=]\s{0,8}\\{0,7}["']$|<(?:[\w-]{1,64}:)?([\w.-]{1,64})(?:\s[^<>]*)?>(?:<!\[CDATA\[)?$"""
+)
 _METHOD_NAMES = frozenset({"method", "action", "operation", "operationname", "op", "cmd", "command"})
 _PATH_RE = re.compile(r"(?:https?:)?//(?P<path>(?P<host>[^/?#\s]{1,253})[^?#\s]{0,2000})")
 # What follows an address in a list, where nothing has a name: ``["ada@site.example", "the password"]``.
@@ -135,10 +142,15 @@ def printed(text: str) -> Iterator[tuple[Pairs, str]]:
 
 
 def without_password(body: str, password: str, stand_in: str) -> str:
-    """The body of a sign-in without its password, where no name stands right before it: in a list, in an element."""
+    """The body of a sign-in without its password, where it stands under no other name: in a list, in an element."""
     held = re.escape(json.dumps(password, ensure_ascii=False)[1:-1])
-    around = rf"""(?:(?<=[>"'])|(?<=%22)){held}(?=\\{{0,7}}["'](?!\s{{0,4}}:)|</|(?:%5[Cc]){{0,7}}%22(?!%3[Aa]))"""
-    return re.sub(around, stand_in, body)
+    around = rf"""(?:(?<=[>"'\[])|(?<=%22)){held}(?=\\{{0,7}}["'](?!\s{{0,4}}:)|</|\]\]>|(?:%5[Cc]){{0,7}}%22(?!%3[Aa]))"""
+
+    def hidden(found: re.Match[str]) -> str:
+        named = _NAMED_RE.search(unquote_plus(body[max(found.start() - 300, 0) : found.start()]))
+        return stand_in if named is None or names_a_password(last_name(named[1] or named[2])) else found[0]
+
+    return re.sub(around, hidden, body)
 
 
 class SignIns:
@@ -155,9 +167,16 @@ class SignIns:
         methods = [value[:200] for name, value in fields if name.lower() in _METHOD_NAMES]
         at_sign_in = any(_SIGNS_IN_RE.search(in_words(text)) for text in [place["path"] if place else "", *methods])
         addresses = [(name, address) for name, value in fields if "@" in value and EMAIL_RE.fullmatch(address := value.strip())]
+        if len({address for _, address in addresses}) > _MOST_ADDRESSES:
+            addresses = []
         passwords = [(name, value) for name, value in fields if _is_password(name, value)]
-        if not (at_sign_in or addresses or site in self._sent or any(_USER_RE.search(name) for name, _ in fields)):
-            passwords = [(name, value) for name, value in passwords if commonly_names_a_password(last_name(name))]
+        user = at_sign_in or bool(addresses) or any(_USER_NAME_RE.search(name) for name, _ in fields)
+        customer = user or site in self._sent or any(_USER_RE.search(name) for name, _ in fields)
+        passwords = [
+            (name, value)
+            for name, value in passwords
+            if commonly_names_a_password(last := last_name(name)) or (user if may_name_a_key(last) else customer)
+        ]
         if at_sign_in and not passwords:
             passwords = [("password", value) for name, value in fields if name == _NEXT and _may_come_next(value)]
         for name, value in passwords:

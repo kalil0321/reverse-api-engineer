@@ -128,6 +128,21 @@ def test_an_address_alone_signs_in_where_the_site_does(masker, path):
     assert email not in json.dumps(shown(masker, sent_to(f"https://www.shop.test{path}", {"email": email}), answered({"hello": email})))
 
 
+def test_a_common_word_stays_under_another_name(masker):
+    body = {"pass": "monthly", "renewalPeriod": "monthly", "user": address(), "tags": [{"plan": "monthly"}]}
+    sent = json.loads(shown(masker, sent_to(LOGIN, body))[0]["request"]["postData"]["text"])
+    assert STAND_IN_RE.fullmatch(sent["pass"]) and sent["renewalPeriod"] == sent["tags"][0]["plan"] == "monthly"
+    element = "<a><password><![CDATA[monthly]]></password><plan>monthly</plan></a>"
+    xml = shown(masker, sent_to(LOGIN, element, "text/xml"))[0]["request"]["postData"]["text"]
+    assert "<plan>monthly</plan>" in xml and "[monthly]" not in xml
+
+
+def test_an_import_of_accounts_is_no_sign_in(masker):
+    people = [{"email": f"{word()}{at}@site.test"} for at in range(300)]
+    request = sent_to("https://www.shop.test/api/import", {"password": word(5), "people": people})
+    assert json.loads(shown(masker, request)[0]["request"]["postData"]["text"])["people"] == people
+
+
 def test_a_basic_header_teaches_what_it_holds(masker):
     email, password = address(), word(5)
     request = sent_to("https://www.shop.test/api", "")
@@ -139,12 +154,13 @@ def test_a_basic_header_teaches_what_it_holds(masker):
     ("/contact", {"email": "{}", "message": "hello"}), ("/team/invite", {"email": "{}", "role": "viewer"}), ("/rows", ["{}", "viewer"]),
     ("/catalog_in_stock", {"supplier": "{}"}), ("/designing", {"owner": "{}"}), ("/authors", {"email": "{}"}), ("/login", ["/dashboard", "fr"]),
     ("/graphql", {"query": '{{ user(email: "{}") {{ id }} }}'}), ("/productos", {"clave": "tornillo"}), ("/passes", {"seasonPass": "monthly"}),
+    ("/reportes", {"clienteId": 7, "usuarioId": 8, "columnas": [{"clave": "tornillo"}]}), ("/carrito", {"productoId": 12345678}),
     ("/labels", {"passwort": "Passwort eingeben"}), ("/orders", "<order><email>{}</email><note>blue</note></order>"),
 ])
 def test_what_is_no_sign_in_stays(masker, path, body):
     email = address()
     body = (body if isinstance(body, str) else json.dumps(body)).replace("{}", email).replace("{{", "{").replace("}}", "}")
-    people = answered([{"email": email, "plan": "monthly", "part": "tornillo", "role": "viewer"}])
+    people = answered([{"email": email, "plan": "monthly", "part": "tornillo", "role": "viewer", "clave": 12345678}])
     assert not STAND_IN_RE.search(json.dumps(shown(masker, sent_to(f"https://www.shop.test{path}", body), people)))
 
 

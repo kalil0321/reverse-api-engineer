@@ -15,7 +15,9 @@ from urllib.parse import unquote_plus
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
 from .json_lines import in_its_lines
 from .judging import (
+    commonly_names_a_password,
     holds_value,
+    in_words,
     is_code,
     is_generated,
     is_literal,
@@ -340,7 +342,8 @@ class Masker:
 
     def _hidden_number(self, name: str, value: str, literal: bool = False) -> str | None:
         """The stand-in for a number such as a PIN, under a credential's name."""
-        is_one = is_saved_credential(name, value) and (is_code(name, value) or not (literal or len(value) < 6))
+        named = names_a_credential(name) or commonly_names_a_password(in_words(name))
+        is_one = named and is_saved_credential(name, value) and (is_code(name, value) or not (literal or len(value) < 6))
         return self.vault.hide(value, name) if is_one or self._signs_in(name, value) else None
 
     def _near(self, match: re.Match[str]) -> str:
