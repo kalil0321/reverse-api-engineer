@@ -97,6 +97,20 @@ def test_a_run_in_two_folders_shows_both_and_keeps_its_line_until_both_are_done(
     assert not client.exists() and context.session_manager.get_run(A)["sdk_session"]["id"]
 
 
+def test_a_folder_that_is_gone_keeps_its_runs_and_no_other(record, project, tmp_path):  # noqa: F811
+    other = tmp_path / "other"
+    _, _, conversation, _ = record(A, other)
+    files = record(B, project)
+    other.rename(tmp_path / "away")
+    assert f"folder not found, its runs stay: {other.resolve()}" in purge("--all", "--clients", "--dry-run")
+    said = purge("--all", "--clients", "--yes", "--json")
+    assert (said["runs"], said["not_found"], said["not_removed"]) == ([B], [str(other.resolve())], [])
+    assert conversation.exists() and not any(path.exists() for path in files)
+    assert [run["run_id"] for run in context.session_manager.history] == [A]
+    (tmp_path / "away").rename(other)
+    assert purge("--all", "--clients", "--yes", "--json")["runs"] == [A] and not conversation.exists()
+
+
 def test_a_run_of_its_own_is_no_reopened_one(record, app_dir):  # noqa: F811
     record(A)
     own = record(LATER)

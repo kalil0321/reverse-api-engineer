@@ -130,6 +130,8 @@ class Plan:
     runs: dict[str, Trace] = field(default_factory=dict)
     others: dict[Path, set[str]] = field(default_factory=dict)
     kept: set[Path] = field(default_factory=set)
+    missing: set[Path] = field(default_factory=set)
+    away: set[str] = field(default_factory=set)
     going: set[str] = field(default_factory=set)
     known: set[str] = field(default_factory=set)
     saved: dict[Path, Identity] = field(default_factory=dict)
@@ -190,6 +192,9 @@ def _select(plan: Plan, runs: Runs, only: Path | None, clients: bool, cutoff: fl
             owners[key(run, session)].add(rid)
     forgotten: dict[tuple[str, str], set[str]] = defaultdict(set)
     for rid, trace in list(plan.runs.items()):
+        if rid in plan.away:
+            del plan.runs[rid]
+            continue
         run = runs.get(rid, {})
         free = available(run_lock(rid))
         if free is False or rid in plan.going:
@@ -231,22 +236,34 @@ def _select(plan: Plan, runs: Runs, only: Path | None, clients: bool, cutoff: fl
             forgotten[key(run, session)].add(rid)
 
 
+def _set_aside(plan: Plan, used: dict[str, set[Path]], roots: set[Path], named: bool) -> None:
+    """Leaves whole the runs of a folder that is gone: it may be on a disk that is not plugged in."""
+    for root in sorted(roots):
+        try:
+            checked(root)
+        except (FileNotFoundError, NotADirectoryError):
+            if named:
+                raise
+            plan.missing.add(root)
+    plan.away = {rid for rid, bases in used.items() if bases & plan.missing}
+
+
 def discover(runs: Runs, ids: tuple[str, ...], only: Path | None, clients: bool, cutoff: float | None) -> Plan:
     plan = Plan()
     home = app_dir() / "runs"
     locations = {rid: _locations(run) for rid, run in runs.items() if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rid)}
-    roots = {only or home}
+    roots, used = {only or home}, {}
     for rid, paths in locations.items():
         if ids and rid not in ids:
             continue
         bases = set(paths.values()) | {base for s in sessions(runs[rid]) if (base := _base(s))}
         if only and only not in (bases or {home}):
             continue
-        plan.runs[rid] = Trace()
+        plan.runs[rid], used[rid] = Trace(), bases
         if not only:
             roots.update(bases)
-    for root in roots - {home}:
-        checked(root)
+    _set_aside(plan, used, roots - {home}, bool(only or ids))
+    roots -= plan.missing
     if not only and not ids and (configured := context.config_manager.get("output_dir")):
         roots.add(real(configured))
     for root in roots:

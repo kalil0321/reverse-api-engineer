@@ -118,6 +118,8 @@ def _describe(plan: Plan, profiles: list[Path], clients: bool, dry_run: bool, co
         console.print("nothing to remove")
     for path in sorted(plan.kept):
         console.print(f"kept, may still be in use or the history does not say it is all rae's: {escape(str(path))}", soft_wrap=True)
+    for path in sorted(plan.missing):
+        console.print(f"folder not found, its runs stay: {escape(str(path))}", soft_wrap=True)
     for sdk in copies:
         if " in " in sdk:
             console.print(f"a copy stays with {escape(sdk)}", soft_wrap=True)
@@ -215,7 +217,8 @@ def _report(plan: Plan, result: Result, copies: list[str], profile: bool, named:
             "files": sorted(str(path) for rid in result.runs for path in plan.runs[rid].files),
             "kept_history": [rid for rid in result.runs if plan.runs[rid].after],
             "sign_ins": profile and not result.errors, "still_running": sorted(plan.going), "not_removed": result.errors,
-            "kept": sorted(map(str, plan.kept)), "conversation_copies": copies, "error": message, "error_kind": kind,
+            "kept": sorted(map(str, plan.kept)), "not_found": sorted(map(str, plan.missing)), "conversation_copies": copies,
+            "error": message, "error_kind": kind,
         }))
     else:
         if plan.going:
