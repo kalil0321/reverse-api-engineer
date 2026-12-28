@@ -283,6 +283,38 @@ def test_an_update_saved_by_another_process_survives_a_later_save(tmp_path):
     assert saved["r"]["usage"] == {"input_tokens": 5} and saved["r"]["paths"] == {"script_path": "client.py"}
 
 
+@pytest.mark.parametrize("removed", [False, True], ids=["updated", "removed"])
+def test_update_run_uses_the_history_at_lock_acquisition(history_path, monkeypatch, removed):
+    """Another writer finishes after update_run starts but before it acquires the lock."""
+    from reverse_api.system import processes
+
+    writer = SessionManager(history_path)
+    writer.add_run("r", "original", model="old", usage={"input_tokens": 1}, paths={"script_path": "old.py"})
+    other = SessionManager(history_path)
+    held_lock = processes.held_lock
+
+    def finish_other_write(lock):
+        monkeypatch.setattr(processes, "held_lock", held_lock)
+        if removed:
+            history_path.write_text("[]", encoding="utf-8")
+        else:
+            other.update_run("r", model="new", usage={"input_tokens": 5}, paths={"script_path": "new.py"})
+        return held_lock(lock)
+
+    monkeypatch.setattr(processes, "held_lock", finish_other_write)
+    writer.update_run("r", usage={"output_tokens": 2}, paths={"har_dir": "har"})
+
+    saved = SessionManager(history_path)
+    assert writer.history == saved.history
+    if removed:
+        assert saved.history == []
+    else:
+        run = saved.get_run("r")
+        assert run["model"] == "new"
+        assert run["usage"] == {"input_tokens": 5, "output_tokens": 2}
+        assert run["paths"] == {"script_path": "new.py", "har_dir": "har"}
+
+
 def test_runs_gone_from_the_file_do_not_come_back(tmp_path):
     path = tmp_path / "history.json"
     sm = SessionManager(path)
@@ -409,8 +441,11 @@ def test_a_save_that_fails_keeps_the_update_for_the_next(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "replace", fail_once)
     with pytest.raises(OSError):
         manager.update_run("r", paths={"script_path": None})
+    SessionManager(path).update_run("r", prompt="edited elsewhere")
     manager.save()
-    assert json.loads(path.read_text())[0]["paths"] == {"script_path": None}
+    (saved,) = json.loads(path.read_text())
+    assert saved["paths"] == {"script_path": None}
+    assert saved["prompt"] == "edited elsewhere"
 
 
 def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):
