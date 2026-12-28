@@ -10,6 +10,7 @@ from reverse_api.engines import models as model_choices
 from reverse_api.engines.claude import options as claude_options
 from reverse_api.runs import context
 from reverse_api.runs import records as run_records
+from reverse_api.runs.usage import run_totals
 
 
 @pytest.fixture
@@ -284,27 +285,32 @@ class TestCli:
             },
         )
 
-    def test_the_cost_baseline_is_the_session_own_not_the_run_total(self, history):
+    def test_the_cost_baseline_is_the_session_own_not_the_run_total(self):
         resume = {"usage": {"estimated_cost_usd": 5.0}, "sdk_session": {"id": "s-new", "cost": 0.5}}
         assert run_records.resume_point(resume) == ("s-new", 0.5)
         older = {"usage": {"estimated_cost_usd": 1.0}, "sdk_session": {"id": "s-old"}}
         assert run_records.resume_point(older) == ("s-old", 1.0), "sessions saved before they kept their own cost"
-        history.get_run.return_value = {"sdk_session": {"id": "s-new", "cost": 0.5}}
-        run_records.keep_session_cost("r1", 0.5, {"estimated_cost_usd": 0.25})
-        history.update_run.assert_called_once_with(run_id="r1", sdk_session={"id": "s-new", "cost": 0.75})
+        history = context.session_manager
+        history.add_run("r1", "jobs", usage=resume["usage"])
+        history.update_run("r1", sdk_session=resume["sdk_session"])
+        run_records.session_recorder("r1", "engineer", "claude", None, None, resume=resume).usage({"estimated_cost_usd": 0.25})
+        assert history.get_run("r1")["sdk_session"] == {"id": "s-new", "cost": 0.75}
+        assert history.get_run("r1")["usage"]["estimated_cost_usd"] == 5.25
 
-    def test_a_session_with_an_unpriced_turn_keeps_an_unknown_total(self, history):
-        history.get_run.return_value = {"sdk_session": {"id": "s", "cost": 0.5}}
+    def test_a_session_with_an_unpriced_turn_keeps_an_unknown_total(self):
+        history = context.session_manager
+        history.add_run("r1", "jobs")
+        history.update_run("r1", sdk_session={"id": "s", "cost": 0.5})
         unknown = {"estimated_cost_usd": None, "cost": None, "input_tokens": 5}
-        run_records.keep_session_cost("r1", 0.5, unknown)
-        assert history.update_run.call_args.kwargs["sdk_session"]["cost"] is None
+        run_records.session_recorder("r1", "engineer", "claude", None, None, resume=history.get_run("r1")).usage(unknown)
+        assert history.get_run("r1")["sdk_session"]["cost"] is None
         paid = {"estimated_cost_usd": 0.25, "cost": 0.25, "input_tokens": 10}
-        assert run_records.run_totals(unknown, paid) == run_records.run_totals(paid, unknown) == {**unknown, "input_tokens": 15}
+        assert run_totals(unknown, paid) == run_totals(paid, unknown) == {**unknown, "input_tokens": 15}
 
     def test_totals_add_every_counter_of_any_sdk(self):
         before = {"cost": 1.0, "reasoning_tokens": 10, "cache_write_tokens": 3, "input_tokens": 100, "model": "x", "is_estimate": True}
         now = {"cost": 0.25, "reasoning_tokens": 5, "cache_write_tokens": 2, "input_tokens": 50, "model": "x", "is_estimate": True}
-        totals = run_records.run_totals(before, now)
+        totals = run_totals(before, now)
         assert totals == {"cost": 1.25, "reasoning_tokens": 15, "cache_write_tokens": 5, "input_tokens": 150, "model": "x", "is_estimate": True}
 
     def test_a_relative_output_folder_is_saved_absolute(self, history, tmp_path, monkeypatch):

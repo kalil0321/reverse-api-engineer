@@ -2273,7 +2273,7 @@ class TestResume:
         engineer.assert_called_once_with("e1", model=None, output_dir="/runs", resume=engineer_run, max_cost=None)
 
     def test_run_totals_add_up_across_a_resume(self):
-        from reverse_api.runs.records import run_totals as _run_totals
+        from reverse_api.runs.usage import run_totals as _run_totals
 
         before = {"input_tokens": 100, "output_tokens": 10, "estimated_cost_usd": 1.0, "service_tier": "standard"}
         now = {"input_tokens": 50, "output_tokens": 5, "estimated_cost_usd": 0.25}

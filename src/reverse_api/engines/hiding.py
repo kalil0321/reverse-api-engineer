@@ -133,11 +133,11 @@ def _saved_session(engineer: BaseEngineer) -> dict[str, Any]:
 def mark_session(engineer: BaseEngineer, *, hidden: bool) -> None:
     """Keeps on the run's session whether every turn of it hid the credentials."""
     from ..runs import context
+    from ..runs.session import SessionUpdate
 
     session = _saved_session(engineer)
-    if session and bool(session.get("hidden")) is not hidden:
-        changed = {**session, "hidden": True} if hidden else {key: value for key, value in session.items() if key != "hidden"}
-        context.session_manager.update_run(engineer.run_id, sdk_session=changed)
+    if session.get("id") and bool(session.get("hidden")) is not hidden:
+        context.session_manager.update_run(engineer.run_id, sdk_session=SessionUpdate(session, hidden=hidden))
 
 
 def _start(engineer: BaseEngineer, hidden: RunPrivacy) -> None:

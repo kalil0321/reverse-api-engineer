@@ -24,10 +24,7 @@ from .records import (
     capture_path,
     client_paths,
     default_output,
-    keep_session_cost,
     output_for_run,
-    resume_point,
-    run_totals,
     session_recorder,
     session_sdk,
     wants_local_copy,
@@ -172,12 +169,10 @@ def run_engineer(
         from ..engines.base import configured_extras
 
         extras = configured_extras(context.config_manager)
-        resume_session, cost_before = resume_point(resume) if resume else (None, 0.0)
-        # The run keeps what it spent before, its capture included: a re-engineer adds to it.
-        recorded_usage = (run_data or {}).get("usage")
-        spent_before = dict(recorded_usage) if isinstance(recorded_usage, dict) else {}
         options = spec.options(context.config_manager, session_model, resume)
-        on_session = session_recorder(run_id, "engineer", sdk, session_model, output_dir, sandboxed=sandboxed, local_copy=local_copy, options=options)
+        record = session_recorder(
+            run_id, "engineer", sdk, session_model, output_dir, sandboxed=sandboxed, local_copy=local_copy, options=options, resume=resume
+        )
         result = run_reverse_engineering(
             run_id=run_id,
             har_path=har_path,
@@ -193,27 +188,19 @@ def run_engineer(
             json_event_sink=json_event_sink,
             max_cost=max_cost,
             sandboxed=sandboxed,
-            resume_session=resume_session,
-            cost_before=cost_before,
-            on_session=on_session,
+            resume_session=record.resume_session,
+            cost_before=record.cost_before,
+            on_session=record,
             **options,
         )
 
         # A run stopped before its first turn finished has nothing to copy, only what it spent to record.
         if result and result.get("usage") and not result.get("script_path"):
-            context.session_manager.update_run(run_id=run_id, usage=run_totals(spent_before, result["usage"]))
-            keep_session_cost(run_id, cost_before, result["usage"])
+            record.usage(result["usage"])
         if result and result.get("script_path"):
             missing = None if result.get("error") else _missing_client_error(result)
             # Record the result before making the project copy, which can fail.
-            usage = result.get("usage", {})
-            context.session_manager.update_run(
-                run_id=run_id,
-                sdk=sdk,
-                usage=run_totals(spent_before, usage),
-                paths=client_paths(run_id, result, failed=bool(missing)),
-            )
-            keep_session_cost(run_id, cost_before, usage)
+            record.usage(result.get("usage", {}), sdk=sdk, paths=client_paths(run_id, result, failed=bool(missing)))
             if result.get("error"):
                 return result  # no final copy of unfinished files; real-time sync may already have copied some
             if missing:

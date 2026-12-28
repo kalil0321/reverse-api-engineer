@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +11,8 @@ from ..engines.registry import sdk_for
 from ..output.payload import _secret_in_output_error
 from ..paths import _validate_path_component, get_base_output_dir, get_har_dir
 from . import context
-from .session import run_output_dir, with_session
+from .session import SessionUpdate, run_output_dir
+from .usage import is_counter
 
 
 def output_for_run(run: dict[str, Any] | None, output_dir: str | None) -> str | None:
@@ -83,7 +83,8 @@ def resume_point(resume: dict[str, Any]) -> tuple[str, float]:
 def session_recorder(
     run_id: str, mode: str, sdk: str, model: str | None, output_dir: str | None, headless: bool = False,
     sandboxed: bool = False, local_copy: bool | None = None, options: dict[str, Any] | None = None,
-) -> Callable[[str], None]:
+    resume: dict[str, Any] | None = None,
+) -> SessionRecorder:
     """Saves an engine's SDK session on its run as soon as the SDK names it, so even a cut-short run can be resumed.
 
     The session keeps what reopening it needs: its SDK and model, and the output folder, which fixes the
@@ -118,32 +119,32 @@ def session_recorder(
     if headless:
         session["headless"] = True  # a resume keeps its own browser rather than attaching to the user's Chrome
 
-    def record(sid: str) -> None:
-        run = context.session_manager.get_run(run_id) or {}
-        context.session_manager.update_run(run_id=run_id, **with_session(run, {**session, "id": sid, "cost": 0.0}))
-
-    return record
+    return SessionRecorder(run_id, session, resume)
 
 
-def keep_session_cost(run_id: str, cost_before: float, usage: dict[str, Any]) -> None:
-    """Stores the session's own running cost: what a later resume takes off the SDK's whole-session total."""
-    session = (context.session_manager.get_run(run_id) or {}).get("sdk_session")
-    if isinstance(session, dict) and session:
-        spent = usage.get("estimated_cost_usd", 0)
-        cost = None if spent is None or session.get("cost", 0) is None else cost_before + float(spent)
-        context.session_manager.update_run(run_id=run_id, sdk_session={**session, "cost": cost})
+class SessionRecorder:
+    """Keep this stretch's session even when a save brings another session into view."""
 
+    def __init__(self, run_id: str, details: dict[str, Any], resume: dict[str, Any] | None) -> None:
+        self.run_id = run_id
+        self.details = details
+        self.session = (resume or {}).get("sdk_session")
+        self.resume_session: str | None
+        self.resume_session, self.cost_before = resume_point(resume) if resume else (None, 0.0)
+        self.counted: dict[str, Any] = {}
 
-def _counter(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    def __call__(self, sid: str) -> None:
+        # An SDK can reopen a session under a new id, whose cost still counts what the session cost before.
+        self.session = {**self.details, "id": sid, "cost": self.cost_before}
+        context.session_manager.update_run(run_id=self.run_id, sdk_session=self.session)
 
-
-def run_totals(before: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
-    """A resumed run's usage: every counter of this stretch (tokens, costs, whatever the SDK reports) added to the run's."""
-    totals = {**before, **now}
-    for key, value in now.items():
-        if key in ("cost", "estimated_cost_usd") and before.get(key, 0) is None:
-            totals[key] = None
-        elif _counter(value) and _counter(before.get(key)):
-            totals[key] = before[key] + value
-    return totals
+    def usage(self, usage: dict[str, Any], **changes: Any) -> None:
+        """Queue only the part of the SDK's cumulative usage we have not submitted yet."""
+        delta = dict(usage)
+        for key, value in usage.items():
+            if is_counter(value) and is_counter(self.counted.get(key)):
+                delta[key] -= self.counted[key]
+        self.counted.update(usage)
+        if self.session:
+            changes["sdk_session"] = SessionUpdate(self.session, cost_before=self.cost_before, spent=delta.get("estimated_cost_usd", 0))
+        context.session_manager.update_run(run_id=self.run_id, usage_delta=delta, **changes)
