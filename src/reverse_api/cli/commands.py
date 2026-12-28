@@ -197,7 +197,14 @@ JSON output (--json) is a flat array (possibly empty []). An argument that is re
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
 @click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
 @click.option("--limit", "-n", type=Count(), default=None, help="Limit number of results.")
-@click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
+@click.option(
+    "--mode",
+    "-m",
+    # The modes history records (capture.py), plus agent/engineer from older runs.
+    type=click.Choice(["auto", "manual", "chrome-mcp", "agent-browser", "agent", "engineer"], case_sensitive=False),
+    default=None,
+    help="Filter by mode.",
+)
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
 def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, model: str | None, search: str | None) -> None:
