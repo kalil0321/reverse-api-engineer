@@ -19,7 +19,7 @@ from reverse_api.engines.claude.engineer import ClaudeEngineer
 from reverse_api.engines.questions import OTHER_OPTION
 from reverse_api.runs import context
 from reverse_api.runs.session import SessionManager
-from tests.fake_venv import ready_venv
+from tests.fake_venv import failed_client, ready_venv
 
 PROMPT = "get [/api/v1] for [slug]"
 
@@ -412,8 +412,13 @@ def test_a_failed_dependency_install_is_a_clean_error(history, tmp_path, error):
     paths = saved_run(tmp_path / "default", "run1")
     ready_venv(tmp_path / "default/.venv")
     history.add_run("run1", "p", paths=paths)
-    missing = subprocess.CompletedProcess([], 1, stderr="ModuleNotFoundError: No module named 'httpx'\n")
-    with patch("subprocess.run", side_effect=[missing, error]):
+
+    def run(cmd, **kwargs):
+        if "install" in cmd:
+            raise error
+        return failed_client("ModuleNotFoundError: No module named 'httpx'\n", kwargs)
+
+    with patch("subprocess.run", side_effect=run):
         result = CliRunner().invoke(cli.main, ["run", "run1", "--auto-install"])
     assert result.exit_code == 1 and isinstance(result.exception, SystemExit)
     assert "could not install 'httpx'" in result.output
