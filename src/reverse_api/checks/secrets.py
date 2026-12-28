@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from ..privacy.env_lines import ASSIGN_RE, SINGLE, readable, readings, saved_pairs, statements, unescaped
 from ..system.files import names_another
@@ -139,7 +139,7 @@ def _url_secret(url: str) -> str | None:
         if _looks_like_secret(part, _MIN_ENV_VALUE_LEN):
             return part
     for name, _, value in params:
-        if reads_as_credential(name) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN):
+        if reads_as_credential(unquote_plus(name)) and _looks_like_secret(value, _MIN_ENV_VALUE_LEN):
             return value
     return None
 
@@ -462,7 +462,7 @@ def _fields_masked(text: str, secrets: set[str]) -> str:
         pairs = []
         for part in pairs_text.split("&"):
             name, _, value = part.partition("=")
-            if value and reads_as_credential(name):
+            if value and reads_as_credential(unquote_plus(name)):
                 secrets.add(value)
                 part = f"{name}=***"
             pairs.append(part)
