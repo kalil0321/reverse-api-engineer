@@ -1,3 +1,5 @@
+import { RaeLogo } from '@/components/rae-logo';
+
 export default function BannerPage() {
   return (
     <main className="min-h-screen flex items-center justify-center bg-[color-mix(in_oklch,var(--color-ink)_6%,transparent)] p-8">
@@ -15,28 +17,8 @@ export default function BannerPage() {
           className="relative w-full h-full bg-color-mesh overflow-hidden flex items-center justify-center"
         >
           {/* Logo — top-left corner */}
-          <div className="absolute top-10 left-12 flex items-baseline gap-2">
-            <span
-              className="font-display select-none leading-none inline-block italic"
-              style={{
-                fontSize: 56,
-                color: 'var(--color-fd-primary)',
-                fontVariationSettings: "'opsz' 144, 'SOFT' 100, 'WONK' 1",
-              }}
-              aria-hidden="true"
-            >
-              *
-            </span>
-            <span
-              className="font-display italic text-ink leading-none"
-              style={{
-                fontSize: 64,
-                letterSpacing: '-0.05em',
-                fontVariationSettings: "'opsz' 144, 'SOFT' 100, 'WONK' 1",
-              }}
-            >
-              rae
-            </span>
+          <div className="absolute top-10 left-12 flex text-[64px]">
+            <RaeLogo />
           </div>
 
           {/* Ambient asterisks */}

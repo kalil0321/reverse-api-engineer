@@ -8,6 +8,7 @@
     "start": "next start",
     "types:check": "next typegen && tsc --noEmit",
     "lint": "eslint",
+    "contacts:preview": "wrangler d1 execute DB --local --config wrangler.local.jsonc --file migrations/0001_contact.sql && wrangler pages dev out --ip 127.0.0.1 --port 8796 --d1 DB=rae-local --binding LOCAL_CONTACT=1",
     "pages:preview": "next build && wrangler pages dev out --port 8788",
     "pages:deploy": "next build && wrangler pages deploy out"
   },

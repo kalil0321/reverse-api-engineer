@@ -33,6 +33,7 @@ ${docLines}
 - Repository: ${githubUrl}
 - PyPI: ${pypiUrl}
 - License: MIT
+- rae runs locally. [Share a use case for a hosted version](${new URL('/cloud/', siteUrl)}).
 `;
 
   return new NextResponse(body, {

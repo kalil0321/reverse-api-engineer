@@ -33,6 +33,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'weekly',
       priority: 1,
     },
+    { url: absoluteUrl('/cloud/'), priority: 0.5 },
     ...docs,
   ];
 }

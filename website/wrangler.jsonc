@@ -18,5 +18,16 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "reverse-api-engineer",
   "pages_build_output_dir": "./out",
-  "compatibility_date": "2025-11-15"
+  "compatibility_date": "2025-11-15",
+  "env": {
+    "production": {
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "rae-contact-requests",
+          "database_id": "3ba5722a-6a30-465b-b90c-612f3d6bc17a"
+        }
+      ]
+    }
+  }
 }

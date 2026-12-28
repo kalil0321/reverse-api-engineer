@@ -1,3 +1,6 @@
+import Link from 'next/link';
+import { ArrowRightIcon } from 'lucide-react';
+
 const CARDS = [
   {
     id: '001',
@@ -72,6 +75,13 @@ export function BuiltInTheOpen() {
               </div>
             </div>
           ))}
+        </div>
+        <div className="mt-8 flex flex-wrap items-baseline justify-center gap-x-4 gap-y-2 text-center">
+          <p className="font-display text-xl italic tracking-tight">Would you use a hosted version of rae?</p>
+          <Link href="/cloud/" className="group inline-flex items-center gap-2 text-sm font-medium underline decoration-current/40 underline-offset-4 hover:decoration-current">
+            Tell us what you need
+            <ArrowRightIcon aria-hidden="true" className="size-4 motion-safe:transition-transform group-hover:translate-x-1" />
+          </Link>
         </div>
       </div>
     </section>

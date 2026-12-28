@@ -1,11 +1,12 @@
 import Link from 'next/link';
-import { githubUrl, pypiUrl, gitConfig } from '@/lib/shared';
+import { contactEmail, githubUrl, pypiUrl, gitConfig } from '@/lib/shared';
 
 const LINKS = [
   { label: 'Documentation', href: '/docs' },
   { label: 'Quick start', href: '/docs/quick-start' },
   { label: 'GitHub', href: githubUrl, external: true },
   { label: 'PyPI', href: pypiUrl, external: true },
+  { label: contactEmail, href: `mailto:${contactEmail}` },
 ];
 
 export function SiteFooter() {
