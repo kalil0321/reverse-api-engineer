@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 import pytest
 
@@ -227,6 +227,31 @@ def test_one_field_in_json_is_a_form_unless_it_is_a_cookie(app_dir, tmp_path, fi
     vault = opened(tmp_path, held)
     text = f"{held}A='{json.dumps({field: 'email=' + vault.hide(email, 'user')})}'\n"
     assert filled(text, vault) == f"{held}A='{json.dumps({field: 'email=' + spelled(email)})}'\n"
+
+
+@pytest.mark.parametrize("added", ["/api/v1", "?page=2", "&page=2"])
+def test_an_address_that_gets_a_path_stays_one(app_dir, tmp_path, added):
+    base = "https://app.site.test"
+    held = f"BASE_URL={base}\nLOGIN_URL=https://id.site.test/authorize?redirect_uri={quote(base + '/callback', safe='')}\n"
+    vault = opened(tmp_path, held)
+    text = f"BASE_URL={vault.hide(base, 'base_url')}{added}\n{held.splitlines(keepends=True)[1]}"
+    assert filled(text, vault) == held.replace(f"{base}\n", f"{base}{added}\n")
+
+
+def test_a_new_form_spells_an_address_as_the_file_does(app_dir, tmp_path):
+    email = "mira+sales42@site.test"
+    held = f"EMAIL={email}\nPROFILE_URL=https://app.site.test/profile?email={quote(email, safe='')}\n"
+    vault = opened(tmp_path, held)
+    text = f"{Masker(vault).known(held)}FORM_BODY=email={vault.hide(email, 'email', login=True)}\n"
+    assert parse_qs(filled(text, vault).split("FORM_BODY=")[1].strip()) == {"email": [email]}
+
+
+def test_a_number_in_reformatted_json_stays_one(app_dir, tmp_path):
+    held = """LOGIN_JSON = '{"pin": 472813, "user": "mira"}'\n"""
+    vault = opened(tmp_path, held)
+    vault.hide("472813", "pin")
+    shown = Masker(vault).known(held)
+    assert "472813" not in shown and filled(shown.replace(": ", ":").replace(", ", ","), vault) == held.replace(": ", ":").replace(", ", ",")
 
 
 def opened(folder, held):

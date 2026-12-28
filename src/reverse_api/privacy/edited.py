@@ -21,6 +21,7 @@ _FIELD = r"[\w.%\[\]-]{1,128}="
 _FIELD_BEFORE_RE = re.compile(rf".*[?&]{_FIELD}([^&]*)")
 _FIELD_AFTER_RE = re.compile(rf"&{_FIELD}")
 _PATH_AFTER_RE = re.compile(rf"/|\?{_FIELD}")
+_SETTING_BEFORE_RE = re.compile(r"\n[^=]*=")
 _ONE_FIELD_RE = re.compile(rf"""(?:\n[^=]*=|["']){_FIELD}\Z""")
 _ADDRESS_WITHIN_RE = re.compile(r"%(?:2f|3f|26|3d)", re.IGNORECASE)
 _QUOTE_BEFORE_RE = re.compile(r"""(\\*)"[^"]*\Z""")
@@ -72,6 +73,8 @@ def _readings(match: re.Match[str], value: str) -> list[Callable[[str], str]]:
 
     A path may be a file's: only a sign that would cut it is escaped."""
     before = _BREAK_RE.split(match.string[max(match.start() - 8192, 0) : match.start()])[-1]
+    if "://" in value and (not before or _SETTING_BEFORE_RE.fullmatch(match.string, 0, match.start())):
+        return []  # an address of its own, whatever is added to it
     if (field := _FIELD_BEFORE_RE.fullmatch(before)) and _ADDRESS_WITHIN_RE.search(field[1]):
         return [lambda way: unquote_plus(unquote_plus(way)), unquote_plus]
     if field or _FIELD_AFTER_RE.match(match.string, match.end()):
@@ -187,7 +190,7 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
         seen = [mask(line) for line in lines]
     kept = {mask(line): line for line in lines} | dict(zip(seen, lines, strict=True))
     values = "".join(f"\n{key}={value}" for key, value in filter(None, map(_parse_dotenv_line, lines)))
-    fill = _filler(vault, values, mask(values))
+    fill = _filler(vault, values, vault.without_known(values))  # a value hidden whole would hide how it spells another
     settings = [setting for line, one in zip(lines, seen, strict=True) if (setting := _setting(vault, line, one))]
     keys = {pair[0] for line in statements(text) if (pair := _parse_dotenv_line(line))}
 
