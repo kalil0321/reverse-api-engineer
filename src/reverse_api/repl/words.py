@@ -41,8 +41,7 @@ def run_durations(messages: list[dict[str, Any]]) -> list[float]:
         except ValueError:
             stamp = None
         if stamp is not None:
-            # A saved run can mix stamps with and without an offset, which cannot be subtracted.
-            stamp = stamp.astimezone(UTC) if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+            stamp = stamp.astimezone(UTC)  # one without an offset is in local time, as rae writes it
             if last is None or stamp > last:
                 if last is not None and (gap := (stamp - last).total_seconds()) <= RUN_PAUSE:
                     total += gap
