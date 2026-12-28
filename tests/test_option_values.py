@@ -139,6 +139,14 @@ def test_list_mode_takes_the_modes_history_records(given, monkeypatch):
     assert result.exit_code == 0 and callback.call_args.kwargs["mode"] == given.lower()
 
 
+def test_list_mode_takes_the_mode_of_a_saved_run(monkeypatch):
+    callback = MagicMock()
+    monkeypatch.setattr(main.commands["list"], "callback", callback)
+    monkeypatch.setattr("reverse_api.runs.context.session_manager.history", [{"run_id": "r", "mode": "proxy"}])
+    result = CliRunner().invoke(main, ["list", "--mode", "Proxy"])
+    assert result.exit_code == 0 and callback.call_args.kwargs["mode"] == "proxy"
+
+
 def test_list_mode_refuses_a_mode_no_run_has(monkeypatch):
     callback = MagicMock()
     monkeypatch.setattr(main.commands["list"], "callback", callback)

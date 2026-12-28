@@ -184,6 +184,12 @@ def batch(
     sys.exit(0 if summary["status"] == "ok" else 1)
 
 
+def _recorded_mode(_ctx: click.Context, _param: click.Parameter, value: str | None) -> str | None:
+    from . import history
+
+    return history.recorded_mode(value) if value else None
+
+
 @main.command(
     "list",
     epilog="""\b
@@ -200,10 +206,9 @@ JSON output (--json) is a flat array (possibly empty []). An argument that is re
 @click.option(
     "--mode",
     "-m",
-    # The modes history records (capture.py), plus agent/engineer from older runs.
-    type=click.Choice(["auto", "manual", "chrome-mcp", "agent-browser", "agent", "engineer"], case_sensitive=False),
+    callback=_recorded_mode,
     default=None,
-    help="Filter by mode.",
+    help="Filter by mode (manual/auto/chrome-mcp/agent-browser).",
 )
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")

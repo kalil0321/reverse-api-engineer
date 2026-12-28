@@ -168,6 +168,16 @@ def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: Loca
     }
 
 
+def recorded_mode(value: str) -> str:
+    """The mode as history writes it: one that rae records, or one of the saved runs, which other programs may add."""
+    saved = (_text(run.get("mode")) for run in context.session_manager.history)
+    modes = dict.fromkeys(["manual", "auto", "chrome-mcp", "agent-browser", *filter(None, saved)])
+    for mode in modes:
+        if mode.lower() == value.lower():
+            return mode
+    raise click.BadParameter(f"{value!r} is not one of {', '.join(modes)}.")
+
+
 def list_runs(
     as_json: bool,
     full: bool,
