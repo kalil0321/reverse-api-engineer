@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from .describe import first_line
@@ -40,9 +40,12 @@ def run_durations(messages: list[dict[str, Any]]) -> list[float]:
             stamp: datetime | None = datetime.fromisoformat(str(msg.get("timestamp")))
         except ValueError:
             stamp = None
-        if stamp is not None and last is not None and 0 <= (gap := (stamp - last).total_seconds()) <= RUN_PAUSE:
-            total += gap
-        last = stamp or last
+        if stamp is not None:
+            stamp = stamp.astimezone(UTC)  # one without an offset is in local time, as rae writes it
+            if last is None or stamp > last:
+                if last is not None and (gap := (stamp - last).total_seconds()) <= RUN_PAUSE:
+                    total += gap
+                last = stamp
         worked.append(total)
     return worked
 

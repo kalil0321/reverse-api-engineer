@@ -2397,6 +2397,16 @@ class TestResume:
         assert run_duration([{"timestamp": s} for s in stamps]) == 180
         assert run_duration([{"timestamp": "bad"}]) == 0
 
+    def test_a_runs_duration_survives_mixed_timezones_and_out_of_order_stamps(self):
+        from datetime import UTC, datetime, timedelta
+
+        from reverse_api.repl.words import run_durations
+
+        start = datetime(2026, 11, 1, 19, tzinfo=UTC)
+        local = [(start + timedelta(seconds=s)).astimezone().replace(tzinfo=None).isoformat() for s in (0, 90, 180)]
+        stamps = [local[0], "2026-11-01T21:01:00+02:00", "2026-11-01T19:02:00Z", local[1], local[2]]
+        assert run_durations([{"timestamp": s} for s in stamps]) == [0, 60, 120, 120, 180]
+
     def test_the_users_words_come_out_of_each_engines_brief(self):
         from reverse_api.prompts import load
         from reverse_api.repl.words import user_words
