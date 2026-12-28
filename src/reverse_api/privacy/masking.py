@@ -15,7 +15,9 @@ from urllib.parse import unquote_plus
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
 from .json_lines import in_its_lines
 from .judging import (
+    commonly_names_a_password,
     holds_value,
+    in_words,
     is_code,
     is_generated,
     is_literal,
@@ -28,7 +30,7 @@ from .judging import (
 )
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
-from .sign_in import learn, recorded
+from .sign_in import SignIns, basic, recorded, without_password
 from .vault import STAND_IN_RE, Found, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
@@ -169,6 +171,7 @@ def _may_name(name: str) -> bool:
 class Masker:
     def __init__(self, vault: Vault) -> None:
         self.vault = vault
+        self.sign_ins = SignIns(vault)
         self._short: dict[str, str] = {}
 
     def _json_text(self, text: str, change: Callable[[Any], Any]) -> str | None:
@@ -230,6 +233,8 @@ class Masker:
             if not space and not self._sits(scheme) and (value[-1:].isspace() or scheme.lower() in _SCHEMES):  # "Bearer " + token
                 return value
             credential = credential if space else scheme
+            if scheme.lower() == "basic" and not literal:
+                self.sign_ins.learn(basic(credential))
             if literal and not any(self._sits(word) for word in _WORD_RE.findall(credential)):
                 return value
             return scheme + space + self.vault.hide(credential, low) if space else self.vault.hide(scheme, low)
@@ -337,7 +342,8 @@ class Masker:
 
     def _hidden_number(self, name: str, value: str, literal: bool = False) -> str | None:
         """The stand-in for a number such as a PIN, under a credential's name."""
-        is_one = is_saved_credential(name, value) and (is_code(name, value) or not (literal or len(value) < 6))
+        named = names_a_credential(name) or commonly_names_a_password(in_words(name))
+        is_one = named and is_saved_credential(name, value) and (is_code(name, value) or not (literal or len(value) < 6))
         return self.vault.hide(value, name) if is_one or self._signs_in(name, value) else None
 
     def _near(self, match: re.Match[str]) -> str:
@@ -453,7 +459,7 @@ class Masker:
             message["url"] = self._recognized(message["url"])
         if isinstance(message.get("redirectURL"), str):
             message["redirectURL"] = self._recognized(message["redirectURL"])
-        learn(self.vault, recorded(message))
+        passwords = self.sign_ins.learn(recorded(message), str(message.get("url")))
         for parameter in message.get("queryString") or []:
             self._parameter(parameter)
         for content in (message.get("postData"), message.get("content")):
@@ -465,6 +471,8 @@ class Masker:
                 if str(content.get("mimeType")).lower().startswith(("text/css", "font/")):
                     continue
                 content["text"] = self._body(content["text"], content.get("encoding") == "base64", str(content.get("mimeType")))
+                for password in passwords:
+                    content["text"] = without_password(content["text"], password, self.vault.hide(password, "password"))
 
     def _parameter(self, parameter: Any) -> None:
         if isinstance(parameter, dict) and isinstance(parameter.get("value"), str):

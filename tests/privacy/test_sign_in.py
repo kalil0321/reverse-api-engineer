@@ -81,6 +81,89 @@ def test_a_request_teaches_what_signs_in(masker, request_of, password):
     assert {email, password} <= {masker.vault.fill(one) for one in STAND_IN_RE.findall(seen)}
 
 
+def sent_to(url, body, mime="application/json"):
+    request = posted(body if isinstance(body, str) else json.dumps(body), mime)
+    request["request"]["url"] = url
+    return request
+
+
+LOGIN, GRAPHQL = "https://www.shop.test/login", "https://www.shop.test/graphql"
+SHAPES = {
+    **{
+        f"{user} and {name}": lambda e, p, user=user, name=name: [sent_to("https://www.shop.test/api", {user: e, name: p})]
+        for user, name in [
+            ("courriel", "motDePasse"), ("identifiant", "mdp"), ("email", "mot_de_passe"), ("email", "passwort"), ("benutzer", "kennwort"),
+            ("correo", "contraseña"), ("usuario", "clave"), ("email", "senha"), ("email", "wachtwoord"), ("email", "haslo"),
+            ("loginName", "loginPwd"), ("userName", "userPass"), ("user", "psw"), ("ctl00$Main$txtUser", "ctl00$Main$txtPwd"),
+        ]
+    },
+    "json in a form": lambda e, p: [sent_to(LOGIN, urlencode({"data": json.dumps({"email": e, "password": p})}), FORM)],
+    "json in json": lambda e, p: [sent_to(LOGIN, {"payload": json.dumps({"email": e, "mdp": p})})],
+    "xml": lambda e, p: [sent_to(LOGIN, f"<login><email>{e}</email><password>{p}</password></login>", "application/xml")],
+    "soap": lambda e, p: [sent_to(LOGIN, f'<m:Login><m:User>{e}</m:User><m:Password xsi:type="string">{p}</m:Password></m:Login>', "text/xml")],
+    "xml attributes": lambda e, p: [sent_to(LOGIN, f'<login user="{e}" password="{p}"/>', "text/xml")],
+    "graphql": lambda e, p: [sent_to(GRAPHQL, {"query": f'mutation {{ signIn(email: "{e}", password: "{p}") {{ token }} }}'})],
+    "raw graphql": lambda e, p: [sent_to(GRAPHQL, f'mutation {{ signIn(email: "{e}", password: "{p}") {{ token }} }}', "application/graphql")],
+    "a list": lambda e, p: [sent_to("https://www.shop.test/fr/sign-in", [e, p, "/dashboard"], "text/plain")],
+    "a list for a method": lambda e, p: [sent_to("https://www.shop.test/rpc", {"method": "userLogin", "params": [e, p]})],
+    "two steps": lambda e, p: [sent_to("https://www.shop.test/api/lookup", {"value": e}), sent_to("https://id.shop.test/check", {"password": p})],
+}
+
+
+@pytest.mark.parametrize("requests_of", SHAPES.values(), ids=SHAPES)
+@pytest.mark.parametrize("password", ["sunshine", "River42!{}"])
+def test_the_ways_sites_send_a_sign_in(masker, requests_of, password):
+    email, password = f"{word()}@site.test", password.format(word(5))
+    seen = json.dumps(shown(masker, *requests_of(email, password), answered({"hello": email})), ensure_ascii=False)
+    seen += masker.known(f"SITE_PASSWORD={password}\n") + masker.known(f'sent {{"password": "{password}"}}\n')
+    assert email not in seen and quote(email) not in seen and password not in seen and quote(password) not in seen
+    assert {email, password} <= {masker.vault.fill(one) for one in STAND_IN_RE.findall(seen)}
+
+
+@pytest.mark.parametrize("path", [
+    "/api/auth/send-code", "/idp/idx/identify", "/u/login/identifier", "/v1/client/signIns", "/auth/magic-link", "/users/password",
+])
+def test_an_address_alone_signs_in_where_the_site_does(masker, path):
+    email = address()
+    assert email not in json.dumps(shown(masker, sent_to(f"https://www.shop.test{path}", {"email": email}), answered({"hello": email})))
+
+
+def test_a_common_word_stays_under_another_name(masker):
+    body = {"pass": "monthly", "renewalPeriod": "monthly", "user": address(), "tags": [{"plan": "monthly"}]}
+    sent = json.loads(shown(masker, sent_to(LOGIN, body))[0]["request"]["postData"]["text"])
+    assert STAND_IN_RE.fullmatch(sent["pass"]) and sent["renewalPeriod"] == sent["tags"][0]["plan"] == "monthly"
+    element = "<a><password><![CDATA[monthly]]></password><plan>monthly</plan></a>"
+    xml = shown(masker, sent_to(LOGIN, element, "text/xml"))[0]["request"]["postData"]["text"]
+    assert "<plan>monthly</plan>" in xml and "[monthly]" not in xml
+
+
+def test_an_import_of_accounts_is_no_sign_in(masker):
+    people = [{"email": f"{word()}{at}@site.test"} for at in range(300)]
+    request = sent_to("https://www.shop.test/api/import", {"password": word(5), "people": people})
+    assert json.loads(shown(masker, request)[0]["request"]["postData"]["text"])["people"] == people
+
+
+def test_a_basic_header_teaches_what_it_holds(masker):
+    email, password = address(), word(5)
+    request = sent_to("https://www.shop.test/api", "")
+    request["request"]["headers"] = [{"name": "Authorization", "value": "Basic " + base64.b64encode(f"{email}:{password}".encode()).decode()}]
+    assert email not in json.dumps(shown(masker, request, answered({"hello": email}))) and masker.vault.knows(password)
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/contact", {"email": "{}", "message": "hello"}), ("/team/invite", {"email": "{}", "role": "viewer"}), ("/rows", ["{}", "viewer"]),
+    ("/catalog_in_stock", {"supplier": "{}"}), ("/designing", {"owner": "{}"}), ("/authors", {"email": "{}"}), ("/login", ["/dashboard", "fr"]),
+    ("/graphql", {"query": '{{ user(email: "{}") {{ id }} }}'}), ("/productos", {"clave": "tornillo"}), ("/passes", {"seasonPass": "monthly"}),
+    ("/reportes", {"clienteId": 7, "usuarioId": 8, "columnas": [{"clave": "tornillo"}]}), ("/carrito", {"productoId": 12345678}),
+    ("/labels", {"passwort": "Passwort eingeben"}), ("/orders", "<order><email>{}</email><note>blue</note></order>"),
+])
+def test_what_is_no_sign_in_stays(masker, path, body):
+    email = address()
+    body = (body if isinstance(body, str) else json.dumps(body)).replace("{}", email).replace("{{", "{").replace("}}", "}")
+    people = answered([{"email": email, "plan": "monthly", "part": "tornillo", "role": "viewer", "clave": 12345678}])
+    assert not STAND_IN_RE.search(json.dumps(shown(masker, sent_to(f"https://www.shop.test{path}", body), people)))
+
+
 @pytest.mark.parametrize("password", ["a", "8", "blue", "2019", "%21!"])
 @pytest.mark.parametrize("held", ["", "PORT=80\n", "LINK=https://site.example/?email={}\n", "EMAIL={}\n"])
 def test_the_env_gets_the_values_themselves(masker, tmp_path, password, held):
