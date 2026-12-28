@@ -187,7 +187,7 @@ def batch(
 def _recorded_mode(_ctx: click.Context, _param: click.Parameter, value: str | None) -> str | None:
     from . import history
 
-    return history.recorded_mode(value) if value else None
+    return None if value is None else history.recorded_mode(value)
 
 
 @main.command(

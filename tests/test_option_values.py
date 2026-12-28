@@ -147,9 +147,10 @@ def test_list_mode_takes_the_mode_of_a_saved_run(monkeypatch):
     assert result.exit_code == 0 and callback.call_args.kwargs["mode"] == "proxy"
 
 
-def test_list_mode_refuses_a_mode_no_run_has(monkeypatch):
+@pytest.mark.parametrize("given", ["bogus", ""])
+def test_list_mode_refuses_a_mode_no_run_has(given, monkeypatch):
     callback = MagicMock()
     monkeypatch.setattr(main.commands["list"], "callback", callback)
-    result = CliRunner().invoke(main, ["list", "--mode", "bogus"])
+    result = CliRunner().invoke(main, ["list", "--mode", given])
     assert result.exit_code == 2 and "Invalid value for '--mode'" in result.output
     callback.assert_not_called()
