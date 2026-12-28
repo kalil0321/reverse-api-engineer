@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from .describe import first_line
@@ -40,9 +40,19 @@ def run_durations(messages: list[dict[str, Any]]) -> list[float]:
             stamp: datetime | None = datetime.fromisoformat(str(msg.get("timestamp")))
         except ValueError:
             stamp = None
-        if stamp is not None and last is not None and 0 <= (gap := (stamp - last).total_seconds()) <= RUN_PAUSE:
-            total += gap
-        last = stamp or last
+        if stamp is not None:
+            # A saved run can mix naive and offset-aware stamps; put them all in
+            # UTC (a naive stamp counts as UTC already) so subtracting a mixed
+            # pair yields a gap instead of raising TypeError.
+            stamp = (
+                stamp.astimezone(timezone.utc) if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+            )
+            # An out-of-order stamp leaves `last` where it is, so the interval
+            # after it is not counted a second time.
+            if last is None or stamp > last:
+                if last is not None and (gap := (stamp - last).total_seconds()) <= RUN_PAUSE:
+                    total += gap
+                last = stamp
         worked.append(total)
     return worked
 
