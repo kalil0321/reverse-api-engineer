@@ -17,7 +17,7 @@ from rich.markup import escape
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _classify_error, _normalize_usage
 from ..paths import get_base_output_dir, get_messages_path
 from ..runs import context
-from ..runs.clients import skip_sync_path
+from ..runs.clients import history_search_key, skip_sync_path
 from ..runs.session import run_output_dir, run_sdk
 from ..runs.usage import recorded_cost
 from ..system.files import names_another
@@ -185,11 +185,11 @@ def list_runs(
     if mode:
         runs = [r for r in runs if r.get("mode", "") == mode]
     if model:
-        needle = model.casefold()
-        runs = [r for r in runs if needle in _text(r.get("model")).casefold()]
+        needle = history_search_key(model)
+        runs = [r for r in runs if needle in history_search_key(_text(r.get("model")))]
     if search:
-        needle = search.casefold()
-        runs = [r for r in runs if needle in _text(r.get("prompt")).casefold()]
+        needle = history_search_key(search)
+        runs = [r for r in runs if needle in history_search_key(_text(r.get("prompt")))]
     if limit is not None:
         runs = runs[:limit]
 
