@@ -10,7 +10,8 @@ from unittest.mock import patch
 import pytest
 from click.testing import CliRunner
 
-from reverse_api.checks.secrets import format_findings, scan_output_dir
+from reverse_api.checks.report import read_report
+from reverse_api.checks.secrets import format_findings, scan_output_dir, without_secrets
 from reverse_api.cli.agent import agent
 from reverse_api.cli.engineer import engineer
 from reverse_api.output.payload import ERROR_KINDS, _build_agent_payload, _build_engineer_payload
@@ -428,6 +429,44 @@ def test_a_token_in_a_url_fragment_is_caught(tmp_path: Path) -> None:
         ("NOTES.md", "URL with credentials"),
         ("flow.md", "URL with credentials"),
     ]
+
+
+@pytest.mark.parametrize("separator", ["?", "#"])
+@pytest.mark.parametrize("name", ["access_%74oken", "%61ccess_token", "%61ccess%5F%74oken", "access+token"])
+def test_url_encoded_credential_names_are_scanned(tmp_path: Path, separator: str, name: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(f'URL = "https://api.acme.test/items{separator}{name}={FAKE_SESSION}"\n', encoding="utf-8")
+
+    findings = scan_output_dir(client)
+
+    assert [(finding.line, finding.reason) for finding in findings] == [(1, "URL with credentials")]
+    assert FAKE_SESSION not in format_findings(findings)
+
+
+@pytest.mark.parametrize("separator", ["?", "#"])
+def test_url_encoded_credential_names_are_masked_in_reports(tmp_path: Path, separator: str) -> None:
+    url = f"https://api.acme.test/items{separator}search=jobs&access_%74oken={FAKE_SESSION}&access_%74oken={FAKE_SESSION}"
+    raw = {"outcome": "ok", "endpoints": [{"url": url}], "notes": [f"The response used {FAKE_SESSION}"]}
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    masked = without_secrets(raw, tmp_path)
+    report, warnings = read_report(path, tmp_path)
+
+    expected = url.replace(FAKE_SESSION, "***")
+    assert masked["endpoints"][0]["url"] == expected
+    assert report is not None and report["endpoints"][0]["url"] == expected
+    assert FAKE_SESSION not in json.dumps(masked)
+    assert FAKE_SESSION not in json.dumps(report)
+    assert warnings == []
+
+
+@pytest.mark.parametrize("query", ["business_%69d=123456789", "access_%74oken=your-token-here"])
+def test_url_encoded_names_keep_non_credentials_and_placeholders_clean(tmp_path: Path, query: str) -> None:
+    client = tmp_path / "api_client.py"
+    client.write_text(f'URL = "https://api.acme.test/items?{query}"\n', encoding="utf-8")
+
+    assert scan_output_dir(client) == []
 
 
 @pytest.mark.parametrize(
