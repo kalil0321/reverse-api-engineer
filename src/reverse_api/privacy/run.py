@@ -70,6 +70,31 @@ def ending_well(command: str, *, apart: bool = False) -> str:
     return _SAYS_ITS_CODE + command
 
 
+def piped_command(vault: Path, command: str, *, keep_jobs: bool = False) -> str:
+    """Check a POSIX command's output without taking over its shell or changing its exit code."""
+    from .shell import shell_command
+
+    pipe = vault.with_name(uuid.uuid4().hex)
+    done = pipe.with_suffix(".done")
+    os.mkfifo(pipe, 0o600)
+    path, ack, folder = (shlex.quote(str(one)) for one in (pipe, done, vault.parent))
+    reader = shlex.join([*shell_command(vault), *options_for(command), "--pipe", str(pipe)])
+    run = f"eval {shlex.quote(command)}"
+    # Bash background groups inherit even the descriptors saved to restore the shell's output.
+    # A persistent terminal keeps its folder, its jobs and its end: `exit` ends it, as without rae.
+    if not keep_jobs and (ends_session(command) or _background(command)):
+        run = f"( {run} )"
+    # A subshell owns the reader so a bare wait cannot wait for it. Background writers need not close the pipe.
+    # The reader says it is done with a file: nothing blocks it when the command ended the shell.
+    return (
+        f'rae_status=$?\n( {{ {reader} < {path}; echo $? > {ack}.new; /bin/mv {ack}.new {ack}; }} & )\n'
+        f'(exit "$rae_status")\n{run} > {path} 2>&1\nrae_status=$?\n/bin/rm -f {path}\n'
+        f"until [ -e {ack} ] || [ ! -d {folder} ]; do /bin/sleep 0.02; done\n"
+        f"read -r rae_reader < {ack}\n/bin/rm -f {ack}\n"
+        '[ "$rae_reader" = 0 ] && (exit "$rae_status")'
+    )
+
+
 _TRIES, _PAUSE = 20, 0.1
 
 
@@ -148,34 +173,11 @@ class RunPrivacy:
 
     def shell_command(self, command: str, *, persistent: bool = False) -> str:
         """Mask both streams before the SDK sees a failure. A pipeline would run the command in a subshell."""
-        from .shell import shell_command
-
         if persistent and ends_session(command):
             return ending_well(command, apart=True)
         if sys.platform == "win32":
             return ending_well(command)
-        pipe = self.vault.path.with_name(uuid.uuid4().hex)
-        done = pipe.with_suffix(".done")
-        os.mkfifo(pipe, 0o600)
-        try:
-            os.mkfifo(done, 0o600)
-        except OSError:
-            pipe.unlink(missing_ok=True)
-            raise
-        path, ack = shlex.quote(str(pipe)), shlex.quote(str(done))
-        reader = shlex.join([*shell_command(self.vault.path), *options_for(command), "--pipe", str(pipe)])
-        run = f"eval {shlex.quote(command)}"
-        # Bash background groups inherit even the descriptors saved to restore the shell's output.
-        if not persistent and (ends_session(command) or _background(command)):
-            run = f"( {run} )"
-        # A subshell owns the reader so a bare wait cannot wait for it. Background writers need not close the pipe.
-        # In bash, a job of an earlier command that ends interrupts the wait for the reader.
-        return (
-            f'( {{ {reader} < {path}; echo $? > {ack}; }} & )\n'
-            f"{run} > {path} 2>&1\nrae_status=$?\n/bin/rm -f {path}\n"
-            f"until {{ read -r rae_reader < {ack}; }} 2>/dev/null || [ ! -p {ack} ]; do :; done\n/bin/rm -f {ack}\n"
-            '[ "$rae_reader" = 0 ] && (exit "$rae_status")'
-        )
+        return piped_command(self.vault.path, command, keep_jobs=persistent)
 
     async def after_tool(self, given: Any, _tool_use_id: str | None, _context: Any) -> Any:
         """With Claude Code, what every tool answers is masked too, a command's output included."""

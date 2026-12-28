@@ -41,8 +41,16 @@ class HidesCredentials:
     stand_ins_left: tuple[tuple[Path, str], ...] = ()
     # Whether the user's own words hold one: the prompt and the address go to the model as they are.
     credentials_given = False
-    # Whether rae masks what the agent's own commands print, which takes an SDK that lets it change a tool's answer.
+    # Whether rae masks what the agent's own commands print before the model sees it.
     masks_commands = False
+
+    def _redacted(self, value: Any) -> Any:
+        """Check the whole event before a terminal preview or a log can split a value."""
+        if not self.privacy or not value:
+            return value
+        from ..privacy.vault import in_every_text
+
+        return in_every_text(value, self.privacy.redact)
 
     def _credentials_shown_by(self) -> str | None:
         """What gives the agent the credentials without passing through rae, when they cannot be hidden."""
@@ -107,7 +115,12 @@ def hide_credentials(engineer: BaseEngineer) -> None:
         engineer.credentials_given = True
         engineer.ui.console.print(f"  [yellow]{GIVEN}[/yellow]")
     if not engineer.masks_commands:
-        engineer.ui.console.print(f"  [dim]credentials hidden from the model, except in what {engineer.sdk}'s own commands read[/dim]")
+        gap = "the output of its own commands"
+        if engineer.sdk == "copilot":
+            gap += " when PowerShell reports a failure"
+        elif engineer.sdk in ("agy", "hermes", "cursor"):
+            gap += " and file reads"
+        engineer.ui.console.print(f"  [yellow]with {engineer.sdk}, the model may see credentials in {gap}[/yellow]")
 
 
 def _saved_session(engineer: BaseEngineer) -> dict[str, Any]:

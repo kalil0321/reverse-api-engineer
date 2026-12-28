@@ -24,10 +24,17 @@ reverse-api-engineer agent --headless --dry-run -u https://example.com/jobs -p "
 HAR 和 client 的 `.env` 仍保存真实值，请妥善保管。
 如果完成的 client 里还留有占位符，运行会失败。
 
-不要在 prompt 或起始网址中填写凭据。模型仍能看到截图、页面内容、邮箱地址、用户名和之前的消息。
-较短的密码、常用词和工具报错中的凭据可能仍然可见。`agent-browser` 和远程 OpenCode 服务器不受保护。
-使用 agy、Antigravity、Hermes、外部 OpenCode 服务器，或在 Windows 上使用 Codex、Copilot、Cursor 时，模型也可能看到命令的原始输出。
-Cursor 的输出目录位于 `/tmp` 下时也一样。
+不要在 prompt 或起始网址中填写凭据。模型仍能看到截图、页面内容和之前的消息。
+rae 会隐藏与密码一起用于登录的邮箱地址。其他邮箱地址和用户名仍然可见。
+较短或常用的密码在密码字段中会被隐藏，但在其他位置可能仍然可见，工具报错中的凭据也一样。
+使用 `agent-browser` 或由远程 OpenCode 服务器启动浏览器时，rae 不会隐藏凭据。
+
+使用 Hermes 或非 rae 启动的 OpenCode 服务器时，模型可能在命令输出和读取的文件中看到凭据。
+在 Windows 上使用 agy 时也有这个风险。
+使用 Cursor 时，如果系统是 Windows，或客户端目录或临时目录位于 `/tmp` 下，也会有同样的风险。
+
+在 Windows 上使用 Codex 或 Antigravity SDK 时，模型也可能看到命令输出中的凭据。
+使用 Copilot 时，rae 会隐藏成功执行的 PowerShell 命令输出中的凭据，但执行失败时的错误信息仍可能传给模型。
 
 `--show-credentials` 对本次命令及其打开的会话关闭隐藏功能，直到你在 `/settings` 中修改设置。
 要默认关闭，请设置 `"hide_credentials": false`。

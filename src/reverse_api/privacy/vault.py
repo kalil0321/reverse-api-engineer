@@ -15,13 +15,13 @@ import threading
 import time
 import uuid
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote, quote_plus
 
 from ..paths import get_app_dir
-from .env_lines import decoded, filled, readings, saved_pairs, writer_finished
+from .env_lines import decoded, filled, readings, replace_text, saved_pairs, writer_finished
 
 STAND_IN = r"hidden_[a-z0-9_]{1,24}_[0-9a-f]{10}"
 STAND_IN_RE = re.compile(STAND_IN + r"(?![0-9a-f])")
@@ -41,6 +41,15 @@ _PLAIN_RE = re.compile(r"[-_.:/]?(?:[A-Za-z]+|[0-9]+)(?:(?:[-_.:/,|]|%2F|%3A)(?:
 # The name of a number in JSON, which may itself be in a text.
 _JSON_KEY_RE = re.compile(r"""(?P<quote>\\{0,7}["'])\s{0,8}:\s{0,8}\Z""")
 _SHORT_RE = re.compile(r"[^A-Za-z0-9]+")
+# Not the end of a longer address, but what follows an escape: \\n, %3D, \\u003d.
+_BEFORE_AN_EMAIL = r"(?:(?<![\w.+%-])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})" + "".join(
+    rf"|(?<={word}[_-])" for word in ("cookies", "cookie", "session", "state", "storage", "auth", "login", "user", "account", "profile")
+) + ")"
+# Not the start of a longer domain, but a file may be named after an address.
+_FILES = "jsonl?|txt|har|log|[ct]sv|db|sqlite3?|pickle|pkl|ya?ml|xml|html?|cookies?|session|state|bak|tmp|lock|env|toml|ini|gz|zip|pdf|png|jpe?g|dat"
+_AFTER_AN_EMAIL = rf"(?![^\W_]|\.(?!(?:{_FILES})(?![\w-]))\w)"
+_AT_RE = re.compile(r"@|%(?:25)*40|u0040|&#")
+EMAIL_RE = re.compile(r"[\w.!#$%&'*+/=?^_`{|}~-]{1,64}@[\w-]+(?:\.[\w-]+)+")
 
 
 def in_every_text(value: Any, change: Callable[[str], str]) -> Any:
@@ -86,14 +95,27 @@ def _is_a_particular_word(value: str) -> bool:
     return 8 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha()
 
 
-def _without_number(text: str, number: str, stand_in: str) -> str:
-    """Not where it is a part of a longer one, and in quotes where a JSON field held it."""
+Found = tuple[int, int, str]  # where a value starts and ends in a text, and its stand-in
 
-    def put(m: re.Match[str]) -> str:
-        field = _JSON_KEY_RE.search(text, max(m.start() - 40, 0), m.start())
-        return field["quote"] + stand_in + field["quote"] if field else stand_in
 
-    return re.sub(rf"(?<!\d){number}(?!\d)", put, text)
+def _replaced(text: str, found: list[Found]) -> str:
+    """The text with these values replaced. One may hold another, as an address and its token do: the longer one is replaced."""
+    kept: list[Found] = []
+    for start, end, stand_in in sorted(set(found), key=lambda one: (one[0], -one[1])):
+        if text[start:end].isdigit():
+            if text[max(start - 1, 0) : start].isdigit() or text[end : end + 1].isdigit():
+                continue  # a part of a longer number
+            if field := _JSON_KEY_RE.search(text, max(start - 40, 0), start):
+                stand_in = field["quote"] + stand_in + field["quote"]
+        if not kept or start >= kept[-1][1]:
+            kept.append((start, end, stand_in))
+        elif end - start > kept[-1][1] - kept[-1][0]:
+            kept[-1] = (start, end, stand_in)
+    parts, at = [], 0
+    for start, end, stand_in in kept:
+        parts += [text[at:start], stand_in]
+        at = end
+    return "".join(parts) + text[at:]
 
 
 def spellings(value: str) -> set[str]:
@@ -113,6 +135,9 @@ def spellings(value: str) -> set[str]:
         html.escape(value),
         "".join(bytes([byte]).decode("cp1252", "ignore") or chr(byte) for byte in raw),  # as PowerShell 5 reads UTF-8
     }
+    if "@" in value:
+        percent.update((quote(raw, safe="+"), quote(raw, safe="@")))
+        written.update(value.replace("@", sign) for sign in ("&#64;", "&#x40;", r"\u0040"))
     for signs in ("[<>&]", """[<>&'"=;`\\\\-]"""):
         upper = re.sub(signs, lambda m: f"\\u{ord(m[0]):04X}", value)
         written |= {upper, re.sub(signs, lambda m: f"\\u{ord(m[0]):04x}", value)}
@@ -157,6 +182,7 @@ class Vault:
         self._by_digest: dict[str, str] = {}
         self._phrases: dict[str, str] = {}  # the passwords hidden wherever they stand, in each spelling
         self._numbers: dict[str, str] = {}
+        self._emails: dict[str, str] = {}  # those that sign in, in each spelling
         self._plain: dict[str, str] = {}
         self._plain_starts: set[str] = set()
         self._plain_sizes: list[int] = []
@@ -211,8 +237,10 @@ class Vault:
             self.owner.close()
         shutil.rmtree(self.path.parent, ignore_errors=True)
 
-    def _learn(self, stand_in: str, value: str, phrase: bool = False) -> None:
+    def _learn(self, stand_in: str, value: str, phrase: bool = False, login: bool = False) -> None:
         self._values[stand_in] = value
+        if login:
+            self._emails.update((way, stand_in) for way in spellings(value) if re.search(r"[@%&\\]", way))  # not in base64
         if phrase and value not in self._phrases:
             written = spellings(value)
             self._phrases.update((word, self._stand_ins.get(word, stand_in)) for word in written)
@@ -226,16 +254,16 @@ class Vault:
         for index in (self._phrases, self._spelled, self._plain):
             if value in index:
                 index[value] = stand_in
-        if value.isdigit() and 4 <= len(value) < _SHORTEST:
+        if value.isdigit() and 6 <= len(value) < _SHORTEST:  # a shorter one is a year or a price elsewhere
             self._numbers[value] = stand_in
         elif is_distinctive(value) or (value.isdigit() and len(value) >= _SHORTEST):
-            for spelling in spellings(value):
+            for spelling in spellings(value) - self._emails.keys():
                 self._know(spelling, stand_in)
-        elif 4 <= len(value) <= _LONGEST_PLAIN:
+        elif len(value) <= _LONGEST_PLAIN and not login:
             raw = value.encode("utf-8", "surrogatepass")
             for spelling in (value, json.dumps(value)[1:-1], quote(raw), quote_plus(raw)):
                 self._plain.setdefault(spelling, stand_in)
-                self._plain_starts.add(spelling[:4])
+                self._plain_starts.add(spelling[:4] if len(spelling) >= 4 else spelling[:1])
                 if len(spelling) not in self._plain_sizes:
                     self._plain_sizes = sorted([*self._plain_sizes, len(spelling)], reverse=True)
 
@@ -260,14 +288,19 @@ class Vault:
             self._catch_up()
             return bool(self._plain)
 
+    def may_hold_plain(self, text: str) -> bool:
+        """Whether one of them may be in a text. Looking for many words takes longer than looking for the names."""
+        with self._lock:
+            return len(self._plain) > 8 or any(word in text for word in self._plain)
+
     def plain_at(self, text: str, start: int) -> tuple[int, str] | None:
         """The end and the stand-in of a known common value that stands whole at this place."""
-        if text[start : start + 4] not in self._plain_starts:
+        if text[start : start + 4] not in self._plain_starts and text[start : start + 1] not in self._plain_starts:
             return None
         for size in self._plain_sizes:
             end = start + size
-            if (stand_in := self._plain.get(text[start:end])) and not (end < len(text) and (text[end].isalnum() or text[end] in "_-")):
-                return end, stand_in
+            if (stand_in := self._plain.get(text[start:end])) and not (after := text[end : end + 1]).isalnum() and after not in ("_", "-"):
+                return min(end, len(text)), stand_in
         return None
 
     def knows(self, value: str) -> bool:
@@ -284,7 +317,7 @@ class Vault:
         """Where to cut a text at the latest, up to ``end``: neither inside a known value nor after the start of one still to come."""
         with self._lock:
             self._catch_up()
-            known = sorted({*self._spelled, *self._plain, *self._numbers})
+            known = sorted({*self._spelled, *self._plain, *self._numbers, *self._emails})
         longest, starts = max(map(len, known), default=0), {spelling[:3] for spelling in known}
         for start in range(max(len(text) - longest + 1, 0), len(text)):
             if start + 3 <= len(text) and text[start : start + 3] not in starts:
@@ -313,12 +346,13 @@ class Vault:
         for line in whole.splitlines():
             entry = json.loads(line)
             if "stand_in" in entry:
-                self._learn(entry["stand_in"], entry["value"], entry.get("phrase", False))
+                self._learn(entry["stand_in"], entry["value"], entry.get("phrase", False), entry.get("login", False))
 
-    def hide(self, value: str, label: str, *, saved: bool = False) -> str:
+    def hide(self, value: str, label: str, *, saved: bool = False, login: bool = False) -> str:
         """The stand-in for a value, the same each time. The name it goes by tells a password from a setting.
 
-        ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path."""
+        ``saved`` for what the client's .env holds: a password there is one, even written like a name or a path.
+        ``login`` for the address of a sign-in, hidden wherever it stands."""
         from .judging import is_saved_credential, is_saved_password, is_written_out, names_a_credential, names_a_password
 
         if not value or STAND_IN_RE.search(value) or value == NOT_KEPT:
@@ -334,77 +368,58 @@ class Vault:
             known = self._stand_ins.get(value)
             if saved and value.isdigit() and not known and not is_saved_credential(label, value):
                 return value
-            if known and (not phrase or value in self._phrases):
+            if known and (not phrase or value in self._phrases) and (not login or value in self._emails):
                 return known
             digest = hmac.new(self._hash_key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:10]
             name = _SHORT_RE.sub("_", label).strip("_").lower()[:24].strip("_") or "value"
             stand_in = known or f"hidden_{name}_{digest}"
             if not known and len(self._stand_ins) >= _MAX_VALUES:
                 return NOT_KEPT
-            self._learn(stand_in, value, phrase)
-            line = json.dumps({"stand_in": stand_in, "value": value, "phrase": phrase}) + "\n"
+            self._learn(stand_in, value, phrase, login)
+            line = json.dumps({"stand_in": stand_in, "value": value, "phrase": phrase, "login": login}) + "\n"
             with os.fdopen(os.open(self.path, os.O_WRONLY | os.O_APPEND), "wb") as f:
                 f.write(line.encode())
             return stand_in
 
-    def without_phrases(self, value: Any) -> Any:
-        """A text or decoded JSON without the known passwords that are no plain word: what looks for fields would cut one."""
+    def holds_phrase(self, text: str) -> bool:
+        """Whether a known password that is no plain word is in a text."""
         with self._lock:
             self._catch_up()
-            known = sorted(self._phrases.items(), key=lambda one: -len(one[0]))
+            return any(spelling in text for spelling in self._phrases)
 
-        def change(text: str) -> str:
-            for spelling, stand_in in known:
-                if spelling in text:
-                    text = _without_number(text, spelling, stand_in) if spelling.isdigit() else text.replace(spelling, stand_in)
-            return text
-
-        return in_every_text(value, change) if known else value
-
-    def without_known(self, text: str, *, up_to_date: bool = False) -> str:
+    def without_known(self, text: str, *, phrases: bool = False, also: Iterable[Found] = (), up_to_date: bool = False) -> str:
         """The text with every known value that cannot be anything else replaced, however it is encoded.
 
+        ``phrases`` for the passwords that are no plain word too, and ``also`` for the values found otherwise.
         ``up_to_date`` when what the other process added has just been read."""
         if len(text) < 4:
             return text
         with self._lock:
             if not up_to_date:
                 self._catch_up()
-            for number, stand_in in self._numbers.items():
-                if number in text:
-                    text = _without_number(text, number, stand_in)
-            return self._without(text)
+            found = [*also, *self._occurrences(text)]
+            for spelling, stand_in in self._phrases.items() if phrases else ():
+                if spelling in text:
+                    found += [(m.start(), m.end(), stand_in) for m in re.finditer(re.escape(spelling), text)]
+        return _replaced(text, found) if found else text
 
-    def _without(self, text: str) -> str:
-        parts, kept = [], 0
-        for start, spelling in self._occurrences(text):
-            end, stand_in = start + len(spelling), self._spelled[spelling]
-            if spelling.isdigit():
-                if text[max(start - 1, 0) : start].isdigit() or text[end : end + 1].isdigit():
-                    continue  # a part of a longer number
-                if number := _JSON_KEY_RE.search(text, max(start - 40, 0), start):
-                    stand_in = number["quote"] + stand_in + number["quote"]
-            parts += [text[kept:start], stand_in]
-            kept = end
-        return "".join(parts) + text[kept:] if parts else text
-
-    def _occurrences(self, text: str) -> list[tuple[int, str]]:
-        """Where known values are, in order. Any value covers one of the pieces of the text read every few letters."""
+    def _occurrences(self, text: str) -> list[Found]:
+        """Where known values are. Any long one covers one of the pieces of the text read every few letters."""
         pieces, found = self._pieces, []
-        if not pieces:
-            return []
-        for at in range(0, len(text) - _PIECE + 1, _STEP):
+        for at in range(0, len(text) - _PIECE + 1, _STEP) if pieces else ():
             if (piece := text[at : at + _PIECE]) in pieces:
                 for offset, size in pieces[piece]:  # values of one length cost one look, however many they are
-                    if at >= offset and (spelling := text[at - offset : at - offset + size]) in self._spelled:
-                        found.append((at - offset, spelling))
-        kept: list[tuple[int, str]] = []
-        for start, spelling in sorted(set(found), key=lambda one: (one[0], -len(one[1]))):
-            if not kept or start >= kept[-1][0] + len(kept[-1][1]):
-                kept.append((start, spelling))
-            elif len(spelling) > len(kept[-1][1]):  # a value may hold another one
-                kept[-1] = (start, spelling)
-        return kept
+                    start = at - offset
+                    if start >= 0 and (stand_in := self._spelled.get(text[start : start + size])):
+                        found.append((start, start + size, stand_in))
+        for number, stand_in in self._numbers.items():
+            if number in text:
+                found += [(m.start(), m.end(), stand_in) for m in re.finditer(number, text)]
+        for email, stand_in in self._emails.items() if self._emails and _AT_RE.search(text) else ():
+            if email in text:
+                around = rf"{_BEFORE_AN_EMAIL}{re.escape(email)}{_AFTER_AN_EMAIL}"
+                found += [(m.start(), m.end(), stand_in) for m in re.finditer(around, text)]
+        return found
 
     def fill(self, text: str) -> str:
         """The text with the real values back in place of their stand-ins."""
@@ -478,7 +493,7 @@ class EnvFiller:
                 current = self.env_file.lstat()
                 if not os.path.samestat(before, current) or before.st_ctime_ns != current.st_ctime_ns:
                     return False
-                if self._ended or not _replace(self.env_file, read, written):
+                if self._ended or not replace_text(self.env_file, read, written):
                     return False  # written again meanwhile
                 read = written
             self._seen = read
@@ -487,17 +502,3 @@ class EnvFiller:
             return True
         except (OSError, UnicodeDecodeError):  # held by another program, or being written
             return False
-
-
-def _replace(path: Path, read: bytes, written: bytes) -> bool:
-    """Whether the new text took the place of what was read, which must still be there."""
-    staged = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
-            f.write(written)
-        if path.is_symlink() or path.read_bytes() != read:
-            return False
-        os.replace(staged, path)
-        return True
-    finally:
-        staged.unlink(missing_ok=True)

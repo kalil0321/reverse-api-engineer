@@ -131,7 +131,7 @@ def test_nothing_changes_the_client_after_the_last_sync(tmp_path, monkeypatch):
     """A file another program held until then would leave the project's copy behind."""
     from reverse_api.privacy import vault as module
 
-    order, real = [], module._replace
+    order, real = [], module.replace_text
 
     def held(*given):
         if "synced" not in order:
@@ -139,7 +139,7 @@ def test_nothing_changes_the_client_after_the_last_sync(tmp_path, monkeypatch):
         return real(*given)
 
     def look(eng):
-        monkeypatch.setattr(module, "_replace", held)
+        monkeypatch.setattr(module, "replace_text", held)
         eng.sync.stop = lambda: order.append("synced")
         (eng.scripts_dir / ".env").write_text(f"SID={eng.privacy.vault.hide(fake_secret('a7Q'), 'sid')}\n")
 

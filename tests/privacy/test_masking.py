@@ -199,7 +199,7 @@ def test_a_file_held_by_another_program_gets_its_values_in_the_end(vault, tmp_pa
 
     value, file, tries = fake_secret("a7Q"), tmp_path / ".env", []
     file.write_text(f"ACME={vault.hide(value, 'acme')}\n")
-    replace = module._replace
+    replace = module.replace_text
 
     def held_twice(path, read, text):
         tries.append(1)
@@ -207,7 +207,7 @@ def test_a_file_held_by_another_program_gets_its_values_in_the_end(vault, tmp_pa
             raise PermissionError(13, "in use")
         return replace(path, read, text)
 
-    monkeypatch.setattr(module, "_replace", held_twice)
+    monkeypatch.setattr(module, "replace_text", held_twice)
     module.EnvFiller(vault, file).stop()
     assert file.read_text() == f"ACME={value}\n"
 

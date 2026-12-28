@@ -247,6 +247,7 @@ async def test_a_run_goes_on_only_where_it_said_what_the_model_sees(tmp_path, mo
         assert result is None and "--show-credentials" in errors(eng)[0] and "POST /api/session" not in fake.paths()
     else:
         assert result and "own commands read" in eng.opencode_ui.compatibility_warning.call_args_list[0].args[0]
+        assert "file reads" in eng.opencode_ui.compatibility_warning.call_args_list[0].args[0]
 
 
 @pytest.mark.parametrize("replace,large", [(True, False), (False, True), (True, True)])

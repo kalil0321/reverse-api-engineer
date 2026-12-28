@@ -188,8 +188,9 @@ class ClaudeEngineer(BaseEngineer):
                 last_tool_name = block.name
                 if tool_id := getattr(block, "id", None):
                     self._tool_names[tool_id] = block.name
-                self.ui.tool_start(block.name, block.input, call_id=getattr(block, "id", None))
-                self.message_store.save_tool_start(block.name, block.input, call_id=getattr(block, "id", None))
+                shown = self._redacted(block.input)
+                self.ui.tool_start(block.name, shown, call_id=getattr(block, "id", None))
+                self.message_store.save_tool_start(block.name, shown, call_id=getattr(block, "id", None))
             elif isinstance(block, ToolResultBlock):
                 is_error = block.is_error if block.is_error else False
 

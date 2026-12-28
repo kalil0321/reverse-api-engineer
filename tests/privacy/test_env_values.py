@@ -25,6 +25,8 @@ from reverse_api.privacy.run import RunPrivacy
 from reverse_api.privacy.vault import MISREAD, NOT_KEPT, EnvFiller, Vault
 from tests.fake_secrets import fake_secret
 
+swaps = pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot swap two files at once")
+
 
 @pytest.fixture
 def vault(app_dir):
@@ -364,6 +366,14 @@ def test_quoted_names_and_escaped_apostrophes_are_read_whole(tmp_path, vault):
         assert value.split()[-1] not in Masker(vault).known(f"read {spelling}")
 
 
+def test_the_file_is_filled_where_two_files_cannot_be_swapped(tmp_path, vault, monkeypatch):
+    env, value = tmp_path / ".env", fake_secret()
+    env.write_text(f"ACME_TOKEN={vault.hide(value, 'sid')}\n")
+    monkeypatch.setattr(env_lines, "swapped", lambda one, other: False)
+    assert EnvFiller(vault, env).stop() == []
+    assert env.read_text() == f"ACME_TOKEN={value}\n" and list(tmp_path.iterdir()) == [env]
+
+
 def test_an_embedded_encoded_value_keeps_its_spelling(tmp_path):
     raw = fake_secret("a7Q") + "+v"
     original = f"ACME_TOKEN={raw}\nACME_LINK = https://a.example/?q={urlquote(raw)}&lang=en\n"
@@ -379,21 +389,57 @@ def test_an_embedded_encoded_value_keeps_its_spelling(tmp_path):
     assert env.read_text() == original.replace("lang=en", "lang=fr")
 
 
-@pytest.mark.xfail(strict=True, reason="a writer between the last comparison and replacement can still lose an assignment")
+@swaps
 def test_a_writer_immediately_before_replace_keeps_its_assignment(tmp_path, vault, monkeypatch):
     env, value = tmp_path / ".env", fake_secret()
     env.write_text(f"ACME_TOKEN={vault.hide(value, 'sid')}\n")
-    replace = os.replace
+    swap = env_lines.swapped
 
     def competing(source, target):
-        if target == env:
-            with env.open("a") as writer:
-                writer.write("EXTRA=live\n")
-        replace(source, target)
+        monkeypatch.setattr(env_lines, "swapped", swap)
+        with env.open("a") as writer:
+            writer.write("EXTRA=live\n")
+        return swap(source, target)
 
-    monkeypatch.setattr(os, "replace", competing)
+    monkeypatch.setattr(env_lines, "swapped", competing)
     assert EnvFiller(vault, env).stop() == []
     assert env.read_text() == f"ACME_TOKEN={value}\nEXTRA=live\n"
+
+
+@swaps
+def test_a_writer_can_replace_the_whole_file_at_the_last_instant(tmp_path, vault, monkeypatch):
+    env, value = tmp_path / ".env", fake_secret()
+    hidden = vault.hide(value, "sid")
+    env.write_text(f"A={hidden}\nOLD=1\n")
+    replacement = tmp_path / "other"
+    replacement.write_text(f"B={hidden}\nNEW=1\n")
+    swap = env_lines.swapped
+
+    def competing(source, target):
+        if replacement.exists():
+            replacement.replace(target)
+        return swap(source, target)
+
+    monkeypatch.setattr(env_lines, "swapped", competing)
+    assert EnvFiller(vault, env).stop() == []
+    assert env.read_text() == f"B={value}\nNEW=1\n" and list(tmp_path.iterdir()) == [env]
+
+
+@swaps
+def test_a_save_during_restore_is_kept_and_reported(tmp_path, vault, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text(f"A={vault.hide(fake_secret(), 'sid')}\n")
+    writes, swap = iter(["FIRST=1\n", "SECOND=2\n"]), env_lines.swapped
+
+    def competing(source, target):
+        target.write_text(next(writes))
+        return swap(source, target)
+
+    monkeypatch.setattr(env_lines, "swapped", competing)
+    assert not EnvFiller(vault, env).fill()
+    (backup,) = (p for p in tmp_path.iterdir() if p != env)
+    assert env.read_text() == "FIRST=1\n" and backup.read_text() == "SECOND=2\n"
+    assert str(backup) in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("example", [".env.example", ".env.sample", ".env.template"])

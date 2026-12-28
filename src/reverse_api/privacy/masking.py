@@ -8,10 +8,12 @@ import html
 import json
 import re
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
 
 from ..checks.secrets import _BEARER_RE, _JWT_RE, _PREFIX_PATTERNS, _preceding_slashes
+from .json_lines import in_its_lines
 from .judging import (
     holds_value,
     is_code,
@@ -19,13 +21,15 @@ from .judging import (
     is_literal,
     is_saved_credential,
     is_written_out,
+    last_name,
     names_a_credential,
     names_a_password,
     signs_in,
 )
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
-from .vault import STAND_IN_RE, Vault, in_every_text, spellings
+from .sign_in import learn, recorded
+from .vault import STAND_IN_RE, Found, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
 _HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
@@ -65,6 +69,8 @@ _NEAR_RE = re.compile(
 )
 _NAME_RE = re.compile(rf"""(?<![\w$.-])(?P<name>[\w$.-]{{2,64}}+){_BETWEEN}{{1,16}}+""")
 _VARIABLE_RE = re.compile(r"""(?m)^(?:[\w./-]{1,256}:\d{1,9}:|[+>-])?\s{0,16}(?:export\s{1,8})?[A-Z][A-Z0-9_]{1,127}=["']?""")
+# What follows a variable or a function of a program.
+_CODE_RE = re.compile(r"[ \t]{1,8}=(?![=>])|=(?![=>\s]|\Z)|[(\[]|\.[A-Za-z_]")
 _COOKIES_RE = re.compile(
     rf"""(?i)(?P<name>(?:set-)?cookie)s?{_BETWEEN}{{1,16}}+"""
     r"""(?P<value>[^\s=;,"'<>()]{1,128}+=[^\r\n"'\]>|]{6,8192})"""
@@ -146,6 +152,20 @@ def _header(name: str) -> bool:
     return low in _COOKIE_HEADERS or low in _AUTH_HEADERS or (low.startswith("x-") and names_a_credential(low))
 
 
+def _is_code(name: re.Match[str], end: int) -> bool:
+    """Whether the word after a name, up to ``end``, is a program's own: ``password = password or ...``, ``(password): data = ...``."""
+    text, start = name.string, name.end()
+    if text[start - 1] in "\"'`":
+        return False
+    return text[start:end] == last_name(name["name"]) or _CODE_RE.match(text, end) is not None
+
+
+@lru_cache(maxsize=4096)
+def _may_name(name: str) -> bool:
+    """Also ``pass``, which is a ticket elsewhere, and ``user[pass]``."""
+    return names_a_credential(name) or names_a_password(last_name(name))
+
+
 class Masker:
     def __init__(self, vault: Vault) -> None:
         self.vault = vault
@@ -168,11 +188,16 @@ class Masker:
                 return original
         except ValueError:
             pass
-        return text.replace(text.strip(), json.dumps(shown, ensure_ascii=text.isascii()), 1)
+        written = in_its_lines(text, data, shown) if "\n" in text.strip() else None
+        return written or text.replace(text.strip(), json.dumps(shown, ensure_ascii=text.isascii()), 1)
 
     def _sits(self, value: str) -> bool:
         """Whether what stands in a credential's place is one, in a text that may be code."""
         return is_literal(value) or self.vault.knows(value)
+
+    def _signs_in(self, name: str, value: str) -> bool:
+        """Whether a field holds a password that was learnt, however common it is."""
+        return _may_name(name) and self.vault.knows(value)
 
     def cookies(self, value: str, *, literal: bool = False) -> str:
         """A Cookie header: the names stay, and the values too short to be a credential.
@@ -220,7 +245,9 @@ class Masker:
         if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
             return shown
         text = masked_form(text, self.vault.hide)
-        return str(self.without_known(self._sure(self.vault.without_phrases(text), literal=True)))
+        # A saved credential may hold fields: it goes whole, before they are looked for.
+        text = self.vault.without_known(text, phrases=True, also=self._plain_known(text))
+        return str(self.without_known(self._sure(text, literal=True)))
 
     def _printed_header(self, name: str, value: str) -> str:
         return self.header(name, value, literal=_HEADER_SOURCE_RE.match(value) is not None)
@@ -282,22 +309,27 @@ class Masker:
         def change(text: str) -> str:
             if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
                 return shown
-            return self.vault.without_known(self._plain_known(text) if plain else text, up_to_date=True)
+            return self.vault.without_known(text, also=self._plain_known(text) if plain else (), up_to_date=True)
 
         return in_every_text(value, change)
 
-    def _plain_known(self, text: str) -> str:
-        """Known values that are common words, such as a password made of them, where a credential stands."""
-        if len(text) < 6:
+    def _without_passwords(self, text: str) -> str:
+        """The text without the known passwords that are no plain word: what looks for fields would cut one."""
+        if not self.vault.holds_phrase(text):
             return text
-        places = {m.end() for m in _NAME_RE.finditer(text) if names_a_credential(m["name"])}
-        places |= {m.end() for m in _VARIABLE_RE.finditer(text)}
-        parts, kept = [], 0
-        for start in sorted(places):
-            if start >= kept and (found := self.vault.plain_at(text, start)):
-                parts += [text[kept:start], found[1]]
-                kept = found[0]
-        return "".join(parts) + text[kept:]
+        return self.vault.without_known(text, phrases=True, also=self._plain_known(text), up_to_date=True)
+
+    def _plain_known(self, text: str) -> list[Found]:
+        """Where known values that are common words, such as a password made of them, stand as a credential."""
+        if len(text) < 6 or not self.vault.may_hold_plain(text):
+            return []
+        places = {m.end(): m for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
+        found: list[Found] = []
+        for start in sorted({*places, *(m.end() for m in _VARIABLE_RE.finditer(text))}):
+            if (not found or start >= found[-1][1]) and (plain := self.vault.plain_at(text, start)):
+                if start not in places or not _is_code(places[start], plain[0]):
+                    found.append((start, *plain))
+        return found
 
     def _number(self, match: re.Match[str], literal: bool) -> str:
         hidden = self._hidden_number(match["name"], match["value"], literal)
@@ -305,9 +337,8 @@ class Masker:
 
     def _hidden_number(self, name: str, value: str, literal: bool = False) -> str | None:
         """The stand-in for a number such as a PIN, under a credential's name."""
-        if not is_saved_credential(name, value) or (not is_code(name, value) and (literal or len(value) < 6)):
-            return None
-        return self.vault.hide(value, name)
+        is_one = is_saved_credential(name, value) and (is_code(name, value) or not (literal or len(value) < 6))
+        return self.vault.hide(value, name) if is_one or self._signs_in(name, value) else None
 
     def _near(self, match: re.Match[str]) -> str:
         """A generated value right after the name of a credential, whatever the format."""
@@ -329,7 +360,7 @@ class Masker:
             return self._short[text]
         masked = self._json_text(text, lambda data: self._json(data, "", cookies))
         if masked is None:
-            masked = self._read(self.vault.without_phrases(text), cookies)
+            masked = self._read(self._without_passwords(text), cookies)
         if cache:
             if len(self._short) > 20_000:
                 self._short.clear()
@@ -349,6 +380,8 @@ class Masker:
 
         def parameter(m: re.Match[str]) -> str:
             name, value = unquote_plus(m["name"]), m["value"]
+            if self._signs_in(name, plain := unquote_plus(value)):
+                return _put(m, "value", self.vault.hide(plain, name))
             if signs_in(name, value) or (names_a_credential(name) and holds_value(name, value)):
                 return _put(m, "value", self.vault.hide(_as_sent(name, value), name))
             return m[0]
@@ -393,7 +426,7 @@ class Masker:
                     item["value"] = self.vault.hide(held, key) if len(held) >= 6 else held
                 elif _header(key) or low.endswith("headers"):
                     item["value"] = self.header(key, held)
-                elif names_a_credential(key):
+                elif names_a_credential(key) or self._signs_in(key, held):
                     item["value"] = self._json(held, key, cookies, literal=literal)
             return item
         if isinstance(value, list):
@@ -404,6 +437,8 @@ class Masker:
             return value
         if _header(name) and (low not in _AUTH_HEADERS or "=" in value or len(value.split()) <= 2):
             return self._printed_header(name, value) if literal else self.header(name, value)
+        if name and self._signs_in(name, value):
+            return self.vault.hide(value, name)
         if name and names_a_credential(name):
             if not literal and holds_value(name, value, decoded=True):
                 return self.vault.hide(value, name)
@@ -418,6 +453,7 @@ class Masker:
             message["url"] = self._recognized(message["url"])
         if isinstance(message.get("redirectURL"), str):
             message["redirectURL"] = self._recognized(message["redirectURL"])
+        learn(self.vault, recorded(message))
         for parameter in message.get("queryString") or []:
             self._parameter(parameter)
         for content in (message.get("postData"), message.get("content")):
@@ -433,7 +469,7 @@ class Masker:
     def _parameter(self, parameter: Any) -> None:
         if isinstance(parameter, dict) and isinstance(parameter.get("value"), str):
             name, value = str(parameter.get("name")), parameter["value"]
-            hidden = signs_in(name, value) or (names_a_credential(name) and holds_value(name, value))
+            hidden = signs_in(name, value) or self._signs_in(name, value) or (names_a_credential(name) and holds_value(name, value))
             parameter["value"] = self.vault.hide(value, name) if hidden else self._recognized(value)
 
     def _body(self, text: str, encoded: bool, mime: str) -> str:
