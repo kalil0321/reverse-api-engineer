@@ -24,6 +24,7 @@ from .judging import holds_value, is_generated, is_written_out, names_a_credenti
 from .masking import Masker
 from .outputs import NotMasked, Output, Outputs
 from .server import PATIENCE, Server
+from .sign_in import printed
 from .vault import STAND_IN_RE, Vault, in_every_text, is_distinctive
 
 _READS_STORAGE = ("cookie", "localstorage", "sessionstorage", "indexeddb")
@@ -97,6 +98,9 @@ class Shield:
         """Masks what carries the site's words. What the protocol goes by stays: ids, tokens of progress, cursors, tools."""
         held = [(holder, key) for holder, key in _carriers(message) if holder.get(key)]
         words = [holder[key] for holder, key in held]
+        for word in words:
+            for fields, url in printed(word) if isinstance(word, str) else ():
+                self.masker.sign_ins.learn(fields, url)
         if any(word in given for word in _READS_STORAGE):
             for at, (holder, key) in enumerate(held):
                 one = holder[key]

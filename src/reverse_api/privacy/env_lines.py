@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import codecs
 import locale
+import os
 import re
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -118,11 +121,12 @@ def each_statement(text: str, change: Callable[[str], str]) -> str:
 
 def filled(text: str, vault: Vault) -> str:
     """Keep the spelling of existing values before filling new ones."""
-    from .edited import put_back
+    from .edited import filled_anew, put_back
+    from .masking import Masker
 
     if vault.saved and "hidden_" in text:
-        text = put_back(vault, vault.without_known, ".env", readable(vault.saved), text)
-    return each_statement(text, lambda line: filled_line(line, vault.fill))
+        text = put_back(vault, Masker(vault).known, ".env", readable(vault.saved), text)
+    return each_statement(text, lambda line: filled_line(line, partial(filled_anew, vault)))
 
 
 def filled_line(line: str, fill: Callable[[str], str]) -> str:
@@ -147,7 +151,7 @@ _IN_BACKTICKS_RE = re.compile(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ 
 def saved_pairs(text: str) -> list[tuple[str, str]]:
     """The names and values of a ``.env`` that are long enough to be hidden."""
     from ..checks.secrets import _parse_dotenv_line
-    from .judging import is_blank, is_saved_credential
+    from .judging import is_blank, is_saved_credential, is_saved_password
 
     pairs = []
     for line in statements(text):
@@ -161,7 +165,10 @@ def saved_pairs(text: str) -> list[tuple[str, str]]:
             if len(short) >= 6 and is_saved_credential(name, short):
                 pairs.append((name, short))
     pairs += _IN_BACKTICKS_RE.findall(text)
-    return [(name, value) for name, value in pairs if len(value) >= 6 and not is_blank(value) and not value.startswith("${")]
+    return [
+        (name, value) for name, value in pairs
+        if value and (len(value) >= 6 or is_saved_password(name, value)) and not is_blank(value) and not value.startswith("${")
+    ]
 
 
 def writer_finished(path: Path) -> bool:
@@ -187,3 +194,42 @@ def writer_finished(path: Path) -> bool:
         except subprocess.TimeoutExpired:
             return False
         return check.returncode in (0, 1) and not {b"aw", b"au"}.intersection(check.stdout.splitlines())
+
+
+def swapped(one: Path, other: Path) -> bool:
+    """Whether two files took each other's place at once, which not every system or disk can do."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True) if sys.platform != "win32" else None
+    old, new = os.fsencode(one), os.fsencode(other)
+    if sys.platform == "darwin" and libc:
+        return bool(libc.renamex_np(old, new, 2) == 0)  # RENAME_SWAP
+    if hasattr(libc, "renameat2") and libc:
+        return bool(libc.renameat2(-100, old, -100, new, 2) == 0)  # AT_FDCWD, RENAME_EXCHANGE
+    return False
+
+
+def replace_text(path: Path, read: bytes, written: bytes) -> bool:
+    """Whether the new text took the place of what was read, which must still be there."""
+    staged = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    kept = False
+    try:
+        with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(written)
+        if path.is_symlink() or path.read_bytes() != read:
+            return False
+        if not swapped(staged, path):
+            os.replace(staged, path)
+            return True
+        kept = True  # what was there is now the staged file: another program may have saved it in between
+        if writer_finished(staged) and staged.read_bytes() == read:
+            kept = False
+            return True
+        if path.read_bytes() == written and swapped(staged, path):
+            kept = not writer_finished(staged) or staged.read_bytes() != written
+        return False
+    finally:
+        if kept:
+            print(f"warning: {path} was saved by two programs at once; the other text is in {staged}", file=sys.stderr)
+        else:
+            staged.unlink(missing_ok=True)

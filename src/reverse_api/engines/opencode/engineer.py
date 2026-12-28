@@ -169,8 +169,8 @@ class OpenCodeEngineer(BaseEngineer):
                 await check_masking(client, self._location)
             elif self.privacy:
                 self.opencode_ui.compatibility_warning(
-                    f"credentials are hidden from the model, except in what its own commands read: rae did not start the OpenCode at "
-                    f"{display_url(self.BASE_URL)}. Stop that server and rae starts one that hides them there too."
+                    "the model may see credentials in file reads and in what its own commands read or print. "
+                    f"rae did not start the OpenCode server at {display_url(self.BASE_URL)}. Stop it to let rae start one with masking."
                 )
             if ollama_setup is not None:
                 await validate_opencode_ollama_provider(

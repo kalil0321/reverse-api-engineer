@@ -53,7 +53,7 @@ def tool_output_text(result: Any) -> str | None:
 class CopilotEngineer(BaseEngineer):
     """Uses GitHub Copilot SDK to analyze HAR files and generate API scripts."""
 
-    masks_commands = sys.platform != "win32"  # PowerShell there, whose failed commands cannot be made to end well
+    masks_commands = sys.platform != "win32"  # the failure hook cannot replace the PowerShell error
 
     def __init__(
         self,
@@ -306,8 +306,9 @@ class CopilotEngineer(BaseEngineer):
         async def on_pre_tool_use(input: "PreToolUseHookInput", _invocation: dict[str, str]) -> "PreToolUseHookOutput":
             tool_name = input.get("toolName", "unknown")
             tool_args = input.get("toolArgs") or {}
-            self.ui.tool_start(tool_name, tool_args)
-            self.message_store.save_tool_start(tool_name, tool_args)
+            shown = self._redacted(tool_args)
+            self.ui.tool_start(tool_name, shown)
+            self.message_store.save_tool_start(tool_name, shown)
             if self.privacy and tool_name == "bash" and isinstance(tool_args.get("command"), str):
                 tool_args = {**tool_args, "command": self.privacy.shell_command(tool_args["command"], persistent=True)}
             return {"permissionDecision": "allow", "modifiedArgs": tool_args}

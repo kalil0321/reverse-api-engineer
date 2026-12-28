@@ -446,9 +446,11 @@ class CodexEngineer(BaseEngineer):
             self._tool_result(name, False, None, item.id)
 
     def _tool_start(self, name: str, args: dict[str, Any], call_id: str) -> None:
+        args = self._redacted(args)
         self.ui.tool_start(name, args, call_id=call_id)
         self.message_store.save_tool_start(name, args, call_id=call_id)
 
     def _tool_result(self, name: str, failed: bool, output: str | None, call_id: str) -> None:
+        output = self._redacted(output)
         self.ui.tool_result(name, failed, output, call_id=call_id)
         self.message_store.save_tool_result(name, failed, output, call_id=call_id)

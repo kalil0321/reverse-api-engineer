@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..system.files import names_another
 from .masking import Masker
+from .sign_in import printed, sent
 from .vault import Vault
 
 _LARGEST = 200 * 1024 * 1024
@@ -69,6 +70,9 @@ def masked_file(source: Path, destination: Path, masker: Masker, mask: Callable[
         except (ValueError, AttributeError, TypeError, RecursionError):
             pass  # cut short: read as any other text
     if masked is None:
+        if mask is None and not again:
+            for fields, url in [(sent(text), "")] if source.suffix == ".network-request" else printed(text):
+                masker.sign_ins.learn(fields, url)
         masked = (mask or (masker.without_known if again else masker.text))(text)
     destination.write_bytes(masked.encode(encoding, "surrogatepass"))
 

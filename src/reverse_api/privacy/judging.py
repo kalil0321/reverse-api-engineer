@@ -9,7 +9,14 @@ from ..checks.secrets import _is_placeholder, reads_as_credential
 from .vault import STAND_IN_RE
 
 _PASSWORD_RE = re.compile(r"(?i)pass(?:word|wd|phrase|code)|^pwd$|^otp$|^pin$|^cvv$")
-_PASSWORD_NAME_RE = re.compile(rf"{_PASSWORD_RE.pattern}|(?:^|[_-])(?:pass|pwd)$")
+_COMMON_NAME_RE = re.compile(rf"{_PASSWORD_RE.pattern}|(?:^|[_-])(?:pass|pwd)$")
+# How forms call it for short, and in other languages, where it may also be a key or a word.
+_PASSWORD_NAME_RE = re.compile(
+    rf"{_COMMON_NAME_RE.pattern}|(?:^|[_-]|user|login|txt)(?:pass|pwd|pw|psw|pswd|mdp|clave|senha|has[lł]o|heslo|passord|parola|[sş]ifre)$"
+    r"|mot[_-]?de[_-]?passe|passwort|kennwort|contrase[nñ]a|wachtwoord|adgangskode|l[oö]senord|salasana|jelsz[oó]"
+)
+# Also a key, a word or a cipher in their languages.
+_AMBIGUOUS_NAME_RE = re.compile(r"(?i)(?:clave|parola|has[lł]o|heslo|[sş]ifre)$")
 # Where a list goes on, and what tells one record from another: the client needs to see how these work.
 _PAGING_RE = re.compile(r"(?i)(?:next|prev|previous|page|paging|continuation|cursor|scroll|sync|resume|after|before)[_-]?\w{0,16}(?:token|key)$")
 # What a file, a record or a style is filed under.
@@ -138,7 +145,22 @@ def is_written_out(name: str, value: str) -> bool:
 
 def names_a_password(name: str) -> bool:
     """Whether a password goes by this name, and not what is said of one."""
-    return _PASSWORD_NAME_RE.search(name) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
+    return _PASSWORD_NAME_RE.search(in_words(name)) is not None and not (_ABOUT_RE.search(name) or _SETTING_RE.search(name))
+
+
+def commonly_names_a_password(name: str) -> bool:
+    """Whether the name alone tells it, with nothing of a sign-in beside it."""
+    return _COMMON_NAME_RE.search(name) is not None
+
+
+def may_name_a_key(name: str) -> bool:
+    """Whether the name of a password is as often that of something else: ``clave`` is a key too."""
+    return _AMBIGUOUS_NAME_RE.search(name) is not None
+
+
+def last_name(name: str) -> str:
+    """``password`` for ``user[password]`` or ``user.password``."""
+    return re.split(r"[\[.$]", name.rstrip("]"))[-1]
 
 
 def is_blank(value: str) -> bool:
@@ -148,14 +170,14 @@ def is_blank(value: str) -> bool:
     return _is_placeholder(value) and (not words or _BLANK_RE.search(value) is not None)
 
 
-def _in_words(name: str) -> str:
+def in_words(name: str) -> str:
     """``site_Pass`` for ``sitePass2``: the number is that of a second account. ``PassWord`` stays one word."""
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])(?!(?<=[Pp]ass)(?:Word|Wd|Phrase|Code))", "_", re.sub(r"[_-]?\d+$", "", name))
 
 
 def is_saved_password(name: str, value: str) -> bool:
     """Whether a line of a ``.env`` holds a password, and not a route or a duration named after one."""
-    name = _in_words(name)
+    name = in_words(name)
     about = _SETTING_RE.search(name) or _ABOUT_RE.fullmatch(re.split("[_-]", name)[-1])  # ACCOUNT does not end with "count"
     if not _PASSWORD_NAME_RE.search(name) or about or is_blank(value):
         return False
@@ -166,7 +188,7 @@ def is_saved_credential(name: str, value: str) -> bool:
     """Whether a line of a ``.env`` holds a credential, and not a setting."""
     if is_blank(value):
         return False
-    if _PASSWORD_NAME_RE.search(_in_words(name)):  # PASSWORD_RESET_API_KEY
+    if _PASSWORD_NAME_RE.search(in_words(name)):  # PASSWORD_RESET_API_KEY
         return is_saved_password(name, value) or is_mixed(value)
     return names_a_credential(name) and holds_value(name, value)
 
