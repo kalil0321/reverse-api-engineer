@@ -12,9 +12,15 @@ def has_scheme(url: str) -> bool:
 
 def normalize_url(url: str) -> str:
     """Prepend https:// when the user typed a bare host (e.g.
-    ``jobs.example.com/x``); Playwright's goto rejects scheme-less URLs."""
+    ``jobs.example.com/x``); Playwright's goto rejects scheme-less URLs.
+    An IP or a name without a dot, like ``localhost:3000``, rarely has a certificate: it gets http://."""
     url = url.strip()
-    return url if not url or has_scheme(url) else "https://" + url.removeprefix("//")
+    if not url or has_scheme(url):
+        return url
+    url = url.removeprefix("//")
+    host = re.split(r"[/?#]", url)[0].rsplit("@", 1)[-1]
+    local = host.startswith("[") or "." not in host or re.fullmatch(r"[\d.]+(?::\d+)?", host)
+    return f"{'http' if local else 'https'}://{url}"
 
 
 def typed_address(text: str) -> str:
@@ -29,7 +35,4 @@ def typed_address(text: str) -> str:
     words = re.sub(r"(?i)(?<!\S)[cfjq]#(?!\S)", "", text.rstrip("?"))
     if not re.search(r"[/\\?#=@:\[]", words) and (re.search(r"\s", words) or "." not in words and words.lower() != "localhost"):
         return f"https://www.google.com/search?q={quote_plus(text)}"
-    text = re.sub(r"\s", "%20", text.lstrip("/"))
-    host = re.split(r"[/?#]", text)[0].rsplit("@", 1)[-1]
-    local = host.startswith("[") or "." not in host or re.fullmatch(r"[\d.]+(?::\d+)?", host)
-    return f"http://{text}" if local else normalize_url(text)
+    return normalize_url(re.sub(r"\s", "%20", text.lstrip("/")))
