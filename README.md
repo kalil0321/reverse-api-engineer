@@ -13,6 +13,8 @@ reverse-api-engineer
 
 <p align="center"><b><a href="https://reverseapi.dev/docs/quick-start/">Quick start</a></b> · <a href="https://reverseapi.dev/docs/">Docs</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">MIT license</a></p>
 
+<p align="center">Would you use a hosted version of rae? <a href="https://reverseapi.dev/cloud/">Tell us what you need</a></p>
+
 rae [hides recognized credentials](https://reverseapi.dev/docs/configuration/agent/#hidden-credentials) from the model by default.
 Use [`purge`](https://reverseapi.dev/docs/configuration/output/) to remove saved recordings and conversations.
 

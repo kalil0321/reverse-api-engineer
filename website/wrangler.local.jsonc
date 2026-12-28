@@ -1,0 +1,7 @@
+{
+  "name": "rae-local",
+  "compatibility_date": "2025-11-15",
+  "d1_databases": [
+    { "binding": "DB", "database_name": "rae-local", "database_id": "rae-local" }
+  ]
+}

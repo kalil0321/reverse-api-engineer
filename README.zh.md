@@ -13,6 +13,8 @@ reverse-api-engineer
 
 <p align="center"><b><a href="https://reverseapi.dev/docs/zh/quick-start/">快速上手</a></b> · <a href="https://reverseapi.dev/docs/zh/">文档</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">更新日志</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">参与贡献</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">MIT 许可证</a></p>
 
+<p align="center">你会使用托管版 rae 吗？ <a href="https://reverseapi.dev/cloud/">告诉我们你的需求</a></p>
+
 <br>
 
 <p align="center"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif" width="85%" alt="rae 为 Steam 排行榜页面生成 API client"></p>

@@ -13,6 +13,8 @@ reverse-api-engineer
 
 <p align="center"><b><a href="https://reverseapi.dev/docs/quick-start/">Hızlı başlangıç</a></b> · <a href="https://reverseapi.dev/docs/">Belgeler</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGELOG.md">Değişiklikler</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/CONTRIBUTING.md">Katkıda bulunma</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/LICENSE">MIT lisansı</a></p>
 
+<p align="center">rae’yi bulutta kullanmak ister misiniz? <a href="https://reverseapi.dev/cloud/">İhtiyaçlarınızı paylaşın</a></p>
+
 ## Nasıl Çalışır?
 
 1. Araca bir web sitesi ve bir hedef verirsiniz (ör. "tüm Apple iş ilanlarını getir").
