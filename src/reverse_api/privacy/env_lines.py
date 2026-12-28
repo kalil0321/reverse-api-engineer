@@ -122,9 +122,10 @@ def each_statement(text: str, change: Callable[[str], str]) -> str:
 def filled(text: str, vault: Vault) -> str:
     """Keep the spelling of existing values before filling new ones."""
     from .edited import filled_anew, put_back
+    from .masking import Masker
 
     if vault.saved and "hidden_" in text:
-        text = put_back(vault, vault.without_known, ".env", readable(vault.saved), text)
+        text = put_back(vault, Masker(vault).known, ".env", readable(vault.saved), text)
     return each_statement(text, lambda line: filled_line(line, partial(filled_anew, vault)))
 
 

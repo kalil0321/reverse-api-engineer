@@ -170,6 +170,48 @@ def test_an_edit_beside_it_leaves_an_escaped_value(app_dir, tmp_path):
     assert quote(email) not in shown and filled(shown.replace("=us", "=eu"), vault) == held.replace("=us", "=eu")
 
 
+HELD_LINES = {
+    "a raw query": ("https://site.example/s?q={}", str),
+    "an address in an address": ("https://site.example/in?next=%2Fprofile%3Femail%3D{}&page=1", lambda value: IN_A_URL(IN_A_URL(value))),
+    "JSON on several lines": ("""'\n{{\n  "userpwd": "ada:{}",\n  "n": 1\n}}\n'""", JSON),
+    "an address in JSON": ("""'{{"next":"https://site.example/s?q={}"}}'""", IN_A_URL),
+}
+
+
+@pytest.mark.parametrize("line", HELD_LINES)
+@pytest.mark.parametrize("value", ["ada+dev{}@site.example", 'River"{}', "{}/tP5+uQ=="])
+def test_a_line_copied_or_renamed_keeps_its_spelling(app_dir, tmp_path, line, value):
+    value, (text, spelled) = value.format(fake_secret()), HELD_LINES[line]
+    first = f"FIRST={text.format(spelled(value))}\n"
+    held = f"{first}LINK=https://site.example/of/{quote(value, safe='')}\nRAW='{value}'\n"
+    vault = opened(tmp_path, held)
+    vault.hide(value, "token")
+    shown = Masker(vault).known(held)
+    copied = shown + shown.split("LINK=")[0].replace("FIRST", "SECOND")
+    assert filled(copied, vault) == held + first.replace("FIRST", "SECOND")
+    assert filled(shown.replace("FIRST", "SECOND"), vault) == held.replace("FIRST", "SECOND")
+
+
+def test_an_address_added_beside_a_value_is_escaped(app_dir, tmp_path):
+    email = "ada+dev@site.example"
+    link = "https://site.example/profile?email="
+    held = f"LINK={link}{quote(email)}\nA='{json.dumps({'email': email})}'\n"
+    vault = opened(tmp_path, held)
+    hidden = vault.hide(email, "email", login=True)
+    shown = Masker(vault).known(held)
+    assert f'{{"email": "{hidden}"}}' in shown
+    text = filled(shown.replace('"}', f'", "next": "{link}{hidden}"}}'), vault)
+    assert json.loads(text.split("A=")[1].strip()[1:-1]) == {"email": email, "next": link + quote(email)}
+
+
+def test_a_number_in_a_renamed_setting_stays_one(app_dir, tmp_path):
+    held = """AUTH='{"pin": 482133, "user": "ada"}'\n"""
+    vault = opened(tmp_path, held)
+    vault.hide("482133", "pin")
+    shown = Masker(vault).known(held)
+    assert "482133" not in shown and filled(shown.replace("AUTH", "LOGIN"), vault) == held.replace("AUTH", "LOGIN")
+
+
 def opened(folder, held):
     (folder / ".env").write_text(held)
     vault = Vault.create(folder / ".env")
