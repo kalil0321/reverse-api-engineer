@@ -55,9 +55,12 @@ _REACH_RE = re.compile(
 )
 # Chinese page and item totals: "第 1 页 / 共 2 页", "顯示 1–10 筆，共 90 筆".
 _CJK_REACH_RE = re.compile(
-    rf"(?:第|\d\s*[-–—至到])\s*{_NUMBER}\s*[页頁条條筆项項个個]\s*[/／,，、]?\s*"
+    rf"(?:第|\d\s*[-–—~～〜至到])\s*{_NUMBER}\s*[页頁条條筆项項个個]\s*[/／,，、]?\s*"
     rf"(?:[总總]?共|[总總]计|總計)\s*{_NUMBER}\s*[页頁条條筆项項个個]"
 )
+# Japanese item ranges may put the total before or after the visible range.
+_JP_TOTAL_FIRST_RE = re.compile(rf"全\s*{_NUMBER}\s*件中\s*{_NUMBER}\s*[-–—~～〜]\s*{_NUMBER}\s*件")
+_JP_RANGE_FIRST_RE = re.compile(rf"{_NUMBER}\s*[-–—~～〜]\s*{_NUMBER}\s*件\s*[/／]\s*全\s*{_NUMBER}\s*件")
 PAGED = ("page", "offset", "cursor")
 ROBOTS_STATUSES = ("read", "none", "unreadable")
 _MAX_REPORT_BYTES = 256 * 1024
@@ -247,6 +250,8 @@ def _shows_more(text: str) -> bool:
         bool(_PAGER_RE.search(text))
         or any(not match.group("negated") for match in _CJK_PAGER_RE.finditer(text))
         or any(_whole(end) < _whole(last) for pattern in (_REACH_RE, _CJK_REACH_RE) for end, last in pattern.findall(text))
+        or any(_whole(end) < _whole(total) for total, _, end in _JP_TOTAL_FIRST_RE.findall(text))
+        or any(_whole(end) < _whole(total) for _, end, total in _JP_RANGE_FIRST_RE.findall(text))
     )
 
 
