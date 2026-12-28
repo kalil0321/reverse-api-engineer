@@ -6,25 +6,25 @@ import re
 
 from .. import __version__
 
+PACKAGE = "reverse-api-engineer"
+
+
+def latest_version(timeout: float = 2.0) -> str:
+    """The newest release on PyPI. Raises when PyPI does not answer."""
+    import httpx2
+
+    response = httpx2.get(f"https://pypi.org/pypi/{PACKAGE}/json", timeout=timeout)
+    response.raise_for_status()
+    return str(response.json()["info"]["version"])
+
 
 def check_for_updates() -> str | None:
-    """Check PyPI for newer version.
-
-    Returns:
-        Update message if newer version available, None otherwise.
-    """
+    """What the session says when PyPI has a newer rae, else None."""
     try:
-        import httpx2
-
-        response = httpx2.get(
-            "https://pypi.org/pypi/reverse-api-engineer/json",
-            timeout=2.0,
-        )
-        if response.status_code == 200:
-            latest = response.json()["info"]["version"]
-            # Only a newer release: a build ahead of PyPI, such as one about to be published, has nothing to update to.
-            if version_key(latest) > version_key(__version__):
-                return f"update available: {__version__} → {latest}  (pip install -U reverse-api-engineer | uv tool upgrade reverse-api-engineer)"
+        latest = latest_version()
+        # Only a newer release: a build ahead of PyPI, such as one about to be published, has nothing to update to.
+        if version_key(latest) > version_key(__version__):
+            return f"update available: {__version__} → {latest}  (rae update)"
     except Exception:
         pass
     return None

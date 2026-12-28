@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`rae`**, the short name of `reverse-api-engineer`: both start the same command.
+- **`update` command**: `rae update` installs the latest version with the tool that installed rae (uv, pipx or pip). The notice of a new version in the session names it. On Windows, it gives the command to run.
+
 ## [0.20.0] - 2026-12-28
 
 ### Added
