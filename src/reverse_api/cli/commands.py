@@ -184,6 +184,12 @@ def batch(
     sys.exit(0 if summary["status"] == "ok" else 1)
 
 
+def _recorded_mode(_ctx: click.Context, _param: click.Parameter, value: str | None) -> str | None:
+    from . import history
+
+    return None if value is None else history.recorded_mode(value)
+
+
 @main.command(
     "list",
     epilog="""\b
@@ -197,7 +203,13 @@ JSON output (--json) is a flat array (possibly empty []). An argument that is re
 @click.option("--json", "as_json", is_flag=True, help="Output as flat JSON array.")
 @click.option("--full", is_flag=True, help="Show all columns (default: compact view).")
 @click.option("--limit", "-n", type=Count(), default=None, help="Limit number of results.")
-@click.option("--mode", "-m", type=str, default=None, help="Filter by mode (auto/manual/agent/engineer).")
+@click.option(
+    "--mode",
+    "-m",
+    callback=_recorded_mode,
+    default=None,
+    help="Filter by mode (manual/auto/chrome-mcp/agent-browser).",
+)
 @click.option("--model", type=str, default=None, help="Filter by model name.")
 @click.option("--search", "-s", type=str, default=None, help="Case-insensitive substring match on prompt.")
 def list_runs(as_json: bool, full: bool, limit: int | None, mode: str | None, model: str | None, search: str | None) -> None:

@@ -129,3 +129,28 @@ def test_an_amount_keeps_an_ordinary_number():
     assert Amount(min=0, max=5).convert("2.5", None, None) == 2.5
     with pytest.raises(click.BadParameter):
         Amount(min=0).convert("nan", None, None)
+
+
+@pytest.mark.parametrize("given", ["chrome-mcp", "CHROME-MCP", "agent-browser", "manual"])
+def test_list_mode_takes_the_modes_history_records(given, monkeypatch):
+    callback = MagicMock()
+    monkeypatch.setattr(main.commands["list"], "callback", callback)
+    result = CliRunner().invoke(main, ["list", "--mode", given])
+    assert result.exit_code == 0 and callback.call_args.kwargs["mode"] == given.lower()
+
+
+def test_list_mode_takes_the_mode_of_a_saved_run(monkeypatch):
+    callback = MagicMock()
+    monkeypatch.setattr(main.commands["list"], "callback", callback)
+    monkeypatch.setattr("reverse_api.runs.context.session_manager.history", [{"run_id": "r", "mode": "proxy"}])
+    result = CliRunner().invoke(main, ["list", "--mode", "Proxy"])
+    assert result.exit_code == 0 and callback.call_args.kwargs["mode"] == "proxy"
+
+
+@pytest.mark.parametrize("given", ["bogus", ""])
+def test_list_mode_refuses_a_mode_no_run_has(given, monkeypatch):
+    callback = MagicMock()
+    monkeypatch.setattr(main.commands["list"], "callback", callback)
+    result = CliRunner().invoke(main, ["list", "--mode", given])
+    assert result.exit_code == 2 and "Invalid value for '--mode'" in result.output
+    callback.assert_not_called()
