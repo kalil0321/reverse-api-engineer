@@ -3,6 +3,8 @@
 import asyncio
 import json
 import re
+import shutil
+import subprocess
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -11,6 +13,7 @@ import pytest
 from aiohttp import web
 
 from reverse_api.browser import relay as relay_module
+from reverse_api.browser import working_tab as working_tab_module
 from reverse_api.browser.relay import Relay
 from reverse_api.browser.working_tab import EXTENSION, LABEL
 
@@ -30,6 +33,8 @@ class FakeChrome:
         self.extensions, self.status = extensions, status
         self.asked, self.pages, self.connections = [], {}, 0
         self.worker = False
+        self.dead_worker = False
+        self.silent = set()
         self.runs = 0
         self.allowed = asyncio.Event()
         self.allowed.set()
@@ -50,6 +55,8 @@ class FakeChrome:
         async for received in self.socket:
             message = json.loads(received.data)
             self.asked.append(message)
+            if message["method"] in self.silent or message.get("sessionId") == "session-of-dead":
+                continue
             reply = {"id": message["id"], **self.answer(message["method"], message.get("params") or {})}
             await self.socket.send_json(reply | ({"sessionId": message["sessionId"]} if "sessionId" in message else {}))
         return self.socket
@@ -75,7 +82,8 @@ class FakeChrome:
         worker = {"type": "service_worker", "targetId": "worker", "url": "chrome-extension://abc/rae-tabs.js"}
         pages = [{"type": "page", "targetId": target, "url": url} for target, url in self.pages.items()]
         wanted = params["filter"][0]["type"]
-        return {"targetInfos": [info for info in [*([worker] if self.worker else []), *pages] if info["type"] == wanted]}
+        workers = [*([worker | {"targetId": "dead"}] if self.dead_worker else []), *([worker] if self.worker else [])]
+        return {"targetInfos": [info for info in [*workers, *pages] if info["type"] == wanted]}
 
     def Page_getNavigationHistory(self, params):
         return {"currentIndex": 0, "entries": [{"url": "about:blank"}]}
@@ -237,6 +245,7 @@ async def test_the_end_of_a_run_gives_the_tabs_back():
         await until(lambda: "Page.getNavigationHistory" in chrome.methods(f"session-of-{target}"))
     assert any("rae-leaves" in script for script in chrome.scripts())
     assert "leave([7])" in chrome.scripts()
+    assert "Page.removeScriptToEvaluateOnNewDocument" in chrome.methods(f"session-of-{target}")
     assert not chrome.worker
     assert not run.folder.exists()
 
@@ -261,6 +270,64 @@ async def test_the_extension_comes_back_when_another_run_removed_it():
         await until(lambda: chrome.methods().count("Extensions.loadUnpacked") == 2)
         chrome.Runtime_evaluate = real
         assert (await asking)["result"]["targetId"]
+
+
+async def test_a_worker_that_no_longer_answers_does_not_keep_the_next_runs_from_their_group():
+    chrome = FakeChrome()
+    chrome.dead_worker = True
+    async with connected(chrome) as run:
+        target = (await run.tool.ask("Target.createTarget", url="about:blank"))["result"]["targetId"]
+        assert chrome.pages[target].startswith("about:blank#rae-")
+    assert not chrome.worker
+
+
+async def test_a_run_that_ends_while_the_extension_starts_removes_it():
+    chrome = FakeChrome()
+    chrome.Runtime_evaluate = lambda params: {"result": {"value": False}}
+    async with connected(chrome) as run:
+        await until(lambda: chrome.worker)
+        await run.tool.socket.close()
+        await until(lambda: "Extensions.uninstall" in chrome.methods())
+    assert not chrome.worker
+
+
+async def test_a_tab_cut_short_before_its_site_answers_is_closed():
+    chrome = FakeChrome()
+    chrome.Target_closeTarget = lambda params: chrome.pages.pop(params["targetId"]) and {}
+    async with connected(chrome) as run:
+        slow = (await run.tool.ask("Target.createTarget", url="about:blank"))["result"]["targetId"]
+        shown = (await run.tool.ask("Target.createTarget", url="about:blank"))["result"]["targetId"]
+        chrome.pages["users"], chrome.pages[shown] = "about:blank", "https://shop.example/"
+        assert slow in chrome.pages
+    assert set(chrome.pages) == {"users", shown}
+
+
+async def test_a_tab_whose_opening_is_not_confirmed_is_used_and_not_opened_twice(monkeypatch):
+    monkeypatch.setattr(working_tab_module, "_OPENING", 0.2)
+    chrome = FakeChrome()
+    async with connected(chrome) as run:
+        await until(lambda: chrome.runs)
+        real = chrome.Runtime_evaluate
+
+        def grouping_forever(params):
+            if "openInGroup" in params["expression"]:
+                real(params)
+                return {"exceptionDetails": {"text": "too long"}}
+            return real(params)
+
+        chrome.Runtime_evaluate = grouping_forever
+        target = (await run.tool.ask("Target.createTarget", url="about:blank"))["result"]["targetId"]
+        assert list(chrome.pages) == [target]
+        assert "Target.createTarget" not in chrome.methods()
+
+
+async def test_a_chrome_that_no_longer_answers_ends_the_connection(monkeypatch):
+    monkeypatch.setattr(relay_module, "_WATCH", 0.1)
+    chrome = FakeChrome()
+    async with connected(chrome) as run:
+        await run.tool.ask("Browser.getProtocol")
+        chrome.silent = {"Browser.getVersion"}
+        assert (await asyncio.wait_for(run.tool.socket.receive(), 5)).type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
 
 
 async def test_a_refusal_reaches_the_tool_as_chrome_gave_it():
@@ -307,6 +374,61 @@ def test_the_extension_can_only_group_tabs():
     assert not {"host_permissions", "content_scripts", "externally_connectable"} & manifest.keys()
     for name in (manifest["background"]["service_worker"], *manifest["icons"].values()):
         assert (EXTENSION / name).is_file()
+
+
+_A_CHROME_WITH_TABS = """
+const tabs = [{ id: 1, groupId: -1, windowId: 1 }], groups = [], heard = [];
+const chrome = {
+  tabs: {
+    onCreated: { addListener: (listener) => heard.push(listener) },
+    create: async (given) => {
+      const tab = { id: tabs.length + 1, groupId: -1, windowId: 1, ...given };
+      tabs.push(tab);
+      heard.forEach((listener) => listener(tab));
+      return tab;
+    },
+    query: async ({ groupId }) => tabs.filter((tab) => groupId === undefined || tab.groupId === groupId),
+    group: async ({ tabIds, groupId }) => {
+      if (!groupId) groups.push({ id: (groupId = 100 + groups.length) });
+      tabs.forEach((tab) => { if (tabIds.includes(tab.id)) tab.groupId = groupId; });
+      return groupId;
+    },
+    ungroup: async (ids) => tabs.forEach((tab) => { if (ids.includes(tab.id)) tab.groupId = -1; }),
+  },
+  tabGroups: {
+    query: async ({ title }) => groups.filter((group) => title === undefined || group.title === title),
+    update: async (id, look) => Object.assign(groups.find((group) => group.id === id), look),
+  },
+};
+const grouped = () => tabs.filter((tab) => tab.groupId !== -1).map((tab) => tab.id);
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+@pytest.mark.parametrize(
+    "story,left",
+    [
+        ("await leave([a, b]);", []),
+        ("tabs[0].groupId = 100; await leave([a, b]);", [1]),
+        ("await chrome.tabs.create({ openerTabId: a, groupId: 100 }); await leave([a, b]);", []),
+        ("groups[0].title = 'work'; await leave([a, b]);", [2, 3]),
+        ("await arrive(); await leave([a]);", [2, 3]),
+        ("await arrive(); await leave([a]); await leave([b]);", []),
+        ("openInGroup('c'); await leave([a, b]);", []),
+    ],
+    ids=["end", "a tab of the user", "a tab the site opened", "renamed", "another run", "both runs", "still opening"],
+)
+def test_the_extension_takes_only_raes_tabs_out_of_the_group(story, left):
+    script = f"""{_A_CHROME_WITH_TABS}{(EXTENSION / "rae-tabs.js").read_text(encoding="utf-8")}
+(async () => {{
+  await arrive();
+  const [a, b] = await Promise.all([openInGroup("a"), openInGroup("b")]);
+  if (groups.length !== 1 || grouped().length !== 2) throw new Error("two tabs, one group");
+  {story}
+  console.log(JSON.stringify(grouped()));
+}})();"""
+    done = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert done.stdout and json.loads(done.stdout) == left, done.stderr
 
 
 class TestAgentMode:

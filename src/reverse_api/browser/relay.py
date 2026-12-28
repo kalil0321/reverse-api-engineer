@@ -28,6 +28,7 @@ _OWN = 1 << 30
 """The first number of rae's own commands: the tool counts from one."""
 _TOOL_WAITS = 61.0
 """A tool call gives up after a minute, but the connection it asked for goes on and holds back the next one."""
+_WATCH = 30.0
 _GOODBYE = 6.0
 
 
@@ -133,27 +134,32 @@ class Link:
         self._opening: dict[Any, bool] = {}
         """The tabs the tool waits for, and whether each has to come to the front."""
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._over = False
         self._tabs = WorkingTabs(self)
 
     async def serve(self, over: asyncio.Event) -> None:
         """Until either side goes, or ``over``."""
         await self._own_session()
-        self._do(self._tabs.arrive())  # before the tool's first tab, which waits for it
+        # Before the tool's first tab, which waits for it; and never cut short, or Chrome would keep the extension.
+        arriving = asyncio.create_task(self._tabs.arrive() if self._browser else asyncio.sleep(0))
         reading, asking = asyncio.create_task(self._read()), asyncio.create_task(self._forward())
-        ending = asyncio.create_task(over.wait())
+        ending, watching = asyncio.create_task(over.wait()), asyncio.create_task(self._watch())
         try:
-            await asyncio.wait({reading, asking, ending}, return_when=asyncio.FIRST_COMPLETED)
-            for task in self._tasks:
+            await asyncio.wait({reading, asking, ending, watching}, return_when=asyncio.FIRST_COMPLETED)
+            self._over = True
+            for task in (asking, *self._tasks):
                 task.cancel()
-            if not reading.done():
+            await asyncio.gather(asking, *self._tasks, return_exceptions=True)
+            if self._browser and not reading.done() and not watching.done():
                 with contextlib.suppress(DevToolsError, TimeoutError):
                     await asyncio.wait_for(self._tabs.leave(), _GOODBYE - 2)
         finally:
-            for task in (reading, asking, ending):
+            every = (arriving, reading, asking, ending, watching)
+            for task in every:
                 task.cancel()
-            await asyncio.gather(reading, asking, ending, return_exceptions=True)
-            await self._chrome.close()
+            await asyncio.gather(*every, return_exceptions=True)
             await self._to_tool.close()
+            await self._chrome.close()
 
     async def _own_session(self) -> None:
         """Before the tool's first command, so that it hears nothing of it."""
@@ -164,6 +170,17 @@ class Link:
                 self._browser = (message.get("result") or {}).get("sessionId", "")
                 self._own = {self._browser} if self._browser else set()
                 return
+
+    async def _watch(self) -> None:
+        """Ends when Chrome no longer answers: a network that drops says nothing, and the tool only hears from the relay."""
+        while True:
+            await asyncio.sleep(_WATCH)
+            try:
+                await self.call("Browser.getVersion", timeout=_WATCH)
+            except DevToolsTimeout:
+                return
+            except DevToolsError:
+                continue
 
     async def _forward(self) -> None:
         async for received in self._to_tool:
@@ -235,7 +252,7 @@ class Link:
 
     def _do(self, work: Coroutine[Any, Any, None]) -> None:
         """What rae shows is never a reason for the run to stop."""
-        if not self._browser:
+        if not self._browser or self._over:
             work.close()
             return
         task = asyncio.create_task(work)

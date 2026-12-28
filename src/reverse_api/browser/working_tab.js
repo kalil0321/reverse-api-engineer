@@ -19,13 +19,18 @@
     const root = document.documentElement;
     if (root && !root.querySelector(`:scope > ${NAME}`)) root.append(host);
   };
+  let again = [];
   const start = () => {
     show();
     // A page that builds itself again in the browser takes away what it does not know.
-    const again = [500, 1500, 4000].map((wait) => setTimeout(show, wait));
+    again = [500, 1500, 4000].map((wait) => setTimeout(show, wait));
     setTimeout(() => host.remove(), IDLE);
-    document.addEventListener('rae-leaves', () => { again.forEach(clearTimeout); host.remove(); }, { once: true });
   };
+  document.addEventListener('rae-leaves', () => {
+    document.removeEventListener('DOMContentLoaded', start);
+    again.forEach(clearTimeout);
+    host.remove();
+  }, { once: true });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
   else start();
 })()
