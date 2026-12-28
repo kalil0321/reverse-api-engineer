@@ -2,6 +2,7 @@
 
 import base64
 import json
+import secrets
 from urllib.parse import quote, urlencode
 
 import pytest
@@ -130,6 +131,28 @@ def test_people_in_an_answer_stay(masker, row):
     data = {"email": address(), "zone": 3, **row}
     signed_in(masker)
     assert json.loads(shown(masker, answered(data))[0]["response"]["content"]["text"])["email"] == data["email"]
+
+
+@pytest.mark.parametrize("password", ["sunshine", "482133", "Zx9!{}", "{}"])
+@pytest.mark.parametrize("form", [
+    "{address}:{token}", "{token}:{address}", "{password}:{token}", "{token} {password}", '{{"password":"{password}","key":"{token}"}}',
+])
+def test_a_saved_credential_that_holds_the_sign_in_goes_whole(masker, tmp_path, password, form):
+    password, token = password.format(word()), secrets.token_urlsafe(12)
+    email = f"{word()}+tag@site.test"  # a saved value with "example" in it is one to fill in
+    held = f"API_AUTH='{form.format(address=email, password=password, token=token)}'\n"
+    masker.vault.env_file = tmp_path / ".env"
+    masker.vault.env_file.write_text(held)
+    signed_in(masker, email, password)
+    masker.vault.refresh()
+    masked = masker.known(held)
+    assert token not in masked and email not in masked and masker.vault.fill(masked) == held
+
+
+@pytest.mark.parametrize("path", ["./sessions/{}.json", "cache/{}_cookies.json", "cookies_{}.txt", "session-{}.har.gz"])
+def test_the_address_is_hidden_in_the_name_of_a_file(masker, path):
+    signed_in(masker, email := address())
+    assert email not in masker.known(f"Saved to {path.format(email)}\n")
 
 
 def test_other_addresses_stay_after_a_sign_in(masker):

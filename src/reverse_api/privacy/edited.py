@@ -21,7 +21,7 @@ _FIELD = r"[\w.%\[\]-]{1,128}="
 _FIELD_BEFORE_RE = re.compile(rf".*[?&]{_FIELD}([^&]*)")
 _FIELD_AFTER_RE = re.compile(rf"&{_FIELD}")
 _PATH_AFTER_RE = re.compile(rf"/|\?{_FIELD}")
-_ONE_FIELD_RE = re.compile(rf"\n(?![^=]*cookie)[^=]*={_FIELD}", re.IGNORECASE)
+_ONE_FIELD_RE = re.compile(rf"""(?:\n[^=]*=|["']){_FIELD}\Z""")
 _ADDRESS_WITHIN_RE = re.compile(r"%(?:2f|3f|26|3d)", re.IGNORECASE)
 _QUOTE_BEFORE_RE = re.compile(r"""(\\*)"[^"]*\Z""")
 
@@ -78,6 +78,12 @@ def _readings(match: re.Match[str], value: str) -> list[Callable[[str], str]]:
         return [unquote_plus]
     in_a_path = "/" in before or _PATH_AFTER_RE.match(match.string, match.end())
     return [unquote] if "://" in before or (in_a_path and any(sign in value for sign in "/?#%")) else []
+
+
+def _is_one_field(match: re.Match[str]) -> bool:
+    """Whether a value or a string is one field and what stands there. It may be a form, or a cookie."""
+    before, after = match.string[: match.start()], match.string[match.end() : match.end() + 1]
+    return after in ("", '"', "'", "\\") and _ONE_FIELD_RE.search(before) is not None and "cookie" not in before[-60:].lower()
 
 
 def _json_depth(match: re.Match[str], start: int) -> int:
@@ -161,10 +167,10 @@ def _as_there(vault: Vault, settings: list[_Setting], keys: set[str], key: str, 
             # A whole value has nothing around it: only its name tells that it is the same.
             same = before == there and (before or (after == setting.shown[place.end :] and (after or own or setting.key not in keys)))
             if place.held in ways and (same or alike >= 8):
-                found.append((alike, own, place))
+                found.append((before == there and after == setting.shown[place.end :], alike, own, place))
     if not found:
         return None
-    place = max(found, key=lambda one: one[:2])[2]
+    place = max(found, key=lambda one: one[:3])[3]
     quote = "" if place.alone else match["q"] or ""
     return quote + place.held + quote
 
@@ -196,8 +202,8 @@ def put_back(vault: Vault, mask: Callable[[str], str], name: str, held: str, tex
             if (there := _as_there(vault, settings, keys, pair[0], match, len(lead))) is not None:
                 return there
             alike = fill(match)  # the stand-in itself when the file does not hold the value
-            one_field = match.end() == len(match.string) and _ONE_FIELD_RE.fullmatch(match.string, 0, match.start())
-            if one_field or alike == match[0] or (match["q"] and alike.isdigit()):
+            is_a_form = _is_one_field(match) and vault.fill(match[0]) == unquote_plus(alike) != alike
+            if is_a_form or alike == match[0] or (match["q"] and alike.isdigit()):
                 return alike
             return _by_place(vault, values, match, len(lead))
 

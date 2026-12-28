@@ -212,6 +212,23 @@ def test_a_number_in_a_renamed_setting_stays_one(app_dir, tmp_path):
     assert "482133" not in shown and filled(shown.replace("AUTH", "LOGIN"), vault) == held.replace("AUTH", "LOGIN")
 
 
+def test_a_renamed_setting_is_told_from_one_that_starts_alike(app_dir, tmp_path):
+    held = """AUTH='{"pin": 482133, "user": "ada"}'\nCHECK='{"pin": "482133", "method": "sms"}'\n"""
+    vault = opened(tmp_path, held)
+    vault.hide("482133", "pin")
+    shown = Masker(vault).known(held)
+    assert filled(shown.replace("CHECK", "CONFIRM"), vault) == held.replace("CHECK", "CONFIRM")
+
+
+@pytest.mark.parametrize("field, spelled", [("body", quote), ("Cookie", str)])
+def test_one_field_in_json_is_a_form_unless_it_is_a_cookie(app_dir, tmp_path, field, spelled):
+    email = "ada+dev@site.example"
+    held = f"LINK=https://site.example/profile?email={quote(email)}\n"
+    vault = opened(tmp_path, held)
+    text = f"{held}A='{json.dumps({field: 'email=' + vault.hide(email, 'user')})}'\n"
+    assert filled(text, vault) == f"{held}A='{json.dumps({field: 'email=' + spelled(email)})}'\n"
+
+
 def opened(folder, held):
     (folder / ".env").write_text(held)
     vault = Vault.create(folder / ".env")

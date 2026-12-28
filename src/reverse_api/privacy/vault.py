@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote, quote_plus
@@ -42,7 +42,12 @@ _PLAIN_RE = re.compile(r"[-_.:/]?(?:[A-Za-z]+|[0-9]+)(?:(?:[-_.:/,|]|%2F|%3A)(?:
 _JSON_KEY_RE = re.compile(r"""(?P<quote>\\{0,7}["'])\s{0,8}:\s{0,8}\Z""")
 _SHORT_RE = re.compile(r"[^A-Za-z0-9]+")
 # Not the end of a longer address, but what follows an escape: \\n, %3D, \\u003d.
-_BEFORE_AN_EMAIL = r"(?:(?<![\w.+%-])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
+_BEFORE_AN_EMAIL = r"(?:(?<![\w.+%-])|(?<=%[0-9A-Fa-f]{2})|(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})" + "".join(
+    rf"|(?<={word}[_-])" for word in ("cookies", "cookie", "session", "state", "storage", "auth", "login", "user", "account", "profile")
+) + ")"
+# Not the start of a longer domain, but a file may be named after an address.
+_FILES = "jsonl?|txt|har|log|[ct]sv|db|sqlite3?|pickle|pkl|ya?ml|xml|html?|cookies?|session|state|bak|tmp|lock|env|toml|ini|gz|zip|pdf|png|jpe?g|dat"
+_AFTER_AN_EMAIL = rf"(?![^\W_]|\.(?!(?:{_FILES})(?![\w-]))\w)"
 _AT_RE = re.compile(r"@|%(?:25)*40|u0040|&#")
 EMAIL_RE = re.compile(r"[\w.!#$%&'*+/=?^_`{|}~-]{1,64}@[\w-]+(?:\.[\w-]+)+")
 
@@ -90,14 +95,27 @@ def _is_a_particular_word(value: str) -> bool:
     return 8 <= len(value) <= 128 and any(c.isalpha() for c in value) and not value.isalpha()
 
 
-def _without_number(text: str, number: str, stand_in: str) -> str:
-    """Not where it is a part of a longer one, and in quotes where a JSON field held it."""
+Found = tuple[int, int, str]  # where a value starts and ends in a text, and its stand-in
 
-    def put(m: re.Match[str]) -> str:
-        field = _JSON_KEY_RE.search(text, max(m.start() - 40, 0), m.start())
-        return field["quote"] + stand_in + field["quote"] if field else stand_in
 
-    return re.sub(rf"(?<!\d){number}(?!\d)", put, text)
+def _replaced(text: str, found: list[Found]) -> str:
+    """The text with these values replaced. One may hold another, as an address and its token do: the longer one is replaced."""
+    kept: list[Found] = []
+    for start, end, stand_in in sorted(set(found), key=lambda one: (one[0], -one[1])):
+        if text[start:end].isdigit():
+            if text[max(start - 1, 0) : start].isdigit() or text[end : end + 1].isdigit():
+                continue  # a part of a longer number
+            if field := _JSON_KEY_RE.search(text, max(start - 40, 0), start):
+                stand_in = field["quote"] + stand_in + field["quote"]
+        if not kept or start >= kept[-1][1]:
+            kept.append((start, end, stand_in))
+        elif end - start > kept[-1][1] - kept[-1][0]:
+            kept[-1] = (start, end, stand_in)
+    parts, at = [], 0
+    for start, end, stand_in in kept:
+        parts += [text[at:start], stand_in]
+        at = end
+    return "".join(parts) + text[at:]
 
 
 def spellings(value: str) -> set[str]:
@@ -363,67 +381,45 @@ class Vault:
                 f.write(line.encode())
             return stand_in
 
-    def without_phrases(self, value: Any) -> Any:
-        """A text or decoded JSON without the known passwords that are no plain word: what looks for fields would cut one."""
+    def holds_phrase(self, text: str) -> bool:
+        """Whether a known password that is no plain word is in a text."""
         with self._lock:
             self._catch_up()
-            known = sorted(self._phrases.items(), key=lambda one: -len(one[0]))
+            return any(spelling in text for spelling in self._phrases)
 
-        def change(text: str) -> str:
-            for spelling, stand_in in known:
-                if spelling in text:
-                    text = _without_number(text, spelling, stand_in) if spelling.isdigit() else text.replace(spelling, stand_in)
-            return text
-
-        return in_every_text(value, change) if known else value
-
-    def without_known(self, text: str, *, up_to_date: bool = False) -> str:
+    def without_known(self, text: str, *, phrases: bool = False, also: Iterable[Found] = (), up_to_date: bool = False) -> str:
         """The text with every known value that cannot be anything else replaced, however it is encoded.
 
+        ``phrases`` for the passwords that are no plain word too, and ``also`` for the values found otherwise.
         ``up_to_date`` when what the other process added has just been read."""
         if len(text) < 4:
             return text
         with self._lock:
             if not up_to_date:
                 self._catch_up()
-            for number, stand_in in self._numbers.items():
-                if number in text:
-                    text = _without_number(text, number, stand_in)
-            for email, stand_in in self._emails.items() if self._emails and _AT_RE.search(text) else ():
-                if email in text:
-                    text = re.sub(rf"{_BEFORE_AN_EMAIL}{re.escape(email)}(?![\w-]|\.\w)", stand_in, text)
-            return self._without(text)
+            found = [*also, *self._occurrences(text)]
+            for spelling, stand_in in self._phrases.items() if phrases else ():
+                if spelling in text:
+                    found += [(m.start(), m.end(), stand_in) for m in re.finditer(re.escape(spelling), text)]
+        return _replaced(text, found) if found else text
 
-    def _without(self, text: str) -> str:
-        parts, kept = [], 0
-        for start, spelling in self._occurrences(text):
-            end, stand_in = start + len(spelling), self._spelled[spelling]
-            if spelling.isdigit():
-                if text[max(start - 1, 0) : start].isdigit() or text[end : end + 1].isdigit():
-                    continue  # a part of a longer number
-                if number := _JSON_KEY_RE.search(text, max(start - 40, 0), start):
-                    stand_in = number["quote"] + stand_in + number["quote"]
-            parts += [text[kept:start], stand_in]
-            kept = end
-        return "".join(parts) + text[kept:] if parts else text
-
-    def _occurrences(self, text: str) -> list[tuple[int, str]]:
-        """Where known values are, in order. Any value covers one of the pieces of the text read every few letters."""
+    def _occurrences(self, text: str) -> list[Found]:
+        """Where known values are. Any long one covers one of the pieces of the text read every few letters."""
         pieces, found = self._pieces, []
-        if not pieces:
-            return []
-        for at in range(0, len(text) - _PIECE + 1, _STEP):
+        for at in range(0, len(text) - _PIECE + 1, _STEP) if pieces else ():
             if (piece := text[at : at + _PIECE]) in pieces:
                 for offset, size in pieces[piece]:  # values of one length cost one look, however many they are
-                    if at >= offset and (spelling := text[at - offset : at - offset + size]) in self._spelled:
-                        found.append((at - offset, spelling))
-        kept: list[tuple[int, str]] = []
-        for start, spelling in sorted(set(found), key=lambda one: (one[0], -len(one[1]))):
-            if not kept or start >= kept[-1][0] + len(kept[-1][1]):
-                kept.append((start, spelling))
-            elif len(spelling) > len(kept[-1][1]):  # a value may hold another one
-                kept[-1] = (start, spelling)
-        return kept
+                    start = at - offset
+                    if start >= 0 and (stand_in := self._spelled.get(text[start : start + size])):
+                        found.append((start, start + size, stand_in))
+        for number, stand_in in self._numbers.items():
+            if number in text:
+                found += [(m.start(), m.end(), stand_in) for m in re.finditer(number, text)]
+        for email, stand_in in self._emails.items() if self._emails and _AT_RE.search(text) else ():
+            if email in text:
+                around = rf"{_BEFORE_AN_EMAIL}{re.escape(email)}{_AFTER_AN_EMAIL}"
+                found += [(m.start(), m.end(), stand_in) for m in re.finditer(around, text)]
+        return found
 
     def fill(self, text: str) -> str:
         """The text with the real values back in place of their stand-ins."""

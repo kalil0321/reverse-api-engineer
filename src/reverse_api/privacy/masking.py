@@ -29,7 +29,7 @@ from .judging import (
 from .multipart import WITHHELD, masked_form
 from .prose import without_told
 from .sign_in import learn, recorded
-from .vault import STAND_IN_RE, Vault, in_every_text, spellings
+from .vault import STAND_IN_RE, Found, Vault, in_every_text, spellings
 
 _KEY_STARTS = ("AKIA", "gh", "xox", "AIza", "sk-")
 _HAR_KEYS = frozenset({"url", "redirectURL", "queryString", "postData", "content"})
@@ -245,7 +245,9 @@ class Masker:
         if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
             return shown
         text = masked_form(text, self.vault.hide)
-        return str(self.without_known(self._sure(self.vault.without_phrases(text), literal=True)))
+        # A saved credential may hold fields: it goes whole, before they are looked for.
+        text = self.vault.without_known(text, phrases=True, also=self._plain_known(text))
+        return str(self.without_known(self._sure(text, literal=True)))
 
     def _printed_header(self, name: str, value: str) -> str:
         return self.header(name, value, literal=_HEADER_SOURCE_RE.match(value) is not None)
@@ -307,23 +309,27 @@ class Masker:
         def change(text: str) -> str:
             if (shown := self._json_text(text, lambda data: in_every_text(data, change))) is not None:
                 return shown
-            return self.vault.without_known(self._plain_known(text) if plain else text, up_to_date=True)
+            return self.vault.without_known(text, also=self._plain_known(text) if plain else (), up_to_date=True)
 
         return in_every_text(value, change)
 
-    def _plain_known(self, text: str) -> str:
-        """Known values that are common words, such as a password made of them, where a credential stands."""
-        if len(text) < 6 or not self.vault.may_hold_plain(text):
+    def _without_passwords(self, text: str) -> str:
+        """The text without the known passwords that are no plain word: what looks for fields would cut one."""
+        if not self.vault.holds_phrase(text):
             return text
+        return self.vault.without_known(text, phrases=True, also=self._plain_known(text), up_to_date=True)
+
+    def _plain_known(self, text: str) -> list[Found]:
+        """Where known values that are common words, such as a password made of them, stand as a credential."""
+        if len(text) < 6 or not self.vault.may_hold_plain(text):
+            return []
         places = {m.end(): m for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
-        parts, kept = [], 0
+        found: list[Found] = []
         for start in sorted({*places, *(m.end() for m in _VARIABLE_RE.finditer(text))}):
-            if start >= kept and (found := self.vault.plain_at(text, start)):
-                if start in places and _is_code(places[start], found[0]):
-                    continue
-                parts += [text[kept:start], found[1]]
-                kept = found[0]
-        return "".join(parts) + text[kept:]
+            if (not found or start >= found[-1][1]) and (plain := self.vault.plain_at(text, start)):
+                if start not in places or not _is_code(places[start], plain[0]):
+                    found.append((start, *plain))
+        return found
 
     def _number(self, match: re.Match[str], literal: bool) -> str:
         hidden = self._hidden_number(match["name"], match["value"], literal)
@@ -354,7 +360,7 @@ class Masker:
             return self._short[text]
         masked = self._json_text(text, lambda data: self._json(data, "", cookies))
         if masked is None:
-            masked = self._read(self.vault.without_phrases(text), cookies)
+            masked = self._read(self._without_passwords(text), cookies)
         if cache:
             if len(self._short) > 20_000:
                 self._short.clear()
