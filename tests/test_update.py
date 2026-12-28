@@ -17,10 +17,10 @@ from reverse_api.cli import main, update
 @pytest.fixture
 def rae(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """rae 1.0.0 from PyPI in an environment of its own, whose installer brings `gets`; PyPI has 1.1.0."""
-    state = SimpleNamespace(prefix=tmp_path, version="1.0.0", gets="1.1.0", code=0, ran=[], direct_url=None, requires=[], others=set())
+    state = SimpleNamespace(version="1.0.0", gets="1.1.0", code=0, ran=[], direct_url=None, installer="pip\n", requires=[], others=set())
 
     def version(name: str) -> str:
-        if name == update.PACKAGE:
+        if name == update.PACKAGE and state.version:
             return state.version
         if name in state.others:
             return "1"
@@ -34,10 +34,11 @@ def rae(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     monkeypatch.setattr(update, "__version__", "1.0.0")
     monkeypatch.setattr(update, "latest_version", lambda timeout: "1.1.0")
     monkeypatch.setattr(update.metadata, "version", version)
-    monkeypatch.setattr(update.metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda _: state.direct_url))
+    files = {"direct_url.json": lambda: state.direct_url, "INSTALLER": lambda: state.installer}
+    monkeypatch.setattr(update.metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda name: files[name]()))
     monkeypatch.setattr(update.metadata, "requires", lambda _: state.requires)
     monkeypatch.setattr(update.importlib.util, "find_spec", lambda _: object())
-    monkeypatch.setattr(update.shutil, "which", lambda name: name if name == sys.executable else f"/bin/{name}")
+    monkeypatch.setattr(update, "trusted_which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(update.subprocess, "run", run)
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -58,7 +59,7 @@ def test_both_names_start_the_same_command():
     [
         ("uv-receipt.toml", ["/bin/uv", "tool", "upgrade", "reverse-api-engineer", "--reinstall-package", "reverse-api-engineer"]),
         ("pipx_metadata.json", ["/bin/pipx", "upgrade", "reverse-api-engineer@work"]),
-        (None, [sys.executable, "-m", "pip", "install", "--upgrade", "reverse-api-engineer"]),
+        (None, [sys.executable, "-P", "-m", "pip", "install", "--upgrade", "reverse-api-engineer"]),
     ],
 )
 def test_the_tool_that_installed_rae_updates_it(rae, tmp_path, monkeypatch, receipt, command):
@@ -100,6 +101,20 @@ def test_a_failed_update_is_not_a_success(rae):
     assert "exited with code 3" in result.output and "rae is now" not in result.output
 
 
+def test_an_installer_that_cannot_start_or_leaves_nothing_is_an_error(rae, monkeypatch):
+    rae.gets = None
+    assert "the update failed" in call().output
+    rae.version = "1.0.0"
+
+    def broken(command: list[str]) -> Any:
+        raise PermissionError("not executable")
+
+    monkeypatch.setattr(update.subprocess, "run", broken)
+    result = call()
+    assert result.exit_code == 1
+    assert "did not start: not executable" in result.output
+
+
 def test_an_installer_that_keeps_the_old_version_is_not_a_success(rae):
     rae.gets = "1.0.0"
     result = call()
@@ -133,13 +148,13 @@ class TestByHand:
         monkeypatch.setattr(sys, "prefix", str(tmp_path / "archive-v0" / "abc"))
         assert "uvx reverse-api-engineer@latest" in self.refused(rae)
 
-    def test_an_environment_without_pip(self, rae, monkeypatch):
-        monkeypatch.setattr(update.importlib.util, "find_spec", lambda _: None)
-        assert "uv pip install --upgrade reverse-api-engineer" in self.refused(rae)
+    def test_an_environment_of_another_tool(self, rae):
+        rae.installer = "uv"
+        assert f"uv pip install --python {sys.executable} --upgrade reverse-api-engineer" in self.refused(rae)
 
     def test_an_installer_that_is_not_on_the_path(self, rae, monkeypatch, tmp_path):
         (tmp_path / "uv-receipt.toml").touch()
-        monkeypatch.setattr(update.shutil, "which", lambda _: None)
+        monkeypatch.setattr(update, "trusted_which", lambda _: None)
         assert "not on your PATH: run `uv tool upgrade reverse-api-engineer" in self.refused(rae)
 
     def test_windows(self, rae, monkeypatch, tmp_path):

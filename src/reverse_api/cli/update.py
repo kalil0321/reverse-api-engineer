@@ -6,7 +6,6 @@ import importlib
 import importlib.util
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from collections import defaultdict
@@ -18,6 +17,7 @@ import click
 
 from .. import __version__
 from ..repl.updates import PACKAGE, latest_version, version_key
+from ..system.node import trusted_which
 
 
 class ByHand(Exception):
@@ -39,10 +39,14 @@ def update() -> None:
         _fail(str(e))
     shown = shlex.join([Path(command[0]).name, *command[1:]])
     click.echo(f"$ {shown}")
-    if code := subprocess.run(command).returncode:
-        _fail(f"the update failed: {Path(command[0]).name} exited with code {code}")
+    try:
+        code = subprocess.run(command).returncode
+    except OSError as e:
+        _fail(f"the update did not start: {e}")
     importlib.invalidate_caches()
-    installed = metadata.version(PACKAGE)
+    installed = _version(PACKAGE)
+    if code or installed is None:
+        _fail(f"the update failed: {Path(command[0]).name} exited with code {code}")
     if version_key(installed) <= version_key(__version__):
         _fail(
             f"rae is still {installed}. It may have been installed with a fixed version, "
@@ -53,7 +57,8 @@ def update() -> None:
 
 def installer() -> list[str]:
     """The command that updates this rae where it is."""
-    if _version(PACKAGE) is None or metadata.distribution(PACKAGE).read_text("direct_url.json"):
+    distribution = metadata.distribution(PACKAGE) if _version(PACKAGE) else None
+    if distribution is None or distribution.read_text("direct_url.json"):
         raise ByHand("this rae was installed from a folder, a file or a repository, not from PyPI: update it there")
     prefix = Path(sys.prefix)
     if (prefix / "uv-receipt.toml").is_file():
@@ -61,15 +66,16 @@ def installer() -> list[str]:
         command = ["uv", "tool", "upgrade", PACKAGE, "--reinstall-package", PACKAGE]
     elif (prefix / "pipx_metadata.json").is_file():
         command = ["pipx", "upgrade", prefix.name]
-    elif any(part.startswith(("archive-v", "environments-v")) for part in prefix.parts):
+    elif prefix.parent.name.startswith(("archive-v", "environments-v")):
         raise ByHand(f"uvx started this rae without installing it: run `uvx {PACKAGE}@latest`")
-    elif importlib.util.find_spec("pip"):
-        command = [sys.executable, "-m", "pip", "install", "--upgrade", _with_extras()]
+    elif (distribution.read_text("INSTALLER") or "").strip() == "pip" and importlib.util.find_spec("pip"):
+        command = [sys.executable, "-P", "-m", "pip", "install", "--upgrade", _with_extras()]
     else:
-        raise ByHand(f"update it with the tool that manages {prefix}, for example `uv pip install --upgrade {PACKAGE}`")
+        by_uv = shlex.join(["uv", "pip", "install", "--python", sys.executable, "--upgrade", PACKAGE])
+        raise ByHand(f"update it with the tool that manages {prefix}, for example `{by_uv}`")
     if sys.platform == "win32":
         raise ByHand(f"Windows does not let a running program be replaced: run `{subprocess.list2cmdline(command)}`")
-    found = shutil.which(command[0])
+    found = command[0] if command[0] == sys.executable else trusted_which(command[0])
     if found is None:
         raise ByHand(f"{command[0]} installed this rae but is not on your PATH: run `{shlex.join(command)}` once it is")
     return [found, *command[1:]]
