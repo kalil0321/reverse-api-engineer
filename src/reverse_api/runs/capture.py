@@ -35,10 +35,7 @@ from .naming import generate_run_id, get_timestamp
 from .records import (
     client_paths,
     default_output,
-    keep_session_cost,
     output_for_run,
-    resume_point,
-    run_totals,
     session_recorder,
     session_sdk,
     wants_local_copy,
@@ -422,11 +419,13 @@ def run_auto_capture(
             if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
                 console.print(f" [red]error:[/red] {escape(refused['error'])}")
                 return refused
-            engineer.on_session = session_recorder(
-                run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed, local_copy=enable_sync, options=options
+            record = session_recorder(
+                run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed,
+                local_copy=enable_sync, options=options, resume=resume,
             )
+            engineer.on_session = record
             if resume:
-                engineer.resume_session, engineer.cost_before = resume_point(resume)
+                engineer.resume_session, engineer.cost_before = record.resume_session, record.cost_before
                 # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
                 # resumes of the run start in the same second.
                 engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
@@ -444,18 +443,12 @@ def run_auto_capture(
 
             # Update session with results; a resumed run that wrote no client keeps the one that works.
             if result:
-                usage = result.get("usage", {})
-                context.session_manager.update_run(
-                    run_id=run_id,
-                    usage=run_totals(resume.get("usage") or {}, usage) if resume else usage,
+                record.usage(
+                    result.get("usage", {}),
                     paths=client_paths(run_id, result, failed=bool(outcome.stopped or _missing_client_error(result))),
                 )
-                keep_session_cost(run_id, engineer.cost_before, usage)
             elif outcome.usage:
-                context.session_manager.update_run(
-                    run_id=run_id, usage=run_totals(resume.get("usage") or {}, outcome.usage) if resume else outcome.usage
-                )
-                keep_session_cost(run_id, engineer.cost_before, outcome.usage)
+                record.usage(outcome.usage)
 
             return {
                 "run_id": run_id,

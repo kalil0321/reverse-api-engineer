@@ -1,10 +1,13 @@
 """Tests for runs/session.py - SessionManager."""
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from reverse_api.runs import context
+from reverse_api.runs.records import session_recorder
 from reverse_api.runs.session import SessionManager, run_sdk
 
 
@@ -272,6 +275,76 @@ def test_two_processes_keep_each_others_runs(tmp_path):
     assert saved["ours"]["usage"] == {"input_tokens": 7}
 
 
+def test_two_stretches_add_to_the_same_run(monkeypatch):
+    first = context.session_manager
+    first.add_run("r", "jobs", usage={"estimated_cost_usd": 1.0, "input_tokens": 100})
+    first.update_run("r", sdk_session={"id": "s", "cost": 0.5})
+    second = SessionManager(first.history_path)
+    a = session_recorder("r", "engineer", "claude", None, None, resume=first.get_run("r"))
+    b = session_recorder("r", "engineer", "claude", None, None, resume=second.get_run("r"))
+    a.usage({"estimated_cost_usd": 0.25, "input_tokens": 5})
+    monkeypatch.setattr(context, "session_manager", second)
+    b.usage({"estimated_cost_usd": 0.5, "input_tokens": 10})
+    saved = SessionManager(first.history_path).get_run("r")
+    assert saved["usage"] == {"estimated_cost_usd": 1.75, "input_tokens": 115}
+    assert saved["sdk_session"] == {"id": "s", "cost": 1.25}
+    assert not saved.get("earlier_sessions")
+
+
+def test_two_new_sessions_both_stay_on_the_run(monkeypatch):
+    first = context.session_manager
+    first.add_run("r", "jobs")
+    second = SessionManager(first.history_path)
+    a = session_recorder("r", "engineer", "codex", None, None)
+    a("a")
+    with monkeypatch.context() as other:
+        other.setattr(context, "session_manager", second)
+        b = session_recorder("r", "engineer", "claude", None, None)
+        b("b")
+        b.usage({"estimated_cost_usd": 0.5})
+    first.save()
+    a.usage({"estimated_cost_usd": 0.25})
+
+    saved = SessionManager(first.history_path).get_run("r")
+    assert saved["sdk_session"]["id"] == "b" and saved["sdk_session"]["cost"] == 0.5
+    assert [session["id"] for session in saved["earlier_sessions"]] == ["a"]
+    assert saved["usage"]["estimated_cost_usd"] == 0.75
+
+
+def test_saving_a_stretch_again_counts_only_new_usage():
+    history = context.session_manager
+    history.add_run("r", "jobs", usage={"input_tokens": 100})
+    record = session_recorder("r", "engineer", "claude", None, None)
+    usage = {"estimated_cost_usd": 0.25, "input_tokens": 5}
+    record.usage(usage)
+    SessionManager(history.history_path).update_run("r", usage_delta={"estimated_cost_usd": None, "input_tokens": 10})
+    usage["input_tokens"] += 2
+    record.usage(usage)
+    record.usage(usage)
+    assert SessionManager(history.history_path).get_run("r")["usage"] == {"estimated_cost_usd": None, "input_tokens": 117}
+
+
+def test_a_session_reopened_under_a_new_id_keeps_its_cost():
+    history = context.session_manager
+    history.add_run("r", "jobs", usage={"estimated_cost_usd": 2.0})
+    history.update_run("r", sdk_session={"id": "old", "sdk": "claude", "cost": 2.0})
+    record = session_recorder("r", "engineer", "claude", None, None, resume=history.get_run("r"))
+    record("new")
+    record.usage({"estimated_cost_usd": 0.25})
+    run = SessionManager(history.history_path).get_run("r")
+    assert (run["sdk_session"]["id"], run["sdk_session"]["cost"], run["usage"]) == ("new", 2.25, {"estimated_cost_usd": 2.25})
+
+
+def test_history_is_saved_where_files_cannot_be_locked(monkeypatch):
+    monkeypatch.setattr("reverse_api.system.processes.held_lock", lambda path: nullcontext(False))
+    history = context.session_manager
+    history.add_run("r", "jobs", usage={"input_tokens": 100})
+    record = session_recorder("r", "engineer", "claude", None, None)
+    record.usage({"input_tokens": 5})
+    record.usage({"input_tokens": 7})
+    assert SessionManager(history.history_path).get_run("r")["usage"] == {"input_tokens": 107}
+
+
 def test_an_update_saved_by_another_process_survives_a_later_save(tmp_path):
     path = tmp_path / "history.json"
     a, b = SessionManager(path), SessionManager(path)
@@ -440,12 +513,13 @@ def test_a_save_that_fails_keeps_the_update_for_the_next(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "replace", fail_once)
     with pytest.raises(OSError):
-        manager.update_run("r", paths={"script_path": None})
-    SessionManager(path).update_run("r", prompt="edited elsewhere")
+        manager.update_run("r", paths={"script_path": None}, usage_delta={"input_tokens": 5})
+    SessionManager(path).update_run("r", prompt="edited elsewhere", usage_delta={"input_tokens": 10})
     manager.save()
     (saved,) = json.loads(path.read_text())
     assert saved["paths"] == {"script_path": None}
     assert saved["prompt"] == "edited elsewhere"
+    assert saved["usage"] == {"input_tokens": 15}
 
 
 def test_an_update_to_a_run_listed_twice_is_kept(tmp_path):

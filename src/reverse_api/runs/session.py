@@ -5,11 +5,13 @@ import json
 import sys
 import tempfile
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from ..system.files import move_over
+from .usage import run_totals
 
 EARLIER_SESSIONS = "earlier_sessions"
 """The field of a run with the sessions its last one took the place of: their id, SDK and folder. Older lines have none."""
@@ -18,16 +20,42 @@ EARLIER_SESSIONS = "earlier_sessions"
 def with_session(run: dict[str, Any], session: dict[str, Any]) -> dict[str, Any]:
     """What to change on a run that has a new session with an engine, so that the one it had can still be found."""
     last, earlier = run.get("sdk_session"), run.get(EARLIER_SESSIONS)
-    kept = [one for one in earlier if isinstance(one, dict)] if isinstance(earlier, list) else []
+    kept = list(earlier) if isinstance(earlier, list) else []
     if isinstance(last, dict) and last.get("id"):
         kept.append({"id": last["id"], "sdk": last.get("sdk") or run_sdk(run) or "claude", "output_dir": last.get("output_dir")})
         if last.get("store"):
             kept[-1]["store"] = last["store"]
+    sdk = session.get("sdk") or run_sdk(run) or "claude"
     kept = [
         one for one in kept
-        if (one.get("id"), one.get("sdk"), one.get("store", session.get("store"))) != (session["id"], session.get("sdk"), session.get("store"))
+        if not isinstance(one, dict)
+        or (one.get("id"), one.get("sdk") or "claude", one.get("store", session.get("store"))) != (session["id"], sdk, session.get("store"))
     ]
     return {"sdk_session": session, **({EARLIER_SESSIONS: kept} if kept or EARLIER_SESSIONS in run else {})}
+
+
+@dataclass
+class SessionUpdate:
+    """A late update belongs only to the session that reported it."""
+
+    target: dict[str, Any]
+    hidden: bool | None = None
+    cost_before: float | None = None
+    spent: float | None = None
+
+    def apply(self, run: dict[str, Any]) -> None:
+        last = run.get("sdk_session")
+        if not isinstance(last, dict) or any(last.get(k) != self.target.get(k) for k in ("id", "sdk", "store")):
+            return
+        session = dict(last)
+        if self.hidden:
+            session["hidden"] = True
+        elif self.hidden is False:
+            session.pop("hidden", None)
+        if self.cost_before is not None:
+            session.setdefault("cost", self.cost_before)
+            session = run_totals(session, {"cost": self.spent})
+        run["sdk_session"] = session
 
 
 def run_sdk(run: dict[str, Any]) -> str | None:
@@ -63,9 +91,9 @@ class SessionManager:
     def __init__(self, history_path: Path) -> None:
         self.history_path = history_path
         self.history: list[dict[str, Any]] = []
-        # Runs this process added, and runs it updated, since its last save.
+        # Runs this process added, and what it changed on others, in order, since its last save.
         self._added: set[str] = set()
-        self._updates: dict[str, dict[str, Any]] = {}
+        self._updates: dict[str, list[dict[str, Any]]] = {}
         # What the next save writes: the file's own entries, as it has them, with this process's runs in.
         self._to_write: list[Any] = []
         self.load()
@@ -118,9 +146,16 @@ class SessionManager:
 
     @staticmethod
     def _apply_update(run: dict[str, Any], changes: dict[str, Any]) -> None:
-        """Merge individual usage counters and paths, replacing other fields as a whole."""
+        """Add ``usage_delta`` to the run's counters, keep an earlier session listed, merge ``usage`` and ``paths``, replace the rest."""
         for key, value in changes.items():
-            if key in ("usage", "paths"):
+            if key == "usage_delta":
+                usage = run.get("usage")
+                run["usage"] = run_totals(usage if isinstance(usage, dict) else {}, value)
+            elif key == "sdk_session" and isinstance(value, dict) and value.get("id"):
+                run.update(with_session(run, value))
+            elif key == "sdk_session" and isinstance(value, SessionUpdate):
+                value.apply(run)
+            elif key in ("usage", "paths"):
                 merged = dict(run[key]) if isinstance(run.get(key), dict) else {}
                 merged.update(value or {})
                 run[key] = merged
@@ -147,7 +182,8 @@ class SessionManager:
             if run_id is not None and run_id in self._updates:
                 if run_id in placed:  # the CLI reads the first occurrence
                     continue
-                self._apply_update(entry, self._updates[run_id])
+                for changes in self._updates[run_id]:
+                    self._apply_update(entry, changes)
                 placed.add(run_id)
             rest.append(entry)  # preserve unreadable fields and unrelated malformed entries on disk
         self._to_write = first + rest
@@ -325,7 +361,7 @@ class SessionManager:
         # Keep the local view usable if writing fails, but never write its stale snapshot over another writer.
         if (run := self.get_run(run_id)) is not None:
             self._apply_update(run, kwargs)
-        self._apply_update(self._updates.setdefault(run_id, {}), kwargs)
+        self._updates.setdefault(run_id, []).append(kwargs)
         self.save()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
