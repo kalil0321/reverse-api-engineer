@@ -231,14 +231,14 @@ class TestConversation:
 
     @pytest.mark.parametrize("closes", [True, False])
     async def test_a_codex_that_dies_in_a_follow_up_keeps_the_last_client(self, tmp_path, fake_codex, closes):
-        fake = fake_codex([FakeTurn([turn_end()]), FakeTurn([], error=BrokenPipeError("Broken pipe"))])
+        fake = fake_codex([FakeTurn([turn_end()]), FakeTurn([], error=RuntimeError("Codex exited"))])
         if not closes:  # as the SDK does once its process is gone
             fake.close = AsyncMock(side_effect=BrokenPipeError("Broken pipe"))
         eng = engineer(tmp_path, interactive=True)
         eng._prompt_follow_up = AsyncMock(return_value="add auth")
         result = await eng.analyze_and_generate()
         assert result is not None and result["script_path"].endswith("api_client.py")
-        eng.ui.error.assert_called_once_with("Broken pipe")
+        eng.ui.error.assert_called_once_with("Codex exited")
 
     async def test_a_first_turn_that_raises_or_a_failed_close_still_fails_the_run(self, tmp_path, fake_codex):
         fake_codex([FakeTurn([], error=BrokenPipeError("Broken pipe"))])
@@ -249,7 +249,7 @@ class TestConversation:
     async def test_a_command_that_would_show_credentials_fails_the_run_in_a_follow_up_too(self, tmp_path, monkeypatch, fake_codex):
         command = item("item/started", type="commandExecution", id="c1", command="env", commandActions=[], cwd="/", status="inProgress")
         stopped = FakeTurn([command])
-        fake_codex([FakeTurn([turn_end()]), stopped])
+        fake_codex([FakeTurn([turn_end()]), stopped]).close = AsyncMock(side_effect=BrokenPipeError("Broken pipe"))
         monkeypatch.setattr(CodexEngineer, "_masking_vault", tmp_path / "vault")
         monkeypatch.setattr(codex_engineer.commands, "thread_config", AsyncMock(return_value={}))
         eng = engineer(tmp_path, interactive=True)
