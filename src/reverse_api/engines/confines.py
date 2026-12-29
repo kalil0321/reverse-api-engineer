@@ -108,16 +108,31 @@ class Confines:
         return None
 
     async def url_refusal(self, url: Any) -> str | None:
+        raw = str(url)
         try:
-            parts = urlsplit(str(url))
-            scheme, host = parts.scheme.lower(), parts.hostname
+            parts = urlsplit(raw)
+            scheme = parts.scheme.lower()
         except ValueError:
             return "this address cannot be read"
-        if str(url) == "about:blank":
+        if raw == "about:blank":
             return None
         if scheme not in ("", "http", "https"):
             return f"a sandboxed run opens http and https addresses, not {scheme}:"
-        return await self.host_refusal(host or urlsplit(f"//{url}").hostname)
+        head = raw.split("#", 1)[0].split("?", 1)[0]
+        candidates = (raw, head.replace("\\", "/")) if "\\" in head else (raw,)
+        hosts: list[str] = []
+        for candidate in candidates:
+            try:
+                parsed = urlsplit(candidate)
+                host = parsed.hostname or urlsplit(f"//{candidate}").hostname
+            except ValueError:
+                return "this address cannot be read"
+            if host and host not in hosts:
+                hosts.append(host)
+        for host in hosts or [""]:
+            if reason := await self.host_refusal(host):
+                return reason
+        return None
 
     async def browser_refusal(self, tool: str, given: dict[str, Any]) -> str | None:
         """Why this use of a browser tool is refused. The browser itself is outside the sandbox."""

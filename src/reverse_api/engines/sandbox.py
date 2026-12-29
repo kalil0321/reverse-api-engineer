@@ -55,15 +55,23 @@ def language_refusal(language: str) -> dict[str, Any] | None:
 
 def site_refusal(url: str | None) -> dict[str, Any] | None:
     """The error of a run that starts at an address the sandbox's proxy does not serve."""
-    try:
-        host = (urlsplit(url or "").hostname or "").rstrip(".").lower()
-    except ValueError:
-        return None
-    try:
-        near = not ipaddress.ip_address(host).is_global
-    except ValueError:
-        near = host == "localhost" or host.endswith(".localhost")
-    return _refused(f"--sandbox does not reach {host}, which is on this machine or its network") if near else None
+    raw = url or ""
+    head = raw.split("#", 1)[0].split("?", 1)[0]
+    candidates = (raw, head.replace("\\", "/")) if "\\" in head else (raw,)
+    for candidate in candidates:
+        try:
+            host = (urlsplit(candidate).hostname or "").rstrip(".").lower()
+        except ValueError:
+            continue
+        if not host:
+            continue
+        try:
+            near = not ipaddress.ip_address(host).is_global
+        except ValueError:
+            near = host == "localhost" or host.endswith(".localhost")
+        if near:
+            return _refused(f"--sandbox does not reach {host}, which is on this machine or its network")
+    return None
 
 
 def refusal(
