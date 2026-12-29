@@ -269,6 +269,7 @@ class CodexEngineer(BaseEngineer):
             return None
 
         last_result: dict[str, Any] | None = None
+        kept: dict[str, Any] | None = None  # the client a follow-up that raised leaves
         try:
             async with open_codex(self.codex_home, self._masking_vault) as codex:
                 if (await codex.account()).account is None:
@@ -279,7 +280,13 @@ class CodexEngineer(BaseEngineer):
                     return {}
                 thread = await self._open_thread(codex, system_prompt)
                 while message:
-                    result = await self._turn(thread, message)
+                    try:
+                        result = await self._turn(thread, message)
+                    except commands.CannotMask:  # a run stopped to protect credentials fails
+                        raise
+                    except Exception:  # the run ends with the client the turn before finished
+                        kept = last_result
+                        raise
                     if result is not None:
                         last_result = result
                     elif last_result is None:
@@ -295,7 +302,7 @@ class CodexEngineer(BaseEngineer):
         except Exception as exc:  # the runtime failing to start, a closed transport, an RPC error
             logger.debug("Codex run failed", exc_info=True)
             self._fail(str(exc) or type(exc).__name__)
-            return None
+            return kept
 
     @property
     def _masking_vault(self) -> Path | None:
