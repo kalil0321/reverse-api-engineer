@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import sys
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -404,6 +405,22 @@ def test_the_folders_of_an_sdk_are_read_once_for_all_the_runs(record, monkeypatc
     said = purge("--all", "--dry-run", "--json")
     assert set(map(str, transcripts)) <= set(said["files"])
     assert len(looks) < 100  # a few for each file found, none for each pair of a run and a folder
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 0)(), reason="needs a folder its owner cannot list")
+def test_a_project_that_cannot_be_listed_keeps_nothing_from_going(record, claude):
+    """Its conversations can still be reached by their names."""
+    session = str(uuid.uuid4())
+    inside, elsewhere = record(A, session=session)[2], record(B)[2]
+    closed = claude / "-closed"
+    closed.mkdir()
+    inside = inside.rename(closed / inside.name)
+    closed.chmod(0o111)
+    try:
+        said = purge("--all", "--dry-run", "--json")
+    finally:
+        closed.chmod(0o700)
+    assert said["runs"] == [A, B] and {str(inside), str(elsewhere)} <= set(said["files"])
 
 
 def test_a_finished_run_whose_browser_recorded_nothing_goes(app_dir, record):

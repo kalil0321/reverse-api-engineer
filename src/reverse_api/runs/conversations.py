@@ -48,18 +48,26 @@ def _rollouts(root: Path, depth: int = 0) -> Iterator[tuple[str, Path]]:
             yield from _rollouts(path, depth + 1)
 
 
+def _names(folder: Path) -> set[str] | None:
+    """None for a folder that cannot be listed: what it holds may still be reached by name."""
+    try:
+        return set(os.listdir(folder))
+    except OSError:
+        return None
+
+
 class Listing:
     """What the SDKs' folders hold, read once for all the sessions looked for: they can have hundreds of folders."""
 
     def __init__(self) -> None:
-        self._projects: dict[Path, dict[Path, set[str]]] = {}
+        self._projects: dict[Path, dict[Path, set[str] | None]] = {}
         self._rollouts: dict[Path, dict[str, list[Path]]] = {}
 
-    def projects(self, home: Path) -> dict[Path, set[str]]:
+    def projects(self, home: Path) -> dict[Path, set[str] | None]:
         """The names in each of Claude's project folders."""
         if home not in self._projects:
             folders = [p for p in children(home / "projects") if stat.S_ISDIR(checked(p).st_mode)]
-            self._projects[home] = {p: set(os.listdir(p)) for p in folders}
+            self._projects[home] = {p: _names(p) for p in folders}
         return self._projects[home]
 
     def rollouts(self, home: Path) -> dict[str, list[Path]]:
@@ -92,7 +100,7 @@ def conversation(sdk: str, sid: str, saved: Any, copies: set[str], threads: set[
         projects, name = listing.projects(home), f"{sid}.jsonl"
         if not saved and not projects:
             raise OSError(f"{home}/projects: cannot locate Claude session {sid}")
-        paths = [project / name for project, names in projects.items() if name in names]
+        paths = [project / name for project, names in projects.items() if names is None or name in names]
     elif sdk == "codex":
         threads.add(sid)
         paths = listing.rollouts(home).get(sid, [])
