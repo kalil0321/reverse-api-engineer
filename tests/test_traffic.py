@@ -442,6 +442,8 @@ class TestPaths:
             [(0, 200, '{"id": 1}'), (1, 201, '{"id": 1}')],
             [(0, 201, '{"id": 1, "new": true}'), (0, 200, '{"id": 1}')],
             [(0, 200, '{"id": 1}'), (1, 200, '{"id": 1}'), (2, 200, '{"id": 1}'), (0, 201, '{"id": 1, "new": true}')],
+            [(i, status, body) for i in (0, 1) for status, body in ((200, '{"id": 1}'), (201, '{"new": true}'))],
+            [(0, 200, '{"id": 1}'), (1, 200, '{"id": 1}'), (1, 201, '{"new": true}')],
         ],
     )
     def test_names_that_fail_alike_and_do_not_differ_otherwise_stay_a_parameter(self, answers):

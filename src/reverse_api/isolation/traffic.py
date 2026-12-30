@@ -193,9 +193,10 @@ def _endpoints(shapes: dict[tuple[Any, str], set[str]]) -> set[str] | None:
     answers = [(shape, values) for (status, shape), values in shapes.items() if (status or 0) < 400]
     if any(len(values) >= 3 for _, values in answers):
         return set()
-    answered = set().union(*(values for _, values in answers))
-    differ = len(answered) > 1 and len({shape for shape, _ in answers}) > 1
-    endpoints = answered if differ else set()
+    given = {(shape, value) for shape, values in answers for value in values}
+    endpoints = {value for _, value in given}
+    if len(endpoints) < 2 or len({shape for shape, _ in given}) < len(given):  # one alone, or two that answer alike
+        endpoints = set()
     failed = [values for (status, _), values in shapes.items() if (status or 0) >= 400]
     return endpoints if any(len(values - endpoints) >= 3 for values in failed) else None
 
