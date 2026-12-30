@@ -11,7 +11,7 @@ A name is kept when it reads as structure. Names that look like data (ids, email
 tokens) and names equal to a credential value seen anywhere in the capture are replaced. A name spelled like a word
 cannot be told from data by its spelling: a username as a lowercase path segment, a person's name as a JSON key or a
 custom header name stays, unless three or more of them answer with the same shape and so read as a parameter. An error
-that names share does not count for those that otherwise answer with different shapes.
+that names share does not count for those that otherwise answer, when no two of them do so with the same shape.
 """
 
 from __future__ import annotations
