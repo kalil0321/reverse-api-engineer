@@ -387,6 +387,25 @@ def test_many_conversations_are_forgotten_with_few_reads_of_the_history(record, 
     assert not any("id" in run["sdk_session"] for run in json.loads(context.session_manager.history_path.read_text()))
 
 
+@pytest.mark.parametrize("sdk", ["claude", "codex"])
+def test_the_folders_of_an_sdk_are_read_once_for_all_the_runs(record, monkeypatch, app_dir, claude, sdk):
+    """Each run used to read every folder again: minutes for a few hundred runs and projects."""
+    transcripts = []
+    for n in range(1, 9):
+        session = str(uuid.uuid4())
+        record(f"{n:012x}", session=session, sdk=sdk)
+        day = app_dir / "codex" / "sessions" / "2026" / "01" / f"{n:02}"
+        folder, name = (claude / f"-project-{n}", session) if sdk == "claude" else (day, f"rollout-2026-01-02T03-04-05-{session}")
+        transcripts.append(write(folder / f"{name}.jsonl"))
+        age(folder)
+    root, looks = str(claude if sdk == "claude" else app_dir / "codex"), []
+    lstat = Path.lstat
+    monkeypatch.setattr(Path, "lstat", lambda self: (looks.append(1) if str(self) == root else None, lstat(self))[1])
+    said = purge("--all", "--dry-run", "--json")
+    assert set(map(str, transcripts)) <= set(said["files"])
+    assert len(looks) < 100  # a few for each file found, none for each pair of a run and a folder
+
+
 def test_a_finished_run_whose_browser_recorded_nothing_goes(app_dir, record):
     har, messages, *_ = record(A, days=600 / 86_400)
     (har / "recording.har").unlink()
