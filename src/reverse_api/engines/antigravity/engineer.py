@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -15,7 +16,22 @@ from ..base import BaseEngineer
 from ..pricing import calculate_cost, get_model_pricing
 
 DEFAULT_ANTIGRAVITY_MODEL = "gemini-4-hydrogen"
-COMPACTION_TOKENS = 60_000  # the free tier reads 250,000 a minute, and each call sends the whole history again
+COMPACTION_TOKENS = 40_000  # the free tier reads 250,000 a minute, and each call sends the whole history again
+MAX_TURN_RETRIES = 3
+MAX_RETRY_DELAY_SECONDS = 120.0
+DEFAULT_RETRY_DELAY_SECONDS = 15.0
+_RETRY_IN_RE = re.compile(r"retry\s+in\s+([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
+_RETRY_DELAY_RE = re.compile(r"retryDelay[:=]\s*([0-9]+(?:\.[0-9]+)?)s", re.IGNORECASE)
+
+
+def _retry_delay_seconds(message: str, attempt: int) -> float | None:
+    """Seconds to wait before retrying a transient 429/503 turn failure, or None for other errors."""
+    low = message.lower()
+    if not any(marker in low for marker in ("error 429", "resource_exhausted", "error 503", "service unavailable", "overloaded")):
+        return None
+    if match := _RETRY_IN_RE.search(message) or _RETRY_DELAY_RE.search(message):
+        return min(float(match.group(1)) + 2.0, MAX_RETRY_DELAY_SECONDS)
+    return min(DEFAULT_RETRY_DELAY_SECONDS * (2**attempt), MAX_RETRY_DELAY_SECONDS)
 ANTIGRAVITY_KEY_ENV = "GEMINI_API_KEY"  # the only key the SDK reads for the Gemini API
 INSTALL_HELP = "Antigravity SDK not installed. From source: uv sync --extra antigravity. Installed: pip install 'reverse-api-engineer[antigravity]'"
 VALID_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh"})
@@ -307,49 +323,77 @@ class AntigravityEngineer(BaseEngineer):
             return {**last_result, "usage": dict(self.usage_metadata)} if last_result else None
 
         try:
-            config = self._build_agent_config(ag, system_prompt)
-            async with ag.Agent(config) as agent:
-                message: str | None = opening
+            message: str | None = opening
+            turn_retries = 0
+            retry_conversation_id: str | None = None
+            while message:
+                retry_after: float | None = None
+                saved_resume = self.resume_session
+                if retry_conversation_id:
+                    self.resume_session = retry_conversation_id
                 try:
-                    while message:
-                        failure: str | None = None
-                        lost = False
-                        try:
-                            await self._consume_turn(ag, agent, message)
-                        except (asyncio.CancelledError, KeyboardInterrupt):
-                            raise
-                        except Exception as exc:  # a failed turn; the conversation may still take another
-                            failure = self._redacted(str(exc)) or type(exc).__name__
-                            connection_error = getattr(ag.types, "AntigravityConnectionError", None)
-                            busy = getattr(getattr(agent, "conversation", None), "is_idle", True) is False
-                            lost = busy or (connection_error is not None and isinstance(exc, connection_error))
-                        if failure is None and not client_path.exists():
-                            failure = f"the agent finished without writing {client_path.name} in {self.scripts_dir}"
-                        elif failure is None and last_result is None:
-                            failure = self.existing.rewrite_error()
-                        if failure is not None:
-                            self.ui.error(failure)
-                            self.message_store.save_error(failure)
-                            self._failure_hint(failure)
-                            if last_result is None:
-                                return None
-                            if lost:  # the connection is gone or still busy: another message would wait forever
-                                return partial()
-                        else:
-                            local_path = str(self.local_scripts_dir / client_path.name) if self.local_scripts_dir else None
-                            self.ui.success(str(client_path), local_path)
-                            last_result = {"script_path": str(client_path), "usage": dict(self.usage_metadata)}
-                            self.message_store.save_result({**last_result, "model": self.antigravity_model})
-                            if not self.interactive:
-                                return last_result
-                        message = await self._prompt_follow_up()
-                        if message:
-                            self.ui.console.print()
-                            self.message_store.save_prompt(message)
-                    return partial()
-                except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-                    interrupted = exc
-                    raise
+                    config = self._build_agent_config(ag, system_prompt)
+                finally:
+                    self.resume_session = saved_resume
+                async with ag.Agent(config) as agent:
+                    try:
+                        while message:
+                            failure: str | None = None
+                            lost = False
+                            try:
+                                await self._consume_turn(ag, agent, message)
+                                turn_retries = 0
+                            except (asyncio.CancelledError, KeyboardInterrupt):
+                                raise
+                            except Exception as exc:  # a failed turn; the conversation may still take another
+                                failure = self._redacted(str(exc)) or type(exc).__name__
+                                connection_error = getattr(ag.types, "AntigravityConnectionError", None)
+                                busy = getattr(getattr(agent, "conversation", None), "is_idle", True) is False
+                                lost = busy or (connection_error is not None and isinstance(exc, connection_error))
+                            if failure is not None and turn_retries < MAX_TURN_RETRIES:
+                                delay = _retry_delay_seconds(failure, turn_retries)
+                                if delay is not None:
+                                    # Close the session before sleeping: the harness WebSocket closes while idle.
+                                    retry_conversation_id = (
+                                        getattr(agent, "conversation_id", None) or self.sdk_session_id or self.resume_session
+                                    )
+                                    retry_after = delay
+                                    break
+                            if failure is None and not client_path.exists():
+                                failure = f"the agent finished without writing {client_path.name} in {self.scripts_dir}"
+                            elif failure is None and last_result is None:
+                                failure = self.existing.rewrite_error()
+                            if failure is not None:
+                                self.ui.error(failure)
+                                self.message_store.save_error(failure)
+                                self._failure_hint(failure)
+                                if last_result is None:
+                                    return None
+                                if lost:  # the connection is gone or still busy: another message would wait forever
+                                    return partial()
+                            else:
+                                local_path = str(self.local_scripts_dir / client_path.name) if self.local_scripts_dir else None
+                                self.ui.success(str(client_path), local_path)
+                                last_result = {"script_path": str(client_path), "usage": dict(self.usage_metadata)}
+                                self.message_store.save_result({**last_result, "model": self.antigravity_model})
+                                if not self.interactive:
+                                    return last_result
+                            message = await self._prompt_follow_up()
+                            if message:
+                                self.ui.console.print()
+                                self.message_store.save_prompt(message)
+                    except (asyncio.CancelledError, KeyboardInterrupt) as exc:
+                        interrupted = exc
+                        raise
+                if retry_after is None:
+                    break
+                turn_retries += 1
+                self.ui.console.print(
+                    f"\n[dim]Rate limit / overload hit; waiting {retry_after:.0f}s before retry {turn_retries}/{MAX_TURN_RETRIES}...[/dim]"
+                )
+                await asyncio.sleep(retry_after)
+                message = "Continue from where you stopped and finish the task."
+            return partial()
         except cancelled_error as exc:
             exc.partial_result = partial()  # type: ignore[union-attr]
             raise
