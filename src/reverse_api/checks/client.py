@@ -21,7 +21,8 @@ _ADVICE = {
     "html_in_values": "{message}. Clean these values in the client, run it again and take the sample from that run.",
     "wrong_values": "{message}. Split or clean these values in the client, or leave the field empty where the site has no such value.",
     "mostly_empty_fields": (
-        "{message}. Look on the site itself at one item that has no value: when it is there, read it; when it is not, say so in the field's note."
+        "{message}. Read every key of the raw answer for one item that has no value, then look at that item on the site: when the value is there,"
+        " even under another name, read it; when it is not, say so in the field's note."
     ),
     "sample_missing": "The report's `sample` is empty although the client returned items. Fill it from the client's output with code.",
     "completeness_unverified": (

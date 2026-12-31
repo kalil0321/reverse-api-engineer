@@ -119,7 +119,7 @@ def fake_codex(monkeypatch: pytest.MonkeyPatch) -> Any:
     def install(turns: list[FakeTurn], **kwargs: Any) -> FakeCodex:
         fake = FakeCodex(turns, **kwargs)
         monkeypatch.setattr(openai_codex, "AsyncCodex", lambda config: fake)
-        monkeypatch.setattr(codex_engineer, "codex_config", lambda home: None)
+        monkeypatch.setattr(codex_engineer, "codex_config", lambda *_given: None)
         return fake
 
     return install
@@ -179,11 +179,6 @@ class TestConversation:
         prompts = "".join(ClaudeAutoEngineer._build_auto_prompts(eng) if provider else eng._build_prompts())
         assert "AskUserQuestion" not in prompts and "ask in your reply and end your turn" in prompts
 
-    async def test_docs_mode_is_not_asked_to_verify_a_client(self, tmp_path, fake_codex):
-        fake_codex([FakeTurn([turn_end()])])
-        eng = engineer(tmp_path, output_mode="docs")
-        assert "report_client_verified" not in eng._get_codegen_instructions()
-
     async def test_resuming_reopens_the_thread_and_starts_from_the_users_message(self, tmp_path, fake_codex):
         fake = fake_codex([FakeTurn([turn_end()])])
         eng = engineer(tmp_path)
@@ -219,7 +214,7 @@ class TestConversation:
             raise FileNotFoundError("Codex binary not found")
 
         monkeypatch.setattr(openai_codex, "AsyncCodex", broken)
-        monkeypatch.setattr(codex_engineer, "codex_config", lambda home: None)
+        monkeypatch.setattr(codex_engineer, "codex_config", lambda *_given: None)
         eng = engineer(tmp_path)
         assert await eng.analyze_and_generate() is None
         eng.ui.error.assert_called_once_with("Codex binary not found")
@@ -583,7 +578,12 @@ class TestCodexHome:
         home, _user = homes
         own = codex_config()
         assert own.env == {"CODEX_HOME": str(home)}
-        assert own.config_overrides == ('cli_auth_credentials_store="file"', "skills.include_instructions=false", "features.apps=false")
+        assert own.config_overrides == (
+            'cli_auth_credentials_store="file"',
+            "skills.include_instructions=false",
+            "features.apps=false",
+            "features.plugins=false",
+        )
         assert own.client_name == "reverse_api_engineer"
         mine = codex_config(str(tmp_path / "mine"))
         assert mine.env == {"CODEX_HOME": str(tmp_path / "mine")} and mine.config_overrides == ()

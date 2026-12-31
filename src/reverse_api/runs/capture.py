@@ -10,26 +10,104 @@ import time
 import traceback
 import uuid
 from collections.abc import Callable
+from concurrent.futures import CancelledError
+from pathlib import Path
 from typing import Any
 
 import click
 from rich.console import Console
 from rich.markup import escape
 
+from .. import inputs
 from ..browser.address import normalize_url
 from ..engines import sandbox
 from ..engines.models import default_model_for_configured_sdk
 from ..engines.registry import SDKS, budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import _missing_client_error
-from ..paths import get_har_dir
+from ..paths import get_har_dir, is_run_id
 from ..ui.terminal import ERROR_CTA
 from . import context
+from .clients import client_language
 from .engineering import run_engineer
+from .files import BATCH_RE, working
 from .naming import generate_run_id, get_timestamp
-from .records import has_client, keep_session_cost, resume_point, run_totals, session_recorder, session_sdk
+from .records import (
+    client_paths,
+    default_output,
+    output_for_run,
+    session_recorder,
+    session_sdk,
+    wants_local_copy,
+)
 
 console = Console()
+
+_ALLOW_CHROME = (
+    "in your Chrome, open chrome://inspect/#remote-debugging, turn on remote debugging and start again, "
+    "or pick rae for the manual mode browser in /settings"
+)
+
+
+def _manual_browser(session: Any) -> str:
+    """``mine`` or ``rae``: the saved choice, else the user's answer in the session, saved in turn."""
+    from ..repl.settings import MANUAL_BROWSERS
+
+    saved = context.config_manager.get("manual_browser")
+    if saved in dict(MANUAL_BROWSERS):
+        return str(saved)
+    if session is None:
+        return "rae"
+    question = "which browser should manual mode record? /settings changes it later"
+    session.view.question(question)
+    asked = session.ask_user({"question": question, "options": list(MANUAL_BROWSERS)})
+    if not session.stops_with(asked.cancel):
+        asked.cancel()
+    try:
+        answer = asked.result()
+    finally:
+        session.on_stop = None
+    session.view.answer(answer or "skipped")
+    if answer not in dict(MANUAL_BROWSERS):
+        return "rae"  # for this time: the next capture asks again
+    context.config_manager.set("manual_browser", answer)
+    return str(answer)
+
+
+def _require_browser(own_chrome: bool) -> None:
+    """Refuses a capture whose browser cannot open."""
+    from ..browser.chrome import check_chrome_connection
+    from ..browser.launch import chrome_program
+
+    if own_chrome:
+        _, status = check_chrome_connection(context.config_manager.get)
+        if not status.ok:
+            raise click.ClickException(f"{status.reason}; {_ALLOW_CHROME}")
+    elif chrome_program() is None:
+        try:
+            import playwright.sync_api  # noqa: F401
+            import playwright_stealth  # noqa: F401
+        except ImportError as exc:
+            raise click.ClickException(
+                "Manual mode found no Google Chrome. Install it, or use Playwright's browser:\n\n"
+                "    pip install 'reverse-api-engineer[manual]'\n"
+                "    playwright install chromium"
+            ) from exc
+
+
+def _refused_inputs(
+    sdk: str | None, url: str | None, output_dir: str | None, *, writes: bool = True, resume: dict[str, Any] | None = None, **options: Any
+) -> dict[str, Any] | None:
+    config = context.config_manager
+    refused = inputs.refusal(
+        config, sdk, url=normalize_url(url) if url and not resume else None, output_dir=output_dir,
+        language=config.get("output_language") if writes and not resume else None, resume=resume, **options,
+    )  # fmt: skip
+    if not refused and resume and not client_language(str(resume["run_id"]), output_dir):
+        refused = inputs.language_refusal(config.get("output_language"))
+    if refused:
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+    return refused
 
 
 def run_manual_capture(
@@ -42,74 +120,68 @@ def run_manual_capture(
 ) -> dict[str, Any] | None:
     """Shared logic for manual capture; ``max_cost`` is for the engineering that follows."""
     isolation.require("manual")
-    output_dir = output_dir or context.config_manager.get("output_dir")
-
-    # Manual mode drives a local Playwright browser, which ships in the optional
-    # [manual] extra. Fail fast — before prompting the user or recording a run —
-    # so a base-only install never leaves a phantom "manual" run in history.
-    try:
-        from ..browser.manual import ManualBrowser
-    except ImportError as exc:
-        raise click.ClickException(
-            "Manual capture mode requires the Playwright browser stack, which is "
-            "not installed by default. Install it with:\n\n"
-            "    pip install 'reverse-api-engineer[manual]'\n"
-            "    playwright install chromium\n\n"
-            "(Agent mode does not need this.)"
-        ) from exc
 
     if not prompt:
         raise click.UsageError("a prompt is required")
 
-    run_id = generate_run_id()
-    timestamp = get_timestamp()
-    sdk = context.config_manager.get("sdk", "claude")
-
+    from ..browser.manual import ManualBrowser
     from ..repl.ledger import active
 
-    browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir)
+    sdk = context.config_manager.get("sdk", "claude")
+    if reverse_engineer and (refused := budget_refusal(sdk, max_cost)):
+        console.print(f" [red]error:[/red] {escape(refused['error'])}")
+        return refused
+    chosen = sdk_for(sdk).model_for_engineer(context.config_manager, model, None) if reverse_engineer else None
+    if refused := _refused_inputs(sdk if reverse_engineer else None, url, output_dir, writes=reverse_engineer, model=chosen):
+        return refused
+    output_dir = output_dir or context.config_manager.get("output_dir")
     session = active()
-    if session is not None:
-        session.on_stop = browser.stop  # esc ends the browsing; the capture is kept
-    started = False
     try:
-        har_path = browser.start(start_url=url)
-        started = True
-    finally:
-        if session is not None:
-            session.on_stop = None
-        # A browser that never launched writes no HAR and leaves no run; a capture that failed later keeps its run.
-        if started or browser.har_path.exists():
-            context.session_manager.add_run(
-                run_id=run_id,
-                prompt=prompt,
-                timestamp=timestamp,
-                url=url,
-                model=model,
-                mode="manual",  # Track mode in history
-                sdk=sdk,
-                paths={"har_dir": str(get_har_dir(run_id, output_dir))},
-            )
+        own_chrome = _manual_browser(session) == "mine"
+    except CancelledError:
+        return {"error": "interrupted", "kept": False}
+    _require_browser(own_chrome)  # before a run is recorded, so none is left behind
+    if session is not None and session.stopping:
+        return {"error": "interrupted", "kept": False}
 
-    if browser.stopped:
-        # Stopped rather than finished: the capture is saved, and /history can engineer it later.
-        return {"run_id": run_id, "error": "interrupted"}
+    run_id = generate_run_id()
+    with working(run_id):
+        timestamp = get_timestamp()
+        browser = ManualBrowser(run_id=run_id, prompt=prompt, output_dir=output_dir, own_chrome=own_chrome)
+        if session is not None and not session.stops_with(browser.stop):  # esc ends the browsing; the capture is kept
+            return {"error": "interrupted", "kept": False}
+        folder = get_har_dir(run_id, output_dir)
+        started = False
+        try:
+            har_path = browser.start(start_url=url)
+            started = True
+        finally:
+            if session is not None:
+                session.on_stop = None
+            # A browser that never launched writes no HAR and leaves no run; a capture that failed later keeps its run.
+            if started or browser.har_path.exists():
+                context.session_manager.add_run(
+                    run_id=run_id,
+                    prompt=prompt,
+                    timestamp=timestamp,
+                    url=url,
+                    model=model,
+                    mode="manual",  # Track mode in history
+                    sdk=sdk,
+                    paths={"har_dir": str(folder)},
+                )
 
-    if reverse_engineer:
-        # run_engineer records the run; its result tells the session whether it was stopped.
-        return run_engineer(
-            run_id=run_id,
-            har_path=har_path,
-            prompt=prompt,
-            model=model,
-            output_dir=output_dir,
-            max_cost=max_cost,
-        )
-    else:
+        if browser.stopped or (session is not None and session.stopping):
+            # Stopped rather than finished, or stopped while it was being saved: the capture is saved, and /history can engineer it later.
+            return {"run_id": run_id, "error": "interrupted"}
+
+        if reverse_engineer:
+            # run_engineer records the run; its result tells the session whether it was stopped.
+            return run_engineer(run_id=run_id, har_path=har_path, prompt=prompt, model=model, output_dir=output_dir, max_cost=max_cost)
         console.print(" [dim]>[/dim] [white]recording complete[/white]")
         console.print(f" [dim]>[/dim] [white]run_id: {run_id}[/white]")
         console.print(f" [dim]>[/dim] [dim]use 'reverse-api-engineer engineer {run_id}' to engineer later[/dim]\n")
-    return None
+        return None
 
 
 def run_agent_capture(
@@ -124,11 +196,6 @@ def run_agent_capture(
     local_copy: bool = True,
 ) -> dict[str, Any] | None:
     """Shared logic for agent capture mode."""
-    isolation.require("agent")
-    output_dir = output_dir or context.config_manager.get("output_dir")
-    if not prompt:
-        raise click.UsageError("a prompt is required")
-
     agent_provider = context.config_manager.get("agent_provider", "chrome-mcp")
     return run_auto_capture(
         prompt=prompt,
@@ -163,7 +230,7 @@ def _session_browser_note(agent_provider: str, headless: bool, browser_url: str 
 
 def _chrome_mcp_preflight() -> tuple[str | None, dict[str, Any] | None]:
     """Headed chrome-mcp: ``(browser_url, None)`` when Chrome is reachable, else the run's error result."""
-    from ..browser.chrome import check_auto_connect, check_browser_url, chrome_browser_url
+    from ..browser.chrome import check_auto_connect, check_browser_url, chrome_browser_url, is_browser_url
 
     browser_url = chrome_browser_url(context.config_manager.get)
     if browser_url:
@@ -172,7 +239,8 @@ def _chrome_mcp_preflight() -> tuple[str | None, dict[str, Any] | None]:
             return browser_url, None
         console.print()
         console.print(" [dim]chrome devtools mcp (browser url)[/dim]")
-        console.print(f" [dim]chrome_browser_url is {browser_url}: start that Chrome with remote debugging,[/dim]")
+        if is_browser_url(browser_url):
+            console.print(f" [dim]chrome_browser_url is {browser_url}: start that Chrome with remote debugging,[/dim]")
         console.print(" [dim]fix chrome_browser_url in ~/.reverse-api/config.json or RAE_CHROME_BROWSER_URL, or run with --headless[/dim]")
         console.print()
         console.print(f" [red]error:[/red] {connection.reason}")
@@ -205,7 +273,7 @@ def run_auto_capture(
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
     resume: dict[str, Any] | None = None,
     max_cost: float | None = None,
-    local_copy: bool = True,
+    local_copy: bool | None = None,
 ) -> dict[str, Any] | None:
     """Auto mode: LLM-driven browser automation + real-time reverse engineering.
 
@@ -213,12 +281,18 @@ def run_auto_capture(
     ``max_cost`` stops the run once it has spent that many USD; ``local_copy`` also leaves the client under ./scripts.
     """
     isolation.require("agent")
-    output_dir = output_dir or context.config_manager.get("output_dir")
+    if resume and not is_run_id(str(resume.get("run_id", ""))):
+        return {"error": "RUN_ID is not a run id", "error_kind": "misuse"}
+    given = output_dir
+    output_dir = output_for_run(resume, given)
     if not prompt:
         raise click.UsageError("a prompt is required")
 
     # Read once: /settings may change the SDK while the browser is being prepared.
     sdk = session_sdk(resume) or context.config_manager.get("sdk", "claude")
+    if refused := _refused_inputs(sdk, url, output_dir, browser=agent_provider, model=model, resume=resume, saved_folder=not given):
+        return refused
+    local_copy = wants_local_copy(resume, local_copy) and (not resume or default_output(output_dir))
     spec = sdk_for(sdk)
     if spec.agent is None:
         # Say it before any browser setup: this backend never drives one. A resumed run keeps
@@ -297,116 +371,115 @@ def run_auto_capture(
         model = default_model_for_configured_sdk(sdk)
 
     run_id = resume["run_id"] if resume else generate_run_id()
-    timestamp = get_timestamp()
+    with working(run_id):
+        timestamp = get_timestamp()
 
-    mode_label = agent_provider if agent_provider in ("chrome-mcp", "agent-browser") else "auto"
-    if not resume:
-        context.session_manager.add_run(
-            run_id=run_id,
-            prompt=prompt,
-            timestamp=timestamp,
-            url=url,
-            model=model,
-            mode=mode_label,
-            sdk=sdk,
-            paths={"har_dir": str(get_har_dir(run_id, output_dir))},
-        )
-
-    try:
-        output_language = context.config_manager.get("output_language", "python")
-        from ..engines.base import configured_extras
-
-        engineer = spec.agent_class()(
-            run_id=run_id,
-            prompt=prompt,
-            output_dir=output_dir,
-            agent_provider=agent_provider,
-            enable_sync=local_copy and context.config_manager.get("real_time_sync", False),
-            sdk=sdk,
-            output_language=output_language,
-            extras=configured_extras(context.config_manager),
-            interactive=interactive,
-            headless=headless,
-            start_url=url,
-            # An empty --model leaves the choice to the settings.
-            **spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume),
-        )
-
-        engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
-        # A resumed run keeps the language of its client, or takes the setting's when it has none.
-        if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
-            console.print(f" [red]error:[/red] {escape(refused['error'])}")
-            return refused
-        engineer.on_session = session_recorder(run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed)
-        if resume:
-            engineer.resume_session, engineer.cost_before = resume_point(resume)
-            # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
-            # resumes of the run start in the same second.
-            engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
-
-        if json_event_sink is not None:
-            from ..output.stream import attach_json_stream_to_engineer
-
-            attach_json_stream_to_engineer(
-                engineer,
-                json_event_sink,
-                mode=mode_label,
-                url=url,
-                command="agent",
-            )
-
-        from ..engines.runner import run_engine
-
-        outcome = run_engine(engineer)
-        result = outcome.result
-        interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
-
-        # Update session with results; a resumed run that wrote no client keeps the one that works.
-        if result:
-            usage = result.get("usage", {})
-            missing = not outcome.stopped and _missing_client_error(result)
-            context.session_manager.update_run(
+        mode_label = agent_provider if agent_provider in ("chrome-mcp", "agent-browser") else "auto"
+        if not resume:
+            folder = get_har_dir(run_id, output_dir)
+            paths = {"har_dir": str(folder)}
+            batch = Path(os.environ.get("RAE_BATCH_DIR", ""))
+            if batch.parent == folder.parent.parent / "batch" and BATCH_RE.fullmatch(batch.name):
+                paths["batch_dir"] = str(batch)
+            context.session_manager.add_run(
                 run_id=run_id,
-                usage=run_totals(resume.get("usage") or {}, usage) if resume else usage,
-                paths={} if missing and has_client(run_id) else {"script_path": result.get("script_path")},
+                prompt=prompt,
+                timestamp=timestamp,
+                url=url,
+                model=model,
+                mode=mode_label,
+                sdk=sdk,
+                paths=paths,
             )
-            keep_session_cost(run_id, engineer.cost_before, usage)
-        elif outcome.usage:
-            context.session_manager.update_run(
-                run_id=run_id, usage=run_totals(resume.get("usage") or {}, outcome.usage) if resume else outcome.usage
+
+        try:
+            output_language = context.config_manager.get("output_language", "python")
+            from ..engines.base import configured_extras
+
+            # An empty --model leaves the choice to the settings.
+            options = spec.options(context.config_manager, model or spec.configured_model(context.config_manager), resume)
+            enable_sync = local_copy and context.config_manager.get("real_time_sync", False)
+            engineer = spec.agent_class()(
+                run_id=run_id,
+                prompt=prompt,
+                output_dir=output_dir,
+                agent_provider=agent_provider,
+                enable_sync=enable_sync,
+                sdk=sdk,
+                output_language=output_language,
+                extras=configured_extras(context.config_manager),
+                interactive=interactive,
+                headless=headless,
+                start_url=url,
+                **options,
             )
-            keep_session_cost(run_id, engineer.cost_before, outcome.usage)
 
-        return {
-            "run_id": run_id,
-            "mode": mode_label,
-            "script_path": (result or {}).get("script_path"),
-            "usage": (result or {}).get("usage") or outcome.usage,
-            **outcome.notes.fields(),
-            **(
-                {"error": "interrupted"}
-                if interrupted
-                else {"error": "Agent analysis cancelled."}
-                if cancelled
-                else outcome.failed() or {"error": "Agent analysis produced no result."}
-                if result is None
-                else {}
-            ),
-        }
+            engineer.max_cost, engineer.sandboxed = max_cost, sandboxed
+            # A resumed run keeps the language of its client, or takes the setting's when it has none.
+            if resume and sandboxed and (refused := sandbox.language_refusal(engineer.output_language)):
+                console.print(f" [red]error:[/red] {escape(refused['error'])}")
+                return refused
+            record = session_recorder(
+                run_id, "agent", sdk, model, output_dir, headless=headless, sandboxed=sandboxed,
+                local_copy=enable_sync, options=options, resume=resume,
+            )
+            engineer.on_session = record
+            if resume:
+                engineer.resume_session, engineer.cost_before = record.resume_session, record.cost_before
+                # A new browser stretch records its own HAR instead of replacing the run's capture, even when two
+                # resumes of the run start in the same second.
+                engineer.mcp_run_id = f"{run_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}"
 
-    except Exception as e:
-        message = str(e) or type(e).__name__
-        click.echo(f"error: {message}", err=True)
-        click.echo(ERROR_CTA, err=True)
-        if os.environ.get("RAE_DEBUG") == "1":
-            traceback.print_exc(file=sys.stderr)
-        else:
-            logging.getLogger(__name__).debug("Auto mode failed", exc_info=True)
-        return {
-            "run_id": run_id,
-            "mode": mode_label,
-            "script_path": None,
-            "usage": {},
-            "error": message,
-            "error_reported": True,
-        }
+            if json_event_sink is not None:
+                from ..output.stream import attach_json_stream_to_engineer
+
+                attach_json_stream_to_engineer(engineer, json_event_sink, mode=mode_label, url=url, command="agent")
+
+            from ..engines.runner import run_engine
+
+            outcome = run_engine(engineer)
+            result = outcome.result
+            interrupted, cancelled = outcome.stopped == "interrupted", outcome.stopped == "cancelled"
+
+            # Update session with results; a resumed run that wrote no client keeps the one that works.
+            if result:
+                record.usage(
+                    result.get("usage", {}),
+                    paths=client_paths(run_id, result, failed=bool(outcome.stopped or _missing_client_error(result))),
+                )
+            elif outcome.usage:
+                record.usage(outcome.usage)
+
+            return {
+                "run_id": run_id,
+                "mode": mode_label,
+                "script_path": (result or {}).get("script_path"),
+                "usage": (result or {}).get("usage") or outcome.usage,
+                **outcome.notes.fields(),
+                **(
+                    {"error": "interrupted"}
+                    if interrupted
+                    else {"error": "Agent analysis cancelled."}
+                    if cancelled
+                    else outcome.failed() or {"error": "Agent analysis produced no result."}
+                    if result is None
+                    else {}
+                ),
+            }
+
+        except Exception as e:
+            message = str(e) or type(e).__name__
+            click.echo(f"error: {message}", err=True)
+            click.echo(ERROR_CTA, err=True)
+            if os.environ.get("RAE_DEBUG") == "1":
+                traceback.print_exc(file=sys.stderr)
+            else:
+                logging.getLogger(__name__).debug("Auto mode failed", exc_info=True)
+            return {
+                "run_id": run_id,
+                "mode": mode_label,
+                "script_path": None,
+                "usage": {},
+                "error": message,
+                "error_reported": True,
+            }

@@ -6,7 +6,10 @@ the agent shells the Vercel ``agent-browser`` CLI instead, installed before the 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 from ..browser.agentbrowser import agent_browser_prompt_fields, ensure_agent_browser_runtime, print_agent_browser_setup_notices
@@ -18,6 +21,8 @@ from ..paths import get_har_dir
 from ..system import node
 from .base import BaseEngineer
 
+PROVIDERS = ("auto", "chrome-mcp", "agent-browser")
+
 
 @dataclass(frozen=True)
 class BrowserServer:
@@ -26,11 +31,14 @@ class BrowserServer:
     name: str
     package: str
     args: list[str]
+    shield: Callable[[list[str]], list[str]] | None = None
+    """Puts rae between the server and the agent, to hide the credentials."""
 
     def command(self, *, here: bool = True) -> list[str]:
         """rae's own copy of the package, or npx for a server that starts it on another machine."""
         if here:
-            return node.node_command(self.package, self.args)
+            command = node.node_command(self.package, self.args)
+            return self.shield(command) if self.shield else command
         return node.npx_command(self.package, self.args)
 
     def stdio(self) -> dict[str, Any]:
@@ -64,7 +72,7 @@ class AgentMode(BaseEngineer):
         # Names the Playwright capture and the agent-browser session. the cli renames it on resume,
         # so the new capture does not replace the run's first one.
         self.mcp_run_id = run_id
-        self.agent_provider = agent_provider
+        self.agent_provider = agent_provider if agent_provider in PROVIDERS else "auto"  # an old setting starts Playwright too
         # MCP providers launch their browser headless; agent-browser only words its prompt for it.
         self.headless = headless
         self.start_url = start_url
@@ -72,11 +80,23 @@ class AgentMode(BaseEngineer):
         self._browser_log = BrowserLog()
         self.message_store.on_tool_result = self._browser_log.record
 
+    def _start_url(self) -> str | None:
+        return self.start_url
+
+    def _capture_dirs(self) -> list[Path]:
+        return [] if self.privacy else [self.har_path.parent, self.har_path.parent.parent / self.mcp_run_id]
+
     def _has_browser(self) -> bool:
         return True
 
     def _page_seen(self) -> bool:
         return self.agent_provider == "agent-browser" or self._browser_log.page_read  # agent-browser runs from the shell, unseen
+
+    def _seen_in_own_chrome(self) -> bool:
+        return self.agent_provider == "chrome-mcp" and not self.headless and (self._browser_log.page_read or self._browser_log.page_opened)
+
+    def _credentials_shown_by(self) -> str | None:
+        return "agent-browser, which the agent runs from its own shell" if self.agent_provider == "agent-browser" else super()._credentials_shown_by()
 
     def _browser_summary(self) -> dict[str, Any] | None:
         return None if self.agent_provider == "agent-browser" else self._browser_log.summary()
@@ -90,12 +110,19 @@ class AgentMode(BaseEngineer):
         if self.agent_provider == "agent-browser":
             return None
         if self.agent_provider == "chrome-mcp":
-            return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, ["--no-usage-statistics", *chrome_connect_args(self.headless)])
+            chrome_args = ["--no-usage-statistics", *chrome_connect_args(self.headless)]
+            if self.privacy:  # a trace would send the pages' addresses to Google
+                chrome_args.append("--no-performance-crux")
+            return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, chrome_args, self._shield(None, own_temporary=True))
         fresh_profile = self.sandboxed or not self._profile.claim()  # the saved one holds the user's sign-ins
         package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless, isolated=fresh_profile)
-        if self.sandboxed:  # its page copies and logs would go in the client's folder
+        if self.sandboxed or self.privacy:  # its page copies and logs would go in the client's folder
             args += ["--output-dir", str(self.work_dir / "browser")]
-        return BrowserServer("playwright", package, args)
+        return BrowserServer("playwright", package, args, self._shield(self.har_path.parent.parent / self.mcp_run_id))
+
+    def _shield(self, recording: Path | None, *, own_temporary: bool = False) -> Callable[[list[str]], list[str]] | None:
+        """``own_temporary`` not for Playwright: its sockets go in the temporary folder, whose path must be short."""
+        return partial(self.privacy.shield, recording=recording, own_temporary=own_temporary) if self.privacy else None
 
     def _browser_ready(self) -> bool:
         """Sets agent-browser up when the run uses it; reports why it cannot run."""
@@ -153,7 +180,7 @@ class AgentMode(BaseEngineer):
             kind = "headless" if self.headless else "own"
             fields.update(browser_kind=load(f"partials/_browser_{kind}"), no_connection=load(f"partials/_no_connection_{kind}"))
         else:
-            fields["har_path"] = str(self.har_path)
+            fields["har_path"] = str(self._shown_har)
         if self.agent_provider == "agent-browser":
             fields.update(
                 agent_browser_prompt_fields(run_id=self.mcp_run_id, headless=self.headless),

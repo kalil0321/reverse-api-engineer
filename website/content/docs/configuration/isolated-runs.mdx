@@ -1,0 +1,104 @@
+---
+title: Isolated runs
+pageTitle: Generate API Clients Locally (Isolated Mode)
+description: Turn a saved HAR into a client with local Ollama and no agent tools.
+---
+
+Use isolated engineering when you want to work from a saved recording on your machine without running generated code. Preview the plan with your run ID and local model.
+
+```bash
+reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --dry-run
+```
+
+The plan checks for a HAR, valid policy settings, a local address and an acceptable model name. It leaves out the prompt and starting URL. It doesn't read the HAR contents, contact Ollama or check which models you have installed.
+
+## Generate a client
+
+<Steps>
+  <Step>
+    ### Prepare Ollama
+
+    Install your model in Ollama and start the service yourself. In a POSIX shell you can start it with cloud features disabled.
+
+    ```bash
+    OLLAMA_NO_CLOUD=1 ollama serve
+    ```
+
+    The default address is `http://127.0.0.1:11434`. Use HTTP or HTTPS with `localhost` or a loopback IP. rae refuses remote addresses, cloud model names and models Ollama marks as remote, with no hosted fallback.
+  </Step>
+  <Step>
+    ### Choose the traffic to include
+
+    To make isolation the default and focus on your catalog and its API, add these settings to [config.json](/docs/configuration/reference).
+
+    ```json
+    {
+      "isolated": true,
+      "isolated_model": "qwen3-coder:30b",
+      "allowed_origins": ["https://example.com", "https://api.example.com"]
+    }
+    ```
+
+    Use origins from your recording. Include the scheme, host and optional port, leaving out credentials, paths, queries and fragments. An empty list includes all origins in the HAR.
+
+    With a filter, rae keeps matching traffic and shows examples of origins it left out.
+  </Step>
+  <Step>
+    ### Write the client
+
+    ```bash
+    reverse-api-engineer engineer abc123def456 --isolated --model qwen3-coder:30b --json
+    ```
+
+    Each run starts from the recording. `--model` overrides `isolated_model` and [`--fresh`](/docs/modes/engineer) replaces the original request with your new prompt instead of adding to it.
+  </Step>
+</Steps>
+
+## Find the result
+
+Use `script_path` to open the isolated client. On success, rae replaces the entire `scripts/<run_id>/isolated/` folder under the [output root](/docs/configuration/output), so save your edits elsewhere first.
+
+Your ordinary client, original HAR and history stay in place. rae skips the live test and project copy. The [runner](/docs/cli/scripted-usage) searches the parent folder, where it may find an ordinary client instead.
+
+## What stays local
+
+rae sends local Ollama the goal, any extra instructions and a summary of the requests. It uses no agent tools.
+
+<Callout type="warn" title="What the model sees">
+rae includes your instructions as written. A username in a route or a person's name used as a JSON key can survive the summary. Leave personal information out of your prompt, and remember that isolation doesn't undo earlier sharing.
+</Callout>
+
+## Which commands work?
+
+Enable isolation with `--isolated`, `RAE_ISOLATED=1` or `"isolated": true`. Turning one off leaves the others in effect. If rae can't read the settings file, it stops because it can't determine the policy.
+
+| Task | Behavior under isolation |
+| --- | --- |
+| Generate a client | Only `engineer` runs. Explicit `--sandbox` and `--effort` are incompatible. Local generation skips `--max-cost` and the optional CLI and MCP server. |
+| Inspect saved work | Use `list`, `show` or `run --ls`. |
+| Start or resume other work | rae refuses the interactive session, manual and agent capture, batch, resume, [check](/docs/cli/check) and client execution. `agent --isolated` accepts the flag and reports that capture is unavailable. |
+
+## Details
+
+### How rae summarizes the recording
+
+rae skips static assets and WebSocket exchanges, groups similar calls and replaces values with types or placeholders. It keeps methods, routes, header names, cookie names and field names. It checks names against credentials found elsewhere in the recording.
+
+| Limit | Maximum |
+| --- | --- |
+| HAR size | 256 MiB |
+| Distinct combinations of method, origin, route and response status | 2,000 |
+| Path segments per route | 24 |
+| Grouped observations sent to Ollama | 200, most frequent first, up to 400,000 characters combined |
+| Tokens reserved for the answer | 12,000 |
+| Characters per accepted file | 200,000 |
+
+If an operation is missing, narrow the origins or record a shorter task. rae stops if the estimated need exceeds a known model context. It sends one generation task and retries transient responses when needed.
+
+### Which files rae saves
+
+Before replacing the folder, rae scans for secrets and requires a nonempty client and `README.md`.
+If it detects a credential read from the environment, it also requires a nonempty `.env.example`.
+The model may include a dependency file. Its versions are untested.
+
+Java, C# and PowerShell clients may need additional files that isolated generation leaves out.

@@ -39,11 +39,6 @@ def isolation_policy(flag: bool) -> isolation.Policy | isolation.IsolationError 
     return policy if policy.enabled else None
 
 
-def swallowed(*values: str | None) -> bool:
-    """Whether an option took ``--isolated`` as its value, as `-u --isolated` does: the run is treated as isolated."""
-    return any(value == "--isolated" for value in values)
-
-
 def emit_dry_run(payload: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
@@ -102,6 +97,13 @@ def choose_sandbox(on: bool, *, isolated: bool) -> str | None:
     return "--sandbox does not apply to an isolated run, which runs no command" if on and isolated else None
 
 
+def choose_credentials(show: bool) -> None:
+    """Whether the model of this process's runs sees the credentials of a site."""
+    from ..privacy import run as privacy
+
+    privacy.choose(show)
+
+
 def end_as_misuse(message: str, *, as_json: bool, json_stream: bool, build: Callable[[str], dict[str, Any]]) -> NoReturn:
     if as_json or json_stream:
         payload = build(message)
@@ -145,6 +147,6 @@ def open_session(
         click.echo(f"error: {e}", err=True)
         sys.exit(1)
     set_process_title()
-    from ..repl.app import run_session
+    from ..repl.entry import run_session
 
     run_session(mode=mode, model=model, first=(prompt, run) if prompt and run else None, runner=runner, target=target, max_cost=max_cost)

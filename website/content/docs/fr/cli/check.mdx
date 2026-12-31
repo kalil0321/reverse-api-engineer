@@ -1,0 +1,106 @@
+---
+title: Vérifier un client
+pageTitle: Repérer les données manquantes dans une API
+description: Repérez les éléments manquants, les champs vides et les changements dans le JSON renvoyé par un client enregistré.
+---
+
+Utilisez `check` pour vérifier qu’un client enregistré fonctionne toujours. Sur un site d’emploi, il est normal de voir de nouvelles offres. Si toutes les offres ont perdu leur intitulé, il faut y regarder de plus près.
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py
+```
+
+Remplacez l’identifiant de l’exemple par un identifiant de l’[historique](/docs/cli/scripted-usage). La première réponse non vide obtenue avec succès sert de référence. Relancez la même commande plus tard pour comparer les réponses.
+
+<Callout type="warn" title="Choisissez une opération en lecture seule">
+La commande `check` exécute le client en dehors de la sandbox de génération. Elle peut contacter le site et installer les dépendances Python déclarées. Elle lance le client en mode non interactif, sans nouvel essai s’il manque des paquets.
+</Callout>
+
+rae refuse `check` quand [l’isolation](/docs/configuration/isolated-runs) est activée.
+
+Après l’installation des dépendances, `--timeout 30` accorde 30 secondes à la compilation et à l’exécution (600 par défaut, minimum 1).
+À l’expiration du délai, rae arrête le client et ses processus connus, mais un processus détaché avant sa détection peut continuer.
+
+## Choisir les données à comparer
+
+```bash
+reverse-api-engineer run abc123def456 --ls
+```
+
+Utilisez l’identifiant exact d’une exécution ou un terme de recherche qui ne donne qu’un résultat.
+Par défaut, `check` lance le client enregistré pour cette exécution. Choisissez un autre fichier avec `-f` ou `--file`.
+Placez les arguments pris en charge par le client après `--`.
+
+Gardez le même nom de fichier et le même ordre des arguments. Si vous changez un argument, vous démarrez une comparaison distincte. Vous pouvez ainsi suivre deux recherches indépendamment.
+
+Votre client doit écrire uniquement du JSON sur la sortie standard. rae accepte un tableau, plusieurs lignes avec une valeur JSON par ligne ou un objet.
+
+## Lire le résultat
+
+| Statut | Signification |
+| --- | --- |
+| `ok` | rae a enregistré la première réponse, la comparaison a réussi ou vous avez accepté le changement. La dernière réponse devient la référence. |
+| `changed` | rae a repéré une différence à vérifier et conservé la référence précédente. |
+| `blocked` | Le client a échoué et sa dernière sortie laisse penser que le site a refusé l’accès. |
+| `unreachable` | Le client a échoué et sa dernière sortie indique un possible problème de connexion, de délai ou de serveur. |
+| `failed` | La préparation a échoué, la première réponse était vide, la sortie était inutilisable ou une autre erreur est survenue. |
+
+Un simple changement dans la liste des éléments ne suffit pas à déclencher `changed`. Dans un script, ajoutez `--json` et consultez `findings` pour connaître la raison du changement.
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py --json
+```
+
+| Champs JSON | Contenu |
+| --- | --- |
+| `schema_version`, `status`, `run_id`, `script_path` | Format du résultat, statut et identification du client. |
+| `checked_at`, `compared_with` | Date et heure de la vérification et référence utilisée, le cas échéant. |
+| `count`, `previous_count` | Nombre actuel d’éléments et nombre de référence en cas de comparaison. |
+| `added`, `removed`, `new_items` | Ajouts et retraits par identifiant et jusqu’à 20 nouveautés. Les champs d’authentification sont masqués. |
+| `findings`, `error`, `error_kind` | Chaque anomalie comporte un `code` et un `message`. Les champs d’erreur décrivent les échecs. |
+
+rae masque les identifiants et jetons du fichier `.env` du client dans les résultats et la référence. Les erreurs ne gardent que l’origine des URL.
+Si rae ne peut pas lire ce fichier, les messages d’erreur du client sont masqués.
+
+## Accepter un changement attendu
+
+Si la saison de recrutement est terminée et qu’il est normal que la liste soit vide, enregistrez-la comme nouvelle référence.
+
+```bash
+reverse-api-engineer check abc123def456 --file api_client.py --accept --json
+```
+
+`--accept` peut enregistrer une liste vide. Un refus, une erreur seule ou une liste vide après une erreur reste un échec.
+Les signalements restent visibles avec `ok`.
+
+| Code de sortie | Signification |
+| --- | --- |
+| `0` | `ok` |
+| `1` | Changement non accepté, référence impossible à enregistrer ou autre échec |
+| `2` | Mauvaise utilisation ou erreur de configuration lors de la comparaison, par exemple un identifiant inconnu ou une sortie dans un autre format que JSON |
+
+## Précisions
+
+Si un objet ne contient qu’une erreur, la vérification échoue même si le client se termine avec le code 0.
+rae ignore les listes des métadonnées. Il privilégie les listes de données non vides comme `data` ou `hits`,
+puis les listes d’enregistrements, puis la plus longue.
+Un objet sans liste compte pour un élément. Les vérifications suivantes utilisent la même clé.
+
+### Qu’est-ce qui déclenche un signalement ?
+
+rae vérifie les champs renseignés dans au moins la moitié des lignes de la référence. Les valeurs null, les chaînes vides, les listes vides et les objets vides comptent comme des champs vides.
+
+| Code | Déclencheur |
+| --- | --- |
+| `no_items` | Une liste qui contenait des éléments est désormais vide. |
+| `fewer_items` | La liste n’est pas vide, mais son nombre d’éléments a diminué d’au moins 50 %. |
+| `field_gone` | Le champ n’a plus aucune valeur. |
+| `field_emptier` | La proportion de valeurs renseignées a baissé de plus de moitié. |
+| `field_changed` | Un type qui représentait au moins 90 % des valeurs renseignées en représente désormais moins de la moitié. |
+| `field_same` | Un texte auparavant varié est devenu identique sur au moins cinq éléments. |
+
+### Comment rae associe les enregistrements
+
+rae essaie dans l’ordre `id`, `url`, `link`, `href`, `slug`, `key` et `sku`. Il retient le premier champ qui présente des valeurs distinctes sur au moins 98 % des lignes. Ces valeurs doivent être des chaînes non vides ou des entiers. Si rae ne retient pas le même champ pour les deux réponses, `added` et `removed` valent null.
+
+À la [racine du dossier de sortie](/docs/configuration/output), `checks/<run_id>/<hash>.json` conserve l’horodatage, la clé de la liste, les compteurs, les noms de champs, les types de valeurs et les empreintes des identifiants. L’empreinte dans le nom du fichier est calculée à partir du nom de fichier du client et de ses arguments dans l’ordre fourni.

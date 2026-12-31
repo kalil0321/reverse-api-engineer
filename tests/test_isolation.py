@@ -247,7 +247,7 @@ class TestUnreadableSettings:
         [
             b'{"isolated": true,',
             b'{"\\u0069solated": true,',
-            '{"isolated": true}'.encode("utf-16"),
+            '{"isolated": true}'.encode("utf-16-le"),
             b'["isolated"]',
             b'{"sdk": "claude",',
             b'{"isolated": true, "isolated": false}',
@@ -255,7 +255,7 @@ class TestUnreadableSettings:
             b"[" * 100_000 + b"]" * 100_000,
         ],
         # Short ids: Windows refuses a test id over 32,767 characters in PYTEST_CURRENT_TEST.
-        ids=["truncated", "escaped key", "utf-16", "not an object", "truncated defaults", "set twice", "huge number", "deep"],
+        ids=["truncated", "escaped key", "utf-16 without its mark", "not an object", "truncated defaults", "set twice", "huge number", "deep"],
     )
     def test_a_file_rae_cannot_read_refuses_every_run(self, text):
         write_config(text)
@@ -305,7 +305,7 @@ def nothing_starts(monkeypatch):
         "reverse_api.browser.chrome.check_auto_connect",
         "reverse_api.browser.chrome.check_browser_url",
         "reverse_api.repl.updates.check_for_updates",
-        "reverse_api.repl.app.Session",
+        "reverse_api.repl.entry.Session",
         "reverse_api.cli.run.run",
         "subprocess.run",
     ):
@@ -339,6 +339,14 @@ class TestRefusedRuns:
         event = json.loads(line)
         assert event["event"] == "result" and event["error_kind"] == "config_invalid" and "in isolation yet" in event["error"]
 
+    @pytest.mark.parametrize("command", ["run", "check"])
+    def test_a_client_is_not_run_whatever_the_command(self, monkeypatch, command):
+        monkeypatch.setenv("RAE_ISOLATED", "1")
+        result = invoke(cli.main, command, "jobs", "--json")
+        assert result.exit_code == 1
+        payload = json.loads(result.stdout)
+        assert payload["error_kind"] == "config_invalid" and "in isolation yet" in payload["error"]
+
     def test_in_text_the_refusal_goes_to_stderr(self, monkeypatch):
         monkeypatch.setenv("RAE_ISOLATED", "1")
         result = invoke(cli.agent, "-p", "the jobs", "--no-interactive")
@@ -353,17 +361,29 @@ class TestRefusedRuns:
         assert payload["error_kind"] == "engine_failure" and payload["error"] == "no run abc123"
         assert payload["prompt"] is None and payload["run_id"] == "abc123"
 
-    def test_an_isolated_flag_taken_as_an_options_value_still_isolates(self):
-        result = invoke(cli.agent, "-p", "the jobs", "-u", "--isolated", "--json")
-        assert result.exit_code == 1 and "in isolation yet" in json.loads(result.stdout)["error"]
-        result = invoke(cli.engineer, "abc123", "-p", "--isolated", "--json")
-        assert json.loads(result.stdout)["error"] == "no run abc123"
+    def test_a_missing_argument_cannot_take_the_isolated_flag(self):
+        for command, args in [(cli.agent, ["-p", "the jobs", "-u"]), (cli.engineer, ["abc123", "-p"])]:
+            secret = fake_secret()
+            result = invoke(command, "-p", secret, *args, "--isolated", "--json")
+            payload = json.loads(result.stdout)
+            assert result.exit_code == 2 and payload["status"] == "error" and payload["error_kind"] == "misuse"
+            assert "requires an argument" in payload["error"] and payload["prompt"] is None
+            assert "--isolated" not in result.output and secret not in result.output
 
     def test_settings_that_leave_the_policy_unknown_refuse_an_ordinary_run(self):
         write_config(b'{"sdk": "claude",')
         result = invoke(cli.agent, "-p", "the jobs", "--json")
         assert result.exit_code == 1
         assert "cannot tell whether runs must be isolated" in json.loads(result.stdout)["error"]
+
+    def test_a_check_is_refused_before_looking_up_the_client(self, monkeypatch, nothing_starts):
+        monkeypatch.setenv("RAE_ISOLATED", "1")
+        searched = fake_secret()
+        result = invoke(cli.main, "check", searched, "--json")
+        assert result.exit_code == 1 and searched not in result.output
+        payload = json.loads(result.stdout)
+        assert (payload["status"], payload["error_kind"], payload["identifier"]) == ("error", "config_invalid", "")
+        assert "in isolation yet" in payload["error"] and nothing_starts.method_calls == []
 
     def test_a_generated_client_is_not_run_but_can_be_listed(self, monkeypatch):
         configure(isolated=True)
@@ -395,11 +415,11 @@ class TestRefusedRuns:
         assert result.exit_code == 1 and "no run abc123" in result.output + result.stderr
 
     def test_the_session_entry_itself_refuses(self, monkeypatch):
-        from reverse_api.repl import app
+        from reverse_api.repl import entry
 
         monkeypatch.setenv("RAE_ISOLATED", "1")
         with pytest.raises(IsolationError, match="interactive session"):
-            app.run_session()
+            entry.run_session()
 
     def test_runs_started_another_way_are_refused_before_they_read_the_history(self, nothing_starts):
         configure(isolated=True)
@@ -481,63 +501,6 @@ class TestDryRuns:
         assert code == 1
         assert self.checks(payload) == {"isolated": "ok", "run": "error", "isolated:model": "ok", "isolated:engineer": "ok"}
         assert payload["error_kind"] == "misuse"
-
-
-class TestEngineerDryRun:
-    def har(self, root: Path, run_id: str = "abc123") -> Path:
-        har_dir = root / "har" / run_id
-        har_dir.mkdir(parents=True)
-        (har_dir / "recording.har").write_text("{}")
-        return har_dir
-
-    def run(self, *args: str) -> tuple[int, dict[str, Any]]:
-        result = invoke(cli.engineer, *args)
-        return result.exit_code, json.loads(result.stdout)
-
-    def test_it_checks_the_run_its_har_and_the_sdk(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
-        context.session_manager.add_run("abc123", "the jobs", paths={"har_dir": str(self.har(tmp_path))})
-        code, payload = self.run("abc123", "--dry-run", "--fresh")
-        assert code == 0, payload
-        assert {c["name"]: c["status"] for c in payload["checks"]} == {"run": "ok", "har": "ok", "sdk:claude": "ok"}
-        assert payload["fresh"] is True and payload["would_run"]["sdk"] == "claude"
-
-    def test_a_run_without_its_har_or_with_a_folder_in_its_place_fails(self, tmp_path):
-        har_dir = tmp_path / "har"
-        har_dir.mkdir()
-        context.session_manager.add_run("abc123", "the jobs", paths={"har_dir": str(har_dir)})
-        assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
-        (har_dir / "recording.har").mkdir()
-        assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
-
-    def test_a_run_outside_history_is_looked_for_under_the_output_dir(self, tmp_path):
-        self.har(tmp_path)
-        _, payload = self.run("abc123", "--dry-run", "-o", str(tmp_path))
-        assert payload["checks"][:2] == [
-            {"name": "run", "status": "ok", "message": "abc123 (not in history)"},
-            {"name": "har", "status": "ok", "message": "recording.har"},
-        ]
-
-    def test_a_malformed_history_entry_is_a_missing_har(self):
-        context.session_manager.add_run("abc123", "the jobs", paths=42)
-        assert self.run("abc123", "--dry-run")[1]["error"] == "har: run abc123 has no HAR to engineer"
-
-    def test_without_a_run_it_is_misuse_and_it_creates_nothing(self):
-        code, payload = self.run("--dry-run")
-        assert code == 1 and payload["error_kind"] == "misuse" and payload["error"] == "run: RUN_ID is required"
-        assert self.run("nope", "--dry-run")[1]["error"] == "run: no run nope"
-        assert not (context.config_manager.config_path.parent / "runs" / "har" / "nope").exists()
-        assert self.run("../x", "--dry-run")[1]["error"] == "run: RUN_ID is not a run id"
-
-    def test_hermes_is_checked_for_engineering_not_refused_as_for_agent_capture(self, monkeypatch):
-        configure(sdk="hermes")
-        monkeypatch.setattr("reverse_api.engines.hermes.engineer.hermes_binary", lambda: "/usr/local/bin/hermes")
-        check = next(c for c in self.run("x", "--dry-run")[1]["checks"] if c["name"] == "sdk:hermes")
-        assert check["status"] == "ok"
-
-    def test_the_model_reported_is_the_one_the_engineer_would_use(self):
-        configure(sdk="opencode", opencode_model="big-pickle")
-        assert self.run("x", "--dry-run", "-m", "other")[1]["would_run"]["model"] == "big-pickle"
 
 
 def test_wrappers_calling_the_commands_without_the_new_options_still_work():

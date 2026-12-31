@@ -1,0 +1,177 @@
+---
+title: Configuration reference
+pageTitle: Configuration Options and Environment Variables
+description: Find the default for a setting and see which environment variables override it.
+---
+
+Use `/settings` for everyday choices or edit `~/.reverse-api/config.json` to set defaults for future runs. For example, ask rae to save traffic with Playwright and write a TypeScript client with a CLI.
+
+```json
+{
+  "agent_provider": "auto",
+  "output_language": "typescript",
+  "generate_cli": true
+}
+```
+
+Save the file as a UTF-8 JSON object with just the settings you want to change. If you set `RAE_HOME`, use `config.json` in that directory.
+
+## Preview your settings
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "List prices at https://example.com/catalog"
+```
+
+Look in `would_run` for `agent_provider`, `sdk`, `model` and `output_dir`. With the example above, `agent_provider` is `auto`.
+
+Before a run, rae checks the settings it will use, the URL and the output folder.
+
+## Browser and runs
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `sdk` | `"claude"` | Choose a [backend](/docs/configuration/sdks). Use `claude`, `codex`, `copilot`, `cursor`, `opencode`, `hermes`, `agy` or `antigravity`. |
+| `agent_provider` | `"chrome-mcp"` | Choose the [agent browser](/docs/configuration/agent). Other choices are `auto` and `agent-browser`. |
+| `chrome_browser_url` | `null` | Leave this empty for local auto-connect or give a DevTools address for visible Chrome. |
+| `manual_browser` | `null` | Asks which [manual profile](/docs/modes/manual) to use. `rae` opens a separate profile and `mine` uses a new window of your Chrome. |
+| `agent_browser_npx_package` | `"agent-browser@0.45.1"` | Package for global installation or npx fallback if the command is missing. |
+| `agent_browser_notes` | `""` | Add your own instructions to the agent-browser prompt. |
+| `hide_credentials` | `true` | Hide recognized site credentials from the model. [Coverage and exceptions](/docs/configuration/agent). |
+| `sandbox` | `false` | Request [sandboxed agent commands](/docs/configuration/sandbox). Use a boolean. Even the string `"false"` requests a sandbox. |
+| `isolated` | `false` | Require [local analysis without tools](/docs/configuration/isolated-runs). A non-boolean prevents runs. |
+| `isolated_model` | `null` | Choose an installed Ollama model for isolated engineering here or with `--model`. |
+| `allowed_origins` | `[]` | Choose which origins to include from a saved recording. Leave empty for all origins. |
+
+## Model settings
+
+See [models and effort](/docs/configuration/models) for command overrides and supported levels.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `claude_code_model` | `"claude-sonnet-5-6"` | Claude model ID. |
+| `claude_setting_sources` | `[]` | Claude Code layers to load. A list can include `user`, `project` and `local`. Empty excludes all three. |
+| `claude_effort` | `null` | Claude reasoning level. Null leaves the choice to the model. |
+| `codex_model` | `null` | Codex model ID. Null uses the account default. |
+| `codex_effort` | `null` | Codex reasoning level. Null keeps the model's choice. |
+| `codex_home` | `null` | Uses the CLI's separate Codex home. A path loads that home's full setup. |
+| `copilot_model` | `"gpt-5"` | Copilot model ID. |
+| `copilot_silence_limit` | `null` | Seconds Copilot can remain silent. Built-in limit is 600. |
+| `cursor_model` | `"composer-2.5"` | Cursor model ID. |
+| `cursor_web_search` | `true` | Adds plugin and team settings only when masking is off and no sources are listed. |
+| `cursor_setting_sources` | `null` | A nonempty string list selects Cursor settings layers directly. |
+| `hermes_model` | `null` | Overrides Hermes's configured model. |
+| `hermes_provider` | `null` | Overrides Hermes's configured provider. |
+| `hermes_max_turns` | `null` | Overrides Hermes's own turn cap. Use a positive integer. Zero leaves the cap to Hermes. |
+| `agy_model` | `null` | Selects a model from the agy account. Null uses its default. |
+| `antigravity_model` | `"gemini-4-hydrogen"` | Gemini model used by the Antigravity SDK. |
+| `antigravity_thinking_level` | `null` | Optional Gemini reasoning level. |
+
+## OpenCode and Ollama
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `opencode_provider` | `"opencode"` | Provider in the server catalog. Use `ollama` for Ollama. |
+| `opencode_model` | `"big-pickle"` | Model offered by that provider. |
+| `opencode_auto_start` | `true` | Allows startup of a local OpenCode server when needed. |
+| `opencode_base_url` | `"http://127.0.0.1:4096"` | OpenCode server address for ordinary runs. |
+| `opencode_npx_package` | `"@opencode/cli@2.6.6"` | Package npx uses to start OpenCode. |
+| `opencode_silence_limit` | `null` | Seconds of inactivity allowed during a turn. Built-in limit is 600. |
+| `ollama_auto_start` | `true` | Allows OpenCode setup to start an installed local Ollama daemon. |
+| `ollama_base_url` | `"http://127.0.0.1:11434"` | Ollama API address. Isolation requires a local origin. |
+
+## Files and output
+
+See [file locations and languages](/docs/configuration/output) for command-specific behavior.
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `editor` | `null` | Click a full path in an answer to open it in your system app. Set `cursor`, `vscode`, `windsurf` or `zed` to use an editor instead. In `/settings`, choose **open files with**. |
+| `output_dir` | `null` | Defaults to `runs/` in the data directory. `engineer` prefers the run’s folder. `--output-dir` takes priority. |
+| `output_language` | `"python"` | Language for new clients and fresh rewrites. |
+| `real_time_sync` | `true` | Copies eligible files to the project during generation. |
+| `generate_cli` | `false` | Request a CLI on supported clients. |
+| `generate_mcp` | `false` | Request an MCP server on supported clients. |
+| `generate_receipt` | `true` | Ask the agent to end the client's README with a section on permission and limits. |
+
+## Environment variables
+
+Set these in the shell that starts rae. A nonempty address, package or notes override wins over the matching file setting. Use the environment for authentication values so they stay out of settings, prompts and logs.
+
+| Variable | Effect |
+| --- | --- |
+| `RAE_HOME` | Data directory. Supports `~` and relative paths. |
+| `RAE_ISOLATED` | `1`, `true`, `yes` or `on` enables isolation. Empty, `0`, `false`, `no` and `off` leave other switches in force. Other values prevent runs. |
+| `RAE_CHROME_BROWSER_URL` | Overrides `chrome_browser_url`. |
+| `RAE_AGENT_BROWSER_PACKAGE` | Overrides `agent_browser_npx_package`. |
+| `RAE_AGENT_BROWSER_NOTES` | Replaces `agent_browser_notes`. |
+| `RAE_AGY_BIN` | Selects the agy executable instead of looking up `agy`. |
+| `RAE_HERMES_BIN` | Selects the Hermes executable instead of looking up `hermes`. |
+| `RAE_COPILOT_SILENCE_LIMIT` | Positive finite seconds overriding `copilot_silence_limit`. |
+| `RAE_OPENCODE_SILENCE_LIMIT` | Positive finite seconds overriding `opencode_silence_limit`. |
+| `RAE_OPENCODE_PACKAGE` | Overrides `opencode_npx_package`. |
+| `RAE_OPENCODE_AUTO_START` | Overrides `opencode_auto_start`. |
+| `RAE_OLLAMA_BASE_URL` | Overrides `ollama_base_url`. Adds HTTP if the scheme is absent. |
+| `RAE_OLLAMA_AUTO_START` | Overrides `ollama_auto_start`. |
+| `RAE_RUN_PASS_ENV` | List the variable names you want to pass through to a trusted client, separated by commas. |
+| `RAE_DEBUG` | `1` prints a traceback on unexpected agent capture exceptions. |
+| `DEBUG` | `1` shows full CLI subprocess error output where the engine normally filters it. |
+| `OPENCODE_DEBUG` | `1` enables OpenCode event diagnostics. |
+
+For both auto-start overrides, `0`, `false`, `no` and `off` disable startup. Any other supplied value enables it. Switches ignore case and surrounding whitespace.
+
+### Model services and tools
+
+| Variable | Effect |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Claude authentication. The dry run checks presence only. |
+| `CLAUDE_CONFIG_DIR` | Used to locate Claude Code's long tool results for sandbox access. Defaults to `~/.claude`. |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | Claude compaction window. The CLI supplies `1000000` if absent. |
+| `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | Compaction percentage. The CLI supplies `85` if absent. |
+| `MCP_TIMEOUT` | Claude MCP timeout in milliseconds. Defaults to `90000` if absent. |
+| `DISABLE_AUTO_COMPACT`, `DISABLE_COMPACT` | Claude Code controls inherited from your environment. For example, `DISABLE_AUTO_COMPACT=1` passes through unchanged. |
+| `CODEX_HOME` | Source Codex home for file sign-in. Defaults to `~/.codex`. The child uses the chosen run home. |
+| `GITHUB_COPILOT_TOKEN` | Copilot token checked by dry runs. |
+| `CURSOR_API_KEY` | Required by the Cursor bridge. |
+| `GEMINI_API_KEY` | Gemini API key for `antigravity`. |
+| `OPENCODE_BASE_URL` | Overrides `opencode_base_url`. Batch can assign a local port per child. |
+| `OPENCODE_API_KEY` | Checked by dry runs. Provider access is configured in OpenCode. |
+| `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD` | Password for an existing server, first nonempty value in this order. A managed child uses its own password. |
+| `OPENCODE_SERVER_USERNAME` | Used for diagnostics only. The client uses `opencode`. |
+| `OPENCODE_CONFIG_CONTENT` | Inline JSON settings. Local Ollama setup merges provider information into this object for a managed server. |
+| `OLLAMA_HOST`, `OLLAMA_CONTEXT_LENGTH` | Managed Ollama gets the chosen host and port and a requested context of `65536`. |
+| `OLLAMA_KEEP_ALIVE`, `OLLAMA_NO_CLOUD` | Ollama settings. Immediate unloading with `OLLAMA_KEEP_ALIVE=0` can prevent the runtime check. The isolated setup message suggests `OLLAMA_NO_CLOUD=1`. |
+
+## Details
+
+### How rae reads the file
+
+| Input | What rae does |
+| --- | --- |
+| Unknown key | Ignores it. |
+| Wrong type | Usually prints a warning and uses the default. Use unquoted booleans and numbers. |
+| Unreadable file, a value other than an object, or a repeated policy key | Stops before a run. The policy keys are `hide_credentials`, `sandbox`, `isolated`, `allowed_origins` and `isolated_model`. See [troubleshooting](/docs/troubleshooting). |
+| `model` | Uses it as an alias when `claude_code_model` is absent. |
+| `browser-use` or `stagehand` as `agent_provider` | Uses `auto`. |
+| `agent-browser@0`, `opencode-ai` or `opencode-ai@<version>` | Uses the corresponding default package. |
+
+### Operating system and child processes
+
+These variables normally come from your system or are set by the CLI itself.
+
+| Variables | Use |
+| --- | --- |
+| `PATH`, `PATHEXT` | Executable lookup and Windows extensions. Managed Node tools skip relative search paths and the working directory. |
+| `PROGRAMFILES`, `PROGRAMFILES(X86)`, `LOCALAPPDATA` | Windows Chrome locations. `LOCALAPPDATA` also locates the Chrome profile. |
+| `CHROME_CONFIG_HOME`, `XDG_CONFIG_HOME` | Linux Chrome configuration lookup, in that order. |
+| `APPDATA`, `PROGRAMDATA`, `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `PIP_*` | Detect pip configuration. The Python runner prefers pip over uv when configured. |
+| `SystemRoot` | Locates Windows process cleanup tools. |
+| `SSH_CONNECTION`, `SSH_TTY`, `WAYLAND_DISPLAY`, `LC_CTYPE` | Clipboard selection. The CLI sets `LC_CTYPE` to UTF-8 for `pbcopy`. |
+| `XDG_DATA_HOME` | Locates OpenCode tool output for sandbox checks. |
+| `npm_config_cache` | npm cache for browser setup. Sandboxed commands get a run-specific cache. |
+| `CI`, `PYTHONIOENCODING` | The global agent-browser install sets `CI=1`. The client runner sets `PYTHONIOENCODING=utf-8`. |
+| `CLAUDECODE`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` | Claude sessions clear the nesting marker. The sandbox requests filtering for child commands. |
+| `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `NODE_USE_ENV_PROXY`, `CLAUDE_CODE_TMPDIR` | Sandbox caches, Node proxy handling and OpenCode sandbox temporary storage. |
+| `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `XDG_CONFIG_HOME` | OpenCode sandbox startup clears external settings paths and supplies its own settings and directory. |
+| `OPENCODE_CONFIG_PROJECT_DISABLE`, `OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_AUTOUPDATE` | Set to `1` for the sandbox's OpenCode server. |
+
+Generated clients can have their own variables. See the [MCP write setting](/docs/configuration/output) and the generated README.

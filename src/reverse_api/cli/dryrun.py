@@ -7,14 +7,16 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .. import inputs
 from ..engines import sandbox
-from ..engines.base import BaseEngineer
 from ..engines.models import default_model_for_configured_sdk
-from ..engines.registry import SDKS, sdk_for
+from ..engines.registry import SDKS, budget_refusal, sdk_for
 from ..isolation import policy as isolation
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION
-from ..paths import _validate_path_component, get_base_output_dir, get_scripts_dir
+from ..paths import get_base_output_dir, is_run_id
 from ..runs import context
+from ..runs.clients import client_language
+from ..runs.records import capture_path, output_for_run
 
 
 def build_dry_run_payload(
@@ -24,6 +26,7 @@ def build_dry_run_payload(
     model: str | None,
     output_dir: str | None,
     headless: bool,
+    max_cost: float | None = None,
 ) -> dict:
     """Validate config / env / deps without launching a browser.
 
@@ -38,9 +41,11 @@ def build_dry_run_payload(
     import subprocess
 
     from ..browser.agentbrowser import check_agent_browser_runtime
+    from ..engines.agent import PROVIDERS
 
     checks: list[dict] = []
-    agent_provider = context.config_manager.get("agent_provider", "chrome-mcp")
+    saved_provider = context.config_manager.get("agent_provider", "chrome-mcp")
+    agent_provider = saved_provider if saved_provider in PROVIDERS else "auto"  # so that the other checks have one
     global_agent_browser = shutil.which("agent-browser")
 
     # 1. Prompt
@@ -51,30 +56,34 @@ def build_dry_run_payload(
 
     # 2. URL (optional, but if given it must look reasonable)
     if url:
-        if url.startswith("http://") or url.startswith("https://"):
+        problem = inputs.address_problem(url)
+        if problem is None:
             checks.append({"name": "url", "status": "ok", "message": url})
         else:
             checks.append({
                 "name": "url",
                 "status": "error",
-                "message": f"url must start with http:// or https://, got {url!r}",
+                "message": f"{url!r} cannot be opened: {problem}",
             })
     else:
         checks.append({"name": "url", "status": "ok", "message": "(none — agent will pick a start)"})
 
     # 3. Agent provider
-    if agent_provider in ("auto", "chrome-mcp", "agent-browser"):
+    if agent_provider == saved_provider:
         checks.append({"name": "agent_provider", "status": "ok", "message": agent_provider})
     else:
         checks.append({
             "name": "agent_provider",
             "status": "error",
-            "message": f"unknown agent_provider {agent_provider!r}; expected 'auto', 'chrome-mcp', or 'agent-browser'",
+            "message": f"{saved_provider!r} {inputs.setting_problem('agent_provider', saved_provider)}",
         })
 
     # 4. SDK + API key presence (we only check env var existence, not validity).
     sdk = context.config_manager.get("sdk", "claude")
+    if max_cost is not None:
+        checks.append(_budget_check(sdk, max_cost))
     checks.append(_sdk_check(sdk))
+    checks += _settings_check(sdk, model=model, language=context.config_manager.get("output_language"))
 
     held = sandbox.agent_refusal(context.config_manager, headless=headless, url=url)
     if sandbox.wanted(context.config_manager):
@@ -160,9 +169,12 @@ def build_dry_run_payload(
     # could legitimately exist in someone's output dir).
     import secrets
 
-    base: Path | str = output_dir or context.config_manager.get("output_dir") or "the default output directory"
+    folder = output_dir or context.config_manager.get("output_dir")
+    base: Path | str = folder or "the default output directory"
     try:
-        base = get_base_output_dir(output_dir or context.config_manager.get("output_dir"))
+        if folder and (problem := inputs.folder_problem(folder)):
+            raise ValueError(problem)
+        base = get_base_output_dir(folder)
         base.mkdir(parents=True, exist_ok=True)
         probe = base / f".rae_dry_run_probe_{os.getpid()}_{secrets.token_hex(4)}"
         # If somehow this exact filename already exists, refuse to touch it.
@@ -178,17 +190,10 @@ def build_dry_run_payload(
             "message": f"{base}: {e}",
         })
 
-    # Aggregate
-    has_error = any(c["status"] == "error" for c in checks)
-    final_error = None
-    error_kind = None
-    if has_error:
-        first_err = next(c for c in checks if c["status"] == "error")
-        final_error = f"{first_err['name']}: {first_err['message']}"
-        # Misuse for prompt/url; config_invalid otherwise
-        error_kind = "misuse" if first_err["name"] in ("prompt", "url") else "config_invalid"
-        if held and first_err["name"] == "sandbox":
-            error_kind = held["error_kind"]
+    misuse: tuple[str, ...] = ("prompt", "url", "max_cost")
+    if held and held["error_kind"] == "misuse":
+        misuse += ("sandbox",)
+    final_error, error_kind = _outcome(checks, misuse)
 
     # `would_run.model` resolution mirrors the live capture path: each SDK
     # has its own model config key, so picking `claude_code_model` for an
@@ -198,7 +203,7 @@ def build_dry_run_payload(
 
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
-        "status": "error" if has_error else "ok",
+        "status": "error" if final_error else "ok",
         "run_id": None,
         "prompt": prompt,
         "url": url,
@@ -222,11 +227,20 @@ def build_dry_run_payload(
 def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) -> str:
     """The language a run would write in: its existing client's, else the setting's."""
     setting = str(context.config_manager.get("output_language", "python"))
-    if fresh or not run_id or not _is_run_id(run_id):
+    if fresh or not run_id or not is_run_id(run_id):
         return setting
-    folder = get_scripts_dir(run_id, output_dir)
-    written = [name for name, extension in BaseEngineer._OUTPUT_LANGUAGE_EXTENSIONS.items() if (folder / f"api_client{extension}").exists()]
-    return written[0] if len(written) == 1 else setting
+    return client_language(run_id, output_dir) or setting
+
+
+def _settings_check(sdk: str, *, model: str | None, language: str | None) -> list[dict[str, str]]:
+    """The first setting a run on this SDK could not start with."""
+    refused = inputs.settings_refusal(context.config_manager, sdk, model=model, language=language) if sdk in SDKS else None
+    return [{"name": "settings", "status": "error", "message": refused["error"]}] if refused else []
+
+
+def _budget_check(sdk: str, max_cost: float) -> dict[str, str]:
+    refused = budget_refusal(sdk, max_cost)
+    return {"name": "max_cost", "status": "error" if refused else "ok", "message": refused["error"] if refused else f"limit of ${max_cost:g}"}
 
 
 def _sandbox_check(refused: dict[str, Any] | None) -> dict[str, str]:
@@ -268,33 +282,26 @@ def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
     return {"name": f"sdk:{sdk}", "status": "ok", "message": f"{sdk_env_var} present"}
 
 
-def _is_run_id(value: str) -> bool:
-    try:
-        _validate_path_component(value)
-    except ValueError:
-        return False
-    return True
-
-
 def _capture_checks(run_id: str | None, output_dir: str | None) -> list[dict[str, str]]:
     """Whether ``run_id`` names a run whose HAR engineer can read, looked up as engineer does. Creates nothing."""
     if not run_id:
         return [{"name": "run", "status": "error", "message": "RUN_ID is required"}]
-    if not _is_run_id(run_id):
+    if not is_run_id(run_id):
         return [{"name": "run", "status": "error", "message": "RUN_ID is not a run id"}]
     run = context.session_manager.get_run(run_id)
+    try:
+        har = capture_path(run_id, run, output_dir)
+    except ValueError as error:
+        return [{"name": "har", "status": "error", "message": str(error)}]
     if run is None:
-        if (get_base_output_dir(output_dir) / "har" / run_id / "recording.har").is_file():
+        if har.is_file():
             return [
                 {"name": "run", "status": "ok", "message": f"{run_id} (not in history)"},
                 {"name": "har", "status": "ok", "message": "recording.har"},
             ]
         return [{"name": "run", "status": "error", "message": f"no run {run_id}"}]
     found = [{"name": "run", "status": "ok", "message": run_id}]
-    paths = run.get("paths") if isinstance(run, dict) else None
-    har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-    har = Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id
-    if (har / "recording.har").is_file():
+    if har.is_file():
         found.append({"name": "har", "status": "ok", "message": "recording.har"})
     else:
         found.append({"name": "har", "status": "error", "message": f"run {run_id} has no HAR to engineer"})
@@ -309,18 +316,29 @@ def _outcome(checks: list[dict[str, str]], misuse: tuple[str, ...]) -> tuple[str
 
 
 def build_engineer_dry_run_payload(
-    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False
+    *, run_id: str | None, model: str | None, output_dir: str | None, fresh: bool = False, max_cost: float | None = None
 ) -> dict[str, Any]:
     """`engineer --dry-run`: whether the run can be engineered with this configuration, without starting a model."""
+    output_dir = output_for_run(context.session_manager.get_run(run_id) if run_id and is_run_id(run_id) else None, output_dir)
     sdk = context.config_manager.get("sdk", "claude")
-    checks = [*_capture_checks(run_id, output_dir), _sdk_check(sdk, "engineer")]
-    misuse: tuple[str, ...] = ("run", "har")
-    if sandbox.wanted(context.config_manager):
-        held = sandbox.refusal(sdk_for(sdk).name, language=_client_language(run_id, output_dir, fresh))
-        checks.append(_sandbox_check(held))
-        misuse = ("run", "har", "sandbox") if held and held["error_kind"] == "misuse" else misuse
-    error, error_kind = _outcome(checks, misuse)
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
+    chosen = spec.model_for_engineer(context.config_manager, model, None) if spec else model
+    if output_dir and (problem := inputs.setting_problem("output_dir", output_dir)):
+        language, checks = None, [{"name": "output_dir", "status": "error", "message": problem}]
+    else:
+        language, checks = _client_language(run_id, output_dir, fresh), _capture_checks(run_id, output_dir)
+    if max_cost is not None:
+        checks.append(_budget_check(sdk, max_cost))
+    checks.append(_sdk_check(sdk, "engineer"))
+    if language is not None:
+        checks += _settings_check(sdk, model=chosen, language=language)
+    misuse: tuple[str, ...] = ("run", "har", "max_cost")
+    if language and sandbox.wanted(context.config_manager):
+        held = sandbox.refusal(sdk_for(sdk).name, language=language)
+        checks.append(_sandbox_check(held))
+        if held and held["error_kind"] == "misuse":
+            misuse += ("sandbox",)
+    error, error_kind = _outcome(checks, misuse)
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
         "status": "error" if error else "ok",
@@ -334,7 +352,7 @@ def build_engineer_dry_run_payload(
         "error_kind": error_kind,
         "would_run": {
             "sdk": sdk,
-            "model": (spec.model_for_engineer(context.config_manager, model, None) if spec else model) or None,
+            "model": chosen or None,
             "output_dir": output_dir,
         },
         "checks": checks,
@@ -351,15 +369,17 @@ def build_isolated_dry_run_payload(
     output_dir: str | None = None,
     fresh: bool = False,
 ) -> dict[str, Any]:
-    """--dry-run of an isolated run: the policy's checks only. Nothing is probed, started or written, and the prompt
-    and URL are not echoed back."""
+    """Check isolation and any capture without starting a model or echoing the prompt or URL."""
+    if kind == "engineer":
+        output_dir = output_dir or context.config_manager.get("output_dir")
     if isinstance(policy, isolation.IsolationError):
         checks = [{"name": "isolated", "status": "error", "message": str(policy).removeprefix("isolated: ")}]
         would_run: dict[str, Any] = {"isolation": None, "output_dir": output_dir}
     else:
         checks = isolation.checks(policy, kind, url=url, model=model)
         if kind == "engineer":
-            checks[1:1] = _capture_checks(run_id, output_dir)
+            refused = inputs.refusal(context.config_manager, None, output_dir=output_dir, language=context.config_manager.get("output_language"))
+            checks[1:1] = [{"name": "settings", "status": "error", "message": refused["error"]}] if refused else _capture_checks(run_id, output_dir)
         summary = policy.summary(model)
         if kind == "agent":
             try:
@@ -371,7 +391,7 @@ def build_isolated_dry_run_payload(
     payload: dict[str, Any] = {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
         "status": "error" if error else "ok",
-        "run_id": run_id if run_id and _is_run_id(run_id) else None,
+        "run_id": run_id if run_id and is_run_id(run_id) else None,
         "prompt": None,
     }
     if kind == "agent":

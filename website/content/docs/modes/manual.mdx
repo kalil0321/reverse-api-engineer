@@ -1,83 +1,66 @@
 ---
 title: Manual mode
-description: You drive the browser, the AI writes the client.
+pageTitle: Capture Browser Traffic and Generate API Clients
+description: Browse the site yourself, and rae writes the client from what it saw.
 ---
 
-Manual mode runs the full pipeline with you in the driver's seat.
-
-<Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
-  alt="Manual mode demo"
-  caption="Drive the browser yourself, get a client when you're done."
-/>
-
-<Callout type="info" title="Requires the browser extra">
-Manual mode drives a local Playwright browser, which ships in the optional
-`[manual]` extra (agent mode doesn't need it). Install it once:
-
-```bash
-uv tool install "reverse-api-engineer[manual]"   # or: pip install "reverse-api-engineer[manual]"
-playwright install chromium
-```
-</Callout>
-
-## How it works
+In manual mode you show rae what you want by doing it. Choose it when the site needs a sign-in, or when you know exactly which clicks matter.
 
 <Steps>
   <Step>
-    Start the interactive session:
-    ```bash
-    reverse-api-engineer
-    ```
+    ### Say what you want
 
-    Press **`Shift+Tab`** once from the default agent prompt to switch into
-    manual mode. Manual mode only runs from the interactive session because it
-    requires a human in front of a visible browser.
+    Start `reverse-api-engineer`, press `Shift+Tab` once for **manual**, and type your request.
   </Step>
   <Step>
-    Enter a task description (e.g. *"Fetch Apple job listings"*).
+    ### Pick the site
+
+    A browser opens on a page that recalls your request and asks which site to go to. Type an address, or words to search for. The address bar works too.
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="The page that asks which site you want to turn into an API"
+      caption="The page rae opens in Chrome."
+    />
   </Step>
   <Step>
-    Optionally provide a starting URL.
+    ### Do it once by hand
+
+    Do each thing the client must know how to do: run a search, go to the next page, open one item. Let the results load before you move on.
   </Step>
   <Step>
-    Browse and interact with the website: click, search, scroll, paginate.
-  </Step>
-  <Step>
-    Close the browser when done. `Esc` in the session stops instead: the capture
-    so far is kept, and you can engineer it later from `/history`.
-  </Step>
-  <Step>
-    The AI reads the HAR and generates the API client automatically.
+    ### Close the window
+
+    rae then writes the client. To keep the recording without writing anything, press `Esc` in the terminal instead: `/history` can turn it into a client later.
   </Step>
 </Steps>
 
-## When to use it
+## Which browser
 
-- You know exactly what flow you want to capture (and don't want an agent
-  improvising).
-- The site requires login, MFA, or human-only interactions.
-- You want to capture a *specific* subset of requests, not everything.
+rae asks the first time. Change it later in `/settings`, under **manual mode browser**.
 
-## Output locations
+| Choice | What opens | Choose it when |
+| --- | --- | --- |
+| `rae` | Your installed Chrome, with a profile of its own. It remembers the sign-ins you make there. | Most of the time. |
+| `mine` | A new window of the Chrome you are using. It takes [a short setup](/docs/configuration/agent). | You are already signed in there. |
 
-```text
-~/.reverse-api/runs/scripts/{run_id}/   # permanent storage
-./scripts/{descriptive_name}/           # local copy with a readable name
-```
+With `mine`, rae records the new window and the popups it opens. Your other windows are left alone.
 
-## What the AI sees
+## Get a better client
 
-Everything the browser saw: full HAR file with headers, cookies, request
-bodies, response bodies. Sensitive auth headers (cookies, bearer tokens) stay
-local on your machine. They're only sent to the model you've configured for
-client generation.
+- **Show the second page.** One page is not enough to tell how the site asks for the next one.
+- **Use the filters you need.** The client knows what you have shown.
+- **Stay on topic.** A short recording is quicker to read, and costs less.
 
-<Callout type="info" title="Tips">
-- **Exercise edge cases.** Trigger pagination, filters, error states. The
-  generated client mirrors what you exercised.
-- **Don't over-browse.** Extra noise (analytics pings, marketing trackers)
-  doesn't break generation, but a tight capture yields a tighter client.
-- **Re-run with engineer mode** if the first generation isn't what you
-  wanted. No need to re-capture.
+<Callout type="warn" title="The recording holds your session">
+The recording keeps cookies and passwords. rae [masks recognized credentials](/docs/configuration/agent) for the model.
+Use a test account. For local processing, see [isolated runs](/docs/configuration/isolated-runs).
 </Callout>
+
+## Details
+
+- Recordings are in `~/.reverse-api/runs/har/<run_id>/recording.har`. See [output and storage](/docs/configuration/output).
+- With `rae`, every tab and popup of its browser is recorded. If another capture is using the profile, the new one gets an empty one.
+- With `mine`, accept Chrome's connection prompt within 90 seconds. A tab you move to another window is no longer recorded.
+- Without Chrome, rae can use [Playwright's Chromium](/docs/installation).
+- Manual mode needs you, so it works in the interactive session only.

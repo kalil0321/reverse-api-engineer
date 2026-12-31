@@ -21,6 +21,7 @@ class TestModelPricing:
         assert "claude-sonnet-4-6" in MODEL_PRICING
         assert "claude-opus-4-6" in MODEL_PRICING
         assert "claude-opus-5-6" in MODEL_PRICING
+        assert "claude-sonnet-5-6" in MODEL_PRICING
         assert "claude-haiku-4-5" in MODEL_PRICING
 
     def test_has_gemini_models(self):
@@ -182,6 +183,7 @@ class TestLitellmModelMap:
         assert "claude-sonnet-4-6" in _LITELLM_MODEL_MAP
         assert "claude-opus-4-6" in _LITELLM_MODEL_MAP
         assert "claude-opus-5-6" in _LITELLM_MODEL_MAP
+        assert "claude-sonnet-5-6" in _LITELLM_MODEL_MAP
         assert "claude-haiku-4-5" in _LITELLM_MODEL_MAP
 
     def test_map_has_gemini_models(self):
@@ -197,6 +199,11 @@ class TestLitellmModelMap:
 
 
 class TestCalculateCost:
+    def test_the_one_million_context_name_has_the_same_price(self):
+        tokens = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+        assert calculate_cost("claude-sonnet-5-6[1m]", **tokens) == calculate_cost("claude-sonnet-5-6", **tokens) == 12.0
+        assert get_model_pricing("claude-sonnet-5-6[1m]") == MODEL_PRICING["claude-sonnet-5-6"]
+
     """Test calculate_cost function."""
 
     def test_known_model_basic(self):

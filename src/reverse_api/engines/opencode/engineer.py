@@ -6,6 +6,7 @@ follows the server's event stream until the session's execution ends.
 
 import asyncio
 import contextlib
+import json
 import time
 from collections import deque
 from functools import partial
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2 as httpx
+from rich.markup import escape
 
 from ...config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 from ...ui.opencode import OpenCodeUI
@@ -27,7 +29,10 @@ from .client import (
     opencode_request,
 )
 from .events import _dict, debug_log, format_error, usage_of
+from .managed import manages, stop_managed_opencode_server
+from .masking import answer_for, check_masking, masking_env
 from .redact import redact_urls
+from .sandbox import OpenCodeSandbox, free_address
 from .server import ensure_opencode_server
 from .sessions import SessionTracker
 from .settings import TESTED_OPENCODE_VERSION, OpenCodeSetupError, opencode_base_url, opencode_silence_limit
@@ -47,6 +52,7 @@ class OpenCodeEngineer(BaseEngineer):
     """Uses OpenCode AI to analyze HAR files and generate Python API scripts."""
 
     BASE_URL = "http://127.0.0.1:4096"
+    masks_commands = True  # on a server rae starts; the run says so on another one
 
     # Map short model names to full Anthropic model IDs
     MODEL_MAP = {
@@ -79,6 +85,8 @@ class OpenCodeEngineer(BaseEngineer):
         self._server_version = ""
         self._child_sessions: set[str] = set()  # subagents run in sessions opened under ours, at any depth
         self._tool_names: dict[str, str] = {}  # call id -> tool, named before the call's input is complete
+        self._tool_inputs: dict[str, dict[str, Any]] = {}  # what a sandboxed run judges a tool by
+        self._sandbox: OpenCodeSandbox | None = None
         self._baselines: dict[str, dict[str, float]] = {}  # usage a session had before this turn
         self._running: set[str] = set()  # the run's sessions in the middle of an execution
         self._jobs: dict[str, str] = {}  # the run's background subagent jobs and their status
@@ -140,12 +148,30 @@ class OpenCodeEngineer(BaseEngineer):
                 self.opencode_model = ollama_setup.model.name  # the installed model the name was found as
                 env_overrides = opencode_ollama_env(ollama_setup)
 
-            server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides)
+            if self._sandbox:
+                offered = json.loads(env_overrides.get("OPENCODE_CONFIG_CONTENT") or "{}").get("providers") or {}
+                ollama = {name: provider for name, provider in offered.items() if name == "ollama"}
+                env_overrides = await asyncio.to_thread(self._sandbox.server_env, ollama)
+            if self.privacy:
+                answer_for(self.privacy)
+                env_overrides = masking_env(env_overrides)
+            server = await ensure_opencode_server(client, base_url=self.BASE_URL, env_overrides=env_overrides, own=self._sandbox is not None)
             self._server_version = str(server.health.get("version") or "")
+            if self._sandbox:
+                loaded = await opencode_request(client, "GET", "/api/config", params=self._location)
+                loaded.raise_for_status()
+                self._sandbox.check(loaded.json())
             if self.resume_session:
                 # A reopened session works in its own directory, whose OpenCode config decides its models.
                 saved = _dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{self.resume_session}")))
                 self._directory = str(_dict(saved.get("location")).get("directory") or "") or None
+            if self.privacy and manages(self.BASE_URL):
+                await check_masking(client, self._location)
+            elif self.privacy:
+                self.opencode_ui.compatibility_warning(
+                    "the model may see credentials in file reads and in what its own commands read or print. "
+                    f"rae did not start the OpenCode server at {display_url(self.BASE_URL)}. Stop it to let rae start one with masking."
+                )
             if ollama_setup is not None:
                 await validate_opencode_ollama_provider(
                     client, self.opencode_model, self._location, base_url=ollama_setup.status.base_url
@@ -164,6 +190,7 @@ class OpenCodeEngineer(BaseEngineer):
                 self._location,
                 wait=MODEL_WAIT * (3 if server.started else 1),
                 aliases=self.MODEL_MAP,
+                model_info=self.sessions.model_info,
             )
             if self.opencode_provider == "ollama" and ollama_setup is None:
                 self.opencode_ui.compatibility_warning(
@@ -252,6 +279,26 @@ class OpenCodeEngineer(BaseEngineer):
         else:
             debug_log(f"Removed MCP server: {name}")
 
+    def _let_go(self) -> None:
+        for file in answer_for(None):
+            why = "rae could not check this OpenCode output, which may hold credentials:"
+            self.ui.console.print(f"  [yellow]{why}[/yellow] {escape(str(file))}")
+        if self._sandbox:
+            stop_managed_opencode_server()
+            self._sandbox.end()
+
+    def _hold(self) -> None:
+        """A sandboxed run gets a server of its own: one already running would do as its own settings say."""
+        if not self.sandboxed:
+            if self.privacy and is_local_url(self.BASE_URL):
+                self._directory = str(self.scripts_dir)
+            return
+        self._get_opencode_mcp_config()  # names the browser server
+        self._sandbox = OpenCodeSandbox(self.run_id, [self.scripts_dir], self.work_dir, self._capture_dirs(), self._start_url(), self.mcp_name)
+        self._directory = str(self.scripts_dir)
+        stop_managed_opencode_server()
+        self.BASE_URL = free_address()
+
     async def analyze_and_generate(self) -> dict[str, Any] | None:
         """Run the reverse engineering analysis with OpenCode."""
         self.opencode_ui.header(self.run_id, self.prompt, self.opencode_model, self.sdk, mode=self.mode)
@@ -266,6 +313,7 @@ class OpenCodeEngineer(BaseEngineer):
             return {}
         combined_prompt = self._first_message(system_prompt, opening)
 
+        self._hold()
         event_task: asyncio.Task | None = None
         finished: dict[str, Any] | None = None
         try:
@@ -403,6 +451,8 @@ class OpenCodeEngineer(BaseEngineer):
             except (asyncio.CancelledError, KeyboardInterrupt) as exc:
                 exc.partial_result = finished  # type: ignore[union-attr]  # stopped while cleaning up: the run had finished
                 raise
+            finally:
+                self._let_go()  # after the browser server, removed through it
 
     def _prompt_delivered(self) -> bool:
         """Whether the agent has this turn's prompt: an execution that ends before that is an earlier turn's."""

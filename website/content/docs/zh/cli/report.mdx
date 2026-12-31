@@ -1,0 +1,87 @@
+---
+title: 解读运行报告
+pageTitle: 解读运行报告和警告信息
+description: 查看 client 返回了什么、列表是否完整，以及每条警告的含义。
+---
+
+通过报告，你可以确认新生成的 client 有没有返回你要的数据。要用已保存的录制文件生成报告，请把示例 ID 换成你自己的。
+
+```bash
+reverse-api-engineer engineer abc123def456 --json
+```
+
+## 查看结果
+
+假设你要的是商品名称和价格。即使 client 只取了第一页，任务也可能成功结束。
+
+1. 查看 `status`，确认命令是否成功。
+2. 查看 `report.outcome` 和 `report.reason`，了解 agent 的判断和理由。
+3. 把 `report.sample` 和商品目录对照一下。每个价格都和商品对得上吗？
+4. 查看 `warnings` 和 `report.items` 里的计数，确认 client 是否取到了整个列表。
+
+如果以后还要看报告，请保存 [JSON 结果](/docs/cli/scripted-usage)。在普通的非交互式生成任务中，rae 会让 agent 把 `report.json` 写到临时目录。报告本身可能为 null。
+
+## 列表取全了吗？
+
+| `report.items` 中的字段 | 关注点 |
+| --- | --- |
+| `count`、`repeated` | client 返回的条数，以及 agent 报告的重复条数。 |
+| `limited`、`listed` | 如果测试时有意只打开了部分列表，`limited` 为 true。这时 `listed` 是遍历所有列表页后统计出的不重复条目数。 |
+| `lists.found`、`lists.read` | client 是否读取了找到的每个列表？ |
+| `site_total`、`total_source` | 网站显示的总数，以及 agent 在哪里找到了这个数字。 |
+| `check` | 独立检查的结果，包含 `method`、`source` 和 `count`。 |
+| `complete` | 结果非空且有证据表明列表完整时为 `true`，agent 报告有遗漏时为 `false`，无法确定时为 `null`。 |
+
+rae 会评估报告里的证据，不会重新统计网站上的条目。比如，agent 跳过了已知的列表，rae 就会去掉缺乏依据的 `true`。即使 `complete` 为 null，你也可能看到警告。
+
+| `check.method` | 证据 |
+| --- | --- |
+| `past_the_end` | agent 多请求了一页。 |
+| `end_marker` | 数据源明确标出了结尾。 |
+| `page_end` | agent 到达了单页的末尾。 |
+| `second_source` | 另一个数据源提供了计数。 |
+
+## 每条警告是什么意思
+
+每条警告都有 `code` 和 `message`。仅凭警告数组为空，无法断定列表完整。
+
+| 代码 | 含义 |
+| --- | --- |
+| `browser_failed` | 没有一次浏览器调用成功，且记录了浏览器错误。 |
+| `report_missing` | 没有可用的常规报告文件。rae 会忽略符号链接。 |
+| `report_unreadable` | rae 无法把文件解析成 JSON 对象，或文件超过了 256 KiB。 |
+| `secret_in_report` | 过滤后仍有疑似凭据，rae 已省略报告。 |
+| `credentials_shown` | 浏览器向模型显示了凭据。 |
+| `credentials_in_earlier_turns` | 之前的消息可能含有凭据。 |
+| `credentials_in_prompt` | 请检查 prompt 和起始网址中是否含有凭据。 |
+| `stand_ins_left` | 请替换 `.env` 中剩余的占位符。 |
+| `credential_misread` | 请检查 client 读取 `.env` 中凭据的方式。 |
+| `html_in_values` | 样本文本看起来像 HTML，或含有 HTML 实体。 |
+| `no_items` | 报告中的条目数为零。 |
+| `incomplete_items` | 计数、跳过的列表、额外的页面或 agent 的判断表明数据有遗漏。 |
+| `completeness_unverified` | 现有证据不足以证明列表完整。 |
+| `sample_missing` | agent 报告有数据，但没有提供样例。 |
+| `wrong_values` | 字段中有值被标记为错误。 |
+| `mostly_empty_fields` | 某个纳入统计的字段在不到一半的返回记录中有值。 |
+
+要持续跟踪变化，请用 [check](/docs/cli/check)。它会比较 client 每次运行的实际输出。
+
+## 更多细节
+
+rae 会把报告整理成统一的结构。缺失或未知的值显示为 null 或空字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `outcome`、`reason` | agent 说明为什么将结果判为 `ok`、`partial`、`empty`、`not_found` 或 `blocked`。 |
+| `blocked_by`、`to_unblock` | 报告的受阻原因和建议的后续操作（如有）。原因可以是 `dns`、`timeout`、`refused`、`challenge`、`login`、`site_down` 或 `other`。 |
+| `endpoints` | 最多 50 个调用示例，包含 `method`、`url`、`body` 和 `purpose`。 |
+| `platform` | 网站背后的服务，包含 `vendor`、`tenant` 和 `url`。 |
+| `auth`、`access` | 身份验证方式和访问要求。`access.needs` 可以是 `http`、`browser_tls`、`session` 或 `browser`。`access.note` 提供补充说明。 |
+| `pagination` | client 如何翻页。查看 `type`、`param` 和 `page_size`。 |
+| `items` | 计数和列表完整性的依据，详见上文。 |
+| `item`、`detail` | 单条记录的 `id_field` 和 `url_template`。详情包含 `source`（`list`、`endpoint` 或 `page`）和 `request`。 |
+| `fields` | 最多列出 50 个字段，每个字段都有非空值数量（`filled`）、错误值数量（`wrong`）和 `note`。 |
+| `sample` | 报告里最多 3 条样例。 |
+| `other_sources` | 最多 50 个其他数据源，包含 `type` 和 `url`。 |
+| `robots` | `status`（`read`、`none`、`unreadable` 或 null）、`crawl_delay`、`disallowed`、`blocked_agents` 和 `terms_url`。 |
+| `notes` | 其他限制和观察结果。 |

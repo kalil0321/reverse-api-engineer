@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import ClaudeSDKClient
@@ -27,12 +26,6 @@ class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
     """Agent mode on the Claude SDK."""
 
     permission_mode = "bypassPermissions"
-
-    def _start_url(self) -> str | None:
-        return self.start_url
-
-    def _capture_dirs(self) -> list[Path]:
-        return [self.har_path.parent, self.har_path.parent.parent / self.mcp_run_id]
 
     def _browser_servers(self) -> dict[str, Any]:
         server = self._browser_server()
@@ -59,7 +52,7 @@ class ClaudeAutoEngineer(AgentMode, ClaudeEngineer):
     def _failure_hint(self, message: str) -> None:
         if "buffer size" in message.lower() or "1048576" in message or "exceeded maximum buffer" in message.lower():
             self.ui.console.print("\n[yellow]Screenshot too large (exceeds 1MB limit)[/yellow]")
-            self.ui.console.print("[dim]Tip: The AI should take element-specific screenshots instead of full-page screenshots.[/dim]")
+            self.ui.console.print("[dim]Tip: The agent should take element-specific screenshots instead of full-page screenshots.[/dim]")
             self.ui.console.print(
                 "[dim]Consider using browser_snapshot() for accessibility tree information when screenshots aren't needed.[/dim]"
             )

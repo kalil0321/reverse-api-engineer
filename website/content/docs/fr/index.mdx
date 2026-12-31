@@ -1,0 +1,53 @@
+---
+title: Introduction
+pageTitle: Créer un client API à partir du trafic web
+description: Créez un client API prêt à l’emploi pour un site qui n’a pas d’API.
+---
+
+Beaucoup de sites n’ont pas d’API publique. Leurs pages récupèrent pourtant leurs données sur un serveur, comme le fait n’importe quelle application. **rae** observe les requêtes pendant la navigation, puis écrit un programme qui les envoie directement. Dans la plupart des cas, vous pouvez ensuite vous passer du navigateur.
+
+<Demo
+  src="/demo/steam.mp4"
+  alt="rae crée un client API à partir de la page des classements de Steam"
+  caption="Une phrase suffit pour créer un client qui récupère les 100 jeux les plus joués sur Steam."
+/>
+
+## Comment ça marche
+
+<Steps>
+  <Step>
+    ### Décrivez ce que vous voulez
+
+    « Toutes les offres d’emploi en cours, avec l’intitulé du poste, l’équipe et le lieu. » Une phrase suffit.
+  </Step>
+  <Step>
+    ### Parcourez le site ou laissez un agent s’en charger
+
+    En [mode manuel](/docs/modes/manual), vous naviguez vous-même. En [mode agent](/docs/modes/agent), un agent s’en charge. rae suit les requêtes envoyées par les pages.
+  </Step>
+  <Step>
+    ### rae écrit le client
+
+    L’agent repère les requêtes utiles, écrit le code dans [le langage de votre choix](/docs/configuration/output) et le teste sur le site. Vous obtenez un dossier avec le client et un README.
+  </Step>
+</Steps>
+
+## Exemples d’utilisation
+
+- **Sites d’emploi** : toutes les offres d’une entreprise, avec les filtres et la pagination.
+- **Boutiques en ligne** : récupérez les produits, les prix et les stocks sous forme de données, sans passer par l’interface.
+- **Horaires** : départs, matchs, heures d’ouverture.
+- **Vos propres outils** : ce tableau de bord interne pour lequel personne n’a écrit d’API.
+
+rae tourne sur votre machine avec les agents que vous utilisez déjà : Claude, Codex, Cursor, Copilot, OpenCode et [bien d’autres](/docs/configuration/sdks). Ils peuvent aussi [utiliser rae eux-mêmes](/docs/cli/coding-agents).
+
+<Cards>
+  <Card title="Démarrage rapide" href="/docs/quick-start" description="Votre premier client, étape par étape." />
+  <Card title="Installation" href="/docs/installation" description="Une commande, puis la configuration de l’agent et du navigateur." />
+  <Card title="Plusieurs sites à la fois" href="/docs/cli/batch" description="Fournissez une liste d’adresses et obtenez une ligne de JSON par site." />
+  <Card title="Surveiller un client" href="/docs/cli/check" description="Repérez les changements sur un site." />
+</Cards>
+
+<Callout type="info">
+Utilisez rae uniquement sur les sites où vous avez l’autorisation de le faire. Lisez le code généré avant de l’exécuter.
+</Callout>

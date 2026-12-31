@@ -183,14 +183,18 @@ async def ensure_opencode_server(
     base_url: str,
     env_overrides: Mapping[str, str] | None = None,
     timeout: float = _START_TIMEOUT_SECONDS,
+    own: bool = False,
 ) -> OpenCodeServerStatus:
     """Reuse a healthy server or start the configured OpenCode release locally.
 
     ``env_overrides`` is the provider configuration the run needs: a server rae started with other settings is started
-    again with these. None, for a caller that only reads, takes the server as it runs.
+    again with these. None, for a caller that only reads, takes the server as it runs. ``own`` starts one whatever
+    listens and whatever the auto-start setting says, and never uses another.
     """
 
     try:
+        if own:
+            raise httpx.ConnectError("a server of the run's own is wanted")
         health = await _ready_server_info(client, base_url)
         version_warning = opencode_version_warning(health, base_url)
         desired_env = dict(env_overrides or {})
@@ -216,12 +220,14 @@ async def ensure_opencode_server(
                 f"OpenCode is not responding at {display_url(base_url)} ({type(initial_error).__name__}: {initial_error or 'no details'}). "
                 "rae only starts OpenCode on this machine: start `opencode serve` on that host and check the URL."
             ) from initial_error
-        if not opencode_auto_start():
+        if not own and not opencode_auto_start():
             raise OpenCodeSetupError(
                 f"OpenCode is not responding at {display_url(base_url)} and automatic startup is disabled. Run `opencode serve` first."
             ) from initial_error
 
     process, package, started = _start_managed_server(base_url, env_overrides)
+    if own and not started:
+        raise OpenCodeSetupError("the sandboxed run could not get an OpenCode server of its own")
     deadline = time.monotonic() + timeout
     last_error: Exception | None = None
     while time.monotonic() < deadline:

@@ -15,6 +15,9 @@ from typing import TypedDict
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
+from ..system.files import names_another
+from .clients import skip_sync_path as _should_skip_path
+
 
 def get_available_directory(base_path: Path, base_name: str) -> Path:
     """A new folder under ``base_path``, created here so no two runs ever share one: ``base_name``, or that name with
@@ -35,6 +38,15 @@ def _fingerprint(path: Path) -> tuple[int, int, str]:
     info = path.stat()
     with path.open("rb") as handle:
         return info.st_size, info.st_mtime_ns, hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _source_missing(path: Path) -> bool:
+    # Path.exists() can also return False for an unreadable folder on Python 3.14.
+    try:
+        path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return False
 
 
 def _resolves_within(path: Path, root: Path) -> bool:
@@ -144,7 +156,7 @@ class SyncHandler(FileSystemEventHandler):
             # Sync the files
             for file_path, is_delete in to_sync:
                 try:
-                    self._sync_file(file_path, is_delete)
+                    self._sync_file(file_path, is_delete and _source_missing(Path(file_path)))
                 except Exception as e:
                     if self.on_error:
                         self.on_error(f"Error syncing {Path(file_path).name}: {str(e)}")
@@ -195,15 +207,17 @@ class SyncHandler(FileSystemEventHandler):
     def remove_copy(self, relative: Path) -> bool:
         """Removes this handler's copy at ``relative``, unless the file there is no longer it: another file, a changed
         one, or one reached through a link out of the destination is left alone."""
+        removed = False
         try:
-            if not self._is_own_copy(relative):
-                return False
-            (self.dest_dir / relative).unlink()
+            if self._is_own_copy(relative):
+                (self.dest_dir / relative).unlink()
+                removed = True
+        except FileNotFoundError:
+            pass
         except OSError:
             return False
-        finally:
-            self.copied.pop(relative, None)
-        return True
+        self.copied.pop(relative, None)
+        return removed
 
     def _sync_file(self, source_path: str, is_delete: bool = False) -> None:
         """Sync a single file from source to destination."""
@@ -286,9 +300,10 @@ class FileSyncWatcher:
         self._drop_deleted()
 
     def flush(self) -> None:
-        """Flush pending events and perform a full sync without stopping the watcher."""
-        self.handler.process_pending()
+        """Process pending events and reconcile existing and deleted files without stopping the watcher."""
+        self.handler.process_pending(everything=True)
         self._final_sync()
+        self._drop_deleted()
 
     def _process_loop(self) -> None:
         """Background loop to process pending sync events."""
@@ -320,11 +335,16 @@ class FileSyncWatcher:
                     pass
 
     def _drop_deleted(self) -> None:
-        """Removes the copies of files the agent deleted, whose events the observer may not have delivered before it
-        stopped. Only this watcher's own copies: anything else in the destination is left alone."""
+        """Remove unchanged copies of deleted files even if the observer has yet to report them."""
         with self.handler._lock:
             for relative in sorted(self.handler.copied):
-                if not (self.source_dir / relative).exists():
+                try:
+                    missing = _source_missing(self.source_dir / relative)
+                except OSError as e:
+                    if self.handler.on_error:
+                        self.handler.on_error(f"Error checking {relative}: {e}")
+                    continue
+                if missing:
                     self.handler.remove_copy(relative)
 
     def get_status(self) -> dict:
@@ -344,33 +364,9 @@ class FileSyncWatcher:
         }
 
 
-def _should_skip_path(relative_path: Path) -> bool:
-    """Check if a relative path should be skipped during sync.
-
-    Checks for ignored directories (node_modules, __pycache__) and
-    temporary file patterns (.tmp, .swp, ~-prefixed).
-    """
-    name = relative_path.name
-
-    # Check for ignored directories
-    skip_dirs = {"node_modules", "__pycache__", ".cc-writes"}  # the last one is Claude Code's own
-    if skip_dirs & set(relative_path.parts):
-        return True
-
-    # Check for temporary file patterns
-    if name.endswith(".tmp") or ".tmp." in name:
-        return True
-    if name.startswith(".") and name.endswith(".swp"):
-        return True
-    if name.startswith("~"):
-        return True
-
-    return False
-
-
-def _is_link(st: os.stat_result) -> bool:
-    """A symlink, or on Windows any reparse point, a junction included."""
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+def has_files(source_dir: Path) -> bool:
+    """Whether there is something to copy."""
+    return any(item.is_file() and not item.is_symlink() and not _should_skip_path(item.relative_to(source_dir)) for item in source_dir.rglob("*"))
 
 
 def _is_real_dir(path: Path) -> bool:
@@ -378,7 +374,7 @@ def _is_real_dir(path: Path) -> bool:
         st = path.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and not _is_link(st)
+    return stat.S_ISDIR(st.st_mode) and not names_another(st)
 
 
 def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
@@ -419,7 +415,7 @@ def sync_directory_once(source_dir: Path, dest_dir: Path) -> Path:
                 continue
             dest = final_dest_dir / relative
             if (
-                _is_link(st)
+                names_another(st)
                 or not stat.S_ISREG(st.st_mode)
                 or not _resolves_within(item.parent, source_dir)
                 or not _resolves_within(dest.parent, final_dest_dir)

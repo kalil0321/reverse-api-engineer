@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import httpx2 as httpx
 
 from ...paths import get_config_path
+from ...system.processes import NEW_PROCESS_GROUP
 from ..opencode.urls import display_url
 from .retry import attempts_suffix, request_with_retry_async
 
@@ -222,7 +223,7 @@ def _start_managed_server(base_url: str) -> tuple[subprocess.Popen[bytes], bool]
             raise OllamaSetupError("Ollama is not running and the `ollama` command is not installed. Install it from https://ollama.com/download.")
 
         child_env = os.environ.copy()
-        child_env["OLLAMA_HOST"] = f"{host}:{port}"
+        child_env["OLLAMA_HOST"] = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         child_env["OLLAMA_CONTEXT_LENGTH"] = str(MIN_OPENCODE_CONTEXT)
         try:
             process = subprocess.Popen(
@@ -231,7 +232,7 @@ def _start_managed_server(base_url: str) -> tuple[subprocess.Popen[bytes], bool]
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env=child_env,
-                start_new_session=True,
+                **NEW_PROCESS_GROUP,
             )
         except OSError as e:
             raise OllamaSetupError(f"Could not start `ollama serve`: {e}") from e

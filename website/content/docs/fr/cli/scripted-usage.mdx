@@ -1,0 +1,162 @@
+---
+title: Utiliser rae dans des scripts
+pageTitle: Utiliser la CLI et ses résultats JSON dans un script
+description: Retrouvez des exécutions, suivez leur progression en direct et exploitez les résultats JSON dans un script.
+---
+
+Utilisez `--json` quand un script doit lire un résultat. Par exemple, recherchez les cinq dernières exécutions dont le prompt contient « jobs ».
+
+```bash
+reverse-api-engineer list --search jobs --limit 5 --json
+```
+
+Vous obtenez un tableau, de l’exécution la plus récente à la plus ancienne. Si rien ne correspond, rae affiche `[]`.
+
+## Retrouver un client
+
+```bash
+reverse-api-engineer show --json
+```
+
+La commande `show` affiche la dernière entrée de l’historique. Pour retrouver une exécution précise, indiquez son identifiant exact, comme dans `reverse-api-engineer show abc123def456 --json`. Dans les exemples qui suivent, utilisez votre propre identifiant.
+
+| Option de `list` | Effet |
+| --- | --- |
+| `--full` | Développer le tableau dans le terminal. |
+| `-s`, `--search` | Rechercher une partie du prompt sans tenir compte de la casse. |
+| `--model` | Rechercher une partie du nom du modèle sans tenir compte de la casse. |
+| `-m`, `--mode` | Rechercher le mode exact enregistré, par exemple `manual`, `auto`, `chrome-mcp` ou `agent-browser`. Ici, `-m` désigne le mode. |
+| `-n`, `--limit` | Limiter le nombre d’entrées après filtrage. Utilisez un entier supérieur à zéro. |
+
+`list --json` donne pour chaque exécution `run_id`, `prompt`, `timestamp`, `model`, `mode`, `sdk`, `cost`,
+`script_dir`, `files`, `file_count` et `local_path`.
+Consultez `script_dir` et `files` pour retrouver les fichiers d’origine. `list` et `show` indiquent `local_path` si une seule copie correspond.
+Si les noms ou les contenus diffèrent, ou si rae ne peut pas identifier la copie, la valeur est `null`.
+
+En cas de succès, `show --json` ajoute les champs suivants.
+
+| Champs | Signification |
+| --- | --- |
+| `url` | Adresse de départ si elle a été enregistrée. |
+| `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` | Consommation enregistrée. Les compteurs manquants valent zéro. |
+| `har_dir`, `har_entries`, `messages_path` | Dossier de l’enregistrement, nombre de requêtes si la lecture est possible et chemin du journal des messages. |
+| `har_dir_exists`, `messages_path_exists`, `script_dir_exists` | Indique si chaque chemin existe. |
+| `schema_version`, `status`, `error`, `error_kind` | Format et résultat de la recherche. |
+
+## Simuler une exécution
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs -p "Liste les postes à pourvoir" --dry-run
+```
+
+Les commandes `agent` et `engineer` affichent un seul plan JSON avec `--dry-run`. Consultez `would_run` pour voir les paramètres retenus, puis `checks` pour lire les champs `name`, `status` et `message` de chaque contrôle. Un statut `warn` n’empêche pas la réussite du plan, mais un statut `error` le fait échouer.
+
+- La commande `agent` vérifie le prompt, l’URL, le fournisseur, le SDK et les outils du navigateur, puis tente d’écrire un fichier temporaire.
+- La commande `engineer` vérifie la capture enregistrée et le SDK. Les contrôles changent en [mode isolé](/docs/configuration/isolated-runs).
+
+## Choisir un format
+
+Pour un essai réel, utilisez votre propre adresse. Cette commande lance un agent et peut entraîner des frais.
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs -p "Liste les postes à pourvoir" --json
+```
+
+Pour `agent`, `engineer` et `run`, choisissez comment recevoir les résultats.
+
+| Option | Sortie à lire |
+| --- | --- |
+| `--no-interactive` | Texte brut dans le terminal, sans questions de la CLI. |
+| `--json` | Un seul résultat sur la sortie standard. Les logs vont sur la sortie d’erreur standard. |
+| `--json-stream` | Un objet JSON par ligne (NDJSON), avec des événements de progression puis un résultat final. |
+
+Les deux options JSON activent `--no-interactive`. Les fenêtres de connexion externes nécessitent toujours votre intervention. Vérifiez aussi le code de sortie. Une erreur dans les options peut arrêter rae avant l’affichage du JSON.
+
+## Suivre une exécution en direct
+
+```bash
+reverse-api-engineer engineer abc123def456 -p "Ajoute la date limite de candidature" --json-stream
+```
+
+Lisez un objet JSON par ligne. La ligne qui contient `event: "result"` donne le résultat final, même si vous avez déjà vu `success` ou `client_executed`.
+
+| Événements possibles | Signification |
+| --- | --- |
+| `run_started` | Identifiant de l’exécution (`run_id`) et SDK (`sdk`). |
+| `header`, `progress`, `tool_start`, `tool_end`, `thinking`, `thinking_block` | Progression et activité des outils. Les événements peuvent inclure les données envoyées aux outils. |
+| `ask_user_skipped` | L’agent a sauté une question. |
+| `client_executed` | Un agent Claude ou Codex a signalé un test en conditions réelles. L’événement contient `script_path`. |
+| `success`, `error` | Point d’étape avant le résultat final. |
+
+### Lire le résultat de la génération
+
+Ces champs figurent dans le résultat final des commandes `agent` et `engineer`.
+
+| Champ | Signification |
+| --- | --- |
+| `schema_version`, `status` | Numéro de version du format et statut `ok` ou `error`. Un succès peut s’accompagner d’avertissements. |
+| `run_id`, `prompt` | Identifiant de l’exécution et prompt de la commande, si disponibles. Pour `engineer`, il s’agit de la consigne fournie, qui peut valoir null. |
+| `script_path` | Chemin prévu pour le client. Si le fichier est absent à cet emplacement, rae peut renvoyer `engine_failure`. |
+| `report`, `warnings` | [Rapport et contrôles qualité](/docs/cli/report). |
+| `usage` | Champs disponibles parmi `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens` et `total_cost_usd`. Le champ `raw` contient l’objet de consommation d’origine s’il a été fourni. Sans données de consommation, vous obtenez `{}`. |
+| `error`, `error_kind` | Message et catégorie, généralement à null en cas de succès. |
+
+La commande `engineer` renvoie aussi `fresh`. La commande `agent` ajoute `url`, `mode` (le fournisseur du navigateur), `har_path` (null sans enregistrement) et `browser`.
+
+Le récapitulatif `browser` peut valoir null, y compris avec `agent-browser`. Lorsqu’il est présent, il contient `calls`, `error` et `status`.
+
+| Statut du navigateur | Signification |
+| --- | --- |
+| `ok` | Au moins un appel a réussi. |
+| `failed` | Aucun appel n’a réussi et rae a enregistré une erreur. |
+| `unused` | Aucun appel n’a réussi et rae n’a enregistré aucune erreur. |
+
+## Exécuter un client
+
+```bash
+reverse-api-engineer run abc123def456 --ls --json
+reverse-api-engineer run abc123def456 --file api_client.py --json
+```
+
+1. Dans vos scripts, utilisez un identifiant exact. Les commandes `run` et [check](/docs/cli/check) cherchent d’abord une correspondance exacte, puis parcourent les prompts, les noms de dossiers enregistrés et les identifiants.
+2. Utilisez `--ls` pour lister les fichiers possibles sans les exécuter. Si plusieurs correspondent, précisez le nom exact du fichier avec `-f` ou `--file`.
+3. Placez les arguments du client après `--`. Consultez les [exceptions par langage](/docs/configuration/output) pour Java et PowerShell.
+
+<Callout type="warn" title="Avant d’exécuter un client">
+Vérifiez le code, les dépendances et les paramètres locaux. L’exécution démarre dans le dossier du fichier, en dehors de la sandbox de génération. Pour Python, rae prépare un environnement partagé et installe les dépendances de `requirements.txt` si le fichier existe, même sans `--auto-install`.
+</Callout>
+
+L’option `--auto-install` permet aussi à rae d’installer un module manquant reconnu et de réessayer. Elle évite l’étape de sélection du fichier. Utilisez `--no-interactive` pour éviter aussi la sélection de l’exécution.
+
+| Sortie | Champs et événements |
+| --- | --- |
+| `run --json` | `schema_version`, `status`, `error`, `error_kind`, `identifier`, `run_id`, `script_path`, `script_args`, `returncode`, `stdout`, `stderr` et `scripts`. |
+| Chaque entrée de `scripts` | `name`, `path`, `size` et `modified`. |
+| `run --json-stream` | Repérez `run_resolved`, `script_selected`, les événements de préparation et d’installation, `process_started` et `process_retried`. |
+
+## Codes de sortie
+
+| Commande | Codes |
+| --- | --- |
+| `agent`, `engineer` dans un script | `0` en cas de succès, `1` en cas d’échec de l’exécution, `2` en cas de mauvaise utilisation, par exemple si le prompt ou l’identifiant manque. En mode engineer classique, une exécution connue sans HAR donne `2`. Une exécution inconnue sans enregistrement donne `1`. |
+| `--dry-run` | `0` si le plan est valide, `1` si un contrôle échoue, y compris si une entrée manque. Des options invalides ou un niveau d’effort incompatible peuvent donner `2` avant les contrôles. |
+| `list`, `show` | `0` pour une sortie normale. Si l’exécution est introuvable ou si l’historique est vide, le code vaut `1` avec `show --json` et `0` avec `show` seul. |
+| `run` | `0` en cas de succès ou pour une liste de fichiers, généralement `1` en cas d’échec de la sélection ou de la préparation, `2` en cas d’erreur de syntaxe. Un client peut renvoyer son propre code de sortie non nul. |
+
+Consultez les règles propres à [batch](/docs/cli/batch) et à [check](/docs/cli/check).
+
+## Précisions
+
+```bash
+reverse-api-engineer --json-schema-version
+```
+
+Cette commande affiche `1`. rae génère des identifiants de 12 caractères hexadécimaux. Si vous ajoutez vous-même un enregistrement, utilisez au maximum 64 caractères ASCII parmi les lettres, les chiffres, les traits d’union et les tirets bas.
+
+### Catégories d’erreurs
+
+Le champ `error_kind` peut valoir `misuse`, `config_invalid`, `permission_denied`, `network`, `engine_failure`, `budget_exceeded`, `secret_in_output`, `interrupted` ou `unknown`. Si l’analyse échoue ou détecte un secret potentiel dans les fichiers générés, le résultat JSON peut signaler une erreur même si le reste a réussi.
+
+### Environnement du client
+
+Au lancement du client, rae filtre les variables dont le nom évoque des identifiants de connexion ou commence par un préfixe connu d’un service cloud ou d’un SDK. Utilisez [`RAE_RUN_PASS_ENV`](/docs/configuration/reference) pour préciser les noms des variables à transmettre.

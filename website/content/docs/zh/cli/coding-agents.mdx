@@ -1,0 +1,48 @@
+---
+title: 编程助手
+pageTitle: 用 AI 编程助手逆向分析 API
+description: 让你的编程助手查找已保存的 client，或用 rae 生成一个。
+---
+
+如果想让 Claude Code、Codex、Cursor、OpenCode 或其他兼容的助手在你的项目里使用 rae，请安装[项目提供的 skill](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer)。
+
+```bash
+npx skills add kalil0321/reverse-api-engineer
+```
+
+这个 skill 会告诉助手该怎么操作。你还需要[安装 CLI](/docs/installation)，并确保助手能访问你的 [SDK](/docs/configuration/sdks)。
+
+## 让助手找一个 client
+
+```text
+找找有没有为 https://example.com/jobs 保存过的 client。
+我需要每个职位的名称、工作地点和申请链接。
+如果需要重新录制，先让我看看 dry run 的结果。
+运行代码或安装依赖前先问我。
+```
+
+## 跟进处理过程
+
+<Steps>
+  <Step>
+    ### 查找已有的 client
+
+    skill 会引导助手检查已安装的版本并搜索历史记录。如果已有的 client 基本符合需求，而且那次运行保存了 HAR 文件，就能用 [engineer 模式](/docs/modes/engineer)修改它。
+  </Step>
+  <Step>
+    ### 规划一次新的录制
+
+    如果需要重新录制，skill 会引导助手先做 dry run，再以流式输出方式录制，最后验证结果。对于公开的测试页面，skill 建议使用 headless 浏览器。
+
+    你的助手和 rae 里的 agent 可能有不同的权限。把 Chrome 的访问权限交给 agent 之前，先和助手一起选好[浏览器和用户配置](/docs/configuration/agent)。
+  </Step>
+  <Step>
+    ### 确认哪些操作成功了
+
+    让助手列出运行 ID、client 路径、测试过的操作和遗漏之处。看完这份摘要，再决定把哪些内容复制到你的项目里。
+  </Step>
+</Steps>
+
+## 封装 rae 时
+
+等到收到[最终结果](/docs/cli/scripted-usage)，再阅读[报告](/docs/cli/report)，确认 client 文件确实存在。文件总数也包含辅助文件。

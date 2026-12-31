@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
-from ..config import DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
+from ..config import DEFAULT_CLAUDE_MODEL, DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
 
 if TYPE_CHECKING:
     from .agent import AgentMode
@@ -51,6 +51,7 @@ def _cursor(config: Settings, model: str | None, resume: Resume) -> dict[str, An
         "cursor_model": model,
         "cursor_web_search": bool(config.get("cursor_web_search", True)),
         "cursor_setting_sources": sources if isinstance(sources, list) and all(isinstance(s, str) for s in sources) else None,
+        "in_run_folder": resume is None or _session(resume).get("in_run_folder") is True,
     }
 
 
@@ -169,8 +170,8 @@ SDKS: dict[str, Sdk] = {
     for sdk in (
         Sdk(
             "claude", "Claude Agent SDK", "claude.engineer:ClaudeEngineer", "claude.agent:ClaudeAutoEngineer",
-            "claude_code_model", "claude-sonnet-4-6",
-            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model", "claude-sonnet-4-6"),
+            "claude_code_model", DEFAULT_CLAUDE_MODEL,
+            lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model") or DEFAULT_CLAUDE_MODEL,
             _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True, sandboxes=True,
         ),
         Sdk(
@@ -195,7 +196,7 @@ SDKS: dict[str, Sdk] = {
             "opencode", "an OpenCode server, with any of its providers", "opencode.engineer:OpenCodeEngineer",
             "opencode.agent:OpenCodeAutoEngineer", "opencode_model", DEFAULT_OPENCODE_MODEL,
             lambda config, chosen, resumed: resumed or config.get("opencode_model", DEFAULT_OPENCODE_MODEL) or chosen or DEFAULT_OPENCODE_MODEL,
-            _opencode, key_env="OPENCODE_API_KEY", caps_cost=True,
+            _opencode, key_env="OPENCODE_API_KEY", caps_cost=True, sandboxes=True,
         ),
         Sdk(
             "hermes", "the local Hermes CLI, with its own model and provider", "hermes.engineer:HermesEngineer", None,

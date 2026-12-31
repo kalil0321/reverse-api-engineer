@@ -1,6 +1,8 @@
+import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { PackageIcon, BookOpenIcon } from 'lucide-react';
+import { PackageIcon, BookOpenIcon, CloudIcon } from 'lucide-react';
 import { githubUrl, pypiUrl } from '@/lib/shared';
+import { DocsLink } from './docs/language';
 import { ThemeToggle } from './theme-toggle';
 
 function GithubIcon({ className }: { className?: string }) {
@@ -11,7 +13,7 @@ function GithubIcon({ className }: { className?: string }) {
   );
 }
 
-export function SiteNav() {
+export function SiteNav({ children }: { children?: ReactNode }) {
   return (
     <div className="h-14 shrink-0">
       <header
@@ -41,13 +43,16 @@ export function SiteNav() {
           </Link>
           <nav className="flex items-center gap-1 md:gap-6">
             <Link
-              href="/docs"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm text-ink-soft hover:text-ink transition-colors"
-              aria-label="Docs"
+              href="/cloud/"
+              className={`${children ? 'hidden sm:inline-flex' : 'inline-flex'} items-center gap-1.5 px-2 py-1.5 text-sm text-ink-soft transition-colors hover:text-ink sm:px-3`}
             >
+              <CloudIcon aria-hidden="true" className="hidden size-4 sm:block" />
+              Cloud
+            </Link>
+            <DocsLink className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm text-ink-soft hover:text-ink transition-colors">
               <BookOpenIcon className="size-4" />
               <span className="hidden sm:inline">Docs</span>
-            </Link>
+            </DocsLink>
             <Link
               href={pypiUrl}
               target="_blank"
@@ -66,6 +71,7 @@ export function SiteNav() {
               <GithubIcon className="size-4" />
               <span className="hidden sm:inline">GitHub</span>
             </Link>
+            {children}
             <ThemeToggle />
           </nav>
         </div>

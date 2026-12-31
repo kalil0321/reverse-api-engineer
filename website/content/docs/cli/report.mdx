@@ -1,0 +1,87 @@
+---
+title: Read a run report
+pageTitle: Read Run Reports and Review Warnings
+description: See what the client returned, how much of the list it covered and what each warning means.
+---
+
+Use the report to see whether a new client returned the data you asked for. To get one from a saved recording, replace the example ID with yours.
+
+```bash
+reverse-api-engineer engineer abc123def456 --json
+```
+
+## Read the result
+
+Suppose you asked for product names and prices. A run can finish successfully even if the client stopped at the first page.
+
+1. Read `status` to see whether the command succeeded.
+2. Look at `report.outcome` and `report.reason` for the agent's assessment.
+3. Compare `report.sample` with the catalog. Does each price belong to the right product?
+4. Read `warnings` and the counts in `report.items` to see whether the client covered the whole list.
+
+Save the [JSON result](/docs/cli/scripted-usage) if you need the report later. For ordinary non-interactive generation, rae asks the agent to write `report.json` in a temporary folder. The report itself can be null.
+
+## Did you get the whole list?
+
+| Inside `report.items` | What to look for |
+| --- | --- |
+| `count`, `repeated` | How many items the client returned and how many repeats the agent reported. |
+| `limited`, `listed` | If the test deliberately opened only part of the list, `limited` is true. `listed` is then the number of different items found by going through all the pages of the list. |
+| `lists.found`, `lists.read` | Did the client read every list it found? |
+| `site_total`, `total_source` | The site's total and where the agent found it. |
+| `check` | A separate check with a `method`, `source` and `count`. |
+| `complete` | `true` for a nonempty result with supporting evidence, `false` when the agent reports a gap, or `null` when uncertain. |
+
+rae evaluates the evidence in the report without recounting the site. If the agent skipped a known list, for example, rae drops an unsupported `true`. You can still see a warning when `complete` is null.
+
+| `check.method` | Evidence |
+| --- | --- |
+| `past_the_end` | The agent requested one more page. |
+| `end_marker` | The source marked the end explicitly. |
+| `page_end` | The agent reached the end of a single page. |
+| `second_source` | Another source supplied a count. |
+
+## What each warning means
+
+Each warning has a `code` and a `message`. An empty array alone doesn't establish completeness.
+
+| Code | Meaning |
+| --- | --- |
+| `browser_failed` | No browser call succeeded and a browser error was recorded. |
+| `report_missing` | No regular report file was available. rae ignores symbolic links. |
+| `report_unreadable` | rae couldn’t read the file as a JSON object, or it exceeded 256 KiB. |
+| `secret_in_report` | A possible credential remained after filtering. rae left out the report. |
+| `credentials_shown` | The browser exposed credentials to the model. |
+| `credentials_in_earlier_turns` | Earlier messages may contain credentials. |
+| `credentials_in_prompt` | Check the prompt and starting URL for credentials. |
+| `stand_ins_left` | Replace the remaining placeholders in `.env`. |
+| `credential_misread` | Check how the client reads a value in `.env`. |
+| `html_in_values` | Sample text looks like HTML or contains HTML entities. |
+| `no_items` | The reported count was zero. |
+| `incomplete_items` | Counts, skipped lists, an extra page or the agent's assessment indicate missing data. |
+| `completeness_unverified` | The evidence does not establish that the list is complete. |
+| `sample_missing` | The agent reported items without examples. |
+| `wrong_values` | A field has values flagged as incorrect. |
+| `mostly_empty_fields` | A field the agent counted is filled in fewer than half the returned items. |
+
+To track changes over time, use [check](/docs/cli/check). It compares the client's actual output across runs.
+
+## Details
+
+rae gives the report a consistent shape. Missing or unknown values appear as null or empty fields.
+
+| Field | How to read it |
+| --- | --- |
+| `outcome`, `reason` | The agent explains why it chose an outcome of `ok`, `partial`, `empty`, `not_found` or `blocked`. |
+| `blocked_by`, `to_unblock` | Reported cause and any suggested next step. Causes are `dns`, `timeout`, `refused`, `challenge`, `login`, `site_down` or `other`. |
+| `endpoints` | Up to 50 example calls with `method`, `url`, `body` and `purpose`. |
+| `platform` | Service behind the site, with `vendor`, `tenant` and `url`. |
+| `auth`, `access` | Authentication description and access requirements. `access.needs` can be `http`, `browser_tls`, `session` or `browser`. `access.note` adds context. |
+| `pagination` | How the client moves through results. Look for `type`, `param` and `page_size`. |
+| `items` | Counts and evidence of completeness, explained above. |
+| `item`, `detail` | An item's `id_field` and `url_template`. Details have a `source` (`list`, `endpoint` or `page`) and a `request`. |
+| `fields` | For up to 50 fields, the nonempty count (`filled`), incorrect count (`wrong`) and `note`. |
+| `sample` | Up to three reported examples. |
+| `other_sources` | Up to 50 other sources with `type` and `url`. |
+| `robots` | `status` (`read`, `none`, `unreadable` or null), `crawl_delay`, `disallowed`, `blocked_agents` and `terms_url`. |
+| `notes` | Other limits and observations. |

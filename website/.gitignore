@@ -34,3 +34,5 @@ next-env.d.ts
 cloudflare-env.d.ts
 # brainstorming visual-companion scratch
 /.superpowers/
+
+.dev.vars*

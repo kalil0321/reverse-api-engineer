@@ -1,125 +1,59 @@
 ---
 title: Agent mode
-description: Fully autonomous browser interaction. The AI browses, captures, and writes the client end-to-end.
+pageTitle: Automatically Reverse Engineer Website APIs
+description: Say what you want, and an agent browses the site and writes the client.
 ---
 
-Agent mode hands the steering wheel to the AI. Describe the goal in plain
-English; providers such as Playwright MCP or Chrome DevTools MCP route browser actions over MCP, whereas **`agent-browser`** shells upstream's CLI directly after Reverse API Engineer resolves the binary (PATH **`agent-browser`**, else **`npm install -g <pin>`**, else **`npx -y`**) and prompt-injected skill workflows.
+In agent mode you write one sentence. An agent opens the site, finds the requests behind it, writes the client and tries it.
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "All the open jobs, with title, team and location"
+```
+
+It is also the mode you land in when you start `reverse-api-engineer` on its own.
 
 <Demo
-  src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif"
-  alt="Agent mode turning Steam's charts page into an API client"
-  caption="Agent mode: autonomous capture and codegen in one flow."
+  src="/demo/espn.mp4"
+  alt="An agent building a client for ESPN's scoreboard"
+  caption="Last night's NBA scores, from one sentence."
 />
 
-## When to use it
+## Write a good request
 
-- You want full automation, no manual browsing required.
-- The site exposes a stable, predictable flow (public job boards, docs
-  sites, marketing APIs).
-- You're scripting captures from another agent, a cron job, or CI.
+| Say | For example |
+| --- | --- |
+| Which data, field by field | "title, team, location and link" |
+| How much of it | "every page", or "the first 20" |
+| Which options you need | "with a filter by country" |
+| Where to start, with `-u` | `-u https://example.com/jobs` |
 
-## Running interactively
+Without `-u`, name the site in the sentence.
 
-```bash
-reverse-api-engineer
-# the session starts in agent mode
-> all open jobs on jobs.ashbyhq.com/openai
-```
+## Choose the browser
 
-Or start from the subcommand: in a terminal, `agent` opens the same session
-and starts the run right away, with its options kept for the prompts you type
-next.
+By default the agent uses your own Chrome, with the accounts you are signed in to. That takes [a short setup](/docs/configuration/agent) in Chrome. Add `--headless` for a separate, empty Chrome without a window and without setup.
 
-```bash
-reverse-api-engineer agent --prompt "all open jobs on jobs.ashbyhq.com/openai" --headless
-```
+The default browser keeps no recording. To [rework a client later](/docs/modes/engineer) without browsing again, set **agent provider** to `auto` in `/settings`.
 
-The agent's steps, messages and reasoning stream into the conversation. Type a
-follow-up when it finishes, answer its questions in the input bar, and press
-`Esc` to stop it. `/resume` picks a past run back up where it stopped, for
-runs that saved their SDK session.
+## Go on from there
 
-## Running non-interactively
+While the agent works, `Esc` stops it. When it is done, keep talking: "also get the salary", "the second page is missing". rae goes on in the same conversation. `/new` starts over on a clean page.
 
-With `--json`, `--json-stream` or `--no-interactive`, `agent` never opens the
-session: it prints plain output and exits, which is what scripts and other
-agents want.
+## Check before you start
+
+`--dry-run` tells you what is missing, without opening a browser or calling a model:
 
 ```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --json | jq
+reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
 ```
 
-The `--json` flag makes the command emit a single JSON document on stdout
-(see [Scripted usage](/docs/cli/scripted-usage) for the schema and exit
-codes).
-
-Use `--json-stream` when a supervising agent wants NDJSON progress events
-during the browser and generation loop:
-
-```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --json-stream
-```
-
-For wrapper or CI validation without launching a browser, use:
-
-```bash
-reverse-api-engineer agent \
-  --prompt "capture the public jobs api" \
-  --url https://example.com/jobs \
-  --dry-run
-```
-
-`--dry-run` implies JSON output and checks prompt, URL, SDK config, browser
-tooling, and output directory writability.
-
-## Agent providers
-
-Pick the provider in `/settings` then "agent provider".
-
-<Tabs items={['chrome-mcp (default)', 'auto', 'agent-browser']}>
-  <Tab value="chrome-mcp (default)">
-    Drives your **real Chrome** browser via
-    [Chrome DevTools MCP](https://www.npmjs.com/package/chrome-devtools-mcp),
-    with your existing sessions, cookies, and auth. Default for new
-    configurations. No HAR file is saved, so `engineer <run_id>` cannot
-    regenerate these runs. `--headless` starts a separate headless Chrome
-    instead, without your sessions.
-
-    **Requirements:**
-    - Node.js 20.19+ (headed and headless)
-    - Headed runs only: Chrome 146+, open, with auto-connect enabled at `chrome://inspect/#remote-debugging`; accept Chrome's connection prompt when the run starts
-    - Or a Chrome on another machine or in a container, through `chrome_browser_url` (see [Agent configuration](/docs/configuration/agent))
-
-    If Chrome is not reachable, the run stops before launching with setup
-    steps and `error_kind: config_invalid`; `agent --dry-run` reports the same
-    check.
-  </Tab>
-  <Tab value="auto">
-    **Playwright MCP** browser automation with your configured SDK. Combines
-    browser control and real-time reverse-engineering in a single workflow and
-    records a HAR. Needs no Chrome setup. Use `--headless` when running on
-    machines without a display.
-  </Tab>
-  <Tab value="agent-browser">
-    **`agent-browser`** is the standalone [Vercel CLI](https://github.com/vercel-labs/agent-browser). Reverse API Engineer publishes a banner when it **`npm install -g`'s** the pin, verifies **`--help`**, prefers the PATH shim across runs, falls back to **`npx`** only when npm fails, injects **`skills get core --full`**, **`network har …`**, `@eN` snapshots, and **`skills list` / `skills get`** when clouds come up (see **`agent_browser_notes`**). Pins live in **`agent_browser_npx_package`** / **`RAE_AGENT_BROWSER_PACKAGE`**. Shell access is Bash-first on Claude SDK runs.
-  </Tab>
-</Tabs>
-
-## Reasoning model
-
-The agent's reasoning model is the same as your configured SDK model. See
-[Model selection](/docs/configuration/models) to change it.
-
-<Callout type="info" title="Prompting tips">
-- **Be specific.** *"Capture the search endpoint"* beats *"scrape the site"*.
-- **Provide a `--url`.** Saves the agent a navigation hop and reduces drift.
-- **Use `--json`** when calling from another agent: one JSON document on
-  stdout, logs on stderr, stable exit codes.
+<Callout type="info" title="What the agent is allowed to do">
+It runs commands on your computer to test its code. `--sandbox` [holds it](/docs/configuration/sandbox) to the folders of the run and to public sites.
+rae [hides recognized credentials](/docs/configuration/agent) by default. `--show-credentials` lets the model see them.
 </Callout>
+
+<Cards>
+  <Card title="Set a budget" href="/docs/configuration/models" description="Model, effort and the most a run may cost." />
+  <Card title="Many sites" href="/docs/cli/batch" description="The same request on a whole list." />
+</Cards>

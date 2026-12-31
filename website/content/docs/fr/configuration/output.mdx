@@ -1,0 +1,158 @@
+---
+title: Sortie et stockage
+pageTitle: Générer des clients API, des CLI et des serveurs MCP
+description: Retrouvez un client, choisissez son langage et ajoutez une CLI ou un serveur MCP.
+---
+
+Utilisez `show` pour retrouver le client de votre dernière exécution, même si vous l’avez lancée dans un autre projet.
+
+```bash
+reverse-api-engineer show --json
+```
+
+Ouvrez le dossier `script_dir` et consultez `files` pour connaître les noms exacts des fichiers. rae demande à l’agent un client et un README avec des exemples. Selon le langage et le modèle, vous pouvez aussi obtenir un programme d’exemple séparé.
+
+## Choisir un langage
+
+Sélectionnez **output language** dans `/settings` ou définissez `output_language` dans [config.json](/docs/configuration/reference). Pour changer le langage d’un client existant, [régénérez-le en mode engineer](/docs/modes/engineer).
+
+Installez les outils du langage choisi avant d’utiliser [run](/docs/cli/scripted-usage).
+
+| Paramètre | Client | Mode d’exécution |
+| --- | --- | --- |
+| `python` (par défaut) | `api_client.py` | Environnement Python partagé avec `requests`. |
+| `javascript` | `api_client.js` | Node.js. |
+| `typescript` | `api_client.ts` | `npx tsx`. |
+| `go` | `api_client.go` | `go run` sur le fichier. |
+| `java` | `api_client.java` | Maven compile et exécute le projet défini dans `pom.xml`. Les arguments sont fixés dans le projet. |
+| `csharp` | `api_client.cs` | `dotnet run` sur `ApiClient.csproj`. |
+| `php` | `api_client.php` | Interpréteur PHP. |
+| `ruby` | `api_client.rb` | Interpréteur Ruby. |
+| `c` | `api_client.c` | `cc` effectue l’édition de liens avec libcurl et inclut `cJSON.c` si ce fichier existe. Utilisez une chaîne de compilation POSIX avec les en-têtes de libcurl, par exemple sous Linux, macOS ou WSL. |
+| `powershell` | `api_client.psm1` | PowerShell 7 ou une version ultérieure (`pwsh`) exécute `Example.ps1` dans le dossier du module. |
+
+Pour PowerShell, sélectionnez `api_client.psm1`. rae exige ce nom exact et le fichier `Example.ps1` qui l’accompagne. Pour passer vos propres valeurs, modifiez l’exemple ou importez le module et appelez directement ses fonctions.
+
+Les clients Java et PowerShell refusent les arguments supplémentaires transmis par rae.
+
+## Ajouter une CLI ou un serveur MCP
+
+Pour Python, JavaScript et TypeScript, choisissez **also write a cli** ou **also write an mcp server** dans `/settings`. Pour demander les deux, ajoutez ces paramètres à votre configuration.
+
+```json
+{
+  "output_language": "python",
+  "generate_cli": true,
+  "generate_mcp": true
+}
+```
+
+Lancez une nouvelle tâche. Si vous reprenez une conversation, elle conserve ses instructions d’origine. Pour les deux ajouts, rae demande au modèle d’importer le client et d’utiliser son fichier `.env` local.
+
+<Tabs items={['CLI', 'Serveur MCP']}>
+  <Tab value="CLI">
+    Cherchez `cli.py`, `cli.js` ou `cli.ts`. Utilisez votre propre identifiant d’exécution et passez `--help` au programme généré en plaçant cette option après `--`.
+
+    ```bash
+    reverse-api-engineer run abc123def456 --file cli.py -- --help
+    ```
+
+    rae demande une sous-commande par opération, avec une aide, une sortie JSON et les erreurs sur la sortie d’erreur standard. Il demande à l’agent de tester l’aide et, si possible, une opération en lecture seule.
+  </Tab>
+  <Tab value="Serveur MCP">
+    Cherchez `mcp_server.py`, `mcp_server.js` ou `mcp_server.ts`. Le README généré devrait indiquer comment déclarer le serveur et donner les chemins absolus de l’interpréteur et du serveur.
+
+    rae demande d’utiliser le SDK officiel du Model Context Protocol avec l’entrée et la sortie standard et un outil par opération. Il demande à l’agent de tester l’initialisation, la liste des outils et, si possible, un appel en lecture seule.
+
+    Avant de déclarer le serveur, vérifiez que les outils qui modifient des données sont absents par défaut. Le prompt demande une activation explicite, par exemple `ACME_MCP_ALLOW_WRITES=1` avec le préfixe propre au client. Seul le serveur généré peut faire respecter cette règle.
+  </Tab>
+</Tabs>
+
+## Autorisation et limites
+
+Par défaut, rae demande à l’agent de terminer le README par « Permission and limits », d’après ce qu’il a vu et ce que fait le code.
+
+| Ligne | Ce qu’elle vous apprend |
+| --- | --- |
+| Autorisation, conditions et robots.txt | Ce que le client lit et ce qu’en dit le fichier robots.txt du site. |
+| Rythme et arrêt | Le délai entre deux requêtes, le maximum par exécution et ce qui se passe quand le site refuse. |
+| Identité et modifications | Le User-Agent envoyé et les requêtes qui écrivent sur le site. |
+| Données personnelles | Les champs qui concernent des personnes dans les résultats. |
+
+Lisez-la avant de lancer le client. Sauf si vous le lui avez dit, l’agent ne peut pas savoir si vous avez l’autorisation : c’est à vous de le vérifier, avec les conditions du site. Pour vous passer de cette section, désactivez **permission and limits in the readme** dans `/settings` ou mettez `generate_receipt` à `false`.
+
+## Choisir où enregistrer les fichiers
+
+Par défaut, le dossier de données est `~/.reverse-api`. La variable `RAE_HOME` change l’emplacement de ce dossier, paramètres et historique compris. Un dossier de sortie configuré séparément conserve son emplacement.
+
+| Tâche | Où rae écrit les fichiers |
+| --- | --- |
+| Mode agent, capture manuelle et traitement par lot | `output_dir` si ce paramètre est défini, sinon `runs/` dans le dossier de données. |
+| `engineer` | Le dossier de l’exécution, puis `output_dir`, puis `runs/`. En [mode isolé](/docs/configuration/isolated-runs), `runs/` par défaut. |
+| Commandes avec `-o` ou `--output-dir` | Le dossier indiqué est prioritaire. Les chemins relatifs partent du dossier où vous avez lancé rae. |
+
+### Dossier de données
+
+| Chemin | Contenu |
+| --- | --- |
+| `config.json`, `history.json` | Paramètres et index des exécutions, prompts, données de consommation, chemins et identifiants de session disponibles. |
+| `chrome/`, `node/` | Profil Chrome du mode manuel et paquets Node gérés par rae. |
+| `codex/`, `antigravity_sessions/` | Dossier dédié à Codex et sessions du SDK Antigravity, le cas échéant. |
+| `agy-browser-servers/`, `sandbox/<run_id>/` | Registre des serveurs temporaires d’agy et fichiers de la sandbox OpenCode. |
+| `runs/` | Racine de sortie par défaut. |
+
+### Racine du dossier de sortie
+
+| Chemin | Contenu |
+| --- | --- |
+| `har/<run_id>/recording.har` | Capture brute si disponible. Le mode manuel écrit aussi `metadata.json`. |
+| `scripts/<run_id>/` | Client généré et fichiers associés. Les [clients isolés](/docs/configuration/isolated-runs) vont dans le sous-dossier `isolated/`. |
+| `messages/<run_id>.jsonl` | Messages de la session et activité des outils enregistrés. |
+| `checks/<run_id>/` | [Références de comparaison](/docs/cli/check). |
+| `batch/` | [Résultats et logs des traitements par lot](/docs/cli/batch). |
+| `.venv/` | Environnement Python partagé pour l’exécution des clients, sous la racine actuellement configurée. |
+| `tmp-<run_id>-<suffix>/` | Fichiers de travail et rapports temporaires. rae tente de les supprimer à la fin de l’exécution. |
+
+## Retrouver la copie dans le projet
+
+Avec `real_time_sync`, rae peut aussi copier les fichiers dans `./scripts/<name>/` dans le projet. Si le nom est pris, rae ajoute un suffixe.
+rae peut demander un nom à Claude. Avec le sandbox ou un plafond de dépenses, rae choisit toujours le nom localement.
+
+| Situation | Comportement |
+| --- | --- |
+| Vous passez `--json`, `--json-stream` ou `--output-dir` à `agent` ou `engineer` | rae ne copie rien dans le projet, même à la reprise. |
+| Vous configurez `output_dir` | `agent` peut encore copier les fichiers. `engineer` ne les copie pas s’il réutilise un dossier personnalisé. |
+| Vous désactivez la synchronisation | Les fichiers principaux restent en place. En mode engineer classique, y compris après une capture manuelle, rae peut encore copier les fichiers à la fin. En mode agent, la capture se termine sans copie finale. |
+| Vous interrompez une exécution | Une copie partielle peut subsister. |
+
+<Callout type="warn" title="Avant de partager une exécution">
+La copie dans le projet peut inclure `.env`. Les enregistrements, les messages, les résultats des lots et les logs peuvent aussi contenir des données saisies ou des identifiants de connexion. Gardez les deux emplacements privés tant que vous n’avez pas supprimé les données sensibles.
+</Callout>
+
+## Supprimer les fichiers d’une exécution
+
+Arrêtez d’abord l’exécution. Vérifiez la liste, puis relancez la commande sans `--dry-run` pour confirmer.
+
+```bash
+reverse-api-engineer purge abc123def456 --dry-run
+reverse-api-engineer purge --older-than 30 --dry-run
+```
+
+Indiquez un ou plusieurs identifiants ou utilisez `--all` pour inclure les lots. `-o` limite la recherche à un dossier de sortie.
+`--older-than DAYS` compte les jours depuis la dernière modification, y compris dans le client. Les exécutions en cours sont ignorées.
+
+Après confirmation, rae supprime tous les fichiers et dossiers affichés, y compris ce que vous y avez ajouté.
+Dans son propre dossier, rae reconnaît les noms exacts des exécutions et des lots, même sans entrée dans l’historique.
+Ailleurs, rae utilise les chemins de l’historique et retrouve les lots par leur dossier enregistré ou les identifiants de leurs résultats.
+
+`purge` supprime les enregistrements, les messages et les sessions accessibles de Claude, d’Antigravity et du Codex géré par rae.
+Les autres SDK, les dossiers Codex personnalisés, les fournisseurs et vos projets conservent leurs copies.
+
+- `--clients` inclut les dossiers clients, leurs fichiers `.env` et les références de `check`.
+  L’exécution reste dans l’historique tant que son client existe.
+- `--sign-ins` efface le profil Chrome de rae, historique, favoris et paramètres compris. Votre profil habituel reste intact.
+- `-y` ou `--yes` évite la confirmation. Avec `--json`, ajoutez `--dry-run` ou `--yes`.
+
+## Précisions
+
+rae cherche d’abord dans le dossier du fichier enregistré. Si ce dossier est introuvable, il utilise le dossier de scripts configuré. Il ne parcourt pas les sous-dossiers et ignore `__init__.py` ainsi que les fichiers auxiliaires du client C.

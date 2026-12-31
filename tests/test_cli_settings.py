@@ -8,11 +8,12 @@ from reverse_api.cli import commands as cli
 from reverse_api.config import DEFAULT_OPENCODE_MODEL
 from reverse_api.engines import models as model_choices
 from reverse_api.engines.opencode import server as opencode_server
+from reverse_api.engines.registry import SDKS
 from reverse_api.runs import context
 
 
 @pytest.mark.parametrize("sdk,key,default", [
-    ("claude", "claude_code_model", "claude-sonnet-4-6"),
+    ("claude", "claude_code_model", "claude-sonnet-5-6"),
     ("opencode", "opencode_model", DEFAULT_OPENCODE_MODEL),
     ("copilot", "copilot_model", "gpt-5"),
     ("cursor", "cursor_model", "composer-2.5"),
@@ -25,6 +26,8 @@ from reverse_api.runs import context
 def test_default_model_handles_empty_settings(sdk, key, default, saved, infer_sdk):
     with patch.object(context.config_manager, "get", side_effect=lambda name, fallback=None: {"sdk": sdk, key: saved}.get(name, fallback)):
         assert model_choices.default_model_for_configured_sdk(None if infer_sdk else sdk) == (saved or default)
+        if sdk == "claude":
+            assert SDKS[sdk].engineer_model(context.config_manager, None, None) == (saved or default)
 
 
 def _catalog():

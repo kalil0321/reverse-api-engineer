@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
+import os
+import stat
 import sys
 from pathlib import Path
 
@@ -13,10 +17,27 @@ from rich.markup import escape
 from ..output.payload import AGENT_JSON_SCHEMA_VERSION, _classify_error, _normalize_usage
 from ..paths import get_base_output_dir, get_messages_path
 from ..runs import context
+from ..runs.clients import history_search_key, skip_sync_path
 from ..runs.session import run_output_dir, run_sdk
 from ..runs.usage import recorded_cost
+from ..system.files import names_another
 
 console = Console()
+
+
+def _print_table(table: object) -> None:
+    stream = sys.stdout
+    if not isinstance(stream, io.TextIOWrapper) or stream.errors != "strict":
+        console.print(table)
+        return
+    try:
+        stream.reconfigure(errors="backslashreplace")
+        console.print(table)
+    finally:
+        stream.reconfigure(errors="strict")
+
+
+LocalCopies = dict[frozenset[tuple[str, bytes]], Path | None]
 
 
 def _text(value: object) -> str:
@@ -24,47 +45,111 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _local_copies() -> dict[frozenset[str], str]:
-    """The folders of ./scripts by the names of their files: a run's scripts copied there keep their names."""
-    copies: dict[frozenset[str], str] = {}
-    local_scripts = Path.cwd() / "scripts"
-    if local_scripts.is_dir():
+def _copy_key(folder: Path) -> frozenset[tuple[str, bytes]]:
+    """Match relative names and file contents, even when two runs wrote the same filenames."""
+    files = set()
+    pending = [folder]
+    while pending:
+        for path in pending.pop().iterdir():
+            relative = path.relative_to(folder)
+            if skip_sync_path(relative):
+                continue
+            info = path.lstat()
+            if names_another(info):
+                return frozenset()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode):
+                with path.open("rb") as f:
+                    files.add((str(relative), hashlib.file_digest(f, "sha256").digest()))
+    return frozenset(files)
+
+
+def _local_copies() -> LocalCopies:
+    """Only a unique matching folder identifies a local copy."""
+    copies: LocalCopies = {}
+    try:
+        local_scripts = Path.cwd() / "scripts"
+    except OSError:
+        click.echo("warning: could not read local scripts because the working directory is unavailable", err=True)
+        return copies
+
+    try:
+        if not local_scripts.is_dir():
+            return copies
         for subdir in local_scripts.iterdir():
-            if subdir.is_dir():
-                names = frozenset(f.name for f in subdir.iterdir() if f.is_file())
-                if names:
-                    copies.setdefault(names, f"./scripts/{subdir.name}/")
+            try:
+                if subdir.is_dir() and not names_another(subdir.lstat()) and (key := _copy_key(subdir)):
+                    copies[key] = None if key in copies else subdir
+            except OSError:
+                click.echo(f"warning: could not read local scripts folder {subdir}", err=True)
+    except OSError:
+        # Keep copies already found if the scan stops partway through.
+        click.echo(f"warning: could not read local scripts folder {local_scripts}", err=True)
     return copies
 
 
 def _run_dir(recorded: Path | None, default: Path) -> Path:
-    """A run's folder where the run recorded it, such as under its --output-dir, else under the configured output folder."""
-    return default if recorded is None or (not recorded.exists() and default.exists()) else recorded
+    """A run's folder where the run recorded it, such as under its --output-dir, else under the configured output folder.
+    os.path, unlike Path, takes a folder it may not look into for a missing one."""
+    return default if recorded is None or (not os.path.exists(recorded) and os.path.exists(default)) else recorded
 
 
-def _get_run_details(
-    run: dict, base_dir: Path | None = None, local_copies: dict[frozenset[str], str] | None = None
-) -> dict:
+def _history_base_dir(output_dir: str | None, fallback: Path | None = None) -> Path:
+    """A relative output folder is unavailable when the cwd is gone; saved absolute paths still work."""
+    try:
+        return get_base_output_dir(output_dir)
+    except OSError:
+        if not output_dir or Path(output_dir).expanduser().is_absolute():
+            raise
+        try:
+            Path.cwd()
+        except OSError:
+            click.echo("warning: could not resolve relative output folder because the working directory is unavailable", err=True)
+            return fallback if fallback is not None else get_base_output_dir()
+        raise
+
+
+def _get_run_details(run: dict, base_dir: Path | None = None, local_copies: LocalCopies | None = None) -> dict:
     """Enrich a history entry with filesystem info."""
     run_id = run.get("run_id", "")
     if base_dir is None:
-        base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
-    # The recorded file also tells a docs run's folder, docs/<run_id>, from a client's.
+        base_dir = _history_base_dir(context.config_manager.get("output_dir"))
     paths = run.get("paths")
     script_path = paths.get("script_path") if isinstance(paths, dict) else None
     if not isinstance(script_path, str):
         script_path = None
     run_base = Path(run_output_dir(run) or base_dir)
-    folder = "docs" if run.get("output_mode") == "docs" else "scripts"
+    folder = "docs" if run.get("output_mode") == "docs" else "scripts"  # an old version's runs that described an API
     script_dir = _run_dir(Path(script_path).parent if script_path else run_base / folder / run_id, base_dir / folder / run_id)
 
     files = []
-    if script_dir.exists():
-        files = sorted(f.name for f in script_dir.iterdir() if f.is_file())
+    complete = True
+    try:
+        if os.path.isdir(script_dir):
+            for file in script_dir.iterdir():
+                try:
+                    if file.is_file():
+                        files.append(file.name)
+                except OSError:
+                    complete = False
+    except OSError:
+        complete = False
+    files.sort()
+    if not complete:
+        click.echo(f"warning: could not read all saved scripts in {script_dir}", err=True)
 
     local_path = None
-    if files:
-        local_path = (_local_copies() if local_copies is None else local_copies).get(frozenset(files))
+    session = run.get("sdk_session")
+    if complete and files and not (isinstance(session, dict) and session.get("local_copy") is False):
+        copies = _local_copies() if local_copies is None else local_copies
+        if copies:
+            try:
+                copy = copies.get(_copy_key(script_dir))
+                if copy and not copy.samefile(script_dir):
+                    local_path = f"./scripts/{copy.name}/"
+            except OSError:
+                click.echo(f"warning: could not compare scripts in {script_dir}", err=True)
 
     cost = recorded_cost(run.get("usage"))
 
@@ -81,6 +166,16 @@ def _get_run_details(
         "file_count": len(files),
         "local_path": local_path,
     }
+
+
+def recorded_mode(value: str) -> str:
+    """The mode as history writes it: one that rae records, or one of the saved runs, which other programs may add."""
+    saved = (_text(run.get("mode")) for run in context.session_manager.history)
+    modes = dict.fromkeys(["manual", "auto", "chrome-mcp", "agent-browser", *filter(None, saved)])
+    for mode in modes:
+        if mode.lower() == value.lower():
+            return mode
+    raise click.BadParameter(f"{value!r} is not one of {', '.join(modes)}.")
 
 
 def list_runs(
@@ -100,9 +195,13 @@ def list_runs(
     if mode:
         runs = [r for r in runs if r.get("mode", "") == mode]
     if model:
-        runs = [r for r in runs if model.lower() in _text(r.get("model")).lower()]
+        needle = history_search_key(model)
+        runs = [r for r in runs if needle in history_search_key(_text(r.get("model")))]
     if search:
-        runs = [r for r in runs if search.lower() in _text(r.get("prompt")).lower()]
+        needle = history_search_key(search)
+        runs = [r for r in runs if needle in history_search_key(_text(r.get("prompt")))]
+    if limit is not None:
+        runs = runs[:limit]
 
     if not runs:
         if as_json:
@@ -113,10 +212,7 @@ def list_runs(
             console.print("No matching runs found.")
         return
 
-    if limit is not None:
-        runs = runs[:limit]
-
-    base_dir = get_base_output_dir(context.config_manager.get("output_dir"))
+    base_dir = _history_base_dir(context.config_manager.get("output_dir"))
     # Only --json shows local_path.
     local_copies = _local_copies() if as_json else {}
     results = [_get_run_details(r, base_dir, local_copies) for r in runs]
@@ -161,7 +257,7 @@ def list_runs(
             prompt = r["prompt"][:40] + ("..." if len(r["prompt"]) > 40 else "")
             table.add_row(*map(Text, (r["run_id"], prompt, r["timestamp"] or "", r["script_dir"])))
 
-    console.print(table)
+    _print_table(table)
 
 
 def show_run(
@@ -199,14 +295,12 @@ def show_run(
         console.print(f"Run not found: {escape(run_id or '')}")
         return
 
-    details = _get_run_details(run)
+    base_dir = _history_base_dir(context.config_manager.get("output_dir"))
+    details = _get_run_details(run, base_dir)
     rid = details["run_id"]
-    output_dir = context.config_manager.get("output_dir")
-    base_dir = get_base_output_dir(output_dir)
 
     # Extra fields
     details["url"] = run.get("url")
-    details["output_mode"] = run.get("output_mode", "client")
 
     # Each SDK names its cache counts differently; the keys of show --json stay Claude's.
     usage = _normalize_usage(run.get("usage"))
@@ -221,20 +315,22 @@ def show_run(
     if not isinstance(recorded_har, str):
         recorded_har = None
     har_dir = _run_dir(Path(recorded_har) if recorded_har else None, base_dir / "har" / rid)
-    messages_path = _run_dir(get_messages_path(rid, run_output_dir(run) or output_dir), get_messages_path(rid, output_dir))
+    saved_output = run_output_dir(run)
+    run_base = _history_base_dir(saved_output, base_dir) if saved_output else base_dir
+    messages_path = _run_dir(get_messages_path(rid, str(run_base)), get_messages_path(rid, str(base_dir)))
     script_dir = Path(details["script_dir"])
 
     details["har_dir"] = str(har_dir)
-    details["har_dir_exists"] = har_dir.exists()
+    details["har_dir_exists"] = os.path.exists(har_dir)
     details["messages_path"] = str(messages_path)
-    details["messages_path_exists"] = messages_path.exists()
-    details["script_dir_exists"] = script_dir.exists()
+    details["messages_path_exists"] = os.path.exists(messages_path)
+    details["script_dir_exists"] = os.path.isdir(script_dir)
 
     # HAR entry count
     har_entries = None
-    if har_dir.exists():
+    if details["har_dir_exists"]:
         recording = har_dir / "recording.har"
-        if recording.exists():
+        if os.path.exists(recording):
             try:
                 har_data = json.loads(recording.read_text(encoding="utf-8-sig"))
                 har_entries = len(har_data.get("log", {}).get("entries", []))
@@ -266,7 +362,6 @@ def show_run(
         ("model", details["model"]),
         ("mode", details["mode"]),
         ("sdk", details["sdk"]),
-        ("output_mode", details["output_mode"]),
         ("url", details.get("url")),
         ("cost", f"${details['cost']:.2f}" if details["cost"] is not None else None),
         ("input_tokens", str(details["input_tokens"])),
@@ -291,4 +386,4 @@ def show_run(
         table.add_row(key, val if isinstance(val, Text) else Text(str(val)))
 
     console.print(f"\nRun {rid}")
-    console.print(table)
+    _print_table(table)

@@ -1,0 +1,84 @@
+---
+title: Troubleshooting
+pageTitle: Troubleshoot API Client Generation
+description: Trace a failed run to its settings, browser, model or output files.
+---
+
+When a run fails, use a dry run to find the first problem without starting a browser or model.
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "List departures at https://example.com/schedule"
+```
+
+Start with the first `error` in `checks`. Then read the warnings and `would_run` to see which settings rae chose. For visible Chrome, omit `--headless`.
+
+## The command won't start
+
+| Symptom | What to try |
+| --- | --- |
+| Command missing | Check the active Python environment and [installation](/docs/installation). For missing browser helpers, look for Node.js, npm and npx on `PATH`. |
+| No terminal | The bare command needs a terminal for both input and output. In a script, name the command and choose a [non-interactive format](/docs/cli/scripted-usage). |
+| Settings unreadable | Check `RAE_HOME`, file permissions, JSON syntax and duplicate policy keys. Repair the existing file to preserve your [isolation and sandbox settings](/docs/configuration/reference). |
+| Isolation refused a command | Look at the file, environment and command together. Only [isolated engineering](/docs/configuration/isolated-runs) generates clients under that policy. |
+| Sandbox refused a task | Match your SDK, platform, browser and language against [sandbox requirements](/docs/configuration/sandbox). An existing client may use a different language from your setting. |
+
+## The browser won't connect
+
+### Chrome
+
+Look for `chrome-mcp:auto-connect` or `chrome-mcp:browser-url` in the plan. For auto-connect, accept the prompt in Chrome even if the port is reachable. See [browser setup](/docs/configuration/agent).
+
+### A manual tab loaded too early
+
+Read the recorder’s notice. If it’s safe to repeat the request, reload the page while it’s still in the [recorded window](/docs/modes/manual).
+
+## The model won't start or stops responding
+
+| Symptom | What to try |
+| --- | --- |
+| The SDK check passed but the run failed | Confirm account access and optional dependencies for your [SDK](/docs/configuration/sdks). Some checks only find a binary or look for a key, which may have expired. |
+| OpenCode rejects a model | Reopen the provider and model picker. Check the server password separately. For local Ollama, compare the advertised context with the running allocation. |
+| A turn went silent | Check the service and logs before changing the [silence limits](/docs/configuration/reference). If the model ran out of context, record a shorter task. |
+
+## The run finished but something's missing
+
+```bash
+reverse-api-engineer list --json
+reverse-api-engineer show --json
+```
+
+`show` uses the latest run. To inspect an older recording, pass its ID from `list`.
+
+### No recording
+
+Look at `har_entries` and the recording itself. For a saved HAR, preview [engineer mode](/docs/modes/engineer) with your own ID.
+
+```bash
+reverse-api-engineer engineer abc123def456 --dry-run
+```
+
+`chrome-mcp` doesn't save a HAR. Look for a resumable conversation in `/history` or make a new recording.
+
+### No project copy
+
+Start with `script_dir`. The [output and sync rules](/docs/configuration/output) explain when rae also writes to `./scripts`.
+
+### Several scripts or no JSON
+
+```bash
+reverse-api-engineer run abc123def456 --ls
+```
+
+Pick a file with `--file`. For [check](/docs/cli/check), choose a client that prints only JSON to standard output.
+
+### Unexpected data
+
+Read the [report and warnings](/docs/cli/report) for gaps in coverage. A budget stop can leave a partial file. If the site refused access, stop and check with the site owner.
+
+### Possible secret in a file
+
+Inspect the reported location and remove sensitive literals before sharing. A successful scan can still miss personal data.
+
+## Details
+
+For an unexpected agent capture exception, set `RAE_DEBUG=1` in the process environment. rae prints a traceback to standard error. Remove sensitive details from debug logs before reporting a problem.

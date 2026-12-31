@@ -11,7 +11,7 @@ from click.testing import CliRunner
 from reverse_api.cli import main
 from reverse_api.cli.agent import agent
 from reverse_api.cli.commands import list_runs, show_run
-from reverse_api.output.payload import AGENT_JSON_SCHEMA_VERSION, ERROR_KINDS, _build_agent_payload
+from reverse_api.output.payload import AGENT_JSON_SCHEMA_VERSION, ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 from reverse_api.runs.session import SessionManager
 from tests.fake_venv import ready_venv
 
@@ -89,6 +89,20 @@ class TestBuildAgentPayload:
         assert payload["status"] == "error"
         assert payload["error_kind"] == "engine_failure"
         assert "without writing a client" in payload["error"]
+
+    def test_unwritten_client_says_why(self, tmp_path):
+        result = {"run_id": "abc123", "script_path": str(tmp_path / "api_client.py"), "report": {"reason": "the site never answered"}}
+        assert _build_agent_payload(result, prompt="x", url=None)["error"].endswith("api_client.py: the site never answered")
+
+    @pytest.mark.parametrize("reason", ["A login is required.", "DNS lookup failed.", "Cookie: sid=short1 was refused"])
+    def test_the_reason_neither_chooses_the_error_kind_nor_quotes_a_cookie(self, tmp_path, reason):
+        result = {"run_id": "abc123", "script_path": str(tmp_path / "api_client.py"), "report": {"reason": reason}}
+        for payload in (
+            _build_agent_payload(result, prompt="x", url=None),
+            _build_engineer_payload(result, run_id="abc123", prompt="x", fresh=False),
+        ):
+            assert payload["error_kind"] == "engine_failure" and "short1" not in payload["error"]
+
     def test_no_run_id_is_error(self):
         payload = _build_agent_payload({}, prompt="x", url=None)
         assert payload["status"] == "error"

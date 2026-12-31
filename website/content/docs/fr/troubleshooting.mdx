@@ -1,0 +1,84 @@
+---
+title: Dépannage
+pageTitle: Résoudre les erreurs de génération de clients API
+description: Trouvez l’origine d’un échec dans les paramètres, le navigateur, le modèle ou les fichiers de sortie.
+---
+
+Si une exécution échoue, faites une simulation pour repérer le premier problème sans lancer de navigateur ni de modèle.
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "Liste les départs sur https://example.com/schedule"
+```
+
+Commencez par la première entrée `error` dans `checks`. Consultez ensuite les avertissements et `would_run` pour voir quels paramètres rae a retenus. Pour utiliser Chrome avec une fenêtre visible, omettez `--headless`.
+
+## La commande ne démarre pas
+
+| Symptôme | Pistes à essayer |
+| --- | --- |
+| Commande introuvable | Vérifiez l’environnement Python actif et l’[installation](/docs/installation). S’il manque des outils pour le navigateur, vérifiez que Node.js, npm et npx sont dans le `PATH`. |
+| Aucun terminal | La commande seule nécessite un terminal en entrée et en sortie. Dans un script, précisez la sous-commande et choisissez un [format non interactif](/docs/cli/scripted-usage). |
+| Paramètres illisibles | Vérifiez `RAE_HOME`, les permissions du fichier, la syntaxe JSON et les éventuels doublons parmi les paramètres de sécurité. Corrigez le fichier existant pour conserver vos [paramètres d’isolation et de sandbox](/docs/configuration/reference). |
+| Commande refusée par le mode isolé | Vérifiez à la fois le fichier de configuration, les variables d’environnement et la commande. Seul le [mode engineer isolé](/docs/configuration/isolated-runs) permet de générer des clients avec cette règle. |
+| Tâche refusée par la sandbox | Vérifiez que le SDK, la plateforme, le navigateur et le langage respectent les [prérequis de la sandbox](/docs/configuration/sandbox). Un client existant peut utiliser un autre langage que celui de vos paramètres. |
+
+## Le navigateur ne se connecte pas
+
+### Chrome
+
+Cherchez `chrome-mcp:auto-connect` ou `chrome-mcp:browser-url` dans le plan d’exécution. Pour la connexion automatique, acceptez la demande dans Chrome même si le port est accessible. Consultez la [configuration du navigateur](/docs/configuration/agent).
+
+### En mode manuel, un onglet s’est chargé trop tôt
+
+Lisez le message de l’enregistreur. Si vous pouvez répéter la requête sans risque, rechargez la page tant qu’elle se trouve dans la [fenêtre enregistrée](/docs/modes/manual).
+
+## Le modèle ne démarre pas ou ne répond plus
+
+| Symptôme | Pistes à essayer |
+| --- | --- |
+| La vérification du SDK a réussi, mais l’exécution a échoué | Vérifiez l’accès au compte et les dépendances facultatives de votre [SDK](/docs/configuration/sdks). Certains contrôles vérifient seulement la présence d’un exécutable ou d’une clé, qui a pu expirer. |
+| OpenCode refuse un modèle | Rouvrez le menu de sélection du fournisseur et du modèle. Vérifiez séparément le mot de passe du serveur. Avec Ollama en local, comparez la taille de contexte annoncée à celle réellement allouée. |
+| Le modèle a cessé de répondre en cours de route | Vérifiez l’état du service et les logs avant de modifier les [délais d’inactivité](/docs/configuration/reference). Si le modèle a épuisé sa fenêtre de contexte, enregistrez une tâche plus courte. |
+
+## L’exécution est terminée, mais il manque quelque chose
+
+```bash
+reverse-api-engineer list --json
+reverse-api-engineer show --json
+```
+
+La commande `show` utilise la dernière exécution. Pour examiner un enregistrement plus ancien, passez-lui l’identifiant fourni par `list`.
+
+### Aucun enregistrement
+
+Examinez `har_entries` et l’enregistrement lui-même. Si vous avez un HAR, simulez une exécution en [mode engineer](/docs/modes/engineer) avec votre propre identifiant.
+
+```bash
+reverse-api-engineer engineer abc123def456 --dry-run
+```
+
+Le fournisseur `chrome-mcp` ne conserve pas de HAR. Cherchez une conversation à reprendre dans `/history` ou faites un nouvel enregistrement.
+
+### Aucune copie dans le projet
+
+Commencez par `script_dir`. Les [règles de sortie et de synchronisation](/docs/configuration/output) expliquent quand rae écrit aussi dans `./scripts`.
+
+### Plusieurs scripts ou pas de JSON
+
+```bash
+reverse-api-engineer run abc123def456 --ls
+```
+
+Sélectionnez un fichier avec `--file`. Pour [check](/docs/cli/check), choisissez un client qui n’écrit que du JSON sur la sortie standard.
+
+### Données inattendues
+
+Consultez le [rapport et les avertissements](/docs/cli/report) pour repérer les données manquantes. Si le budget est épuisé, le fichier peut être incomplet. Si le site a refusé l’accès, arrêtez-vous et contactez son propriétaire.
+
+### Présence possible d’un secret dans un fichier
+
+Examinez l’emplacement signalé et supprimez les valeurs sensibles écrites en clair avant de partager le fichier. Même si l’analyse réussit, certaines données personnelles peuvent passer inaperçues.
+
+## Précisions
+
+Si une exception inattendue survient pendant une capture en mode agent, définissez `RAE_DEBUG=1` dans l’environnement du processus. rae affiche la trace de l’exception sur la sortie d’erreur standard. Retirez les informations sensibles des logs de débogage avant de signaler le problème.

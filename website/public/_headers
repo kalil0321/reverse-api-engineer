@@ -3,6 +3,11 @@
 # - describedby → /llms.txt machine-readable site summary (IANA registered)
 # Applied per-path via Cloudflare Pages' _headers file.
 
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+
 /
   Link: </docs>; rel="service-doc"
   Link: </llms.txt>; rel="describedby"

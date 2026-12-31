@@ -7,7 +7,7 @@ For this provider your integration surface is:
 
 **Core principle:** The generated scripts must work immediately with zero user effort. The credentials, cookies, tokens and session data you discover go in a `.env` file beside the client, which loads it (see the language instructions below), never in the code itself. No manual setup required. If you observe a token refresh, cookie renewal, or login flow in the traffic, implement automatic re-authentication so the script doesn't go stale.
 
-**HTTP requests:** If the site blocks a plain HTTP client, follow the bot detection guidance in the language instructions below. Only use full browser automation as a last resort.
+**HTTP requests:** If the site blocks a plain HTTP client, follow the bot detection guidance in the language instructions below. Only use full browser automation as a last resort. A box to tick or a puzzle that checks for a person is theirs: never click or solve one, stop there and report it.
 
 ## Code generation
 

@@ -135,11 +135,16 @@ def build_fake_ag(turns: list[dict[str, Any]]) -> tuple[pytypes.ModuleType, dict
     ag.GeminiAPIEndpoint = lambda **kwargs: SimpleNamespace(kwargs=kwargs)  # type: ignore[attr-defined]
     ag.ModelTarget = lambda *, name, endpoint: SimpleNamespace(name=name, endpoint=endpoint)  # type: ignore[attr-defined]
     ag.policy = SimpleNamespace(allow_all=lambda: ("allow_all",))  # type: ignore[attr-defined]
-    ag.hooks = SimpleNamespace(post_tool_call=post_tool_call)  # type: ignore[attr-defined]
+    ag.hooks = SimpleNamespace(  # type: ignore[attr-defined]
+        post_tool_call=post_tool_call,
+        pre_tool_call_decide=lambda fn: ("pre_tool_call_decide", fn),
+        on_tool_error=lambda fn: ("on_tool_error", fn),
+    )
     ag.types = SimpleNamespace(  # type: ignore[attr-defined]
         Thought=Thought,
         Text=Text,
         ToolCall=ToolCall,
+        HookResult=SimpleNamespace,
         StopReason=StopReason,
         McpStdioServer=lambda **kwargs: SimpleNamespace(kwargs=kwargs, name=kwargs["name"]),
         CompactionConfig=lambda **kwargs: SimpleNamespace(kwargs=kwargs),

@@ -1,0 +1,47 @@
+---
+title: Mode engineer
+pageTitle: Générer un client API à partir d’une capture HAR
+description: Modifiez ou réécrivez un client sans avoir à parcourir de nouveau le site.
+---
+
+Le mode engineer part d’un enregistrement existant. Utilisez-le pour ajouter une fonctionnalité à un client ou obtenir le même client dans un autre langage.
+
+```bash
+reverse-api-engineer engineer abc123def456 -p "Ajoute un filtre par pays"
+```
+
+Utilisez `/history` ou `reverse-api-engineer list` pour retrouver l’identifiant de chaque exécution.
+
+## Dans la session
+
+Appuyez sur `Shift+Tab` jusqu’à ce que la barre affiche **engineer**, puis décrivez la modification souhaitée. rae utilise votre dernier enregistrement. Pour en choisir un autre, tapez `/engineer`.
+
+## Modifier le client ou repartir de zéro
+
+| Votre objectif | Marche à suivre |
+| --- | --- |
+| Modifier le client | `engineer <id> -p "modification souhaitée"` |
+| Refaire un essai à partir du même enregistrement | `engineer <id> --fresh` |
+| Changer de langage | Modifiez **output language** dans `/settings`, puis lancez `engineer <id> --fresh` |
+| Enregistrer le résultat ailleurs | Ajoutez `--output-dir <folder>` |
+
+Une modification conserve le langage et les fichiers du client. L’option `--fresh` génère un nouveau client dans le même dossier. Pour comparer les deux versions, copiez d’abord l’ancienne.
+
+## Quelles exécutions disposent d’un enregistrement ?
+
+| Exécution | Enregistrement |
+| --- | --- |
+| Mode manuel | Oui |
+| Mode agent avec `auto` | Oui |
+| Mode agent avec `agent-browser` | Si l’agent en a créé un |
+| Mode agent avec `chrome-mcp`, le choix par défaut | Non |
+
+En l’absence d’enregistrement, reprenez la conversation correspondante avec `/resume` dans la [session](/docs/cli/commands).
+
+## Précisions
+
+- L’option `--dry-run` vérifie si vous pouvez reprendre cette exécution. Cette vérification ne fait appel à aucun modèle.
+- rae [masque les données reconnues](/docs/configuration/agent) par défaut. `--show-credentials` les révèle au modèle.
+- Si l’enregistrement ne figure pas dans l’historique de rae, placez-le dans `<folder>/har/<id>/recording.har` et passez l’option `--output-dir <folder>`.
+- Le coût de chaque modification s’ajoute au total dans l’historique de l’exécution.
+- Pour travailler sur un enregistrement avec un modèle local uniquement, consultez la page sur les [exécutions isolées](/docs/configuration/isolated-runs).

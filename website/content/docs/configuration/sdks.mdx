@@ -1,198 +1,189 @@
 ---
-title: SDK selection
-description: Choose the SDK backend for code generation.
+title: SDK setup
+pageTitle: Set Up AI SDKs and Model Providers
+description: Connect rae to your model service, account or local tools.
 ---
 
-Reverse API Engineer can drive code generation through Claude, OpenCode,
-Codex, Copilot, or Cursor.
+Choose an SDK when you want to change which service writes your client. Start a session and open `/settings`.
 
-## Claude (default)
+```bash
+reverse-api-engineer
+```
 
-Direct integration with Anthropic's Claude API. Uses your Anthropic API key.
-Recommended for most users.
+Choose **sdk**, then pick a [model](/docs/configuration/models). To save the choice in [config.json](/docs/configuration/reference), use the lowercase name from the table.
+
+| SDK | What you need |
+| --- | --- |
+| `claude` (default) | Claude Code sign-in or `ANTHROPIC_API_KEY` |
+| `codex` | Codex extra and a Codex sign-in |
+| `copilot` | Copilot extra and GitHub Copilot CLI sign-in |
+| `cursor` | `CURSOR_API_KEY`, Node.js 22.13 or later and npm |
+| `opencode` | A local or remote OpenCode server, with optional Ollama |
+| `hermes` | Hermes Agent and a saved recording |
+| `agy` | Antigravity CLI sign-in |
+| `antigravity` | Antigravity extra and `GEMINI_API_KEY` |
+
+<Callout type="warn" title="What an agent can run">
+Ordinary agents can approve tools, install dependencies and run generated code without asking you first. Use the [sandbox](/docs/configuration/sandbox) to restrict commands or [isolated engineering](/docs/configuration/isolated-runs) for a local model without tools.
+</Callout>
+
+## Claude
+
+Sign in to Claude Code or set `ANTHROPIC_API_KEY`. The dry run checks only for the key, so you may see a warning even when you're signed in.
+
+If you rely on `apiKeyHelper` or provider settings in `~/.claude/settings.json`, load the user layer outside the sandbox.
 
 ```json
 {
   "sdk": "claude",
-  "claude_code_model": "claude-sonnet-4-6",
-  "claude_setting_sources": []
+  "claude_setting_sources": ["user"]
 }
 ```
 
-Claude sessions don't load your Claude Code settings files, `CLAUDE.md`, hooks, plugins, permission rules or MCP servers, so your personal setup doesn't steer the agent. Organization-managed policy still applies, and Claude Code still reads its own state such as `~/.claude.json` and auto memory. If `~/.claude/settings.json` provides your authentication (`apiKeyHelper`, or Bedrock, Vertex or proxy variables under `env`), set `claude_setting_sources` to the layers to load, e.g. `["user"]` or `["user", "project", "local"]`. Each layer you list is loaded in full, including its hooks, plugins, permission rules and MCP servers.
+Each layer loads in full. You can also choose `project` and `local`. With no layers, rae enables automatic conversation compaction for the session without editing your file.
+
+Choosing layers removes that override. See the [compaction controls](/docs/configuration/reference) for environment settings.
+
+## Codex
+
+Install `"reverse-api-engineer[codex]"` with [uv or pip](/docs/installation). The extra includes the runtime. Sign in through the Codex app or run `codex login`.
+
+By default, rae keeps separate history and configuration in `~/.reverse-api/codex`. It links `auth.json` to the file in your Codex home when available, disables app connections and excludes skill instructions. The dry run checks the package and looks for a sign-in file without validating the session.
+
+If you use the system keyring or Windows can't create symbolic links, point `codex_home` at your actual Codex directory.
+
+```json
+{
+  "sdk": "codex",
+  "codex_home": "~/.codex"
+}
+```
+
+This loads that home's configuration, servers, hooks and instructions. rae runs Codex without its usual approval prompts or sandbox.
+
+## GitHub Copilot
+
+Install `"reverse-api-engineer[copilot]"`, set up the GitHub Copilot CLI and sign in. The dry run looks for `GITHUB_COPILOT_TOKEN`. Copilot reports zero estimated cost for subscription use.
+
+## Cursor
+
+Set `CURSOR_API_KEY` and install Node.js 22.13 or later with npm. The bridge installs SDK dependencies under `bridges/cursor/node_modules` in the Python package as needed.
+
+New Cursor sessions open in the client folder. Resuming keeps the original workspace.
+While credentials are hidden, Cursor skips your settings and MCP servers unless you list sources in `cursor_setting_sources`.
+On Windows or under `/tmp`, Cursor commands can show unmasked output to the model.
+
+| Setting | Layers Cursor loads |
+| --- | --- |
+| `cursor_web_search: true` with masking off | Project, user, plugins and team |
+| `cursor_web_search: false` with masking off | Project and user |
+| Nonempty `cursor_setting_sources` | The layers you list, overriding `cursor_web_search` |
+
+The layers you select don't guarantee that a specific search tool is available.
 
 ## OpenCode
 
-Uses the [OpenCode SDK](https://opencode.ai) running locally. Pick this if
-you want to route through your own model gateway, run open-weights models,
-or use a non-Anthropic provider.
+rae looks for an OpenCode server first. Choose how you want to run it.
 
-```json
-{
-  "sdk": "opencode",
-  "opencode_auto_start": true,
-  "opencode_base_url": "http://127.0.0.1:4096",
-  "opencode_model": "big-pickle",
-  "opencode_npx_package": "@opencode/cli@2.6.6",
-  "opencode_provider": "opencode"
-}
+<Tabs items={['Start locally', 'Use an existing server']}>
+  <Tab value="Start locally">
+    Select `opencode` and install Node.js 20 or later. rae starts a server through npx when needed, using `@opencode/cli@2.6.6` by default. You don't need a global install.
+
+    The managed server uses its own password and stops on normal exit.
+  </Tab>
+  <Tab value="Use an existing server">
+    Disable automatic startup and use your server address.
+
+    ```json
+    {
+      "sdk": "opencode",
+      "opencode_base_url": "https://opencode.example.com",
+      "opencode_auto_start": false
+    }
+    ```
+
+    Set `OPENCODE_PASSWORD` to the server password. The username is `opencode`. Configure provider access on the server separately from server authentication.
+
+    A remote server runs the agent's file, shell and browser tools on that machine. Choose a service you trust with the data and make the recording and output folders available at the same paths on both machines.
+  </Tab>
+</Tabs>
+
+A dry-run warning about `OPENCODE_API_KEY` is separate from the server password. rae refuses OpenCode version 1 and warns about earlier version 2 releases, later major versions and unknown versions.
+
+### Use Ollama through OpenCode
+
+For local OpenCode, install Ollama and download your model yourself.
+
+```bash
+ollama pull qwen3-coder:30b
 ```
 
-RAE needs OpenCode 2 and is tested with 2.6.6. It reuses an OpenCode server already
-listening at `opencode_base_url`. If none is, it downloads and starts the pinned
-`@opencode/cli@2.6.6` release through `npx`, with a password of its own, then stops
-that child process when RAE exits. A global OpenCode installation is not required.
-Automatic setup needs Node.js 20+; the first run downloads the OpenCode npm
-package and later runs use npm's cache. Fresh configurations use the free
-`opencode/big-pickle` model by default.
-
-Set `opencode_auto_start` to `false` when you manage the server yourself. The
-environment variables `OPENCODE_BASE_URL`, `RAE_OPENCODE_PACKAGE`, and
-`RAE_OPENCODE_AUTO_START` override the matching settings. Provider credentials
-and model identifiers remain OpenCode configuration. OpenCode 2 always asks for a
-password, as user `opencode`. For a server you start yourself, set
-`OPENCODE_PASSWORD` where RAE runs: use the password `opencode serve` printed, or
-start it with `OPENCODE_PASSWORD` set to one you chose. See
-[OpenCode providers](https://opencode.ai/docs/providers/) and
-[models.dev](https://models.dev).
-
-### OpenCode on another machine
-
-RAE can drive an OpenCode server that runs elsewhere. Start it on that machine
-with `OPENCODE_PASSWORD=<a password> opencode serve --hostname 0.0.0.0 --port 4096`,
-then point RAE at it and turn automatic startup off:
-
-```json
-{
-  "sdk": "opencode",
-  "opencode_base_url": "https://opencode.example.com",
-  "opencode_auto_start": false
-}
-```
-
-Set the same `OPENCODE_PASSWORD` where RAE runs. The agent's file and shell tools run on the server's
-machine, not on RAE's: it reads the capture and writes the client at the paths
-RAE gives it. So the server must see RAE's output folder at the same path, for
-example a shared mount, or run RAE on the server's machine. In agent mode the
-browser also opens on the server's machine.
-
-RAE validates the configured provider/model pair against OpenCode's connected
-provider catalog before creating a session. Invalid pairs fail immediately and
-include valid alternatives plus currently exposed free, tool-capable models.
-An OpenCode 1 server is refused with what to do: stop it so RAE starts its own,
-or update it with `npm i -g @opencode/cli`. An OpenCode 2 release older than the
-tested one, or a newer major version, is used with a warning, and a route the
-server lacks is reported with the version gap.
-
-### Ollama through OpenCode
-
-In `/settings`, set the OpenCode provider to `ollama`. RAE connects to the
-configured Ollama daemon (default `http://127.0.0.1:11434`) and offers the
-installed models that advertise tool calling and at least 64k context. Picking
-one updates both `opencode_provider` and `opencode_model`.
+Choose `ollama` in the provider picker or set the installed model directly.
 
 ```json
 {
   "sdk": "opencode",
   "opencode_provider": "ollama",
-  "opencode_model": "qwen3.5",
-  "ollama_auto_start": true,
-  "ollama_base_url": "http://127.0.0.1:11434"
+  "opencode_model": "qwen3-coder:30b"
 }
 ```
 
-RAE reuses a running Ollama daemon or starts `ollama serve` when the CLI is
-installed. OpenCode 2 finds the models of an Ollama at its default address on its
-own. For an Ollama elsewhere, or one RAE started with a smaller context, RAE passes
-an inline provider setting to the OpenCode server it starts, so it does not
-overwrite `opencode.json`. If you run OpenCode yourself, that server must already
-list the selected Ollama model; RAE reports what to do when it does not.
+The picker shows installed models with tool calling and at least 65,536 tokens of context. rae also checks the running allocation when available. If it's too small, raise the context in Ollama.
 
-Model downloads are intentionally explicit because they can consume many
-gigabytes: run `ollama pull <model>` yourself, then select it. Override daemon
-discovery with `RAE_OLLAMA_BASE_URL` and disable startup with
-`RAE_OLLAMA_AUTO_START=0`. See Ollama's
-[OpenCode integration](https://docs.ollama.com/integrations/opencode) for the
-upstream context-window guidance.
+| Setup | How it works |
+| --- | --- |
+| Managed local server | When enabled, rae can start an installed `ollama serve` on a local HTTP address. It passes the checked address and model settings inline to OpenCode. |
+| Independently managed server | Your server must already offer the selected model. |
+| Remote OpenCode | The server uses its own catalog and Ollama service. rae can't check that service's actual context. |
 
-## Copilot
+Ollama through OpenCode still gives the agent tools and access to raw data.
 
-Uses the GitHub Copilot SDK when the optional Copilot dependency and token are
-configured.
+## Hermes
 
-```json
-{
-  "sdk": "copilot",
-  "copilot_model": "gpt-5"
-}
-```
+Choose `hermes` to [engineer a saved recording](/docs/modes/engineer). Hermes doesn't drive an agent browser, so capture manually or use another SDK with a browser that saves a HAR.
 
-## Cursor
+Install [Hermes Agent](https://hermes-agent.nousresearch.com/docs) v2026.9.21 or later for streaming JSON support. The setup error links to the official [shell installer](https://hermes-agent.nousresearch.com/install.sh) and [Windows PowerShell installer](https://hermes-agent.nousresearch.com/install.ps1). Set `RAE_HERMES_BIN` if the executable is outside `PATH`.
 
-Uses the Cursor SDK bridge. Cursor can also load broader Cursor setting layers
-so WebFetch/WebSearch and configured tools match your desktop setup.
+Hermes uses its own sign-in, model, provider and turn limit. Override the last three in [config.json](/docs/configuration/reference). rae asks Hermes to ignore workspace rules and estimates cost from reported tokens, using zero for unknown prices.
 
-```json
-{
-  "sdk": "cursor",
-  "cursor_model": "composer-2.5",
-  "cursor_web_search": true,
-  "cursor_setting_sources": null
-}
-```
+## Antigravity CLI
 
-## Codex
-
-Uses the [OpenAI Codex SDK](https://github.com/openai/codex/tree/main/sdk/python)
-with your Codex sign-in. Install the optional dependency, which brings its own
-Codex runtime (about 170 MB):
+Install Google's CLI and select `agy`. Sign in and list models with these commands.
 
 ```bash
-uv tool install "reverse-api-engineer[codex]"
-# or
-pip install "reverse-api-engineer[codex]"
+agy login
+agy models
 ```
 
-```json
-{
-  "sdk": "codex",
-  "codex_model": null,
-  "codex_effort": null,
-  "codex_home": null
-}
-```
+This backend uses your account plan, reports zero estimated cost and approves tools automatically.
 
-Sign in once with Codex, with `codex login` or the Codex app. RAE runs Codex
-in its own home, `~/.reverse-api/codex`, whose `auth.json` links to the one in
-your Codex home (`~/.codex`, or `$CODEX_HOME`), so both share one sign-in.
-Your Codex `config.toml`, MCP servers, hooks, skills and `AGENTS.md` are not loaded,
-nor the apps connected to your ChatGPT account, such as Gmail or Drive,
-so your personal setup doesn't steer the agent, and RAE's runs stay out of
-your Codex history. Sharing works with Codex's default file credential store;
-if your Codex keeps its sign-in in the system keyring
-(`cli_auth_credentials_store`), set `codex_home` to your Codex home instead.
+## Antigravity SDK
 
-- `codex_model`: `null` uses Codex's default model for your account. In
-  `/settings`, **codex model** lists the models your account offers.
-- `codex_effort`: `null` uses the model's default reasoning effort. In the
-  session, `/effort` lists the levels the model offers.
-- `codex_home`: a Codex home to run in as it is, such as `"~/.codex"`, which
-  loads all of it: its config, model providers, MCP servers, hooks and
-  `AGENTS.md`. On Windows, RAE needs permission to create symbolic links to
-  share your sign-in (Developer Mode); otherwise set `codex_home` to your
-  Codex home.
+For the Gemini API, install `"reverse-api-engineer[antigravity]"`, set `GEMINI_API_KEY` and select `antigravity`. Choose `antigravity_model` and optionally `antigravity_thinking_level` for agent and engineer tasks.
 
-Like RAE's other backends, the agent runs without Codex's sandbox or approval
-prompts, so it can install dependencies, run the generated client, and start
-`agent-browser`. `agent --dry-run` checks that the SDK is installed and that a
-sign-in is there.
+A missing key produces a dry-run warning. An `agy` sign-in belongs to the separate CLI backend.
 
-## Switching SDKs
+## Details
 
-In the CLI:
+### How long rae waits
 
-```text
-/settings then "sdk"
-```
+| SDK | What counts as silence |
+| --- | --- |
+| Copilot | No events for `copilot_silence_limit` seconds. |
+| OpenCode | No activity during a turn for `opencode_silence_limit` seconds. |
+| Hermes | No new output line for 900 seconds ends the turn. |
+| agy | No progress for 900 seconds. Identical repeated events don't count as progress. |
 
-Or edit `~/.reverse-api/config.json` directly.
+Copilot and OpenCode account for time spent waiting for your answers. An active session can run longer than the silence limit. Both use finite positive seconds.
+
+An [environment override](/docs/configuration/reference) takes priority over a saved limit. If neither value is valid, rae waits 600 seconds.
+
+### Claude settings
+
+By default rae requests no Claude Code settings layers and uses only the MCP servers it supplies. This excludes personal hooks, plugins, permission rules and project instructions from that setup. Claude Code still has its own state, such as `~/.claude.json`, and managed policy may apply.
+
+### Temporary agy browser servers
+
+For MCP agent runs, rae temporarily adds `rae-browser-<run-id>-<random-suffix>` to agy's configuration. Other agy sessions can see it. The `agent-browser` provider uses the shell instead.
+
+Afterward, rae tries to remove the entry and cached tool list under `~/.gemini/antigravity-cli/mcp`. Later agy agent runs check for abandoned entries that rae recorded.

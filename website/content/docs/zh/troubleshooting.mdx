@@ -1,0 +1,84 @@
+---
+title: 故障排查
+pageTitle: 排查 API 客户端生成失败的原因
+description: 运行失败时，从设置、浏览器、模型和输出文件入手排查。
+---
+
+运行失败时，先用 dry run 找出第一个问题。这个过程不会启动浏览器或模型。
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "List departures at https://example.com/schedule"
+```
+
+先看 `checks` 里的第一条 `error`，再看警告和 `would_run`，了解 rae 选用了哪些设置。如果要用带窗口的 Chrome，去掉 `--headless`。
+
+## 命令无法启动
+
+| 现象 | 排查方法 |
+| --- | --- |
+| 找不到命令 | 检查当前的 Python 环境和[安装步骤](/docs/installation)。如果缺少浏览器辅助工具，看看 `PATH` 里有没有 Node.js、npm 和 npx。 |
+| 没有终端 | 不带子命令运行时，输入和输出都必须连接到终端。在脚本里请指定子命令，并选择[非交互式输出格式](/docs/cli/scripted-usage)。 |
+| 无法读取设置 | 检查 `RAE_HOME`、文件权限、JSON 语法，以及策略键是否重复。修复现有文件，以保留[隔离和 sandbox 设置](/docs/configuration/reference)。 |
+| 隔离策略拒绝执行命令 | 一起检查配置文件、环境变量和命令。启用该策略后，只有[隔离模式下的 engineer 命令](/docs/configuration/isolated-runs)能生成 client。 |
+| sandbox 拒绝执行任务 | 对照 [sandbox 要求](/docs/configuration/sandbox)检查 SDK、平台、浏览器和编程语言。已有 client 使用的语言可能和当前设置不同。 |
+
+## 连不上浏览器
+
+### Chrome
+
+在运行计划里找 `chrome-mcp:auto-connect` 或 `chrome-mcp:browser-url`。使用自动连接时，即使端口可达，也要在 Chrome 弹出提示时允许连接。详见[浏览器设置](/docs/configuration/agent)。
+
+### 手动模式下的标签页加载过早
+
+查看录制工具的提示。如果可以安全地重复请求，趁标签页还在[录制窗口](/docs/modes/manual)里，重新加载页面。
+
+## 模型无法启动或停止响应
+
+| 现象 | 排查方法 |
+| --- | --- |
+| SDK 检查通过了，运行却失败了 | 确认账号有访问权限，并检查 [SDK](/docs/configuration/sdks) 的可选依赖。有些检查只确认能否找到可执行文件或密钥，密钥可能已经过期。 |
+| OpenCode 拒绝使用某个模型 | 重新打开服务商和模型选择菜单。单独检查服务器密码。如果用的是本地 Ollama，对比模型标称的上下文长度和运行时实际分配的长度。 |
+| 某轮对话没了动静 | 先检查服务和日志，再考虑调整[无响应时限](/docs/configuration/reference)。如果模型的上下文用完了，试着录制一个短一点的任务。 |
+
+## 运行结束了，但结果有缺失
+
+```bash
+reverse-api-engineer list --json
+reverse-api-engineer show --json
+```
+
+`show` 默认显示最近一次运行。要查看更早的录制内容，传入 `list` 里对应的 ID。
+
+### 找不到录制文件
+
+查看 `har_entries` 和录制文件本身。如果保存了 HAR，用对应的运行 ID 预览 [engineer 模式](/docs/modes/engineer)的运行计划。
+
+```bash
+reverse-api-engineer engineer abc123def456 --dry-run
+```
+
+`chrome-mcp` 不保存 HAR。去 `/history` 里找可以恢复的对话，或者重新录制。
+
+### 项目里没有副本
+
+先看 `script_dir`。至于 rae 什么时候还会写入 `./scripts`，详见[输出和同步规则](/docs/configuration/output)。
+
+### 有多个脚本，或没有 JSON 输出
+
+```bash
+reverse-api-engineer run abc123def456 --ls
+```
+
+用 `--file` 指定文件。要用 [check](/docs/cli/check)，请选择只向标准输出写入 JSON 的 client。
+
+### 数据不符合预期
+
+查看[报告和警告](/docs/cli/report)，确认有没有漏掉数据。因预算用尽而停止时，文件可能只写了一部分。如果网站拒绝访问，请停止操作，向网站所有者确认。
+
+### 文件里可能有敏感信息
+
+检查提示中指出的位置，分享前先删除写在文件里的敏感值。即使扫描通过，也可能漏掉个人信息。
+
+## 更多细节
+
+如果 agent 录制时出现意外异常，在进程的环境变量中设置 `RAE_DEBUG=1`。rae 会把异常堆栈打印到标准错误。报告问题前，请先删掉调试日志里的敏感信息。

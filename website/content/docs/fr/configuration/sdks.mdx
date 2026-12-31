@@ -1,0 +1,189 @@
+---
+title: Configuration des SDK
+pageTitle: Configurer les SDK et les fournisseurs d’IA
+description: Connectez rae à votre fournisseur de modèles, à votre compte ou à vos outils locaux.
+---
+
+Pour changer le service qui écrit votre client, choisissez un autre SDK. Ouvrez une session et tapez `/settings`.
+
+```bash
+reverse-api-engineer
+```
+
+Sélectionnez **sdk**, puis choisissez un [modèle](/docs/configuration/models). Pour enregistrer votre choix dans [config.json](/docs/configuration/reference), utilisez le nom en minuscules indiqué dans le tableau.
+
+| SDK | Prérequis |
+| --- | --- |
+| `claude` (par défaut) | Session Claude Code ou clé `ANTHROPIC_API_KEY` |
+| `codex` | Dépendances facultatives de Codex et session Codex |
+| `copilot` | Dépendances facultatives de Copilot et connexion à la CLI GitHub Copilot |
+| `cursor` | `CURSOR_API_KEY`, Node.js 22.13 ou version ultérieure et npm |
+| `opencode` | Serveur OpenCode local ou distant, avec Ollama en option |
+| `hermes` | Hermes Agent et une capture enregistrée |
+| `agy` | Connexion à la CLI Antigravity |
+| `antigravity` | Dépendances facultatives d’Antigravity et clé `GEMINI_API_KEY` |
+
+<Callout type="warn" title="Ce qu’un agent peut exécuter">
+En mode normal, les agents peuvent autoriser des outils, installer des dépendances et exécuter le code généré sans vous consulter. Utilisez la [sandbox](/docs/configuration/sandbox) pour limiter les commandes ou le [mode engineer isolé](/docs/configuration/isolated-runs) pour travailler avec un modèle local sans outils.
+</Callout>
+
+## Claude
+
+Connectez-vous à Claude Code ou définissez `ANTHROPIC_API_KEY`. La simulation vérifie uniquement la présence de la clé. Vous pouvez donc voir un avertissement même si vous êtes connecté.
+
+Si vous utilisez `apiKeyHelper` ou les paramètres du fournisseur dans `~/.claude/settings.json`, chargez la configuration utilisateur en dehors de la sandbox.
+
+```json
+{
+  "sdk": "claude",
+  "claude_setting_sources": ["user"]
+}
+```
+
+Chaque source de configuration est chargée en entier. Vous pouvez aussi choisir `project` et `local`. Si vous ne choisissez aucune source, rae active la compression automatique de la conversation pour la session sans modifier votre fichier.
+
+Dès que vous sélectionnez des sources, rae cesse d’imposer ce réglage. Consultez les [paramètres de compression](/docs/configuration/reference) pour connaître les variables d’environnement correspondantes.
+
+## Codex
+
+Installez `"reverse-api-engineer[codex]"` avec [uv ou pip](/docs/installation). Cette option inclut l’environnement d’exécution. Connectez-vous depuis l’application Codex ou lancez `codex login`.
+
+Par défaut, rae conserve un historique et une configuration séparés dans `~/.reverse-api/codex`. Quand c’est possible, rae crée un lien entre `auth.json` et le fichier de votre dossier Codex. Il désactive les connexions aux applications et exclut les instructions des skills. La simulation vérifie le paquet et cherche un fichier de connexion sans valider la session.
+
+Si vous utilisez le trousseau du système ou si Windows ne peut pas créer de liens symboliques, faites pointer `codex_home` vers votre dossier Codex habituel.
+
+```json
+{
+  "sdk": "codex",
+  "codex_home": "~/.codex"
+}
+```
+
+rae charge alors la configuration, les serveurs, les hooks et les instructions de ce dossier. Il lance Codex sans ses demandes d’approbation habituelles ni sa sandbox.
+
+## GitHub Copilot
+
+Installez `"reverse-api-engineer[copilot]"`, configurez la CLI GitHub Copilot et connectez-vous. La simulation cherche `GITHUB_COPILOT_TOKEN`. Copilot indique un coût estimé nul pour l’utilisation couverte par un abonnement.
+
+## Cursor
+
+Définissez `CURSOR_API_KEY` et installez Node.js 22.13 ou une version ultérieure avec npm. La passerelle installe au besoin les dépendances du SDK dans `bridges/cursor/node_modules` au sein du paquet Python.
+
+Cursor ouvre les nouvelles sessions dans le dossier du client. À la reprise, il conserve l’espace de travail d’origine.
+Avec le masquage, Cursor ignore vos paramètres et serveurs MCP sauf si vous indiquez des sources dans `cursor_setting_sources`.
+Sous Windows ou dans `/tmp`, le modèle peut voir la sortie des commandes sans masquage.
+
+| Paramètre | Sources de configuration chargées par Cursor |
+| --- | --- |
+| `cursor_web_search: true` sans masquage | Projet, utilisateur, plugins et équipe |
+| `cursor_web_search: false` sans masquage | Projet et utilisateur |
+| `cursor_setting_sources` non vide | Les sources indiquées, qui priment sur `cursor_web_search` |
+
+Le choix des sources ne garantit pas la disponibilité d’un outil de recherche donné.
+
+## OpenCode
+
+rae cherche d’abord un serveur OpenCode. Choisissez comment le lancer.
+
+<Tabs items={['Démarrer en local', 'Utiliser un serveur existant']}>
+  <Tab value="Démarrer en local">
+    Sélectionnez `opencode` et installez Node.js 20 ou une version ultérieure. Au besoin, rae démarre un serveur via npx avec `@opencode/cli@2.6.6` par défaut. Aucune installation globale n’est nécessaire.
+
+    Le serveur géré par rae utilise son propre mot de passe et s’arrête quand vous quittez normalement la session.
+  </Tab>
+  <Tab value="Utiliser un serveur existant">
+    Désactivez le démarrage automatique et indiquez l’adresse de votre serveur.
+
+    ```json
+    {
+      "sdk": "opencode",
+      "opencode_base_url": "https://opencode.example.com",
+      "opencode_auto_start": false
+    }
+    ```
+
+    Définissez `OPENCODE_PASSWORD` avec le mot de passe du serveur. Le nom d’utilisateur est `opencode`. Configurez l’accès au fournisseur sur le serveur, séparément de l’authentification au serveur.
+
+    Si vous utilisez un serveur distant, c’est sur ce serveur que s’exécutent les outils de l’agent pour les fichiers, le shell et le navigateur. Choisissez un service auquel vous pouvez confier vos données. Rendez les dossiers d’enregistrement et de sortie accessibles aux mêmes chemins sur les deux machines.
+  </Tab>
+</Tabs>
+
+Un avertissement concernant `OPENCODE_API_KEY` pendant la simulation est indépendant du mot de passe du serveur. rae refuse OpenCode 1 et affiche un avertissement pour les anciennes versions de la branche 2, les versions majeures ultérieures et les versions inconnues.
+
+### Utiliser Ollama via OpenCode
+
+Pour utiliser OpenCode en local, installez Ollama et téléchargez vous-même le modèle.
+
+```bash
+ollama pull qwen3-coder:30b
+```
+
+Choisissez `ollama` dans la liste des fournisseurs ou indiquez directement le modèle installé.
+
+```json
+{
+  "sdk": "opencode",
+  "opencode_provider": "ollama",
+  "opencode_model": "qwen3-coder:30b"
+}
+```
+
+Le menu affiche les modèles installés capables d’appeler des outils et dont la fenêtre de contexte atteint au moins 65 536 tokens. rae vérifie aussi la taille réellement allouée si elle est connue. Si elle est insuffisante, augmentez la taille du contexte dans Ollama.
+
+| Configuration | Fonctionnement |
+| --- | --- |
+| Serveur local géré par rae | Si l’option est activée et qu’Ollama est installé, rae peut lancer `ollama serve` sur une adresse HTTP locale. Il transmet directement à OpenCode l’adresse vérifiée et les paramètres du modèle. |
+| Serveur géré séparément | Votre serveur doit déjà proposer le modèle choisi. |
+| OpenCode distant | Le serveur utilise son propre catalogue et son propre service Ollama. rae ne peut pas vérifier la taille réelle du contexte de ce service. |
+
+Avec Ollama via OpenCode, l’agent conserve ses outils et son accès aux données brutes.
+
+## Hermes
+
+Choisissez `hermes` pour [créer un client à partir d’un enregistrement](/docs/modes/engineer). Hermes ne pilote pas de navigateur en mode agent. Faites une capture manuelle ou utilisez un autre SDK avec un navigateur qui enregistre un HAR.
+
+Installez [Hermes Agent](https://hermes-agent.nousresearch.com/docs) v2026.9.21 ou une version ultérieure pour recevoir le JSON en continu. En cas d’erreur de configuration, le message renvoie aux programmes d’installation officiels pour [le shell](https://hermes-agent.nousresearch.com/install.sh) et [Windows PowerShell](https://hermes-agent.nousresearch.com/install.ps1). Définissez `RAE_HERMES_BIN` si l’exécutable est hors du `PATH`.
+
+Hermes utilise sa propre session, son modèle, son fournisseur et sa limite de tours. Vous pouvez modifier ces trois derniers paramètres dans [config.json](/docs/configuration/reference). rae demande à Hermes d’ignorer les règles de l’espace de travail et estime le coût à partir des tokens déclarés. Il compte zéro pour les tarifs inconnus.
+
+## CLI Antigravity
+
+Installez la CLI de Google et sélectionnez `agy`. Utilisez ces commandes pour vous connecter et lister les modèles.
+
+```bash
+agy login
+agy models
+```
+
+Ce backend utilise la formule de votre compte, indique un coût estimé nul et approuve automatiquement les outils.
+
+## SDK Antigravity
+
+Pour utiliser l’API Gemini, installez `"reverse-api-engineer[antigravity]"`, définissez `GEMINI_API_KEY` et sélectionnez `antigravity`. Pour les tâches en mode agent ou engineer, réglez `antigravity_model` et, si vous le souhaitez, `antigravity_thinking_level`.
+
+Si la clé manque, la simulation affiche un avertissement. La connexion à `agy` ne vaut que pour la CLI, qui utilise un autre backend.
+
+## Précisions
+
+### Combien de temps rae attend-il ?
+
+| SDK | Critère d’inactivité |
+| --- | --- |
+| Copilot | Aucun événement pendant `copilot_silence_limit` secondes. |
+| OpenCode | Aucune activité pendant `opencode_silence_limit` secondes au cours d’un tour. |
+| Hermes | Le tour prend fin après 900 secondes sans nouvelle ligne de sortie. |
+| agy | Aucune progression pendant 900 secondes. La répétition d’événements identiques ne compte pas comme une progression. |
+
+Copilot et OpenCode tiennent compte du temps passé à attendre vos réponses. Une session active peut durer plus longtemps que le délai d’inactivité. Dans les deux cas, indiquez un nombre fini de secondes strictement supérieur à zéro.
+
+Une [variable d’environnement](/docs/configuration/reference) prime sur le délai enregistré. Si aucune des deux valeurs n’est valide, rae attend 600 secondes.
+
+### Paramètres de Claude
+
+Par défaut, rae ne charge aucune source de configuration de Claude Code et utilise uniquement les serveurs MCP qu’il fournit. Les hooks personnels, les plugins, les règles de permissions et les instructions du projet sont donc exclus de cette configuration. Claude Code conserve son propre état, notamment dans `~/.claude.json`, et les règles imposées par l’administrateur peuvent s’appliquer.
+
+### Serveurs de navigateur temporaires pour agy
+
+Pour les exécutions en mode agent avec MCP, rae ajoute temporairement `rae-browser-<run-id>-<random-suffix>` à la configuration d’agy. Les autres sessions agy peuvent voir cette entrée. Le fournisseur `agent-browser` passe par le shell.
+
+Ensuite, rae tente de supprimer l’entrée et la liste des outils en cache dans `~/.gemini/antigravity-cli/mcp`. Lors des exécutions suivantes en mode agent avec agy, rae recherche les entrées qu’il a enregistrées et qui n’ont pas été supprimées.

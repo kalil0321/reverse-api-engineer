@@ -1,104 +1,88 @@
 ---
 title: Quick start
-description: From a fresh install to a working API client in under five minutes.
+pageTitle: Turn a Website into an API in Minutes
+description: From an empty terminal to a client you can run.
 ---
+
+You need [rae installed](/docs/installation), Google Chrome, and an agent to do the work. By default rae uses Claude, with your Claude Code sign-in or an `ANTHROPIC_API_KEY`.
 
 <Steps>
   <Step>
-    ### Launch the CLI
+    ### Open rae
 
     ```bash
     reverse-api-engineer
     ```
 
-    You land in a full-screen session: the conversation above, an input bar
-    fixed at the bottom. Type `/` for the commands, and cycle between modes
-    with **`Shift+Tab`**:
-
-    - **agent**: autonomous AI browser agent (default)
-    - **manual**: browser capture + AI generation (you drive)
-    - **engineer**: re-process an existing capture
+    The conversation is above, the input bar below. Type `/` to see the commands.
   </Step>
-
   <Step>
-    ### Run your first manual capture
+    ### Ask for something
 
-    <Callout type="info">
-      Manual mode needs the Playwright browser stack from the optional `[manual]`
-      extra: `uv tool install "reverse-api-engineer[manual]"` (or add `[manual]`
-      to your `pip install`) followed by `playwright install chromium`. Agent
-      mode needs neither.
-    </Callout>
+    Press `Shift+Tab` once to go from agent to **manual** mode, where you do the browsing. Then type what you want:
 
-    Press **`Shift+Tab`** once to switch from agent mode to manual mode, then
-    type a goal: what you want from the site.
-
-    ```bash
-    > fetch all apple jobs from their careers page
+    ```text
+    all the open jobs, with title, team and location
     ```
 
-    The CLI opens a Chromium window. You browse, click, scroll, search:
-    whatever exercises the requests you care about. Close the window when
-    done. The AI takes over: it reads the HAR file, identifies the API
-    surface, and emits a typed client in your configured output language
-    (Python by default).
+    The first time, rae asks which browser to use. Choose `rae` for a separate Chrome that keeps its own sign-ins.
+  </Step>
+  <Step>
+    ### Browse as usual
+
+    Chrome opens on a page that asks which site you want.
 
     <Demo
-      src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-engineer.gif"
-      alt="Manual mode capture and generation"
-      caption="Manual mode: you browse, the AI writes the client."
+      src="/docs-media/start-page.png"
+      alt="The page that asks which site you want to turn into an API"
+      caption="The page rae opens in Chrome."
     />
+
+    Type its address, then do what you would do by hand: search, open the next page, look at one item. rae records the requests behind each step.
+
+    Close the window when you are done.
   </Step>
-
   <Step>
-    ### Read the output
+    ### Get your client
 
-    With the default Python output, generated scripts are saved in two places:
+    rae reads the recording, writes the client and tries it. The answer ends with the folder it is in. With Python, the default, it looks like this:
 
     <Files>
-      <Folder name="~/.reverse-api/runs/scripts/{run_id}" defaultOpen>
+      <Folder name="scripts/open_jobs" defaultOpen>
         <File name="api_client.py" />
-        <File name="example_usage.py" />
-        <File name="README.md" />
-      </Folder>
-      <Folder name="./scripts/apple_jobs_api" defaultOpen>
-        <File name="api_client.py" />
-        <File name="example_usage.py" />
         <File name="README.md" />
       </Folder>
     </Files>
 
-    The first is canonical (permanent, indexed by `run_id`). The second is a
-    local copy with a readable name, dropped right next to your project.
+    Something missing? Say so in the same conversation: "add the salary", "only jobs in Paris".
   </Step>
-
   <Step>
-    ### Run the generated client
+    ### Run it
 
-    With the default output, the generated script is plain Python. Run it like
-    any other:
-
-    ```bash
-    python scripts/apple_jobs_api/example_usage.py
-    ```
-
-    Or programmatically, via the CLI runner:
+    `/history` gives the ID of each run. Use it from any folder:
 
     ```bash
-    reverse-api-engineer run <run_id> --file api_client.py \
-      --json --auto-install
+    reverse-api-engineer run abc123def456
     ```
 
-    The CLI runner also dispatches JavaScript, TypeScript, Go, Java, C#, PHP,
-    Ruby, and C clients through their installed toolchains. See
-    [Output language & sync](/docs/configuration/output).
+    The code is yours: import it, commit it, change it.
   </Step>
 </Steps>
 
-## Next steps
+## Let an agent browse instead
+
+In **agent** mode, rae browses for you. Without a window, it needs no setup beyond Node.js:
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "All the open jobs, with title, team and location"
+```
+
+## Next
 
 <Cards>
-  <Card title="Modes in depth" href="/docs/modes/manual" description="When to use Agent, Manual, or Engineer." />
-  <Card title="Configure your model" href="/docs/configuration/models" description="Choose the model for your selected SDK." />
-  <Card title="Scripted usage" href="/docs/cli/scripted-usage" description="Run from another agent with --json output." />
+  <Card title="Agent mode" href="/docs/modes/agent" description="Get a good result from one sentence." />
+  <Card title="Manual mode" href="/docs/modes/manual" description="Sites with a sign-in, or a precise path." />
+  <Card title="Choose your agent" href="/docs/configuration/sdks" description="Claude, Codex, Cursor, OpenCode and others." />
+  <Card title="Use it in scripts" href="/docs/cli/scripted-usage" description="JSON in, JSON out." />
 </Cards>

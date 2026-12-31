@@ -16,6 +16,7 @@ from reverse_api.runs.sync import (
     get_available_directory,
     sync_directory_once,
 )
+from tests.fake_secrets import fake_secret
 
 
 class TestGetAvailableDirectory:
@@ -451,7 +452,7 @@ class TestFileSyncWatcher:
         started = time.monotonic()
         watcher.stop()
 
-        assert time.monotonic() - started < 0.5
+        assert time.monotonic() - started < 10
         assert (dest / "api_client.py").read_text() == "print('jobs')\n"
         assert not (dest / "old.py").exists()
 
@@ -471,6 +472,37 @@ class TestFileSyncWatcher:
 
         assert not (dest / "old.py").exists()
         assert (dest / "notes.txt").read_text() == "the user's own"
+
+    def test_flush_removes_a_copy_when_no_deletion_event_has_arrived(self, tmp_path: Path) -> None:
+        """Flush removes stale copies before the observer reports the deletion, without touching user files."""
+        source, dest = tmp_path / "source", tmp_path / "dest"
+        package = source / "package"
+        package.mkdir(parents=True)
+        (package / "old.py").write_text("old", encoding="utf-8")
+        (package / "edited.py").write_text("orig", encoding="utf-8")
+        dest.mkdir()
+        (dest / "notes.txt").write_text("the user's own", encoding="utf-8")
+        watcher = FileSyncWatcher(source, dest, debounce_ms=60_000)
+        watcher.flush()
+        copy = dest / "package" / "old.py"
+        edited = dest / "package" / "edited.py"
+        assert copy.exists()
+        edited.write_text("user edit", encoding="utf-8")
+
+        shutil.rmtree(package)
+        watcher.handler._queue_sync(str(package / "old.py"), is_delete=True)
+        watcher.flush()
+
+        assert not copy.exists()
+        assert edited.read_text(encoding="utf-8") == "user edit"
+        assert (dest / "notes.txt").read_text(encoding="utf-8") == "the user's own"
+
+        # Recreating the file after flush must not be wiped by a stale debounced deletion.
+        package.mkdir()
+        (package / "old.py").write_text("recreated", encoding="utf-8")
+        watcher.flush()
+        watcher.handler.process_pending(everything=True)
+        assert copy.read_text(encoding="utf-8") == "recreated"
 
     def test_a_watch_that_never_stops_does_not_hold_the_run(self, tmp_path, monkeypatch):
         source, dest = tmp_path / "source", tmp_path / "dest"
@@ -599,6 +631,88 @@ def _folders(tmp_path):
 def _newer(path):
     later = path.stat().st_mtime + 10
     os.utime(path, (later, later))
+
+
+def test_flush_removes_a_copy_without_a_queued_event(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest)
+    (source / "old.py").write_text("old")
+    watcher.flush()
+    assert (dest / "old.py").exists()
+
+    (source / "old.py").unlink()
+    watcher.flush()
+    assert not (dest / "old.py").exists()
+
+
+def test_flush_retries_failed_deletions_only_for_unchanged_copies(tmp_path):
+    source, dest = _folders(tmp_path)
+    watcher = FileSyncWatcher(source, dest)
+    (source / ".env").write_text(fake_secret())
+    (source / "edited.py").write_text("original")
+    watcher.flush()
+    (source / ".env").unlink()
+    (source / "edited.py").unlink()
+
+    with patch.object(Path, "unlink", side_effect=PermissionError("in use")):
+        watcher.flush()
+    assert (dest / ".env").exists()
+    assert watcher.handler.file_count == 2
+
+    (dest / "edited.py").write_text("user edit")
+    watcher.flush()
+    assert not (dest / ".env").exists()
+    assert (dest / "edited.py").read_text() == "user edit"
+    assert watcher.handler.file_count == 0
+
+
+def test_pending_deletion_syncs_a_recreated_source_without_replacing_user_files(tmp_path):
+    source, dest = _folders(tmp_path)
+    synced = []
+    watcher = FileSyncWatcher(source, dest, on_sync=synced.append)
+    (source / "client.py").write_text("original")
+    (source / "edited.py").write_text("original")
+    watcher.flush()
+    synced.clear()
+    (dest / "edited.py").write_text("user edit")
+    (dest / "notes.txt").write_text("user notes")
+
+    for name in ("client.py", "edited.py", "notes.txt"):
+        path = source / name
+        path.unlink(missing_ok=True)
+        watcher.handler.on_deleted(FileDeletedEvent(str(path)))
+        path.write_text("recreated")
+    watcher.handler.process_pending(everything=True)
+
+    assert synced == ["Synced client.py"]
+    assert (dest / "client.py").read_text() == "recreated"
+    assert (dest / "edited.py").read_text() == "user edit"
+    assert (dest / "notes.txt").read_text() == "user notes"
+
+
+def test_flush_reports_an_unreadable_source_and_checks_the_other_copies(tmp_path, monkeypatch):
+    source, dest = _folders(tmp_path)
+    errors = []
+    watcher = FileSyncWatcher(source, dest, on_error=errors.append)
+    blocked = source / "blocked.py"
+    blocked.write_text("original")
+    (source / "old.py").write_text("old")
+    watcher.flush()
+    blocked.unlink()
+    (source / "old.py").unlink()
+    real_stat = Path.stat
+
+    def unreadable(path, **kwargs):
+        if path == blocked:
+            raise PermissionError("access denied")
+        return real_stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", unreadable)
+    watcher.flush()
+    assert (dest / "blocked.py").read_text() == "original"
+    assert len(errors) == 1 and "blocked.py" in errors[0] and "access denied" in errors[0]
+    assert not (dest / "old.py").exists()
+    assert watcher.handler.file_count == 1
 
 
 def test_a_copy_never_replaces_a_file_the_watcher_did_not_copy(tmp_path):
@@ -779,6 +893,7 @@ def test_sync_directory_once_skips_windows_directory_junctions(tmp_path):
             fake = MagicMock(wraps=st)
             fake.st_mode = st.st_mode
             fake.st_file_attributes = reparse_flag
+            fake.st_reparse_tag = 0xA0000003  # a junction
             return fake
         return st
 

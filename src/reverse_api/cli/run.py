@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +37,6 @@ def _setup_terminal_venv(venv: SharedVenv, requirements: Path) -> None:
 def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
     """Run a non-Python generated client with its language's toolchain and exit."""
     import shutil
-    import subprocess
 
     from ..runs.clients import build_script_commands
     from ..system.processes import resolve_windows_command
@@ -60,6 +61,17 @@ def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
     raise SystemExit(returncode)
 
 
+def _start(cmd: list[str], folder: Path, deadline: float | None) -> subprocess.CompletedProcess[bytes]:
+    from ..system.processes import run_within
+
+    if deadline is None:
+        return subprocess.run(cmd, cwd=str(folder), capture_output=True, env=client_env())
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(cmd, 0)
+    return run_within(cmd, remaining, cwd=str(folder), env=client_env())
+
+
 def _run_script_machine_payload(
     *,
     identifier: str,
@@ -68,10 +80,11 @@ def _run_script_machine_payload(
     list_scripts: bool,
     auto_install: bool,
     emit_event: CliEventEmitter,
+    seconds: float | None = None,
+    prefer_recorded: bool = False,
 ) -> dict:
-    """Run or list generated scripts without prompts and with JSON-safe stdout."""
+    """Run or list generated scripts without prompts and with JSON-safe stdout. A client still running after ``seconds`` is stopped."""
     import shutil
-    import subprocess
 
     from ..system.processes import decode_process_output
 
@@ -82,6 +95,10 @@ def _run_script_machine_payload(
     try:
         run = resolve_run(identifier, context.session_manager, interactive=False)
         run_id = run["run_id"]
+        if not list_scripts and (ctx := click.get_current_context(silent=True)):
+            from ..runs.files import working
+
+            ctx.with_resource(working(run_id))
         output_dir = context.config_manager.get("output_dir")
         scripts = discover_scripts(run_id, output_dir, run_metadata=run)
         emit_event("run_resolved", run_id=run_id, script_count=len(scripts))
@@ -103,6 +120,8 @@ def _run_script_machine_payload(
                 returncode=0,
             )
 
+        if prefer_recorded and file_name is None and (recorded := run.get("paths", {}).get("script_path")):
+            file_name = Path(recorded).name
         try:
             chosen = choose_script(scripts, file_name, run_id)
         except ScriptChoiceError as e:
@@ -153,10 +172,11 @@ def _run_script_machine_payload(
                         error=str(e),
                         error_kind_hint="config_invalid",
                     )
+            deadline = time.monotonic() + seconds if seconds is not None else None
             binary_result = None
             for cmd in steps:
                 emit_event("process_started", run_id=run_id, script_path=str(script))
-                binary_result = subprocess.run(cmd, cwd=str(script.parent), capture_output=True, env=client_env())
+                binary_result = _start(cmd, script.parent, deadline)
                 if binary_result.returncode != 0:
                     break
             assert binary_result is not None, "build_script_commands returned no execution steps"
@@ -183,13 +203,11 @@ def _run_script_machine_payload(
             venv.install("-r", str(requirements), step="requirements")
             emit_event("requirements_install_completed", run_id=run_id, path=str(requirements))
 
+        deadline = time.monotonic() + seconds if seconds is not None else None
         cmd = [str(venv.python), str(script), *script_args]
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
-            captured = subprocess.run(
-                cmd, capture_output=True, cwd=str(script.parent),
-                env=client_env(),
-            )
+            captured = _start(cmd, script.parent, deadline)
             return subprocess.CompletedProcess(
                 captured.args, captured.returncode,
                 decode_process_output(captured.stdout, utf8_stream=True),
@@ -249,6 +267,19 @@ def _run_script_machine_payload(
             stderr=result.stderr or "",
             scripts=scripts,
         )
+    except subprocess.TimeoutExpired as e:
+        ended = _build_run_payload(
+            identifier=identifier,
+            run_id=run_id,
+            script_path=str(script),
+            script_args=script_args,
+            returncode=124,
+            stdout=decode_process_output(e.output),
+            stderr=decode_process_output(e.stderr),
+            scripts=scripts,
+            error=f"the client was still running after {seconds or e.timeout:g} s",
+        )
+        return {**ended, "timed_out": True}
     except click.ClickException as e:
         return _build_run_payload(
             identifier=identifier,
@@ -302,8 +333,6 @@ def run(
     json_stream: bool,
 ) -> None:
     """`rae run`: picks a run's script, prepares its environment and runs it, for the terminal or as JSON."""
-    import subprocess
-    import sys
 
     from rich.table import Table
     from rich.text import Text
@@ -335,6 +364,10 @@ def run(
     # Resolve which run
     run = resolve_run(identifier, context.session_manager, interactive=not no_interactive)
     run_id = run["run_id"]
+    if not list_scripts:
+        from ..runs.files import working
+
+        ctx.with_resource(working(run_id))
     output_dir = context.config_manager.get("output_dir")
 
     # Discover scripts (prefer stored path from run metadata, fall back to output_dir)

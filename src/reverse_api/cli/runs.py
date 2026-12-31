@@ -60,6 +60,6 @@ def resume_run(run_id: str, max_cost: float | None = None) -> dict[str, Any] | N
         )
         return result
     resumed: dict[str, Any] | None = run_engineer(
-        run_id, model=model, output_dir=output_dir, output_mode=session.get("output_mode") or "client", resume=run, max_cost=max_cost
+        run_id, model=model, output_dir=output_dir, resume=run, max_cost=max_cost
     )
     return resumed

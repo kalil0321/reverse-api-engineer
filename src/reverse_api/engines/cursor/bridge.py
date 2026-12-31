@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from ...system.processes import resolve_windows_command
+from ...system.processes import resolve_windows_command, run_setup
 
 BRIDGE_DIR = Path(__file__).resolve().parents[2] / "bridges" / "cursor"
 
@@ -73,16 +73,7 @@ def ensure_cursor_bridge_deps() -> str | None:
     if not npm:
         return "npm not found in PATH (required to install @cursor/sdk for sdk=cursor)"
     try:
-        subprocess.run(
-            resolve_windows_command([npm, "install", "--no-fund", "--no-audit"]),
-            cwd=str(BRIDGE_DIR),
-            check=True,
-            timeout=600,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        run_setup(resolve_windows_command([npm, "install", "--no-fund", "--no-audit"]), timeout=600, cwd=str(BRIDGE_DIR)).check_returncode()
     except subprocess.CalledProcessError as e:
         tail = (e.stderr or e.stdout or "")[-2000:]
         return f"npm install in bridges/cursor failed: {tail or e}"

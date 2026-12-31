@@ -6,15 +6,12 @@ import atexit
 import os
 import re
 import shutil
-import signal
 import subprocess
-import sys
 import threading
-import time
 from collections.abc import Mapping
 from urllib.parse import urlparse
 
-from ...system.processes import resolve_windows_command
+from ...system.processes import NEW_PROCESS_GROUP, resolve_windows_command, stop_started_tree
 from .settings import OpenCodeSetupError, opencode_npx_package
 from .urls import LOOPBACK_HOSTS, display_url
 
@@ -39,6 +36,11 @@ def opencode_password(base_url: str | None = None) -> str:
         if value:
             return value
     return ""
+
+
+def manages(base_url: str) -> bool:
+    """Whether the server at this address is the one rae started, still running."""
+    return _PROCESS is not None and _PROCESS_URL == base_url and _PROCESS.poll() is None
 
 
 def _server_address(base_url: str) -> tuple[str, int]:
@@ -103,7 +105,7 @@ def _start_managed_server(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=child_env,
-                start_new_session=True,
+                **NEW_PROCESS_GROUP,
             )
         except OSError as e:
             raise OpenCodeSetupError(f"Could not start `{package}` through npx: {e}") from e
@@ -144,70 +146,5 @@ def stop_managed_opencode_server() -> None:
 
     if process is None:
         return
-    if sys.platform == "win32":
-        _stop_windows_tree(process)
-        return
-    # npx -> node -> opencode: the launcher can exit and leave the server listening. It was started in a session of
-    # its own, so its process group holds the whole tree, whether the launcher is still there or not.
-    if process.poll() is None:
-        try:
-            process.terminate()
-        except OSError:
-            pass
-    _stop_group(process.pid)
-    if process.poll() is None:
-        try:
-            process.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=3)
-
-
-def _stop_windows_tree(process: subprocess.Popen[bytes]) -> None:
-    if process.poll() is not None:
-        return
-    # npx.cmd -> node -> opencode: terminating only the launcher leaves
-    # the server listening. Kill its tree while the parent PID still exists.
-    taskkill = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
-    try:
-        result = subprocess.run(
-            [taskkill, "/PID", str(process.pid), "/T", "/F"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=5, check=False,
-        )
-        if result.returncode == 0:
-            process.wait(timeout=3)
-            return
-    except (OSError, subprocess.TimeoutExpired):
-        pass  # Best-effort parent cleanup if taskkill is unavailable.
-    try:
-        process.terminate()
-    except OSError:
-        return
-    try:
-        process.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=3)
-
-
-def _stop_group(pid: object, grace: float = 3.0) -> None:
-    """SIGTERM to a process group, then SIGKILL once the grace period ends with any of its members left."""
-    # Only a real child's id: process group 1 is everything the init process leads.
-    if not isinstance(pid, int) or pid <= 1 or not hasattr(os, "killpg"):
-        return
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except OSError:
-        return  # no such group: everything in it already exited
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        try:
-            os.killpg(pid, 0)
-        except OSError:
-            return
-        time.sleep(0.05)
-    try:
-        os.killpg(pid, signal.SIGKILL)
-    except OSError:
-        pass
+    # npx -> node -> opencode: the launcher can exit and leave the server listening.
+    stop_started_tree(process)

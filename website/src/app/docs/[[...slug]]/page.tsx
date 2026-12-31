@@ -13,6 +13,7 @@ import {
   flattenTree,
 } from '@/lib/docs';
 import { getDocsMdxComponents } from '@/components/docs/mdx-components';
+import { docsRoot, inLanguage, languageCodes, languages } from '@/lib/languages';
 import { JsonLd } from '@/components/json-ld';
 import { appName, siteUrl } from '@/lib/shared';
 
@@ -43,16 +44,18 @@ export default async function Page({ params }: PageProps) {
   const page = getDocPage(slug);
   if (!page) notFound();
 
-  const tree = getDocTree();
+  const words = languages[page.language];
+  const root = docsRoot(page.language);
+  const tree = getDocTree(page.language);
   const flat = flattenTree(tree);
   const idx = flat.findIndex((p) => p.url === page.url);
   const prev = idx > 0 ? flat[idx - 1] : null;
   const next = idx >= 0 && idx < flat.length - 1 ? flat[idx + 1] : null;
 
   const breadcrumbItems = [
-    { name: 'Docs', url: new URL('/docs', siteUrl).toString() },
+    { name: 'Docs', url: new URL(root, siteUrl).toString() },
     ...page.slug.map((seg, i) => {
-      const segUrl = `/docs/${page.slug.slice(0, i + 1).join('/')}`;
+      const segUrl = `${root}/${page.slug.slice(0, i + 1).join('/')}`;
       const node = flat.find((p) => p.url === segUrl);
       return {
         name: node?.title ?? seg,
@@ -72,7 +75,7 @@ export default async function Page({ params }: PageProps) {
   };
 
   return (
-    <article className="max-w-[740px] mx-auto flex flex-col">
+    <article lang={page.language} className="max-w-[740px] mx-auto flex flex-col">
       {page.slug.length > 0 ? <JsonLd data={breadcrumbJsonLd} /> : null}
       {/* Header — title + description, tight rhythm before the body */}
       <header className="pb-4">
@@ -88,10 +91,13 @@ export default async function Page({ params }: PageProps) {
 
       {/* MDX body — all styling on the MDX components themselves.
           `.mdx` scope only handles rehype-pretty-code emissions + Shiki. */}
-      <div className="mdx">
+      {page.translated ? null : (
+        <p className="mb-2 rounded-lg border border-ink/10 px-4 py-2.5 text-sm text-ink-soft">{words.untranslated}</p>
+      )}
+      <div className="mdx" lang={page.translated ? undefined : 'en'}>
         <MDXRemote
           source={page.content}
-          components={getDocsMdxComponents()}
+          components={getDocsMdxComponents(page.language)}
           options={mdxOptions}
         />
       </div>
@@ -109,7 +115,7 @@ export default async function Page({ params }: PageProps) {
             >
               <span className="flex items-center gap-1.5 font-mono text-[0.65rem] uppercase tracking-widest text-ink-soft">
                 <ArrowLeftIcon className="size-3 transition-transform duration-200 group-hover:-translate-x-1 group-hover:text-fd-primary" />
-                Previous
+                {words.previous}
               </span>
               <span className="mt-1 block font-display text-lg text-ink tracking-tight group-hover:text-fd-primary transition-colors">
                 {prev.title}
@@ -125,7 +131,7 @@ export default async function Page({ params }: PageProps) {
               style={{ textDecoration: 'none', color: 'inherit' }}
             >
               <span className="flex items-center justify-end gap-1.5 font-mono text-[0.65rem] uppercase tracking-widest text-ink-soft">
-                Next
+                {words.next}
                 <ArrowRightIcon className="size-3 transition-transform duration-200 group-hover:translate-x-1 group-hover:text-fd-primary" />
               </span>
               <span className="mt-1 block font-display text-lg text-ink tracking-tight group-hover:text-fd-primary transition-colors">
@@ -142,29 +148,41 @@ export default async function Page({ params }: PageProps) {
 }
 
 export function generateStaticParams() {
-  return getAllDocPages().map((p) => ({ slug: p.slug.length === 0 ? undefined : p.slug }));
+  return getAllDocPages().map(({ language, slug }) => {
+    const segments = language === 'en' ? slug : [language, ...slug];
+    return { slug: segments.length === 0 ? undefined : segments };
+  });
 }
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
   const { slug } = await params;
   const page = getDocPage(slug);
   if (!page) return {};
+  const pageTitle = page.frontmatter.pageTitle ?? page.frontmatter.title;
+  const title = pageTitle.includes(appName) ? pageTitle : `${pageTitle} · ${appName}`;
   return {
-    title: page.frontmatter.title,
+    title: { absolute: title },
     description: page.frontmatter.description,
     alternates: {
-      canonical: page.url,
+      // The English text under another address is a copy, not a page of its own.
+      canonical: page.translated ? page.url : inLanguage(page.url, 'en'),
+      languages: Object.fromEntries(
+        languageCodes
+          .map((l) => getDocPage(l === 'en' ? page.slug : [l, ...page.slug]))
+          .filter((p) => p?.translated)
+          .map((p) => [p!.language, p!.url]),
+      ),
     },
     openGraph: {
       type: 'article',
       siteName: appName,
-      title: `${page.frontmatter.title} · ${appName}`,
+      title,
       description: page.frontmatter.description,
       url: page.url,
     },
     twitter: {
       card: 'summary',
-      title: `${page.frontmatter.title} · ${appName}`,
+      title,
       description: page.frontmatter.description,
     },
   };

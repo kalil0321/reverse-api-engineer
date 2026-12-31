@@ -7,7 +7,10 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from ..browser.chrome import INVALID_BROWSER_URL, is_browser_url
+from ..engines import effort
 from ..engines import models as model_choices
+from ..inputs import setting_problem
 from ..runs import context
 from . import settings
 from .state import Picker
@@ -37,14 +40,18 @@ class Preferences:
         cfg, kind, label = context.config_manager, settings.KINDS[key], settings.LABELS[key]
 
         def picked(value: str | None) -> None:
-            if value is not None:
-                # "" clears the setting, not sets it: the default folder, the Hermes or agy default model, auto-connect.
-                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url")
+            if key == "chrome_browser_url" and value and not is_browser_url(value):
+                self.session.view.notice(f"not saved: {INVALID_BROWSER_URL}")
+            elif value and (problem := setting_problem(key, value)):
+                self.session.view.notice(f"not saved: {label} {problem}")
+            elif value is not None:
+                # "" clears the setting, not sets it: the default folder or app, the Hermes or agy default model, auto-connect.
+                cleared = ("output_dir", "hermes_model", "agy_model", "chrome_browser_url", "editor")
                 self.save_setting(key, None if key in cleared and not value else value)
             self.open_settings(key)
 
         if kind == "toggle":
-            self.save_setting(key, not cfg.get(key, True))
+            self.save_setting(key, settings.shown(cfg, key) != "on")
             self.open_settings(key)
         elif kind == "choice":
             from ..ui.terminal import get_model_choices
@@ -75,12 +82,17 @@ class Preferences:
         """Saves a setting, or the config ``values`` behind it, and notes the change in the conversation."""
         cfg = context.config_manager
         values = values or {key: value}
-        if all(cfg.get(k) == v for k, v in values.items()):
-            return
         old = settings.shown(cfg, key)
+        if key == "hide_credentials":
+            from ..privacy import run as privacy
+
+            privacy.choose(False)  # from here on the setting decides, not --show-credentials
+        elif key not in effort.SETTINGS.values() and all(cfg.get(k) == v for k, v in values.items()):
+            return
         cfg.update(values)
         self.reload_settings()
-        self.session.view.event(settings.LABELS[key], old, settings.shown(cfg, key), "from the next run" if self.session.st.run_open else "")
+        later = self.session.st.run_open and key != "editor"
+        self.session.view.event(settings.LABELS[key], old, settings.shown(cfg, key), "from the next run" if later else "")
         if key in ("claude_code_model", "sdk"):
             self.session.menus.fit_effort()
         if key == "agent_provider" and value in settings.NOTES:
@@ -229,13 +241,13 @@ class Preferences:
 
             def picked(model: str | None) -> None:
                 if model is not None:
-                    values: dict[str, Any] = {"codex_model": model or None}
                     chosen = next((m for m in models if (m.model == model if model else m.is_default)), None)
-                    effort = cfg.get("codex_effort")
-                    if effort and chosen is not None and effort not in [e for e, _ in chosen.efforts]:
-                        values["codex_effort"] = None  # an effort the new model does not offer
-                        self.session.view.notice(f"codex effort back to default · {chosen.model} offers no {effort}")
-                    self.save_setting("codex_model", model or None, values)
+                    level = cfg.get("codex_effort")
+                    if level and chosen is not None and level not in [e for e, _ in chosen.efforts]:
+                        effort.choose("codex", None)
+                        self.session.st.codex_effort = None
+                        self.session.view.notice(f"codex effort back to default · {chosen.model} offers no {level}")
+                    self.save_setting("codex_model", model or None)
                 self.open_settings("codex_model")
 
             index = next((i for i, (value, _, _) in enumerate(items) if value == current), 0)

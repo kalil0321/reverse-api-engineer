@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +61,8 @@ class TurnFailed(RuntimeError):
 class AntigravityEngineer(BaseEngineer):
     """Uses the Google Antigravity Python SDK (``google-antigravity``) to analyze HAR files and generate API clients."""
 
+    masks_commands = sys.platform != "win32"
+
     ask_user = (
         "You have access to the ask_user_question tool to ask clarifying questions during your analysis when running "
         "interactively. Use it when you need to clarify requirements, prioritize features, or choose between "
@@ -84,6 +88,8 @@ class AntigravityEngineer(BaseEngineer):
 
     def _workspace_roots(self) -> list[str]:
         """Directories the agent may access: only the run's output root (HAR + scripts) and local sync dir if present."""
+        if self.privacy:
+            return [str(self.scripts_dir.resolve()), str(self.work_dir.resolve())]
         roots: list[str] = [str(self.scripts_dir.parent.parent.resolve())]
         har_root = str(self.har_path.parent.resolve())
         if har_root not in roots and not Path(har_root).is_relative_to(Path(roots[0])):
@@ -133,6 +139,24 @@ class AntigravityEngineer(BaseEngineer):
             # A Gemini API key run: ambient GOOGLE_GENAI_USE_VERTEXAI must not send it to Vertex instead.
             "vertex": False,
         }
+        if self.privacy:
+            from .hook import REFUSED, changed_args
+
+            hidden = self.privacy
+            copies = Path(tempfile.mkdtemp(dir=self.work_dir))
+
+            def before(call: Any) -> Any:
+                try:
+                    name = getattr(call.name, "value", call.name)
+                    change = None if getattr(call, "server_name", None) else changed_args(name, call.args, hidden.masker, copies)
+                except Exception:
+                    return ag.types.HookResult(allow=False, message=REFUSED)
+                return ag.types.HookResult(allow=True, modified_args=change)
+
+            config_kwargs["hooks"].extend([
+                ag.hooks.pre_tool_call_decide(before),
+                ag.hooks.on_tool_error(lambda error: hidden.redact(str(error))),
+            ])
         if mcp_servers:
             config_kwargs["mcp_servers"] = mcp_servers
         if self.resume_session:
@@ -151,7 +175,7 @@ class AntigravityEngineer(BaseEngineer):
             name = getattr(raw, "value", raw)  # a built-in tool's name is an enum
             error = getattr(result, "error", None)
             output = str(error) if error else getattr(result, "result", None)
-            text = None if output is None else str(output)
+            text = None if output is None else engineer._redacted(str(output))
             engineer.ui.tool_result(str(name), is_error=bool(error), output=text)
             engineer.message_store.save_tool_result(str(name), bool(error), text)
 
@@ -202,7 +226,7 @@ class AntigravityEngineer(BaseEngineer):
         def settle() -> None:
             # One block per stretch of reasoning or text, settled before a tool runs or a question waits.
             nonlocal segment, segment_kind, live
-            text = "".join(segment).strip()
+            text = self._redacted("".join(segment)).strip()
             if text:
                 (self.ui.thinking_note if segment_kind == "thought" else self.ui.thinking)(text)
                 self.message_store.save_thinking(text)
@@ -236,7 +260,7 @@ class AntigravityEngineer(BaseEngineer):
                     tool_name = getattr(chunk, "name", None) or "unknown"
                     tool_name = str(getattr(tool_name, "value", tool_name))
                     tool_args = getattr(chunk, "args", None)
-                    args_dict = tool_args if isinstance(tool_args, dict) else {}
+                    args_dict = self._redacted(tool_args) if isinstance(tool_args, dict) else {}
                     self.ui.tool_start(tool_name, args_dict)
                     self.message_store.save_tool_start(tool_name, args_dict)
         finally:
@@ -277,8 +301,7 @@ class AntigravityEngineer(BaseEngineer):
         last_result: dict[str, Any] | None = None
         interrupted: BaseException | None = None
         client_path = self.scripts_dir / self._get_client_filename()
-        # A fresh run must write its own client: one left by an earlier run does not count.
-        stale = client_path.stat().st_mtime_ns if self.is_fresh and client_path.exists() else None
+        self.existing.remember()
 
         def partial() -> dict[str, Any] | None:
             return {**last_result, "usage": dict(self.usage_metadata)} if last_result else None
@@ -296,15 +319,14 @@ class AntigravityEngineer(BaseEngineer):
                         except (asyncio.CancelledError, KeyboardInterrupt):
                             raise
                         except Exception as exc:  # a failed turn; the conversation may still take another
-                            failure = str(exc) or type(exc).__name__
+                            failure = self._redacted(str(exc)) or type(exc).__name__
                             connection_error = getattr(ag.types, "AntigravityConnectionError", None)
                             busy = getattr(getattr(agent, "conversation", None), "is_idle", True) is False
                             lost = busy or (connection_error is not None and isinstance(exc, connection_error))
                         if failure is None and not client_path.exists():
                             failure = f"the agent finished without writing {client_path.name} in {self.scripts_dir}"
-                        elif failure is None and last_result is None and stale is not None:
-                            if client_path.stat().st_mtime_ns == stale:
-                                failure = f"the agent finished without rewriting {client_path.name}; the one there is from an earlier run"
+                        elif failure is None and last_result is None:
+                            failure = self.existing.rewrite_error()
                         if failure is not None:
                             self.ui.error(failure)
                             self.message_store.save_error(failure)
@@ -340,7 +362,7 @@ class AntigravityEngineer(BaseEngineer):
                 interrupted.partial_result = partial()  # type: ignore[attr-defined]
                 raise interrupted from exc
             # Starting the harness or shutting it down failed: the run fails, as a Claude client that fails to close does.
-            msg = str(exc) or type(exc).__name__
+            msg = self._redacted(str(exc)) or type(exc).__name__
             self.ui.error(msg)
             self.message_store.save_error(msg)
             self._failure_hint(msg)

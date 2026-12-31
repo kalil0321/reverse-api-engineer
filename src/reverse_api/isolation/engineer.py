@@ -5,14 +5,15 @@ that and the goal to a model on this machine in one request, and checks the file
 writes them. Nothing is run, and nothing is copied to ./scripts. The prompt, the observations and the answer stay in
 memory, and the run's history is left as it was.
 
-The client goes to an ``isolated`` folder of the run's scripts folder, replaced as a whole on each run, so a client
-written earlier without isolation is never touched or mixed with it.
+The client goes to an ``isolated`` folder of the run's scripts folder. A marker beside it identifies the folder
+rae can replace on the next run.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -25,12 +26,15 @@ from rich.console import Console
 from rich.markup import escape
 
 from .. import prompts
+from ..checks.secrets import format_findings, reads_as_credential, scan_output_dir
 from ..engines.ollama.retry import attempts_suffix, request_with_retry, retry_suffix
 from ..engines.ollama.runtime import ollama_base_url
 from ..engines.opencode.client import HTTP_RETRY_ATTEMPTS, is_transient_http_status, retry_backoff_delay
-from ..paths import _validate_path_component, get_base_output_dir
+from ..paths import get_base_output_dir, is_run_id
 from ..runs import context
 from ..runs.clients import OUTPUT_LANGUAGE_EXTENSIONS
+from ..runs.records import capture_path
+from ..system.files import names_another
 from . import traffic
 from .policy import IsolationError, Policy, is_cloud_model, local_endpoint
 
@@ -65,6 +69,11 @@ _DEPENDENCY_FILES = {
     "php": "composer.json",
     "ruby": "Gemfile",
 }
+_ENV_READ = re.compile(
+    r"""(?:\b(?:getenv|lookupenv|getenvironmentvariable|environ\.get|env\.fetch)\s*\(\s*["']"""
+    r"""|\b(?:environ|env|_env)\s*\[\s*["']|\bprocess\.env\.|\$env:)([a-z_]\w*)""",
+    re.IGNORECASE,
+)
 _ANSWER = {
     "type": "object",
     "properties": {
@@ -160,23 +169,18 @@ def _check_model(client: httpx.Client, model: str) -> int | None:
 
 
 def _har(run_id: str, har_path: Path | None, output_dir: str | None) -> Path:
-    """The run's HAR, found as the ordinary engineer finds it: from its history entry, else under ``output_dir``."""
+    if not is_run_id(run_id):
+        raise Refused("RUN_ID is not a run id", "misuse")
     if har_path is not None:
         path = Path(har_path)
     else:
-        try:
-            _validate_path_component(run_id)
-        except ValueError as e:
-            raise Refused("RUN_ID is not a run id", "misuse") from e
         run = context.session_manager.get_run(run_id)
-        if run is None:
-            path = get_base_output_dir(output_dir) / "har" / run_id / "recording.har"
-            if not path.is_file():
-                raise Refused(f"no run {run_id}", "engine_failure")
-        else:
-            paths = run.get("paths") if isinstance(run, dict) else None
-            har_dir = paths.get("har_dir") if isinstance(paths, dict) else None
-            path = (Path(har_dir) if isinstance(har_dir, str) and har_dir else get_base_output_dir(None) / "har" / run_id) / "recording.har"
+        try:
+            path = capture_path(run_id, run, output_dir)
+        except ValueError as error:
+            raise Refused(str(error), "misuse") from error
+        if run is None and not path.is_file():
+            raise Refused(f"no run {run_id}", "engine_failure")
     if not path.is_file():
         raise Refused(f"run {run_id} has no HAR to engineer", "misuse")
     if path.stat().st_size > MAX_HAR_BYTES:
@@ -194,13 +198,24 @@ def _entries(path: Path) -> list[Any]:
     return entries if isinstance(entries, list) else []
 
 
-def _messages(goal: str, additional: str | None, observed: dict[str, Any], language: str) -> list[dict[str, str]]:
+_RECEIPT_LINE = (
+    '- `README.md` ends with a section "Permission and limits": the requests that write something on the site, or "it only reads"; '
+    "the delay and the number of requests a run is held to in your code, or that it has none; what the code does on a 401, a 403 and a 429; "
+    "the User-Agent it sends, or only that it names a person or a company; the kinds of data about people it returns, or that the "
+    "traffic you were given shows none; no name, address or other value of a person or a company; and, "
+    "for the user to do before running it: confirm they have the right to, and read the site's terms and robots.txt, which you have not seen."
+)
+
+
+def _messages(goal: str, additional: str | None, observed: dict[str, Any], language: str, receipt: bool = False) -> list[dict[str, str]]:
     dependency = _DEPENDENCY_FILES.get(language)
     system = prompts.load(
         "isolated/system",
         language=_LANGUAGE_NAMES.get(language, "Python"),
         client_filename=_client_filename(language),
-        dependency_file_line=f"- `{dependency}`: the libraries the client needs." if dependency else "",
+        dependency_file_line="\n".join(
+            line for line in (f"- `{dependency}`: the libraries the client needs." if dependency else "", _RECEIPT_LINE if receipt else "") if line
+        ),
     )
     user = prompts.load(
         "isolated/user",
@@ -308,26 +323,32 @@ def _files(answer: str, language: str) -> dict[str, str]:
     return out
 
 
-def _destination(run_id: str, output_dir: str | None) -> Path:
-    """The run's ``isolated`` folder, refused when it or the run's scripts folder is a link that could lead elsewhere."""
-    base = get_base_output_dir(output_dir) / "scripts"
-    scripts = base / run_id
-    for path in (base, scripts, scripts / FOLDER):
-        if path.is_symlink():
+def _marker(folder: Path) -> Path:
+    # A folder moved aside and replaced by another must not pass for ours.
+    info = folder.stat()
+    return folder.with_name(f"{FOLDER}.rae-{info.st_dev}-{info.st_ino}-{info.st_mtime_ns}")
+
+
+def _previous_marker(destination: Path) -> Path | None:
+    """Refuse links and unrecognized folders both before asking the model and before the swap."""
+    for path in (destination.parent.parent, destination.parent, destination):
+        if os.path.lexists(path) and names_another(path.lstat()):
             raise Refused(f"{path} is a link, so rae does not write through it", "permission_denied")
-    if (scripts / FOLDER).exists() and not (scripts / FOLDER).is_dir():
-        raise Refused(f"{scripts / FOLDER} is not a folder", "permission_denied")
-    return scripts / FOLDER
+    if not destination.exists():
+        return None
+    marker = _marker(destination)
+    if not destination.is_dir() or not marker.is_file() or names_another(marker.lstat()):
+        raise Refused(f"rae cannot confirm it wrote {destination}, so it will not replace it", "permission_denied")
+    return marker
 
 
 def _write(files: dict[str, str], destination: Path) -> Path:
     """The files in a staging folder beside ``destination``, scanned there alone, then swapped in for it as a whole."""
-    from ..checks.secrets import format_findings, scan_output_dir
-
+    old_marker = _previous_marker(destination)
     created = [d for d in (destination.parent.parent, destination.parent) if not d.exists()]
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".isolated-", dir=destination.parent))
-    previous = destination.parent / f".{FOLDER}-previous-{os.getpid()}"
+    previous = staging.with_suffix(".previous")
     written = False
     try:
         for name, content in files.items():
@@ -336,16 +357,27 @@ def _write(files: dict[str, str], destination: Path) -> Path:
         findings = scan_output_dir(client)
         if findings:
             raise Refused(format_findings(findings), "secret_in_output")
-        if destination.exists():
+        if not files.get("README.md", "").strip():
+            raise Refused("the model's answer has no README.md")
+        if not files.get(".env.example", "").strip() and any(reads_as_credential(name) for name in _ENV_READ.findall(files[client.name])):
+            raise Refused("the client reads credentials but the model's answer has no .env.example")
+        if old_marker != _previous_marker(destination):
+            raise Refused(f"{destination} changed during the run", "permission_denied")
+        if old_marker:
             os.replace(destination, previous)
         try:
             os.replace(staging, destination)
+            _marker(destination).touch(exist_ok=False)
         except OSError:
-            if previous.exists():
+            if not staging.exists():
+                os.replace(destination, staging)
+            if old_marker:
                 os.replace(previous, destination)
             raise
-        shutil.rmtree(previous, ignore_errors=True)
         written = True
+        if old_marker:
+            shutil.rmtree(previous, ignore_errors=True)
+            old_marker.unlink(missing_ok=True)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
@@ -369,16 +401,15 @@ def run(
     additional_instructions: str | None = None,
     model: str | None = None,
     output_dir: str | None = None,
-    output_mode: str = "client",
     json_event_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Engineers ``run_id`` under ``policy``. Returns the engineer's result, with an ``error`` and its kind when it
-    could not, and changes nothing but the run's ``isolated`` folder.
+    could not, and changes only the run's ``isolated`` folder and its marker.
 
     Every run writes a whole new client from the capture: there is no earlier conversation to continue."""
     emit = json_event_sink or (lambda event: None)
     try:
-        result = _run(run_id, policy, har_path, prompt, additional_instructions, model or policy.model, output_dir, output_mode, emit)
+        result = _run(run_id, policy, har_path, prompt, additional_instructions, model or policy.model, output_dir, emit)
     except Refused as e:
         error, kind = str(e), e.kind
     except IsolationError as e:
@@ -402,11 +433,8 @@ def _run(
     additional: str | None,
     model: str | None,
     output_dir: str | None,
-    output_mode: str,
     emit: Callable[[dict[str, Any]], None],
 ) -> dict[str, Any]:
-    if output_mode != "client":
-        raise Refused("isolated runs write a client, not documentation", "misuse")
     har = _har(run_id, har_path, output_dir)
     if not model:
         raise Refused("set isolated_model to a model of your local Ollama, such as qwen3-coder:30b", "config_invalid")
@@ -414,10 +442,12 @@ def _run(
         endpoint = local_endpoint(ollama_base_url())
     except ValueError as e:
         raise Refused(f"ollama_base_url must be an http address on this machine ({e})", "config_invalid") from e
-    destination = _destination(run_id, output_dir)
+    destination = get_base_output_dir(output_dir) / "scripts" / run_id / FOLDER
+    _previous_marker(destination)
     run_data = context.session_manager.get_run(run_id) or {}
     goal = prompt or str(run_data.get("prompt") or "Reverse engineer the captured API")
     language = str(context.config_manager.get("output_language", "python") or "python")
+    receipt = context.config_manager.get("generate_receipt") is True
     try:
         observed = traffic.observe(_entries(har), origins=policy.allowed_origins or None)
     except (UnicodeError, ValueError, RecursionError) as e:
@@ -437,7 +467,7 @@ def _run(
     emit({"event": "progress", "message": "analysis_started"})
     with _client(endpoint) as client:
         context_length = _check_model(client, model)
-        answer, usage = _ask(client, model, _messages(goal, additional, observed, language), context_length)
+        answer, usage = _ask(client, model, _messages(goal, additional, observed, language, receipt), context_length)
     files = _files(answer, language)
     client_path = _write(files, destination)
     console.print(f" [green]wrote[/green] {escape(str(client_path))}")

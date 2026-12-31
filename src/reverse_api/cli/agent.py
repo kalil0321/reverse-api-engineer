@@ -8,9 +8,10 @@ import sys
 import click
 
 from . import runs, start
-from .options import LazyModelChoice, Usd
+from .options import Command, Folder, LazyModelChoice, Usd
 from .start import (
     break_as_ctrl_c,
+    choose_credentials,
     choose_effort,
     choose_sandbox,
     emit_dry_run,
@@ -18,11 +19,11 @@ from .start import (
     isolation_policy,
     refuse_isolated,
     set_process_title,
-    swallowed,
 )
 
 
 @click.command(
+    cls=Command,
     epilog="""\b
 Examples:
   reverse-api-engineer agent
@@ -41,7 +42,7 @@ JSON output schema (--json):
     "har_path": "/abs/path/recording.har" | null,
     "script_path": "/abs/path/api_client.py" | null,
     "report": { "outcome": ..., "endpoints": [...], "platform": {"vendor", "tenant", "url"}, "access": {"needs", "note"},
-                "pagination": {...}, "items": {"count", "repeated", "limited", "site_total", "total_source", "complete", "check"},
+                "pagination": {...}, "items": {"count", "repeated", "limited", "listed", "lists", "site_total", "total_source", "complete", "check"},
                 "fields": {...}, "sample": [...], ... } | null,
     "browser": { "status": "ok" | "failed" | "unused", "calls": ..., "error": ... } | null,
     "warnings": [ { "code": "browser_failed" | "html_in_values" | "incomplete_items" | ..., "message": "..." } ],
@@ -73,7 +74,7 @@ Exit codes:
     type=LazyModelChoice(),
     default=None,
 )
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option(
     "--no-interactive",
     is_flag=True,
@@ -110,7 +111,8 @@ Exit codes:
 )
 @click.option("--max-cost", type=Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
-@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude SDK, not on Windows).")
+@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
+@click.option("--show-credentials", is_flag=True, help="Let the model see the site's cookies, tokens and passwords, hidden by default.")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -131,6 +133,7 @@ def agent(
     max_cost: float | None = None,
     effort: str | None = None,
     sandbox: bool = False,
+    show_credentials: bool = False,
 ) -> None:
     """Run autonomous agent browser session.
 
@@ -147,7 +150,7 @@ def agent(
     from .dryrun import build_dry_run_payload, build_isolated_dry_run_payload
 
     set_process_title()
-    isolated = isolated or swallowed(prompt, url, model, output_dir, effort)
+    choose_credentials(show_credentials)
     if url:
         url = normalize_url(url)
 
@@ -175,7 +178,7 @@ def agent(
         # results, so it implies --json (and therefore --no-interactive).
         with _quiet_consoles_for_json() as real_stdout:
             payload = build_dry_run_payload(
-                prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless
+                prompt=prompt, url=url, model=model, output_dir=output_dir, headless=headless, max_cost=max_cost
             )
         real_stdout.write(json.dumps(payload) + "\n")
         real_stdout.flush()

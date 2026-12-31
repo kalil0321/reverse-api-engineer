@@ -1,0 +1,98 @@
+---
+title: Commandes et raccourcis
+pageTitle: Commandes de la CLI et raccourcis clavier
+description: Ouvrez une session, changez de tâche et retrouvez les options de chaque commande shell.
+---
+
+Ouvrez une session dans le terminal pour pouvoir poser des questions à mesure que rae crée votre client.
+
+```bash
+reverse-api-engineer
+```
+
+Vous démarrez en [mode agent](/docs/modes/agent). Tapez `/` pour voir les commandes, `Tab` pour compléter une commande ou `Enter` pour exécuter celle qui est en surbrillance.
+
+## Lancer une tâche
+
+Essayez une demande comme celle-ci avec l’adresse de votre catalogue.
+
+```text
+Liste les produits sur https://example.com/catalog avec leur prix et leur devise.
+```
+
+Une fois le travail terminé, demandez une modification dans la même conversation. Pour changer de tâche, tapez `/new`. La conversation se ferme et les compteurs reviennent à zéro.
+
+| Commande | Action |
+| --- | --- |
+| `/new` ou `/clear` | Repartir de zéro. L’historique enregistré reste sur le disque. Si une tâche est en cours, appuyez d’abord sur `Esc`. |
+| `/mode` | Choisir le mode [agent](/docs/modes/agent), [manual](/docs/modes/manual) ou [engineer](/docs/modes/engineer). |
+| `/model` | Choisir un modèle Claude. Pour les autres SDK, passez par `/settings`. |
+| `/effort` | Choisir le [niveau de raisonnement](/docs/configuration/models) de Claude ou de Codex. |
+| `/settings` | Choisir le SDK, le fournisseur, le navigateur, le modèle, la sortie ou l’éditeur. Consultez la [liste complète des paramètres](/docs/configuration/reference). |
+| `/help` ou `/commands` | Afficher les modes, les commandes et les raccourcis. |
+| `/exit` ou `/quit` | Quitter la session. |
+
+## Reprendre une exécution
+
+| Commande | Action |
+| --- | --- |
+| `/history` | Parcourir les exécutions, les coûts et les fichiers. Choisissez une exécution à poursuivre ou à retravailler. |
+| `/resume [run_id]` | Rouvrir une conversation par son identifiant ou en choisir une dans la liste. |
+| `/engineer [run_id]` | Choisir une capture enregistrée à retravailler. |
+| `/output` | Développer la sortie de la session. |
+| `/open` | Ouvrir le dernier client. |
+
+Pour reprendre la conversation, il faut que l’identifiant de session du SDK ait été enregistré et que le backend le reconnaisse encore. rae reprend le SDK, le modèle et le dossier de sortie enregistrés. Les nouveaux paramètres ne modifient pas les instructions de la conversation en cours.
+
+## Ouvrir des fichiers et copier du texte
+
+Dans une réponse, cliquez sur le chemin complet d’un fichier pour l’ouvrir. Dans `/settings`, choisissez **open files with** pour utiliser Cursor, VS Code, Windsurf ou Zed. Sinon, rae ouvre le fichier avec l’application par défaut du système.
+
+Cliquez sur un lien pour l’ouvrir ou sélectionnez du texte à la souris pour le copier.
+
+## Raccourcis clavier
+
+| Touches | Action |
+| --- | --- |
+| `Enter` | Envoyer un message. Pendant une exécution, rae peut le mettre en attente. |
+| `Esc` | Fermer un menu ou arrêter l’exécution. |
+| `↑` et `↓` | Retrouver les prompts précédents ou parcourir les choix. Utilisez `Space` pour sélectionner plusieurs réponses quand c’est possible, ou saisissez la vôtre. |
+| `Shift+Tab` | Faire défiler les modes agent, manual et engineer. |
+| `Ctrl+E` | Faire défiler les niveaux d’effort sur les modèles Claude compatibles. |
+| `Ctrl+O` | Développer la sortie. |
+| `PageUp`, `PageDown`, molette de la souris, `End` | Faire défiler la conversation. La touche `End` mène à la dernière sortie. |
+| `Ctrl+W` ou `Option+Delete` | Effacer un mot. Configurez la touche Option pour qu’elle envoie Meta. |
+| `Ctrl+U` | Effacer le texte jusqu’au début de la saisie. |
+| `Ctrl+C` | Arrêter l’agent, puis appuyer à nouveau pour quitter. Si l’agent ne travaille pas, vider la saisie, ou quitter si elle est vide. |
+| `Ctrl+D` | Quitter. |
+
+## Commandes shell
+
+```bash
+reverse-api-engineer batch --help
+```
+
+Utilisez `-h` ou `--help` avec ou sans sous-commande. Sans sous-commande, `--version` affiche la version installée et `--json-schema-version` la version du format JSON.
+
+Placez les options ci-dessous après la commande. Chaque option courte équivaut à l’option longue qui la suit.
+
+| Commande | Options |
+| --- | --- |
+| [`agent`](/docs/modes/agent) | `-p` `--prompt`, `-u` `--url`, `-m` `--model`, `-o` `--output-dir`, `--headless`, `--dry-run`, `--no-interactive`, `--json`, `--json-stream`, `--max-cost`, `--effort`, `--sandbox`, `--show-credentials`, `--isolated` |
+| [`engineer`](/docs/modes/engineer) | `-p` `--prompt`, `--fresh`, `-m` `--model`, `-o` `--output-dir`, `--dry-run`, `--no-interactive`, `--json`, `--json-stream`, `--max-cost`, `--effort`, `--sandbox`, `--show-credentials`, `--isolated` |
+| [`batch`](/docs/cli/batch) | `-p` `--prompt`, `-j` `--parallel`, `--max-cost`, `--max-total-cost`, `--effort`, `--sandbox`, `--show-credentials`, `--resume`, `-m` `--model`, `-o` `--output-dir`, `--headless`, `--headed` |
+| [`list`](/docs/cli/scripted-usage) | `--json`, `--full`, `-n` `--limit`, `-m` `--mode`, `--model`, `-s` `--search` |
+| [`show`](/docs/cli/scripted-usage) | `--json` |
+| [`run`](/docs/cli/scripted-usage) | `-f` `--file`, `--ls`, `--no-interactive`, `--auto-install`, `--json`, `--json-stream` |
+| [`check`](/docs/cli/check) | `-f` `--file`, `--accept`, `--timeout`, `--json` |
+| [`purge`](/docs/configuration/output) | `--all`, `--older-than`, `--clients`, `--sign-ins`, `-o` `--output-dir`, `--dry-run`, `-y` `--yes`, `--json` |
+
+Si une valeur correspond à une option de la commande, utilisez `=`, comme dans `--output-dir=--json`.
+
+## Précisions
+
+Dans un terminal, `agent` et `engineer` ouvrent aussi une session en mode interactif. Les tâches suivantes du même mode conservent le dossier de sortie et les options du navigateur. La session recherche les mises à jour sur PyPI en arrière-plan.
+
+Sans sous-commande, rae nécessite un terminal en entrée et en sortie. Sinon, rae affiche l’aide et quitte avec le code `2`.
+
+Pour copier une sélection, rae essaie `pbcopy` sous macOS et `wl-copy`, `xclip` ou `xsel` sous Linux. En SSH ou si ces outils échouent, rae demande à votre terminal de copier le texte via OSC 52.

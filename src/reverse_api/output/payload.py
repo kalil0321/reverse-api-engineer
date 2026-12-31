@@ -12,8 +12,10 @@ from typing import IO, Any, Protocol, TextIO
 
 from rich.console import Console
 
+from ..checks.report import names_a_secret_header
 from ..checks.secrets import format_findings, scan_output_dir
 from ..paths import get_har_dir
+from ..privacy.unresolved import stand_in_error
 
 
 class CliEventEmitter(Protocol):
@@ -111,7 +113,7 @@ def _classify_error(error: str | BaseException | None, *, default: str = "unknow
     else:
         msg = error
     low = msg.lower()
-    if "permission denied" in low or "errno 13" in low:
+    if "permission denied" in low or "errno 13" in low or "[winerror 5]" in low:
         return "permission_denied"
     if "interrupted" in low:
         return "interrupted"
@@ -163,11 +165,20 @@ def _write_json_stdout(real_stdout: TextIO, payload: dict, *, json_stream: bool)
     real_stdout.flush()
 
 
+def client_error(message: str, report: dict | None) -> str:
+    reason = (report or {}).get("reason")
+    if reason and not names_a_secret_header(reason):  # a cookie could be too short to be masked
+        return f"{message}: {reason}"
+    return message
+
+
 def _missing_client_error(result: dict) -> str | None:
-    """A run can end without an SDK error yet write no client, e.g. when the agent stops on a browser it cannot reach."""
+    """Whether the run finished without a usable client."""
+    if error := stand_in_error(result.get("warnings") or []):
+        return error
     script_path = result.get("script_path")
     if script_path and not Path(script_path).is_file():
-        return f"the agent finished without writing a client at {script_path}"
+        return client_error(f"the agent finished without writing a client at {script_path}", result.get("report"))
     return None
 
 
@@ -206,7 +217,7 @@ def _build_agent_payload(
         final_error_obj = "agent capture produced no run"
     error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
-        final_error_obj, error_kind_hint = missing, "engine_failure"
+        final_error_obj, error_kind_override = missing, "engine_failure"  # the agent's words do not choose it
     if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
         final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)
@@ -258,7 +269,7 @@ def _build_engineer_payload(
         final_error_obj = "engineering produced no result"
     error_kind_override: str | None = None
     if final_error_obj is None and (missing := _missing_client_error(result)):
-        final_error_obj, error_kind_hint = missing, "engine_failure"
+        final_error_obj, error_kind_override = missing, "engine_failure"  # the agent's words do not choose it
     if final_error_obj is None and (secret_err := _secret_in_output_error(result)):
         final_error_obj, error_kind_override = secret_err, "secret_in_output"
     error_str = _format_error_message(final_error_obj)

@@ -1,0 +1,59 @@
+---
+title: agent 模式
+pageTitle: 用 AI 智能体自动逆向分析网站 API
+description: 说出你的需求，agent 会浏览网站并编写 client。
+---
+
+在 agent 模式下，你只需写一句话。agent 会打开网站，找出网页背后的请求，编写并测试 client。
+
+```bash
+reverse-api-engineer agent --headless -u https://example.com/jobs \
+  -p "All the open jobs, with title, team and location"
+```
+
+直接运行 `reverse-api-engineer` 时，默认也会进入这个模式。
+
+<Demo
+  src="/demo/espn.mp4"
+  alt="agent 正在为 ESPN 比分板编写 client"
+  caption="一句话就能查到昨晚的 NBA 比分。"
+/>
+
+## 怎么说清需求
+
+| 说清楚 | 示例 |
+| --- | --- |
+| 要哪些数据，逐个列出字段 | “职位名称、团队、工作地点和链接” |
+| 要多少数据 | “所有页面”或“前 20 条” |
+| 需要哪些选项 | “支持按国家筛选” |
+| 从哪里开始，用 `-u` 指定 | `-u https://example.com/jobs` |
+
+如果不用 `-u`，就在需求里写明网站。
+
+## 选择浏览器
+
+agent 默认使用你自己的 Chrome，也能用你已登录的账号。你需要先在 Chrome 里[做个简单设置](/docs/configuration/agent)。加上 `--headless` 就能免去这一步，直接启动一个独立的 Chrome，使用全新的用户配置，不显示窗口。
+
+默认使用的浏览器不保留录制文件。如果你想[以后修改 client](/docs/modes/engineer) 时不用重新浏览，在 `/settings` 里把 **agent provider** 设为 `auto`。
+
+## 继续对话
+
+agent 工作时，按 `Esc` 可以让它停下来。完成后，你可以接着说“也加上薪资”或“漏了第二页”。rae 会在同一段对话里继续处理。输入 `/new` 可以从头开始。
+
+## 运行前先检查
+
+`--dry-run` 会告诉你还缺什么，不会打开浏览器或调用模型：
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
+```
+
+<Callout type="info" title="agent 有哪些权限">
+agent 会在你的电脑上运行命令来测试代码。`--sandbox` 可以[限制它的访问范围](/docs/configuration/sandbox)，只允许访问本次运行的目录和公网网站。
+rae 默认向模型[隐藏识别出的凭据](/docs/configuration/agent)。加上 `--show-credentials` 可让模型看到这些值。
+</Callout>
+
+<Cards>
+  <Card title="设置预算" href="/docs/configuration/models" description="选择模型、推理强度和单次运行的费用上限。" />
+  <Card title="批量处理网站" href="/docs/cli/batch" description="对列表里的所有网站提出同一个需求。" />
+</Cards>

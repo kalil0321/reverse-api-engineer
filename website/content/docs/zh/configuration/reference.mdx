@@ -1,0 +1,177 @@
+---
+title: 配置参考
+pageTitle: 配置选项与环境变量
+description: 查看各项设置的默认值，以及哪些环境变量能覆盖它们。
+---
+
+日常设置用 `/settings` 就行。要为以后的运行设置默认值，可以编辑 `~/.reverse-api/config.json`。比如，下面的配置让 rae 用 Playwright 保存网络请求，并生成带 CLI 的 TypeScript client。
+
+```json
+{
+  "agent_provider": "auto",
+  "output_language": "typescript",
+  "generate_cli": true
+}
+```
+
+文件内容为 JSON 对象，使用 UTF-8 编码保存。只需写入你想改的设置。如果设置了 `RAE_HOME`，请使用该目录里的 `config.json`。
+
+## 预览设置
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "List prices at https://example.com/catalog"
+```
+
+在 `would_run` 里查看 `agent_provider`、`sdk`、`model` 和 `output_dir`。用上面的配置时，`agent_provider` 的值是 `auto`。
+
+运行前，rae 会检查本次使用的设置、网址和输出目录。
+
+## 浏览器和运行设置
+
+| 键 | 默认值 | 作用 |
+| --- | --- | --- |
+| `sdk` | `"claude"` | 选择[后端](/docs/configuration/sdks)。可选值为 `claude`、`codex`、`copilot`、`cursor`、`opencode`、`hermes`、`agy` 或 `antigravity`。 |
+| `agent_provider` | `"chrome-mcp"` | 选择 [agent 使用的浏览器](/docs/configuration/agent)。其他选项有 `auto` 和 `agent-browser`。 |
+| `chrome_browser_url` | `null` | 留空时自动连接本机 Chrome，也可以指定带窗口的 Chrome 的 DevTools 地址。 |
+| `manual_browser` | `null` | 询问你要使用哪份[手动模式的用户配置](/docs/modes/manual)。`rae` 使用独立配置，`mine` 在你自己的 Chrome 里打开新窗口。 |
+| `agent_browser_npx_package` | `"agent-browser@0.45.1"` | 缺少命令时，用于全局安装或通过 npx 运行的包。 |
+| `agent_browser_notes` | `""` | 给 agent-browser 的 prompt 补充自己的指令。 |
+| `hide_credentials` | `true` | 向模型隐藏识别出的站点凭据。详见[适用范围](/docs/configuration/agent)。 |
+| `sandbox` | `false` | 要求[在 sandbox 中执行 agent 命令](/docs/configuration/sandbox)。请用布尔值。即使是字符串 `"false"` 也会启用 sandbox。 |
+| `isolated` | `false` | 要求[在本地分析且不使用工具](/docs/configuration/isolated-runs)。值不是布尔类型时，任务无法运行。 |
+| `isolated_model` | `null` | 在隔离模式下，engineer 使用这里指定的本地 Ollama 模型。也可以通过 `--model` 选择已安装的模型。 |
+| `allowed_origins` | `[]` | 指定要从录制文件中保留哪些源的请求。留空时包含所有源。 |
+
+## 模型设置
+
+有关命令行覆盖选项和支持的推理强度，详见[模型和推理强度](/docs/configuration/models)。
+
+| 键 | 默认值 | 作用 |
+| --- | --- | --- |
+| `claude_code_model` | `"claude-sonnet-5-6"` | Claude 模型 ID。 |
+| `claude_setting_sources` | `[]` | 要加载的 Claude Code 配置层。列表可包含 `user`、`project` 和 `local`。留空时三层都不加载。 |
+| `claude_effort` | `null` | Claude 推理强度。设为 null 时由模型决定。 |
+| `codex_model` | `null` | Codex 模型 ID。设为 null 时使用账号默认值。 |
+| `codex_effort` | `null` | Codex 推理强度。设为 null 时由模型决定。 |
+| `codex_home` | `null` | 默认使用 CLI 单独设置的 Codex 主目录。指定路径后会加载该目录下的全部配置。 |
+| `copilot_model` | `"gpt-5"` | Copilot 模型 ID。 |
+| `copilot_silence_limit` | `null` | Copilot 允许连续无响应的秒数。默认时限为 600 秒。 |
+| `cursor_model` | `"composer-2.5"` | Cursor 模型 ID。 |
+| `cursor_web_search` | `true` | 仅在关闭凭据隐藏且未指定配置来源时，额外加载插件和团队配置。 |
+| `cursor_setting_sources` | `null` | 用非空的字符串列表直接指定要加载的 Cursor 配置层。 |
+| `hermes_model` | `null` | 覆盖 Hermes 配置的模型。 |
+| `hermes_provider` | `null` | 覆盖 Hermes 配置的服务商。 |
+| `hermes_max_turns` | `null` | 覆盖 Hermes 自己的对话轮数上限。请用正整数。设为零时由 Hermes 决定上限。 |
+| `agy_model` | `null` | 从 agy 账号中选择模型。设为 null 时使用账号默认值。 |
+| `antigravity_model` | `"gemini-4-hydrogen"` | Antigravity SDK 使用的 Gemini 模型。 |
+| `antigravity_thinking_level` | `null` | Gemini 推理强度，可选。 |
+
+## OpenCode 和 Ollama
+
+| 键 | 默认值 | 作用 |
+| --- | --- | --- |
+| `opencode_provider` | `"opencode"` | OpenCode 服务器列出的服务商。使用 Ollama 时填 `ollama`。 |
+| `opencode_model` | `"big-pickle"` | 该服务商提供的模型。 |
+| `opencode_auto_start` | `true` | 允许在需要时启动本地 OpenCode 服务器。 |
+| `opencode_base_url` | `"http://127.0.0.1:4096"` | 普通任务使用的 OpenCode 服务器地址。 |
+| `opencode_npx_package` | `"@opencode/cli@2.6.6"` | npx 启动 OpenCode 时使用的包。 |
+| `opencode_silence_limit` | `null` | 一轮对话中允许连续无活动的秒数。默认时限为 600 秒。 |
+| `ollama_auto_start` | `true` | 允许在配置 OpenCode 时启动已安装的本地 Ollama 守护进程。 |
+| `ollama_base_url` | `"http://127.0.0.1:11434"` | Ollama API 地址。隔离模式要求使用本地源。 |
+
+## 文件和输出
+
+各条命令的具体行为见[文件位置和编程语言](/docs/configuration/output)。
+
+| 键 | 默认值 | 作用 |
+| --- | --- | --- |
+| `editor` | `null` | 点击回复中的完整路径时，默认用系统应用打开文件。设为 `cursor`、`vscode`、`windsurf` 或 `zed` 可以改用相应的编辑器。在 `/settings` 里选择 **open files with**。 |
+| `output_dir` | `null` | 默认为数据目录下的 `runs/`。`engineer` 优先沿用该次运行的目录。`--output-dir` 优先级最高。 |
+| `output_language` | `"python"` | 生成新 client 和从头重写时使用的语言。 |
+| `real_time_sync` | `true` | 在生成过程中把符合条件的文件复制到项目中。 |
+| `generate_cli` | `false` | 为支持这项功能的 client 生成 CLI。 |
+| `generate_mcp` | `false` | 为支持这项功能的 client 生成 MCP 服务器。 |
+| `generate_receipt` | `true` | 让 agent 在 client 的 README 末尾写一节关于许可和限制的说明。 |
+
+## 环境变量
+
+在启动 rae 的 shell 中设置这些变量。地址、包名和补充指令只要非空，就会覆盖文件里的对应设置。请用环境变量传递身份验证信息，避免这些信息出现在设置、prompt 和日志中。
+
+| 变量 | 作用 |
+| --- | --- |
+| `RAE_HOME` | 数据目录。支持 `~` 和相对路径。 |
+| `RAE_ISOLATED` | `1`、`true`、`yes` 或 `on` 会启用隔离模式。留空或设为 `0`、`false`、`no`、`off` 不会影响其他开关。其他值会阻止运行。 |
+| `RAE_CHROME_BROWSER_URL` | 覆盖 `chrome_browser_url`。 |
+| `RAE_AGENT_BROWSER_PACKAGE` | 覆盖 `agent_browser_npx_package`。 |
+| `RAE_AGENT_BROWSER_NOTES` | 替换 `agent_browser_notes`。 |
+| `RAE_AGY_BIN` | 直接指定 agy 的可执行文件，跳过对 `agy` 的查找。 |
+| `RAE_HERMES_BIN` | 直接指定 Hermes 的可执行文件，跳过对 `hermes` 的查找。 |
+| `RAE_COPILOT_SILENCE_LIMIT` | 覆盖 `copilot_silence_limit`，以秒计，必须是大于零的有限数值。 |
+| `RAE_OPENCODE_SILENCE_LIMIT` | 覆盖 `opencode_silence_limit`，以秒计，必须是大于零的有限数值。 |
+| `RAE_OPENCODE_PACKAGE` | 覆盖 `opencode_npx_package`。 |
+| `RAE_OPENCODE_AUTO_START` | 覆盖 `opencode_auto_start`。 |
+| `RAE_OLLAMA_BASE_URL` | 覆盖 `ollama_base_url`。省略协议时自动补上 HTTP。 |
+| `RAE_OLLAMA_AUTO_START` | 覆盖 `ollama_auto_start`。 |
+| `RAE_RUN_PASS_ENV` | 列出你想传给可信 client 的变量名，用英文逗号分隔。 |
+| `RAE_DEBUG` | 设为 `1` 时，如果 agent 录制时出现意外异常，打印异常堆栈。 |
+| `DEBUG` | 设为 `1` 时，显示 CLI 子进程的完整错误输出，包括引擎通常会过滤的内容。 |
+| `OPENCODE_DEBUG` | 设为 `1` 时，启用 OpenCode 事件诊断。 |
+
+两个控制自动启动的环境变量都可以用 `0`、`false`、`no` 或 `off` 禁用自动启动。设置为其他任何值都会启用。开关值忽略大小写和首尾空白。
+
+### 模型服务和工具
+
+| 变量 | 作用 |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | 用于 Claude 身份验证。dry run 只检查密钥是否存在。 |
+| `CLAUDE_CONFIG_DIR` | 定位 Claude Code 保存的较长工具调用结果，供 sandbox 访问。默认为 `~/.claude`。 |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | Claude 压缩对话时使用的上下文窗口大小。未设置时，CLI 会设为 `1000000`。 |
+| `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | 触发压缩的百分比。未设置时，CLI 会设为 `85`。 |
+| `MCP_TIMEOUT` | Claude 的 MCP 超时时间，单位为毫秒。未设置时默认为 `90000`。 |
+| `DISABLE_AUTO_COMPACT`、`DISABLE_COMPACT` | 从环境继承的 Claude Code 控制选项。比如 `DISABLE_AUTO_COMPACT=1` 会原样传入。 |
+| `CODEX_HOME` | 使用文件登录时，从这个 Codex 主目录读取登录信息。默认为 `~/.codex`。子进程使用本次运行选定的主目录。 |
+| `GITHUB_COPILOT_TOKEN` | dry run 检查的 Copilot token。 |
+| `CURSOR_API_KEY` | Cursor 桥接程序必需的密钥。 |
+| `GEMINI_API_KEY` | `antigravity` 使用的 Gemini API 密钥。 |
+| `OPENCODE_BASE_URL` | 覆盖 `opencode_base_url`。批量运行时可以为每个子进程分配一个本地端口。 |
+| `OPENCODE_API_KEY` | dry run 会检查这项设置。服务商的访问权限在 OpenCode 中配置。 |
+| `OPENCODE_PASSWORD`、`OPENCODE_SERVER_PASSWORD` | 现有服务器的密码，按表中顺序取第一个非空值。由 rae 管理的子进程使用自己的密码。 |
+| `OPENCODE_SERVER_USERNAME` | 只用于诊断。client 使用 `opencode`。 |
+| `OPENCODE_CONFIG_CONTENT` | 内联 JSON 设置。为受管服务器配置本地 Ollama 时，会把服务商信息合并到该对象中。 |
+| `OLLAMA_HOST`、`OLLAMA_CONTEXT_LENGTH` | rae 管理 Ollama 时，会传入选定的主机和端口，并请求将上下文长度设为 `65536`。 |
+| `OLLAMA_KEEP_ALIVE`、`OLLAMA_NO_CLOUD` | Ollama 设置。用 `OLLAMA_KEEP_ALIVE=0` 立即卸载模型，可能导致运行时检查无法进行。隔离模式的配置提示建议使用 `OLLAMA_NO_CLOUD=1`。 |
+
+## 更多细节
+
+### rae 如何读取配置文件
+
+| 输入 | rae 的处理方式 |
+| --- | --- |
+| 未知的键 | 忽略。 |
+| 类型错误 | 通常会打印警告并使用默认值。布尔值和数字不要加引号。 |
+| 文件不可读、顶层值不是对象，或策略键重复 | 在运行前停止。策略键包括 `hide_credentials`、`sandbox`、`isolated`、`allowed_origins` 和 `isolated_model`。详见[故障排查](/docs/troubleshooting)。 |
+| `model` | 没有 `claude_code_model` 时，用它作为别名。 |
+| `agent_provider` 为 `browser-use` 或 `stagehand` | 使用 `auto`。 |
+| `agent-browser@0`、`opencode-ai` 或 `opencode-ai@<version>` | 使用对应的默认包。 |
+
+### 操作系统和子进程
+
+这些变量通常由系统提供，或由 CLI 自己设置。
+
+| 变量 | 用途 |
+| --- | --- |
+| `PATH`、`PATHEXT` | 查找可执行文件和 Windows 扩展名。由 rae 管理的 Node 工具会跳过相对搜索路径和当前工作目录。 |
+| `PROGRAMFILES`、`PROGRAMFILES(X86)`、`LOCALAPPDATA` | 在 Windows 上查找 Chrome。`LOCALAPPDATA` 还用于查找 Chrome 用户配置。 |
+| `CHROME_CONFIG_HOME`、`XDG_CONFIG_HOME` | 在 Linux 上按表中顺序查找 Chrome 配置。 |
+| `APPDATA`、`PROGRAMDATA`、`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`PIP_*` | 检测 pip 配置。如果已配置 pip，Python 运行器会优先用 pip，其次才用 uv。 |
+| `SystemRoot` | 查找 Windows 进程清理工具。 |
+| `SSH_CONNECTION`、`SSH_TTY`、`WAYLAND_DISPLAY`、`LC_CTYPE` | 选择剪贴板工具。CLI 会为 `pbcopy` 把 `LC_CTYPE` 设为 UTF-8。 |
+| `XDG_DATA_HOME` | 定位 OpenCode 的工具输出，供 sandbox 检查。 |
+| `npm_config_cache` | 配置浏览器时使用的 npm 缓存。sandbox 中的命令会使用本次运行专用的缓存。 |
+| `CI`、`PYTHONIOENCODING` | 全局安装 agent-browser 时设置 `CI=1`。client 运行器设置 `PYTHONIOENCODING=utf-8`。 |
+| `CLAUDECODE`、`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` | Claude 会话会清除嵌套标记。sandbox 会要求对子命令的环境变量进行过滤。 |
+| `UV_CACHE_DIR`、`PIP_CACHE_DIR`、`NODE_USE_ENV_PROXY`、`CLAUDE_CODE_TMPDIR` | 用于 sandbox 缓存、Node 代理处理和 OpenCode sandbox 临时存储。 |
+| `OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`、`OPENCODE_CONFIG_CONTENT`、`XDG_CONFIG_HOME` | OpenCode sandbox 启动时会清除外部配置路径，并提供自己的设置和目录。 |
+| `OPENCODE_CONFIG_PROJECT_DISABLE`、`OPENCODE_DISABLE_CLAUDE_CODE`、`OPENCODE_DISABLE_AUTOUPDATE` | sandbox 的 OpenCode 服务器会把这些变量设为 `1`。 |
+
+生成的 client 可以有自己的环境变量。详见 [MCP 写入设置](/docs/configuration/output)和生成的 README。

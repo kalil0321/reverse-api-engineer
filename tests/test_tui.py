@@ -343,7 +343,7 @@ class TestGetModelChoices:
         """Includes Opus model."""
         values = [c["value"] for c in get_model_choices()]
         assert "claude-opus-4-6" in values
-        assert "claude-opus-5-6" in values
+        assert "claude-opus-5-6" in values and "claude-sonnet-5-6" in values
 
 
 class TestAgentTextIsNotMarkup:

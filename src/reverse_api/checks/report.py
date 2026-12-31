@@ -3,6 +3,7 @@ the warnings rae draws from both."""
 
 from __future__ import annotations
 
+import codecs
 import json
 import math
 import re
@@ -14,6 +15,23 @@ from .secrets import text_holds_secret, without_secrets
 
 REPORT_FILENAME = "report.json"
 REPORT_OUTCOMES = ("ok", "partial", "empty", "not_found", "blocked")
+BLOCKED_BY = ("dns", "timeout", "refused", "challenge", "login", "site_down", "other")
+_VISIBLE = "run the agent without --headless, in your own Chrome (chrome-mcp)"
+_WAY_IN = {
+    "dns": "check the address: its name does not resolve",
+    "timeout": "try later, or from another network",
+    "refused": f"{_VISIBLE}, or try from another network",
+    "challenge": f"{_VISIBLE}, and pass the site's check yourself",
+    "login": f"{_VISIBLE}, and sign in yourself",
+    "site_down": "try later: the site is down for everyone",
+}
+# When the run already drove the user's own Chrome.
+_WAY_IN_FROM_OWN_CHROME = {
+    **_WAY_IN,
+    "refused": "try later, or from another network: your own Chrome was refused too",
+    "challenge": "pass the site's check yourself in your Chrome, then run the agent again",
+    "login": "sign in yourself in your Chrome, then run the agent again",
+}
 ACCESS_NEEDS = ("http", "browser_tls", "session", "browser")
 DETAIL_SOURCES = ("list", "endpoint", "page")
 CHECK_METHODS = ("past_the_end", "end_marker", "second_source", "page_end")
@@ -23,8 +41,23 @@ _PAGER_RE = re.compile(
     r"|\b(?:next|load more|show more|see more|view more|weiter|nächste|mehr (?:laden|anzeigen)|suivante?|voir plus|charger plus"
     r"|siguiente|ver más|cargar más|successiv[ao]|avanti|carica altr[io]|próxim[ao]|volgende)\b"
 )
+# Han text does not separate words with spaces. A negated control is not evidence of another page.
+# Match it together with its label, then check every match in case a separate positive control follows.
+_CJK_PAGER_RE = re.compile(
+    r"(?P<negated>没有|沒有|[无無]|不存在)?\s*(?:下一[页頁]|加[载載]更多|[载載]入更多|查看更多|[检檢][视視]更多|[显顯]示更多)"
+)
+# A whole number as a page shows it: 90, 1,234, 1.234, 1’234 or 1,23,456. A plain space does not group digits here: in
+# "Page 3 of 3 250 results" it separates two numbers.
+_NUMBER = r"(\d{1,3}(?:[.,'’\u00a0\u202f]\d{2,3})*[.,'’\u00a0\u202f]\d{3}(?!\d)|\d+)"
 # "Page 1 of 2", "1–10 of 90", "1 to 10 of 90": how far the page goes, and how far the list does.
-_REACH_RE = re.compile(r"(?i)(?:\b(?:page|seite|página|pagina)|\d\s*(?:[-–—]|to|bis|à|a|al|tot))\s*(\d+)\s*(?:/|of|von|de|sur|di|van)\s*(\d+)")
+_REACH_RE = re.compile(
+    rf"(?i)(?:\b(?:page|seite|página|pagina)|\d\s*(?:[-–—]|to|bis|à|a|al|tot))\s*{_NUMBER}\s*(?:/|of|von|de|sur|di|van)\s*{_NUMBER}"
+)
+# Chinese page and item totals: "第 1 页 / 共 2 页", "顯示 1–10 筆，共 90 筆".
+_CJK_REACH_RE = re.compile(
+    rf"(?:第|\d\s*[-–—至到])\s*{_NUMBER}\s*[页頁条條筆项項个個]\s*[/／,，、]?\s*"
+    rf"(?:[总總]?共|[总總]计|總計)\s*{_NUMBER}\s*[页頁条條筆项項个個]"
+)
 PAGED = ("page", "offset", "cursor")
 ROBOTS_STATUSES = ("read", "none", "unreadable")
 _MAX_REPORT_BYTES = 256 * 1024
@@ -59,6 +92,14 @@ _PAGE_READS = frozenset(
 )  # fmt: skip
 
 
+_PAGE_OPENS = frozenset({"new_page", "navigate_page", "browser_navigate"})
+
+
+def _is_one_of(last: str, tools: frozenset[str]) -> bool:
+    # OpenCode joins the server's name and the tool's with an underscore, Copilot with a dash.
+    return any(last == tool or last.endswith((f"_{tool}", f"-{tool}")) for tool in tools)
+
+
 def _last_name(name: str) -> str:
     return re.split(r"__|[./:]", name.lower())[-1]
 
@@ -77,6 +118,8 @@ class BrowserLog:
     worked: int = 0
     failed: int = 0
     page_read: bool = False
+    page_opened: bool = False
+    """An address was opened, whether or not the page was then read."""
     first_error: str | None = None
 
     def record(self, name: str, is_error: bool, output: str | None) -> None:
@@ -85,8 +128,8 @@ class BrowserLog:
         if not is_error:
             self.worked += 1
             last = _last_name(name)
-            # OpenCode joins the server's name and the tool's with an underscore, Copilot with a dash.
-            self.page_read = self.page_read or any(last == read or last.endswith((f"_{read}", f"-{read}")) for read in _PAGE_READS)
+            self.page_read = self.page_read or _is_one_of(last, _PAGE_READS)
+            self.page_opened = self.page_opened or _is_one_of(last, _PAGE_OPENS)
             return
         self.failed += 1
         if self.first_error is None:
@@ -112,6 +155,10 @@ class RunNotes:
 
     def fields(self) -> dict[str, Any]:
         return {"report": self.report, "browser": self.browser, "warnings": self.warnings}
+
+
+def names_a_secret_header(text: str) -> bool:
+    return _SECRET_HEADER_RE.search(text) is not None
 
 
 def shown_error(error: str, scripts_dir: Path) -> str:
@@ -191,14 +238,30 @@ def _matches_total(count: int, repeated: int, total: int, page_size: int | None)
     return count == total or (count + repeated == total and repeated < (page_size or count / 20))
 
 
+def _whole(number: str) -> int:
+    return int(re.sub(r"\D", "", number))
+
+
 def _shows_more(text: str) -> bool:
-    return bool(_PAGER_RE.search(text)) or any(int(end) < int(last) for end, last in _REACH_RE.findall(text))
+    return (
+        bool(_PAGER_RE.search(text))
+        or any(not match.group("negated") for match in _CJK_PAGER_RE.finditer(text))
+        or any(_whole(end) < _whole(last) for pattern in (_REACH_RE, _CJK_REACH_RE) for end, last in pattern.findall(text))
+    )
 
 
 def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
-    """The counts of a list. ``complete`` is true only with something to show for it: the agent's word is not enough."""
+    """The counts of a list. ``complete`` is true only with something to show for it: the agent's word is not enough.
+    ``listed`` stands for ``count`` in that when the last run opened only a part of what all the list's pages name."""
     count, total, complete, given = _count(raw.get("count")), _count(raw.get("site_total")), raw.get("complete"), raw.get("check")
     total_source, repeated = _text(raw.get("total_source")), _count(raw.get("repeated"))
+    limited = raw.get("limited") is True
+    parts = raw["lists"] if isinstance(raw.get("lists"), dict) else {}
+    found, done = _count(parts.get("found")), _count(parts.get("read"))
+    listed = _count(raw.get("listed")) if limited else None
+    if listed is not None and count is not None and listed < count:
+        listed = None  # a list cannot be shorter than the part of it that was opened
+    read = count if listed is None else listed
     check = None
     if isinstance(given, dict) and (method := _choice(given.get("method"), CHECK_METHODS)):
         check = {"method": method, "source": _text(given.get("source")), "count": _count(given.get("count"))}
@@ -207,7 +270,7 @@ def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
         size = _count(paging.get("page_size")) if isinstance(paging, dict) else None
         proofs = []
         if total is not None and total_source:
-            matches = _matches_total(count or 0, repeated or 0, total, size)
+            matches = _matches_total(read or 0, repeated or 0, total, size)
             if not matches or not _PAGE_COUNT_RE.search(total_source):
                 proofs.append(matches)
         if check and check["source"]:
@@ -216,17 +279,20 @@ def _items(raw: dict[str, Any], paging: Any, page_seen: bool) -> dict[str, Any]:
             elif check["method"] == "page_end":
                 proofs.append(page_seen and not paged and not _shows_more(str(check["source"])))
             elif check["method"] == "second_source":
-                settled = check["count"] == count and not _PAGE_COUNT_RE.search(str(check["source"]))
+                settled = check["count"] == read and not _PAGE_COUNT_RE.search(str(check["source"]))
                 proofs.append(settled)
-                if settled and count and count + (repeated or 0) == total:
+                if settled and read and read + (repeated or 0) == total:
                     proofs = [True]  # the repeats are the site's own, however many
             else:
                 proofs.append(True)
-        complete = True if count and proofs and all(proofs) else None
+        every_list = not found or done is None or done == found
+        complete = True if read and proofs and all(proofs) and every_list else None
     return {
         "count": count,
         "repeated": repeated,
-        "limited": raw.get("limited") is True,
+        "limited": limited,
+        "listed": listed,
+        "lists": {"found": found, "read": done} if found and done is not None and done <= found else None,
         "site_total": total,
         "total_source": total_source,
         "complete": complete if isinstance(complete, bool) else None,
@@ -258,7 +324,7 @@ def _robots(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalized(raw: dict[str, Any], page_seen: bool) -> dict[str, Any]:
+def _normalized(raw: dict[str, Any], page_seen: bool, own_chrome: bool) -> dict[str, Any]:
     """The report's fields, always the same keys, None or empty where the agent gave nothing usable."""
     calls = raw["endpoints"] if isinstance(raw.get("endpoints"), list) else []
     endpoints = [
@@ -277,9 +343,13 @@ def _normalized(raw: dict[str, Any], page_seen: bool) -> dict[str, Any]:
     platform = raw.get("platform")
     others = raw["other_sources"] if isinstance(raw.get("other_sources"), list) else []
     robots = raw["robots"] if isinstance(raw.get("robots"), dict) else {}
+    outcome = _choice(raw.get("outcome"), REPORT_OUTCOMES)
+    blocked_by = (_choice(raw.get("blocked_by"), BLOCKED_BY) or "other") if outcome == "blocked" else None
     return {
-        "outcome": _choice(raw.get("outcome"), REPORT_OUTCOMES),
+        "outcome": outcome,
         "reason": _text(raw.get("reason")),
+        "blocked_by": blocked_by,
+        "to_unblock": (_WAY_IN_FROM_OWN_CHROME if own_chrome else _WAY_IN).get(blocked_by or ""),
         "endpoints": endpoints,
         "platform": _record({"vendor": platform} if isinstance(platform, str) else platform, "vendor", "tenant", "url"),
         "auth": _text(raw.get("auth")),
@@ -323,16 +393,22 @@ def _quality_warnings(report: dict[str, Any]) -> list[dict[str, str]]:
     if check and check["method"] == "second_source" and check["count"] is not None:
         total = max(total or 0, check["count"])
     more = check["count"] if check and check["method"] == "past_the_end" else None
+    whole = not items["limited"] or items["listed"] is not None  # what was read is meant to be all of the list
+    lists, size = items["lists"], count if items["listed"] is None else items["listed"]
     if count == 0:
         found.append(_warning("no_items", "the client returned no items"))
+    elif items["listed"] is not None and total is not None and items["listed"] + (items["repeated"] or 0) < total:
+        found.append(_warning("incomplete_items", f"the list's pages gave {items['listed']} of the {total} items the site has"))
     elif count is not None and total is not None and count + (items["repeated"] or 0) < total and not items["limited"]:
         found.append(_warning("incomplete_items", f"the client returned {count} of the {total} items the site has"))
-    elif more and not items["limited"]:
+    elif lists and lists["read"] < lists["found"]:
+        found.append(_warning("incomplete_items", f"the client reads {lists['read']} of the site's {lists['found']} lists"))
+    elif more and whole:
         found.append(_warning("incomplete_items", f"the page after the last one had {more} more items"))
-    elif items["complete"] is False and not items["limited"]:
+    elif items["complete"] is False and whole:
         found.append(_warning("incomplete_items", "the agent says the client cannot return every item"))
-    elif count and items["complete"] is None and not items["limited"]:
-        found.append(_warning("completeness_unverified", f"nothing shows that the {count} items are all the site has"))
+    elif count and items["complete"] is None and whole:
+        found.append(_warning("completeness_unverified", f"nothing shows that the {size} items are all the site has"))
     if count:
         if not report["sample"]:
             found.append(_warning("sample_missing", "the report shows none of the items the client returned"))
@@ -350,9 +426,12 @@ def _quality_warnings(report: dict[str, Any]) -> list[dict[str, str]]:
     return found
 
 
-def read_report(path: Path, scripts_dir: Path, *, page_seen: bool = True) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+def read_report(
+    path: Path, scripts_dir: Path, *, page_seen: bool = True, own_chrome: bool = False
+) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """The agent's report with the warnings it calls for. One that holds a credential is dropped whole. ``page_seen`` is
-    false when the run's browser was not used: what the agent says of the rendered page then shows nothing."""
+    false when the run's browser was not used: what the agent says of the rendered page then shows nothing.
+    ``own_chrome`` is true when the site was opened in the user's own Chrome."""
     try:
         if path.is_symlink() or not path.is_file():
             return None, [_warning("report_missing", "the agent wrote no report on this run")]
@@ -360,10 +439,12 @@ def read_report(path: Path, scripts_dir: Path, *, page_seen: bool = True) -> tup
             content = f.read(_MAX_REPORT_BYTES + 1)
         if len(content) > _MAX_REPORT_BYTES:
             raise ValueError("too large")
-        raw = json.loads(content.decode("utf-8-sig"))
+        # PowerShell 5 redirection writes UTF-16 with a byte order mark.
+        encoding = "utf-16" if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+        raw = json.loads(content.decode(encoding))
         if not isinstance(raw, dict):
             raise ValueError("not an object")
-        report = _normalized(without_secrets(raw, scripts_dir), page_seen)  # before any text is cut, which could hide part of one
+        report = _normalized(without_secrets(raw, scripts_dir), page_seen, own_chrome)  # before any text is cut, which could hide part of one
         text = json.dumps(report, ensure_ascii=False, indent=1)
     except (OSError, ValueError, RecursionError):
         return None, [_warning("report_unreadable", "the agent's report is not the JSON object it was asked for")]

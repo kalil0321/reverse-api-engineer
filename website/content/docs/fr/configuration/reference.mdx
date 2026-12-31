@@ -1,0 +1,177 @@
+---
+title: Référence des paramètres
+pageTitle: Paramètres et variables d’environnement
+description: Retrouvez les valeurs par défaut et les variables d’environnement qui permettent de les remplacer.
+---
+
+Utilisez `/settings` pour les réglages courants ou modifiez `~/.reverse-api/config.json` pour définir les valeurs par défaut des prochaines exécutions. Par exemple, demandez à rae d’enregistrer le trafic avec Playwright et d’écrire un client TypeScript avec une CLI.
+
+```json
+{
+  "agent_provider": "auto",
+  "output_language": "typescript",
+  "generate_cli": true
+}
+```
+
+Enregistrez le fichier au format UTF-8. Il doit contenir un objet JSON avec les seuls paramètres à modifier. Si vous avez défini `RAE_HOME`, utilisez le fichier `config.json` de ce dossier.
+
+## Vérifier les paramètres retenus
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "Liste les prix sur https://example.com/catalog"
+```
+
+Dans `would_run`, cherchez `agent_provider`, `sdk`, `model` et `output_dir`. Avec l’exemple ci-dessus, `agent_provider` vaut `auto`.
+
+Avant de démarrer, rae vérifie les paramètres utilisés, l’URL et le dossier de sortie.
+
+## Navigateur et exécutions
+
+| Clé | Par défaut | Effet |
+| --- | --- | --- |
+| `sdk` | `"claude"` | Choisissez un [backend](/docs/configuration/sdks) parmi `claude`, `codex`, `copilot`, `cursor`, `opencode`, `hermes`, `agy` et `antigravity`. |
+| `agent_provider` | `"chrome-mcp"` | Choisissez le [navigateur de l’agent](/docs/configuration/agent). Les autres choix sont `auto` et `agent-browser`. |
+| `chrome_browser_url` | `null` | Laissez ce champ vide pour la connexion automatique en local ou indiquez une adresse DevTools pour utiliser Chrome avec une fenêtre visible. |
+| `manual_browser` | `null` | rae demande quel [profil utiliser en mode manuel](/docs/modes/manual). Le choix `rae` ouvre un profil distinct et `mine` ouvre une nouvelle fenêtre de votre Chrome. |
+| `agent_browser_npx_package` | `"agent-browser@0.45.1"` | Paquet à installer globalement ou à lancer via npx si la commande est introuvable. |
+| `agent_browser_notes` | `""` | Ajoutez vos propres consignes au prompt d’agent-browser. |
+| `hide_credentials` | `true` | Masque les données d’authentification reconnues. [Limites](/docs/configuration/agent). |
+| `sandbox` | `false` | Demandez [l’exécution des commandes de l’agent dans une sandbox](/docs/configuration/sandbox). Utilisez un booléen. Même la chaîne `"false"` active la sandbox. |
+| `isolated` | `false` | Imposez une [analyse locale sans outils](/docs/configuration/isolated-runs). Toute valeur autre qu’un booléen empêche l’exécution. |
+| `isolated_model` | `null` | Choisissez un modèle Ollama installé pour le mode engineer isolé, ici ou avec `--model`. |
+| `allowed_origins` | `[]` | Choisissez les origines à inclure dans l’analyse d’un enregistrement. Laissez la liste vide pour toutes les inclure. |
+
+## Paramètres des modèles
+
+Consultez la page [Modèles, effort et coût](/docs/configuration/models) pour connaître les options en ligne de commande et les niveaux pris en charge.
+
+| Clé | Par défaut | Effet |
+| --- | --- | --- |
+| `claude_code_model` | `"claude-sonnet-5-6"` | Identifiant du modèle Claude. |
+| `claude_setting_sources` | `[]` | Sources de configuration de Claude Code à charger. La liste peut contenir `user`, `project` et `local`. Une liste vide exclut les trois. |
+| `claude_effort` | `null` | Niveau de raisonnement de Claude. La valeur null laisse le choix au modèle. |
+| `codex_model` | `null` | Identifiant du modèle Codex. Avec null, rae utilise le modèle par défaut du compte. |
+| `codex_effort` | `null` | Niveau de raisonnement de Codex. Avec null, le modèle garde son réglage. |
+| `codex_home` | `null` | Utilise le dossier Codex dédié à la CLI. Si vous précisez un chemin, rae charge toute la configuration de ce dossier. |
+| `copilot_model` | `"gpt-5"` | Identifiant du modèle Copilot. |
+| `copilot_silence_limit` | `null` | Durée d’inactivité autorisée pour Copilot, en secondes. La limite par défaut est de 600 secondes. |
+| `cursor_model` | `"composer-2.5"` | Identifiant du modèle Cursor. |
+| `cursor_web_search` | `true` | Ajoute les plugins et l’équipe si le masquage est désactivé et qu’aucune source n’est indiquée. |
+| `cursor_setting_sources` | `null` | Indiquez les sources de configuration de Cursor dans une liste non vide de chaînes. |
+| `hermes_model` | `null` | Remplace le modèle configuré dans Hermes. |
+| `hermes_provider` | `null` | Remplace le fournisseur configuré dans Hermes. |
+| `hermes_max_turns` | `null` | Remplace la limite de tours d’Hermes. Utilisez un entier strictement positif. Avec zéro, Hermes fixe lui-même la limite. |
+| `agy_model` | `null` | Sélectionne un modèle du compte agy. Avec null, rae utilise le modèle par défaut du compte. |
+| `antigravity_model` | `"gemini-4-hydrogen"` | Modèle Gemini utilisé par le SDK Antigravity. |
+| `antigravity_thinking_level` | `null` | Niveau de raisonnement de Gemini, facultatif. |
+
+## OpenCode et Ollama
+
+| Clé | Par défaut | Effet |
+| --- | --- | --- |
+| `opencode_provider` | `"opencode"` | Fournisseur du catalogue du serveur. Utilisez `ollama` pour Ollama. |
+| `opencode_model` | `"big-pickle"` | Modèle proposé par ce fournisseur. |
+| `opencode_auto_start` | `true` | Autorise le démarrage d’un serveur OpenCode local au besoin. |
+| `opencode_base_url` | `"http://127.0.0.1:4096"` | Adresse du serveur OpenCode pour les exécutions classiques. |
+| `opencode_npx_package` | `"@opencode/cli@2.6.6"` | Paquet utilisé par npx pour lancer OpenCode. |
+| `opencode_silence_limit` | `null` | Durée d’inactivité autorisée pendant un tour, en secondes. La limite par défaut est de 600 secondes. |
+| `ollama_auto_start` | `true` | Autorise le démarrage du service Ollama installé en local lors de la configuration d’OpenCode. |
+| `ollama_base_url` | `"http://127.0.0.1:11434"` | Adresse de l’API Ollama. Le mode isolé exige une origine locale. |
+
+## Fichiers et sortie
+
+Consultez la page sur les [emplacements des fichiers et les langages](/docs/configuration/output) pour connaître le comportement de chaque commande.
+
+| Clé | Par défaut | Effet |
+| --- | --- | --- |
+| `editor` | `null` | Cliquez sur un chemin complet dans une réponse pour ouvrir le fichier avec l’application par défaut du système. Pour utiliser un éditeur, indiquez `cursor`, `vscode`, `windsurf` ou `zed`. Dans `/settings`, choisissez **open files with**. |
+| `output_dir` | `null` | Par défaut, `runs/` dans le dossier de données. `engineer` privilégie le dossier enregistré. `--output-dir` prime. |
+| `output_language` | `"python"` | Langage des nouveaux clients et des réécritures complètes. |
+| `real_time_sync` | `true` | Copie les fichiers admissibles dans le projet pendant la génération. |
+| `generate_cli` | `false` | Demande une CLI pour les clients compatibles. |
+| `generate_mcp` | `false` | Demande un serveur MCP pour les clients compatibles. |
+| `generate_receipt` | `true` | Demande à l’agent de terminer le README du client par une section sur l’autorisation et les limites. |
+
+## Variables d’environnement
+
+Définissez ces variables dans le shell qui lance rae. Pour une adresse, un paquet ou des notes, toute valeur non vide prime sur le paramètre correspondant du fichier. Utilisez les variables d’environnement pour vos données d’authentification afin de les garder hors des paramètres, des prompts et des logs.
+
+| Variable | Effet |
+| --- | --- |
+| `RAE_HOME` | Dossier de données. Accepte `~` et les chemins relatifs. |
+| `RAE_ISOLATED` | Les valeurs `1`, `true`, `yes` ou `on` activent l’isolation. Une valeur vide ou les valeurs `0`, `false`, `no` et `off` laissent les autres réglages en vigueur. Toute autre valeur empêche l’exécution. |
+| `RAE_CHROME_BROWSER_URL` | Prime sur `chrome_browser_url`. |
+| `RAE_AGENT_BROWSER_PACKAGE` | Prime sur `agent_browser_npx_package`. |
+| `RAE_AGENT_BROWSER_NOTES` | Remplace `agent_browser_notes`. |
+| `RAE_AGY_BIN` | Désigne l’exécutable agy à utiliser au lieu de chercher `agy`. |
+| `RAE_HERMES_BIN` | Désigne l’exécutable Hermes à utiliser au lieu de chercher `hermes`. |
+| `RAE_COPILOT_SILENCE_LIMIT` | Délai en secondes qui prime sur `copilot_silence_limit`. Utilisez un nombre fini strictement positif. |
+| `RAE_OPENCODE_SILENCE_LIMIT` | Délai en secondes qui prime sur `opencode_silence_limit`. Utilisez un nombre fini strictement positif. |
+| `RAE_OPENCODE_PACKAGE` | Prime sur `opencode_npx_package`. |
+| `RAE_OPENCODE_AUTO_START` | Prime sur `opencode_auto_start`. |
+| `RAE_OLLAMA_BASE_URL` | Prime sur `ollama_base_url`. Ajoute HTTP si le protocole est absent. |
+| `RAE_OLLAMA_AUTO_START` | Prime sur `ollama_auto_start`. |
+| `RAE_RUN_PASS_ENV` | Indiquez les noms des variables à transmettre à un client de confiance, séparés par des virgules. |
+| `RAE_DEBUG` | La valeur `1` affiche la trace des exceptions inattendues pendant une capture en mode agent. |
+| `DEBUG` | La valeur `1` affiche la sortie d’erreur complète des sous-processus de la CLI là où le moteur la filtre habituellement. |
+| `OPENCODE_DEBUG` | La valeur `1` active les diagnostics des événements OpenCode. |
+
+Pour les deux variables de démarrage automatique, les valeurs `0`, `false`, `no` et `off` désactivent le démarrage. Toute autre valeur fournie l’active. La casse et les espaces en début et fin de valeur sont ignorés.
+
+### Agents, modèles et outils
+
+| Variable | Effet |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | Authentification auprès de Claude. La simulation vérifie uniquement la présence de la clé. |
+| `CLAUDE_CONFIG_DIR` | Permet de localiser les résultats volumineux des outils de Claude Code pour y accéder depuis la sandbox. Par défaut, `~/.claude`. |
+| `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | Taille de la fenêtre de compression de Claude. En l’absence de valeur, la CLI fournit `1000000`. |
+| `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | Seuil de compression en pourcentage. En l’absence de valeur, la CLI fournit `85`. |
+| `MCP_TIMEOUT` | Délai d’attente de Claude pour MCP, en millisecondes. Par défaut, `90000`. |
+| `DISABLE_AUTO_COMPACT`, `DISABLE_COMPACT` | Paramètres de Claude Code hérités de votre environnement. Par exemple, `DISABLE_AUTO_COMPACT=1` est transmis tel quel. |
+| `CODEX_HOME` | Dossier Codex d’origine pour l’authentification par fichier. Par défaut, `~/.codex`. Le processus enfant utilise le dossier choisi pour l’exécution. |
+| `GITHUB_COPILOT_TOKEN` | Token Copilot vérifié lors des simulations. |
+| `CURSOR_API_KEY` | Clé requise par la passerelle Cursor. |
+| `GEMINI_API_KEY` | Clé de l’API Gemini pour `antigravity`. |
+| `OPENCODE_BASE_URL` | Prime sur `opencode_base_url`. En mode batch, rae peut attribuer un port local à chaque processus enfant. |
+| `OPENCODE_API_KEY` | Clé vérifiée lors des simulations. L’accès au fournisseur se configure dans OpenCode. |
+| `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD` | Mot de passe d’un serveur existant. rae prend la première valeur non vide dans cet ordre. Un processus enfant géré par rae utilise son propre mot de passe. |
+| `OPENCODE_SERVER_USERNAME` | Sert uniquement aux diagnostics. Le client utilise `opencode`. |
+| `OPENCODE_CONFIG_CONTENT` | Paramètres JSON fournis directement. Pour un serveur géré par rae, la configuration locale d’Ollama intègre les informations du fournisseur à cet objet. |
+| `OLLAMA_HOST`, `OLLAMA_CONTEXT_LENGTH` | Quand rae gère Ollama, il lui transmet l’hôte et le port choisis et demande un contexte de `65536` tokens. |
+| `OLLAMA_KEEP_ALIVE`, `OLLAMA_NO_CLOUD` | Paramètres d’Ollama. Le déchargement immédiat avec `OLLAMA_KEEP_ALIVE=0` peut empêcher la vérification à l’exécution. Le message de configuration du mode isolé suggère `OLLAMA_NO_CLOUD=1`. |
+
+## Précisions
+
+### Comment rae lit le fichier
+
+| Entrée | Comportement de rae |
+| --- | --- |
+| Clé inconnue | rae l’ignore. |
+| Type incorrect | En général, rae affiche un avertissement et utilise la valeur par défaut. Écrivez les booléens et les nombres sans guillemets. |
+| Fichier illisible, valeur autre qu’un objet ou paramètre de sécurité en double | rae s’arrête avant l’exécution. Les clés concernées sont `hide_credentials`, `sandbox`, `isolated`, `allowed_origins` et `isolated_model`. Consultez la page [Dépannage](/docs/troubleshooting). |
+| `model` | Sert d’alias en l’absence de `claude_code_model`. |
+| `browser-use` ou `stagehand` pour `agent_provider` | rae utilise `auto`. |
+| `agent-browser@0`, `opencode-ai` ou `opencode-ai@<version>` | rae utilise le paquet par défaut correspondant. |
+
+### Système d’exploitation et processus enfants
+
+Ces variables proviennent normalement de votre système ou sont définies par la CLI elle-même.
+
+| Variables | Utilisation |
+| --- | --- |
+| `PATH`, `PATHEXT` | Recherche des exécutables et extensions Windows. Les outils Node gérés par rae ignorent les chemins de recherche relatifs et le dossier de travail. |
+| `PROGRAMFILES`, `PROGRAMFILES(X86)`, `LOCALAPPDATA` | Emplacements de Chrome sous Windows. La variable `LOCALAPPDATA` sert aussi à localiser le profil Chrome. |
+| `CHROME_CONFIG_HOME`, `XDG_CONFIG_HOME` | Recherche de la configuration de Chrome sous Linux, dans cet ordre. |
+| `APPDATA`, `PROGRAMDATA`, `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `PIP_*` | Détection de la configuration de pip. Si pip est configuré, rae le privilégie par rapport à uv pour exécuter les clients Python. |
+| `SystemRoot` | Localisation des outils de nettoyage des processus Windows. |
+| `SSH_CONNECTION`, `SSH_TTY`, `WAYLAND_DISPLAY`, `LC_CTYPE` | Choix du presse-papiers. La CLI définit `LC_CTYPE` sur UTF-8 pour `pbcopy`. |
+| `XDG_DATA_HOME` | Localisation des sorties des outils OpenCode pour les contrôles de la sandbox. |
+| `npm_config_cache` | Cache npm pour la préparation du navigateur. Les commandes dans la sandbox ont un cache propre à l’exécution. |
+| `CI`, `PYTHONIOENCODING` | L’installation globale d’agent-browser définit `CI=1`. Le lanceur de clients définit `PYTHONIOENCODING=utf-8`. |
+| `CLAUDECODE`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` | Les sessions Claude effacent le marqueur d’imbrication. La sandbox demande un filtrage pour les commandes des processus enfants. |
+| `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `NODE_USE_ENV_PROXY`, `CLAUDE_CODE_TMPDIR` | Caches de la sandbox, gestion du proxy par Node et stockage temporaire de la sandbox OpenCode. |
+| `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_CONFIG_CONTENT`, `XDG_CONFIG_HOME` | Au démarrage, la sandbox OpenCode efface les chemins de configuration externes et fournit ses propres paramètres et son propre dossier. |
+| `OPENCODE_CONFIG_PROJECT_DISABLE`, `OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_AUTOUPDATE` | Ces variables valent `1` pour le serveur OpenCode de la sandbox. |
+
+Les clients générés peuvent avoir leurs propres variables. Consultez le [paramètre d’écriture MCP](/docs/configuration/output) et le README généré.

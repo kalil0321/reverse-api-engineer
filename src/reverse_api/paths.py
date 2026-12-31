@@ -61,7 +61,15 @@ def _validate_path_component(value: str, label: str = "run_id") -> None:
         raise ValueError(f"{label} too long: {len(value)} characters (max 64)")
 
 
-def get_har_dir(run_id: str, output_dir: str | None = None) -> Path:
+def is_run_id(value: str) -> bool:
+    try:
+        _validate_path_component(value)
+    except ValueError:
+        return False
+    return True
+
+
+def get_har_dir(run_id: str, output_dir: str | None = None, *, create: bool = True) -> Path:
     """Get the HAR directory for a specific run.
 
     Args:
@@ -88,7 +96,8 @@ def get_har_dir(run_id: str, output_dir: str | None = None) -> Path:
     except (OSError, RuntimeError) as e:
         raise ValueError(f"Invalid path for run_id {run_id}: {e}") from e
 
-    har_dir.mkdir(parents=True, exist_ok=True)
+    if create:
+        har_dir.mkdir(parents=True, exist_ok=True)
     return har_dir
 
 
@@ -121,37 +130,6 @@ def get_scripts_dir(run_id: str, output_dir: str | None = None) -> Path:
 
     scripts_dir.mkdir(parents=True, exist_ok=True)
     return scripts_dir
-
-
-def get_docs_dir(run_id: str, output_dir: str | None = None) -> Path:
-    """Get the docs directory for a specific run.
-
-    Args:
-        run_id: Run identifier (must be alphanumeric with hyphens/underscores only)
-        output_dir: Optional custom output directory
-
-    Returns:
-        Path to the docs directory
-
-    Raises:
-        ValueError: If run_id contains invalid characters or attempts path traversal
-    """
-    _validate_path_component(run_id)
-
-    base_dir = get_base_output_dir(output_dir)
-    docs_dir = base_dir / "docs" / run_id
-
-    # Verify the resolved path is within the base directory (defense in depth)
-    try:
-        docs_dir_resolved = docs_dir.resolve()
-        base_dir_resolved = base_dir.resolve()
-        if not docs_dir_resolved.is_relative_to(base_dir_resolved):
-            raise ValueError(f"Path traversal detected: {run_id}")
-    except (OSError, RuntimeError) as e:
-        raise ValueError(f"Invalid path for run_id {run_id}: {e}") from e
-
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    return docs_dir
 
 
 def get_messages_path(run_id: str, output_dir: str | None = None) -> Path:

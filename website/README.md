@@ -46,7 +46,7 @@ To control sidebar order, edit the `meta.json` in the same folder.
 
 The site is a **Next.js static export** — every route is prerendered to HTML at
 build time. Output goes to `./out/`. Cloudflare Pages serves it as static
-assets. No Workers, no functions, no cold starts.
+assets. A Pages Function handles only `/api/contact`.
 
 ```bash
 # build to ./out/
@@ -65,6 +65,27 @@ First-time setup:
 2. If the Pages project does not exist yet, create it with
    `pnpm exec wrangler pages project create reverse-api-engineer --production-branch main`.
 3. Optional: attach a custom domain via the Cloudflare dashboard.
+
+### Contact form
+
+After building the site, run `pnpm contacts:preview` and open
+http://127.0.0.1:8796/cloud/. This creates the table in local D1 storage.
+The local flag only works on loopback and skips Turnstile and email.
+Use sample data. Run `node --test tests/contact.test.mjs` for the handler tests.
+
+Only the production environment binds the remote D1 database as `DB`.
+Apply `migrations/0001_contact.sql` before deploying. Branch previews
+offer the direct email link. The form checks a hidden field and limits
+the inbox to 100 messages per hour.
+
+For additional verification, configure both `TURNSTILE_SITE_KEY` and
+`TURNSTILE_SECRET`. For email notifications set `CONTACT_FROM` to a
+verified sender and add `RESEND_API_KEY`. Store credentials as Pages
+secrets. Each notification contains only the request number.
+
+Read messages in the private D1 console. In `contact_requests`, set `status`
+to `replied` or `closed` after handling a message. A null `notified_at`
+means the notification has no recorded acceptance.
 
 ### Automatic deployments (GitHub Actions)
 
@@ -110,16 +131,14 @@ and [preview deployment documentation](https://developers.cloudflare.com/pages/c
 
 ## Why static export?
 
-The site has no server-side runtime needs:
+The site generates its pages at build time:
 
 - All docs pages are SSG (`generateStaticParams`).
 - Docs MDX is read from `content/docs/` at build time.
 - The icon route is generated at build time.
 
-Static export keeps deploy trivial (`wrangler pages deploy out`), eliminates a
-whole class of runtime config (no compatibility flags, no nodejs_compat shims),
-and means the site is cached on Cloudflare's edge globally with zero per-request
-cost.
+Cloudflare serves the exported files directly. Only `/api/contact` uses
+the Pages Functions runtime.
 
 ## Links
 

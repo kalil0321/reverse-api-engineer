@@ -1,0 +1,59 @@
+---
+title: Sandbox
+pageTitle: Limiter les accès de l’agent avec un bac à sable
+description: Limitez les commandes, les fichiers et les destinations réseau accessibles à l’agent pendant la génération.
+---
+
+Utilisez `--sandbox` pour limiter les accès de l’agent pendant qu’il crée et teste un client. Vérifiez votre configuration avant de lancer une tâche.
+
+```bash
+reverse-api-engineer agent --sandbox --headless --dry-run \
+  -u https://example.com/schedule -p "Liste les heures de départ"
+```
+
+Cherchez `sandbox` dans `checks`. La simulation vérifie la compatibilité et les prérequis. Au démarrage de la tâche, rae prépare l’environnement d’exécution et s’arrête si cette étape échoue.
+
+## Choisir des outils compatibles
+
+| Composant | Choix possibles |
+| --- | --- |
+| SDK | `claude` ou `opencode` |
+| Système | macOS ou Linux avec `bubblewrap` (`bwrap`) et `socat`. Sous Linux, OpenCode nécessite aussi `ripgrep` (`rg`). Sous Windows, utilisez WSL avec les outils Linux. |
+| Navigateur de l’agent | `auto` ou `chrome-mcp` en mode headless. rae refuse `agent-browser`, ainsi que `chrome-mcp` avec une fenêtre visible. |
+| Langage du client | `python`, `javascript`, `php`, `ruby` ou `c`. Pour JavaScript, choisissez une version de Node.js qui gère les proxys définis par les variables d’environnement. |
+
+Quand vous modifiez un client, vérifiez que son langage est compatible. Si le dossier contient des clients dans plusieurs langages, la simulation utilise le langage configuré et le [mode engineer](/docs/modes/engineer) peut en choisir un autre.
+
+## Garder la sandbox activée
+
+Utilisez `--sandbox` avec `agent`, `engineer` ou `batch`. Pour activer la sandbox par défaut, y compris quand rae écrit un client après une capture manuelle, ajoutez ceci à [config.json](/docs/configuration/reference).
+
+```json
+{
+  "sandbox": true
+}
+```
+
+Une session démarrée dans la sandbox y reste quand vous la reprenez. Si vous avez démarré une session en dehors de la sandbox, lancez une nouvelle tâche pour bénéficier de la sandbox.
+
+## Périmètre de la sandbox
+
+| Ressource | Pendant la génération |
+| --- | --- |
+| Fichiers | Les outils de gestion des fichiers vérifient que les écritures restent dans les dossiers de sortie et de travail de l’exécution. Les commandes disposent aussi d’un espace temporaire. Dans votre dossier personnel et le dossier de données de rae, l’accès se limite à la capture en cours, aux fichiers de l’exécution et aux outils nécessaires. |
+| Réseau | Les agents peuvent accéder aux destinations publiques. rae refuse les URL de départ qui utilisent localhost ou une IP non publique. Un nom d’hôte peut toutefois être accepté même s’il se résout en adresse privée. |
+| Navigateur | Le navigateur de l’agent s’exécute séparément avec un profil vierge. rae vérifie les demandes des outils, notamment les adresses et les chemins de fichiers. Le navigateur contrôle les scripts de la page elle-même. |
+| Enregistrement manuel | Votre [choix de profil en mode manuel](/docs/modes/manual) reste valable. |
+
+<Callout type="warn" title="La sandbox s’arrête à la fin de la génération">
+Les tests de l’agent s’exécutent dans la sandbox. Les exécutions ultérieures, y compris `run` et `check`, se font en dehors de celle-ci.
+</Callout>
+
+Si l’enregistrement doit rester sur cette machine et qu’aucun code ne doit s’exécuter pendant la génération, utilisez le [mode engineer isolé](/docs/configuration/isolated-runs).
+
+## Précisions
+
+- **Claude** utilise sa propre sandbox et ses propres contrôles des outils. Il ignore `claude_setting_sources`. Utilisez donc une session Claude Code ou une clé `ANTHROPIC_API_KEY` qui fonctionne sans ces sources de configuration.
+- **OpenCode** démarre un serveur local dédié avec des paramètres distincts. La première utilisation nécessite Node.js 22.12 ou une version ultérieure et npm pour installer le Sandbox Runtime d’Anthropic. rae peut encore utiliser votre session OpenCode.
+- Les **commandes shell** s’exécutent dans la sandbox même si le serveur OpenCode tourne à l’extérieur. Pour JavaScript, rae définit `NODE_USE_ENV_PROXY=1` sans imposer de version distincte pour le client.
+- Les **variables d’environnement** dont le nom évoque des identifiants de connexion sont filtrées pour les commandes. Ce filtrage laisse intactes les valeurs sensibles présentes dans la capture ou les données envoyées au modèle.

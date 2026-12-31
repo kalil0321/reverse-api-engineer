@@ -1,0 +1,59 @@
+---
+title: Sandbox
+pageTitle: Restrict Agent Access with a Sandbox
+description: Restrict the commands, files and network destinations an agent uses during generation.
+---
+
+Use `--sandbox` to limit what an agent can access while it builds and tests a client. Preview your setup before starting a task.
+
+```bash
+reverse-api-engineer agent --sandbox --headless --dry-run \
+  -u https://example.com/schedule -p "List departure times"
+```
+
+Find `sandbox` in `checks`. The dry run checks compatibility and prerequisites. rae sets up the runtime when the task starts and stops if setup fails.
+
+## Choose compatible tools
+
+| Part | What to use |
+| --- | --- |
+| SDK | `claude` or `opencode` |
+| System | macOS, or Linux with `bubblewrap` (`bwrap`) and `socat`. OpenCode on Linux also needs `ripgrep` (`rg`). On Windows, use WSL with the Linux tools. |
+| Agent browser | `auto` or headless `chrome-mcp`. rae refuses `agent-browser`, and `chrome-mcp` with a visible window. |
+| Client language | `python`, `javascript`, `php`, `ruby` or `c`. For JavaScript, choose Node.js with environment proxy support. |
+
+When you edit a client, its existing language matters. If the folder has several client languages, the dry run uses your configured language and [engineering](/docs/modes/engineer) may select another.
+
+## Keep the sandbox on
+
+Use `--sandbox` with `agent`, `engineer` or `batch`. To apply it by default, including when rae writes a client after manual capture, add this to [config.json](/docs/configuration/reference).
+
+```json
+{
+  "sandbox": true
+}
+```
+
+A sandboxed session stays sandboxed when you resume it. If you started a session outside the sandbox, start a new task to use one.
+
+## What the sandbox covers
+
+| Resource | What happens during generation |
+| --- | --- |
+| Files | File tools check writes against the run's output and work folders. Commands also get temporary storage. Access to your home and rae data directory is restricted to the current capture, run files and required tools. |
+| Network | Agents can reach public destinations. rae refuses starting URLs with localhost or a nonpublic IP. A named starting host can still be allowed when it resolves privately. |
+| Browser | The agent browser runs separately with a fresh profile. rae checks tool requests, including addresses and file paths. The browser governs the page's own scripts. |
+| Manual recording | Your [manual profile choice](/docs/modes/manual) still applies. |
+
+<Callout type="warn" title="The sandbox ends with generation">
+The agent's tests run in the sandbox. Later executions, including `run` and `check`, run outside it.
+</Callout>
+
+For a recording that must stay on this machine with no code execution during generation, use [isolated engineering](/docs/configuration/isolated-runs).
+
+## Details
+
+- **Claude** uses its own sandbox and tool checks. It skips `claude_setting_sources`, so use a Claude Code sign-in or `ANTHROPIC_API_KEY` that works without those layers.
+- **OpenCode** starts a dedicated local server with separate settings. First use needs Node.js 22.12 or later and npm to install Anthropic's Sandbox Runtime. Your OpenCode sign-in can still apply.
+- **Shell commands** run inside the sandbox even though the OpenCode server runs outside it. For JavaScript, rae sets `NODE_USE_ENV_PROXY=1` without enforcing a separate client version.
+- **Environment variables** with credential-like names get filtered for commands. This leaves sensitive values in the capture or model input untouched.

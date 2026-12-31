@@ -1,0 +1,66 @@
+---
+title: 手动模式
+pageTitle: 手动浏览网站并捕获请求，生成 API 客户端
+description: 你自己浏览网站，rae 根据观察到的请求编写 client。
+---
+
+在手动模式下，你亲自操作一遍，让 rae 知道你想做什么。如果网站需要登录，或者你很清楚要点哪里，就选这个模式。
+
+<Steps>
+  <Step>
+    ### 说说你想要什么
+
+    启动 `reverse-api-engineer`，按一次 `Shift+Tab` 切换到 **manual**，然后输入你的需求。
+  </Step>
+  <Step>
+    ### 选择网站
+
+    浏览器会打开一个页面，显示你刚才输入的需求，问你要去哪个网站。输入网址或搜索关键词即可，也可以直接用地址栏。
+
+    <Demo
+      src="/docs-media/start-page.png"
+      alt="起始页询问你想为哪个网站生成 API"
+      caption="rae 在 Chrome 中打开的页面。"
+    />
+  </Step>
+  <Step>
+    ### 手动操作一遍
+
+    把 client 需要支持的操作都做一遍，比如搜索、翻到下一页、打开某个条目的详情页。每一步都等结果加载完再继续。
+  </Step>
+  <Step>
+    ### 关闭窗口
+
+    关掉窗口后，rae 就会编写 client。如果只想保留录制内容，暂时不写代码，就在终端按 `Esc`。以后可以通过 `/history` 用这段录制生成 client。
+  </Step>
+</Steps>
+
+## 选哪个浏览器
+
+首次使用时，rae 会问你用哪个浏览器。之后可以在 `/settings` 的 **manual mode browser** 里修改。
+
+| 选项 | 打开的浏览器 | 适用场景 |
+| --- | --- | --- |
+| `rae` | 你安装的 Chrome，使用独立的用户配置。它会记住你在这里登录的账号。 | 大多数情况。 |
+| `mine` | 你正在使用的 Chrome 的新窗口。需要先[做个简单设置](/docs/configuration/agent)。 | 你已经在这个浏览器里登录了。 |
+
+选择 `mine` 时，rae 会录制新窗口和从中打开的弹窗。其他窗口不受影响。
+
+## 怎样让 client 更好用
+
+- **翻到第二页。** 只看一页，rae 无法判断网站怎么请求下一页。
+- **用一遍需要的筛选条件。** 你演示过的操作，client 才知道怎么做。
+- **只做相关操作。** 录制内容越短，读取越快，费用也越低。
+
+<Callout type="warn" title="录制文件包含你的会话信息">
+录制文件保留 Cookie 和密码。rae 会向模型[隐藏识别出的凭据](/docs/configuration/agent)。
+请使用测试账号。若要只在本机处理，请参阅[隔离运行](/docs/configuration/isolated-runs)。
+</Callout>
+
+## 更多细节
+
+- 录制文件保存在 `~/.reverse-api/runs/har/<run_id>/recording.har`。详见[输出与存储](/docs/configuration/output)。
+- 选择 `rae` 时，浏览器里的所有标签页和弹窗都会被录制。如果另一个录制任务正在使用这份用户配置，新任务会用一份空白配置。
+- 选择 `mine` 时，请在 90 秒内接受 Chrome 的连接请求。把标签页移到其他窗口后，rae 就不会再录制它。
+- 没有 Chrome 时，rae 可以使用 [Playwright 的 Chromium](/docs/installation)。
+- 手动模式需要你参与，所以只能在交互式会话中使用。

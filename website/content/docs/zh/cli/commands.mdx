@@ -1,0 +1,98 @@
+---
+title: 命令和快捷键
+pageTitle: 命令行用法与键盘快捷键
+description: 启动会话、切换任务，查看各条 shell 命令支持的选项。
+---
+
+如果你想在 rae 编写 client 的过程中继续提问，可以在终端里打开会话。
+
+```bash
+reverse-api-engineer
+```
+
+启动后默认进入 [agent 模式](/docs/modes/agent)。输入 `/` 查看命令，按 `Tab` 补全命令，按 `Enter` 执行高亮选中的命令。
+
+## 开始任务
+
+把下面的网址换成你自己的商品目录地址，试试这个需求。
+
+```text
+列出 https://example.com/catalog 上的商品，以及每件商品的价格和币种。
+```
+
+rae 完成后，你可以在同一段对话里要求修改。要切换任务，输入 `/new`。这会结束当前对话并重置计数器。
+
+| 命令 | 作用 |
+| --- | --- |
+| `/new` 或 `/clear` | 清空页面，重新开始。已保存的历史记录仍保留在磁盘上。如果任务还在运行，先按 `Esc`。 |
+| `/mode` | 选择 [agent](/docs/modes/agent)、[manual](/docs/modes/manual) 或 [engineer](/docs/modes/engineer) 模式。 |
+| `/model` | 选择 Claude 模型。其他 SDK 请用 `/settings`。 |
+| `/effort` | 为 Claude 或 Codex 选择[推理强度](/docs/configuration/models)。 |
+| `/settings` | 选择 SDK、服务商、浏览器、模型、输出方式或编辑器。详见[完整设置参考](/docs/configuration/reference)。 |
+| `/help` 或 `/commands` | 显示模式、命令和快捷键。 |
+| `/exit` 或 `/quit` | 退出会话。 |
+
+## 回到之前的任务
+
+| 命令 | 作用 |
+| --- | --- |
+| `/history` | 查看运行记录、费用和文件。选择一次运行继续处理或修改。 |
+| `/resume [run_id]` | 按 ID 重新打开对话，或从列表里选择。 |
+| `/engineer [run_id]` | 选择一份已保存的录制文件来修改 client。 |
+| `/output` | 展开会话输出。 |
+| `/open` | 打开最近生成的 client。 |
+
+要恢复对话，必须有已保存且后端仍能识别的 SDK 会话 ID。rae 会沿用记录里的 SDK、模型和输出位置。新设置不会改变当前对话的指令。
+
+## 打开文件和复制文本
+
+点击回复里的完整文件路径即可打开文件。在 `/settings` 的 **open files with** 里可以选择 Cursor、VS Code、Windsurf 或 Zed。否则，rae 会用系统默认应用打开文件。
+
+点击链接即可跳转，拖动选中文本即可复制。
+
+## 键盘快捷键
+
+| 按键 | 操作 |
+| --- | --- |
+| `Enter` | 发送消息。任务运行期间，rae 可能会将消息放入队列。 |
+| `Esc` | 关闭菜单或停止运行。 |
+| `↑` 和 `↓` | 调出之前的 prompt，或在选项间移动。支持多选时，按 `Space` 选择多项，也可以自己输入答案。 |
+| `Shift+Tab` | 在 agent、manual 和 engineer 模式之间循环切换。 |
+| `Ctrl+E` | 使用支持调节推理强度的 Claude 模型时，循环切换强度。 |
+| `Ctrl+O` | 展开输出。 |
+| `PageUp`、`PageDown`、鼠标滚轮、`End` | 滚动查看对话。按 `End` 跳到最新输出。 |
+| `Ctrl+W` 或 `Option+Delete` | 删除一个词。请将 Option 键设为发送 Meta。 |
+| `Ctrl+U` | 从光标位置删到输入内容的开头。 |
+| `Ctrl+C` | 停止 agent，再按一次退出。agent 没有在工作时，清空输入；如果输入为空则退出。 |
+| `Ctrl+D` | 退出。 |
+
+## Shell 命令
+
+```bash
+reverse-api-engineer batch --help
+```
+
+可以单独使用 `-h` 或 `--help`，也可以加在任意子命令后面。顶层选项 `--version` 打印已安装的版本，`--json-schema-version` 打印 JSON 格式版本。
+
+把下面的选项放在子命令后面。每个短选项都是旁边长选项的简写。
+
+| 命令 | 选项 |
+| --- | --- |
+| [`agent`](/docs/modes/agent) | `-p` `--prompt`、`-u` `--url`、`-m` `--model`、`-o` `--output-dir`、`--headless`、`--dry-run`、`--no-interactive`、`--json`、`--json-stream`、`--max-cost`、`--effort`、`--sandbox`、`--show-credentials`、`--isolated` |
+| [`engineer`](/docs/modes/engineer) | `-p` `--prompt`、`--fresh`、`-m` `--model`、`-o` `--output-dir`、`--dry-run`、`--no-interactive`、`--json`、`--json-stream`、`--max-cost`、`--effort`、`--sandbox`、`--show-credentials`、`--isolated` |
+| [`batch`](/docs/cli/batch) | `-p` `--prompt`、`-j` `--parallel`、`--max-cost`、`--max-total-cost`、`--effort`、`--sandbox`、`--show-credentials`、`--resume`、`-m` `--model`、`-o` `--output-dir`、`--headless`、`--headed` |
+| [`list`](/docs/cli/scripted-usage) | `--json`、`--full`、`-n` `--limit`、`-m` `--mode`、`--model`、`-s` `--search` |
+| [`show`](/docs/cli/scripted-usage) | `--json` |
+| [`run`](/docs/cli/scripted-usage) | `-f` `--file`、`--ls`、`--no-interactive`、`--auto-install`、`--json`、`--json-stream` |
+| [`check`](/docs/cli/check) | `-f` `--file`、`--accept`、`--timeout`、`--json` |
+| [`purge`](/docs/configuration/output) | `--all`、`--older-than`、`--clients`、`--sign-ins`、`-o` `--output-dir`、`--dry-run`、`-y` `--yes`、`--json` |
+
+如果参数值与该命令的某个选项同名，请用 `=` 连接，例如 `--output-dir=--json`。
+
+## 更多细节
+
+在终端里交互式使用 `agent` 和 `engineer` 时，也会打开会话。后续同一模式下的任务会沿用输出目录和浏览器选项。会话会在后台检查 PyPI 上有没有新版本。
+
+不指定子命令时，rae 的输入和输出都必须连接到终端。否则，rae 会打印帮助信息并以退出码 `2` 退出。
+
+复制选中的文本时，rae 在 macOS 上会尝试用 `pbcopy`，在 Linux 上会尝试用 `wl-copy`、`xclip` 或 `xsel`。如果通过 SSH 连接，或这些工具都没能复制，rae 会通过 OSC 52 请求终端复制文本。

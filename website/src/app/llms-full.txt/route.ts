@@ -5,7 +5,7 @@ import { appName, appTagline, siteUrl, githubUrl, pypiUrl } from '@/lib/shared';
 export const dynamic = 'force-static';
 
 export function GET() {
-  const pages = getAllDocPages();
+  const pages = getAllDocPages().filter((page) => page.language === 'en');
 
   const sections = pages
     .map((p) => {
@@ -25,6 +25,7 @@ export function GET() {
 Repository: ${githubUrl}
 PyPI: ${pypiUrl}
 License: MIT
+rae runs locally. [Share a use case for a hosted version](${new URL('/cloud/', siteUrl)}).
 
 This file concatenates every documentation page in raw MDX. Use it to give
 an LLM full context on the project in a single prompt.

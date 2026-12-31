@@ -4,9 +4,58 @@ import contextlib
 import json
 import sys
 import tempfile
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from ..system.files import move_over
+from .usage import run_totals
+
+EARLIER_SESSIONS = "earlier_sessions"
+"""The field of a run with the sessions its last one took the place of: their id, SDK and folder. Older lines have none."""
+
+
+def with_session(run: dict[str, Any], session: dict[str, Any]) -> dict[str, Any]:
+    """What to change on a run that has a new session with an engine, so that the one it had can still be found."""
+    last, earlier = run.get("sdk_session"), run.get(EARLIER_SESSIONS)
+    kept = list(earlier) if isinstance(earlier, list) else []
+    if isinstance(last, dict) and last.get("id"):
+        kept.append({"id": last["id"], "sdk": last.get("sdk") or run_sdk(run) or "claude", "output_dir": last.get("output_dir")})
+        if last.get("store"):
+            kept[-1]["store"] = last["store"]
+    sdk = session.get("sdk") or run_sdk(run) or "claude"
+    kept = [
+        one for one in kept
+        if not isinstance(one, dict)
+        or (one.get("id"), one.get("sdk") or "claude", one.get("store", session.get("store"))) != (session["id"], sdk, session.get("store"))
+    ]
+    return {"sdk_session": session, **({EARLIER_SESSIONS: kept} if kept or EARLIER_SESSIONS in run else {})}
+
+
+@dataclass
+class SessionUpdate:
+    """A late update belongs only to the session that reported it."""
+
+    target: dict[str, Any]
+    hidden: bool | None = None
+    cost_before: float | None = None
+    spent: float | None = None
+
+    def apply(self, run: dict[str, Any]) -> None:
+        last = run.get("sdk_session")
+        if not isinstance(last, dict) or any(last.get(k) != self.target.get(k) for k in ("id", "sdk", "store")):
+            return
+        session = dict(last)
+        if self.hidden:
+            session["hidden"] = True
+        elif self.hidden is False:
+            session.pop("hidden", None)
+        if self.cost_before is not None:
+            session.setdefault("cost", self.cost_before)
+            session = run_totals(session, {"cost": self.spent})
+        run["sdk_session"] = session
 
 
 def run_sdk(run: dict[str, Any]) -> str | None:
@@ -19,15 +68,21 @@ def run_sdk(run: dict[str, Any]) -> str | None:
 
 
 def run_output_dir(run: dict[str, Any] | None) -> str | None:
-    """The folder a run saved its files under, when it is not the default: its session's, else its HAR folder's base."""
+    """The output folder used by a session, its recording or a remaining client."""
     run = run or {}
     session = run.get("sdk_session")
     saved = session.get("output_dir") if isinstance(session, dict) else None
     if isinstance(saved, str) and saved:
         return saved
     paths = run.get("paths")
-    har_dir = paths.get("har_dir") if isinstance(paths, dict) else None  # <base>/har/<run_id>
-    return str(Path(har_dir).parent.parent) if isinstance(har_dir, str) and har_dir else None
+    if isinstance(paths, dict):
+        for name, kind in (("har_dir", "har"), ("client_dir", "scripts")):
+            value = paths.get(name)
+            if isinstance(value, str) and value:
+                folder = Path(value)
+                if folder.parent.name == kind and folder.name == run.get("run_id", folder.name):
+                    return str(folder.parent.parent)
+    return None
 
 
 class SessionManager:
@@ -36,9 +91,9 @@ class SessionManager:
     def __init__(self, history_path: Path) -> None:
         self.history_path = history_path
         self.history: list[dict[str, Any]] = []
-        # Runs this process added, and runs it updated, since its last save.
+        # Runs this process added, and what it changed on others, in order, since its last save.
         self._added: set[str] = set()
-        self._changed: set[str] = set()
+        self._updates: dict[str, list[dict[str, Any]]] = {}
         # What the next save writes: the file's own entries, as it has them, with this process's runs in.
         self._to_write: list[Any] = []
         self.load()
@@ -89,39 +144,50 @@ class SessionManager:
             return str(run_id)
         return run_id if isinstance(run_id, str) and run_id else None
 
-    def _merge_saved(self) -> bool:
-        """Takes in what other rae processes saved since this one read the file, so saving does not undo it.
+    @staticmethod
+    def _apply_update(run: dict[str, Any], changes: dict[str, Any]) -> None:
+        """Add ``usage_delta`` to the run's counters, keep an earlier session listed, merge ``usage`` and ``paths``, replace the rest."""
+        for key, value in changes.items():
+            if key == "usage_delta":
+                usage = run.get("usage")
+                run["usage"] = run_totals(usage if isinstance(usage, dict) else {}, value)
+            elif key == "sdk_session" and isinstance(value, dict) and value.get("id"):
+                run.update(with_session(run, value))
+            elif key == "sdk_session" and isinstance(value, SessionUpdate):
+                value.apply(run)
+            elif key in ("usage", "paths"):
+                merged = dict(run[key]) if isinstance(run.get(key), dict) else {}
+                merged.update(value or {})
+                run[key] = merged
+            else:
+                run[key] = value
 
-        A run this process added or updated since its last save keeps its version, even when the file no longer has
-        it, and one it added comes first; any other run is as the file has it, or gone. False when the file does not
-        parse; raises OSError when it cannot be read. Two saves in the very same moment can still race.
+    def _merge_saved(self) -> bool:
+        """Apply pending edits to the latest history under the write lock.
+
+        Only an explicit addition creates a run. A concurrent removal wins over an update.
+        Return False for unparseable history and raise OSError for an unreadable file.
         """
         try:
             saved = self._read_raw()
         except (ValueError, RecursionError):  # nesting deeper than this Python's JSON reader goes counts as not parsing
             self._to_write = self.history
             return False
-        ours = {run["run_id"]: run for run in self.history if run["run_id"] in self._added | self._changed}
-        on_disk = {self._entry_id(entry) for entry in saved}
-        first = [run for run_id, run in ours.items() if run_id in self._added or run_id not in on_disk]
+        first = [run for run in self.history if run["run_id"] in self._added]
         rest, placed = [], set()
         for entry in saved:
             run_id = self._entry_id(entry)
             if run_id in self._added:
                 continue
-            if run_id in ours:
-                if run_id not in placed:  # later copies of a run this process saved are dropped: the CLI reads the first
-                    # A field the CLI left out as unreadable stays in the file, under this process's update.
-                    merged = {**entry, **ours[run_id]}
-                    if isinstance(entry.get("paths"), dict) and isinstance(ours[run_id].get("paths"), dict):
-                        merged["paths"] = {**entry["paths"], **ours[run_id]["paths"]}
-                    rest.append(merged)
-                    placed.add(run_id)
-            else:
-                rest.append(entry)  # other entries stay as the file has them, malformed or repeated ones included
+            if run_id is not None and run_id in self._updates:
+                if run_id in placed:  # the CLI reads the first occurrence
+                    continue
+                for changes in self._updates[run_id]:
+                    self._apply_update(entry, changes)
+                placed.add(run_id)
+            rest.append(entry)  # preserve unreadable fields and unrelated malformed entries on disk
         self._to_write = first + rest
-        # This process's runs stay as it holds them, unsaved values included, until a save gets them on disk.
-        self.history = [ours.get(run["run_id"], run) for run in self._valid_entries(self._copies(self._to_write), quiet=True)]
+        self.history = self._valid_entries(self._copies(self._to_write), quiet=True)
         return True
 
     def _encoded(self) -> tuple[str, bool]:
@@ -171,11 +237,52 @@ class SessionManager:
             for key, value in list(entry["paths"].items()):
                 if not isinstance(value, str):
                     del entry["paths"][key]
-        for key in ("prompt", "timestamp", "model", "mode", "sdk", "output_mode"):
+        for key in ("prompt", "timestamp", "model", "mode", "sdk"):
             if entry.get(key) is not None and not isinstance(entry[key], str):
                 del entry[key]
         if entry.get("prompt") is None:
             entry.pop("prompt", None)
+
+    def for_purge(self) -> dict[str, dict[str, Any]]:
+        from .files import absolute, checked, is_file
+
+        path = absolute(self.history_path)
+        with contextlib.suppress(FileNotFoundError):
+            checked(path)
+            if not is_file(path):
+                raise OSError(f"{path}: invalid history")
+        try:
+            entries = self._read_raw()
+            json.dumps(entries, allow_nan=False)
+            runs = self._valid_entries(self._copies(entries), quiet=True)
+            if len(entries) != len(runs):
+                raise ValueError("missing or repeated run id")
+        except (ValueError, RecursionError, OSError) as error:
+            raise OSError(f"{path}: cannot read history ({error})") from error
+        self._to_write = entries
+        return {run["run_id"]: run for run in runs}
+
+    @contextlib.contextmanager
+    def purging(self, shown: dict[str, dict[str, Any]]) -> Iterator[dict[str, dict[str, Any]]]:
+        """Keep other saves out between the last check for shared sessions and the single history write."""
+        from ..system.processes import held_lock
+        from .files import is_file, is_link
+
+        lock = self.history_path.with_name(f".{self.history_path.name}.lock")
+        if is_link(lock) or (lock.exists() and not is_file(lock)):
+            raise OSError(f"{lock}: invalid history lock")
+        with held_lock(lock) as held:
+            if not held or (runs := self.for_purge()) != shown:
+                raise OSError(f"{self.history_path}: history busy or changed meanwhile")
+            yield runs
+            if runs != shown:
+                original = {self._entry_id(entry): entry for entry in self._to_write}
+                self._to_write = [run if run != shown[rid] else original[rid] for rid, run in runs.items()]
+                try:
+                    self._write([], True)
+                except OSError as error:
+                    raise OSError(f"{self.history_path}: cannot save history ({error})") from error
+                self.history = list(runs.values())
 
     def save(self) -> None:
         """Save history to disk, with what other rae processes saved since this one read it."""
@@ -185,15 +292,26 @@ class SessionManager:
             self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Another process saving between the read and the replacement would lose its run. Without the lock it saves all
         # the same: some network filesystems have none.
-        with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
-            self._save()
+        from ..repl.ledger import warn  # it reaches back here through the engines
 
-    def _save(self) -> None:
+        warnings: list[str] = []
+        try:
+            with held_lock(self.history_path.with_name(f".{self.history_path.name}.lock")):
+                self._save(warnings)
+        finally:
+            for warning in warnings:  # said once the lock is free: the session may be waiting for it
+                warn(warning, sys.stderr)
+
+    def _save(self, warnings: list[str]) -> None:
         try:
             parses = self._merge_saved()
         except OSError as e:
-            print(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it", file=sys.stderr)
+            unsaved = f" · run {', '.join(sorted(self._added))} is not in it" if self._added else ""
+            warnings.append(f"warning: could not read {self.history_path} ({e}); history not saved, so as not to replace it{unsaved}")
             return
+        self._write(warnings, parses)
+
+    def _write(self, warnings: list[str], parses: bool) -> None:
         self.history_path.parent.mkdir(parents=True, exist_ok=True)
         # Close the temporary file before replacement (required on Windows),
         # and keep it on the same filesystem for atomic replacement.
@@ -209,15 +327,15 @@ class SessionManager:
             if (not parses or lossy) and self.history_path.exists():
                 # Kept so that its runs can still be recovered by hand.
                 backup = self.history_path.with_name(f"{self.history_path.name}.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}")
-                self.history_path.replace(backup)
+                move_over(self.history_path, backup)
                 why = "unreadable history" if not parses else "history, part of which cannot be saved back,"
-                print(f"warning: kept the {why} as {backup}", file=sys.stderr)
-            temp_path.replace(self.history_path)
+                warnings.append(f"warning: kept the {why} as {backup}")
+            move_over(temp_path, self.history_path)
         finally:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
         self._added.clear()
-        self._changed.clear()
+        self._updates.clear()
 
     def add_run(self, run_id: str, prompt: str, **kwargs: Any) -> None:
         """Add a new run to history."""
@@ -229,7 +347,6 @@ class SessionManager:
             "model": kwargs.get("model"),
             "mode": kwargs.get("mode", "manual"),  # Track which mode was used
             "sdk": kwargs.get("sdk"),
-            "output_mode": kwargs.get("output_mode", "client"),  # Track output format (client/docs)
             "usage": kwargs.get("usage", {}),
             "paths": kwargs.get("paths", {}),
         }
@@ -241,20 +358,10 @@ class SessionManager:
 
     def update_run(self, run_id: str, **kwargs: Any) -> None:
         """Update an existing run with more data (e.g., usage after engineer)."""
-        with contextlib.suppress(OSError):  # save() reports it
-            self._merge_saved()  # the update goes on the run as last saved
-        self._changed.add(run_id)
-        for run in self.history:
-            if run["run_id"] == run_id:
-                for key in ("usage", "paths"):
-                    if key in kwargs:
-                        merged = dict(run[key]) if isinstance(run.get(key), dict) else {}
-                        merged.update(kwargs[key] or {})
-                        run[key] = merged
-                for key, value in kwargs.items():
-                    if key not in ("usage", "paths"):
-                        run[key] = value
-                break
+        # Keep the local view usable if writing fails, but never write its stale snapshot over another writer.
+        if (run := self.get_run(run_id)) is not None:
+            self._apply_update(run, kwargs)
+        self._updates.setdefault(run_id, []).append(kwargs)
         self.save()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:

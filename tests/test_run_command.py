@@ -247,6 +247,10 @@ class TestDiscoverScripts:
         with pytest.raises(ValueError, match="Invalid run_id"):
             discover_scripts("../../../etc")
 
+    def test_trailing_newline_in_run_id_raises(self):
+        with pytest.raises(ValueError, match="Invalid run_id"):
+            discover_scripts("abc123def456\n")
+
     def test_too_long_run_id_raises(self):
         with pytest.raises(ValueError, match="too long"):
             discover_scripts("a" * 65)

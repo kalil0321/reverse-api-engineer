@@ -1,0 +1,48 @@
+---
+title: Assistants de programmation
+pageTitle: Rétro-ingénierie d’API avec des agents IA
+description: Apprenez à votre assistant de programmation à retrouver un client enregistré ou à en créer un avec rae.
+---
+
+Installez le [skill du projet](https://github.com/kalil0321/reverse-api-engineer/tree/main/skills/reverse-api-engineer) pour que Claude Code, Codex, Cursor, OpenCode ou un autre assistant compatible puisse utiliser rae depuis votre projet.
+
+```bash
+npx skills add kalil0321/reverse-api-engineer
+```
+
+Le skill fournit les instructions à votre assistant. Celui-ci a aussi besoin de la [CLI installée](/docs/installation) et d’un accès à votre [SDK](/docs/configuration/sdks).
+
+## Demander un client
+
+```text
+Cherche un client enregistré pour https://example.com/jobs.
+Pour chaque offre, je veux l’intitulé du poste, le lieu et l’URL de candidature.
+S’il faut une nouvelle capture, montre-moi d’abord le résultat de la simulation.
+Demande-moi mon accord avant d’exécuter du code ou d’installer des dépendances.
+```
+
+## Suivre le travail de l’assistant
+
+<Steps>
+  <Step>
+    ### Chercher un client existant
+
+    Le skill indique à l’assistant comment vérifier la version installée et parcourir l’historique. Si un client enregistré répond presque à vos besoins et que l’exécution dispose d’un enregistrement HAR, le [mode engineer](/docs/modes/engineer) permet de l’adapter.
+  </Step>
+  <Step>
+    ### Préparer une nouvelle capture
+
+    Pour une nouvelle tâche, le skill guide l’assistant à chaque étape : simulation, capture avec suivi en temps réel, puis vérification. Il recommande un navigateur headless pour les pages de test publiques.
+
+    Votre assistant et l’agent de rae peuvent avoir des permissions différentes. Choisissez ensemble [le navigateur et le profil](/docs/configuration/agent) avant de donner à l’agent accès à votre Chrome.
+  </Step>
+  <Step>
+    ### Demander un bilan
+
+    Demandez l’identifiant de l’exécution, le chemin du client, les opérations testées et les éventuelles lacunes. Ce bilan vous aidera à décider quoi copier dans votre projet.
+  </Step>
+</Steps>
+
+## Si vous écrivez un wrapper
+
+Attendez le [résultat final](/docs/cli/scripted-usage), lisez le [rapport](/docs/cli/report) et vérifiez que le fichier du client existe. Le nombre de fichiers inclut aussi les fichiers annexes.

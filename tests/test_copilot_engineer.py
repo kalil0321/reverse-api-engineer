@@ -56,14 +56,14 @@ class TestSilenceLimit:
 
 class TestWaitUntilDone:
     async def test_a_session_that_keeps_sending_events_runs_past_the_limit(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 0.3)
+        monkeypatch.setattr(copilot_engineer, "copilot_silence_limit", lambda: 1.0)
         eng, ui, _ = engine(tmp_path)
         done = asyncio.Event()
         handler = eng._event_handler(done, [])
 
         async def events() -> None:
-            for _ in range(6):  # 0.9 s of work, well past the 0.3 s limit
-                await asyncio.sleep(0.15)
+            for _ in range(6):  # 1.5 s of work, well past the 1 s limit
+                await asyncio.sleep(0.25)
                 handler(MagicMock(type="assistant.reasoning_delta"))
             handler(MagicMock(type="session.idle"))
 

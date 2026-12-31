@@ -1,0 +1,94 @@
+---
+title: Installation
+pageTitle: Installer Reverse API Engineer
+description: Installez rae en une commande, puis configurez votre agent et votre navigateur.
+---
+
+rae nécessite Python 3.11 ou une version ultérieure.
+
+<Tabs items={['uv', 'pip']}>
+  <Tab value="uv">
+    ```bash
+    uv tool install reverse-api-engineer
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install reverse-api-engineer
+    ```
+  </Tab>
+</Tabs>
+
+Lancez ensuite rae :
+
+```bash
+reverse-api-engineer
+```
+
+## Connecter votre agent
+
+rae utilise votre compte existant. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
+
+Pour changer d’agent, faites votre choix dans `/settings`. Certains agents nécessitent un paquet supplémentaire :
+
+| Agent | Installation |
+| --- | --- |
+| Claude, OpenCode, Cursor, agy, Hermes | Aucun paquet Python supplémentaire |
+| Codex | `uv tool install "reverse-api-engineer[codex]"` |
+| Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
+| Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
+
+La page [Choisir votre agent](/docs/configuration/sdks) explique comment vous connecter à chaque service.
+
+## Préparer votre navigateur
+
+- **Vous naviguez vous-même** ([mode manuel](/docs/modes/manual)) : il suffit d’installer Google Chrome.
+- **Un agent navigue pour vous** ([mode agent](/docs/modes/agent)) : installez Node.js 20.19 ou une version ultérieure avec npm. Avec `--headless`, vous avez tout ce qu’il faut. Pour que l’agent utilise votre propre Chrome, [activez le débogage à distance](/docs/configuration/agent).
+
+Vérifiez que tout est en place sans rien lancer :
+
+```bash
+reverse-api-engineer agent --headless --dry-run -p "Toutes les offres d’emploi en cours"
+```
+
+## Mettre à jour rae
+
+```bash
+uv tool upgrade reverse-api-engineer   # ou : pip install -U reverse-api-engineer
+```
+
+## Précisions
+
+### Systèmes compatibles
+
+macOS sur puce Apple et Linux. Sous Windows 64 bits, nous faisons au mieux, sans garantie : [ouvrez une issue](https://github.com/kalil0321/reverse-api-engineer/issues) si quelque chose ne marche pas. Une dépendance de rae ne prend plus en charge les Mac Intel ni Windows 32 bits. Ces systèmes ne sont donc pas compatibles.
+
+### Sans Google Chrome
+
+Avec `rae`, le mode manuel essaie le Chromium de Playwright si Chrome est absent ou ne démarre pas.
+
+<Tabs items={['uv', 'pip']}>
+  <Tab value="uv">
+    ```bash
+    uv tool install --force --with-executables-from playwright "reverse-api-engineer[manual]"
+    playwright install chromium
+    ```
+  </Tab>
+  <Tab value="pip">
+    ```bash
+    pip install "reverse-api-engineer[manual]"
+    python -m playwright install chromium
+    ```
+  </Tab>
+</Tabs>
+
+### Installation depuis les sources
+
+```bash
+git clone https://github.com/kalil0321/reverse-api-engineer.git
+cd reverse-api-engineer
+uv sync
+uv run reverse-api-engineer
+```
+
+La commande `./scripts/clean_build.sh` génère le paquet.

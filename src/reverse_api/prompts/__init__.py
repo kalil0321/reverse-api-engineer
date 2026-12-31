@@ -9,6 +9,7 @@ Template names use `/` as a path separator, e.g. `"auto/system"` resolves
 to `auto/system.md` relative to this package directory.
 """
 
+import shlex
 from pathlib import Path
 
 _PROMPTS_DIR = Path(__file__).parent
@@ -45,6 +46,8 @@ def load(template_name: str, **kwargs: str) -> str:
     path = _PROMPTS_DIR / f"{template_name}.md"
     text = path.read_text(encoding="utf-8")
     text = _resolve_includes(text)
+    if "scripts_dir" in kwargs:
+        kwargs["quoted_env"] = shlex.quote(f"{kwargs['scripts_dir']}/.env")
     if kwargs:
         text = text.format_map(kwargs)
     return text

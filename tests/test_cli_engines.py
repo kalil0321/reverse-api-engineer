@@ -64,8 +64,7 @@ COMMON = {
         "enable_sync": False,
         "is_fresh": False,
         "output_language": "go",
-        "output_mode": "client",
-        "extras": (),
+        "extras": ("receipt",),
         "interactive": False,
     },
     "agent": {
@@ -74,7 +73,7 @@ COMMON = {
         "agent_provider": "auto",
         "enable_sync": False,
         "output_language": "go",
-        "extras": (),
+        "extras": ("receipt",),
         "interactive": False,
         "headless": True,
         "start_url": "https://jobs.example",
@@ -82,6 +81,7 @@ COMMON = {
 }
 
 # Per case (mode, sdk, how): the SDK's own options. Taken from main before the SDK registry.
+CURSOR = {"cursor_web_search": False, "cursor_setting_sources": ["project"]}
 EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('engineer', 'claude', 'configured'): {'model': 'claude-opus-5-5'},
     ('engineer', 'claude', 'chosen'): {'model': 'chosen-model'},
@@ -92,9 +92,9 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('engineer', 'copilot', 'configured'): {'copilot_model': 'gpt-6'},
     ('engineer', 'copilot', 'chosen'): {'copilot_model': 'gpt-6'},
     ('engineer', 'copilot', 'resumed'): {'copilot_model': 'resumed-model'},
-    ('engineer', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('engineer', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('engineer', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
+    ('engineer', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', **CURSOR, 'in_run_folder': True},
+    ('engineer', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', **CURSOR, 'in_run_folder': True},
+    ('engineer', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', **CURSOR, 'in_run_folder': False},
     ('engineer', 'codex', 'configured'): {'codex_model': 'gpt-6.3-astra', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('engineer', 'codex', 'chosen'): {'codex_model': 'chosen-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('engineer', 'codex', 'resumed'): {'codex_model': 'resumed-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
@@ -113,9 +113,9 @@ EXPECTED: dict[tuple[str, str, str], dict[str, Any]] = {
     ('agent', 'copilot', 'configured'): {'copilot_model': 'gpt-6'},
     ('agent', 'copilot', 'chosen'): {'copilot_model': 'chosen-model'},
     ('agent', 'copilot', 'resumed'): {'copilot_model': 'resumed-model'},
-    ('agent', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('agent', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
-    ('agent', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', 'cursor_web_search': False, 'cursor_setting_sources': ['project']},
+    ('agent', 'cursor', 'configured'): {'cursor_model': 'grok-4.7', **CURSOR, 'in_run_folder': True},
+    ('agent', 'cursor', 'chosen'): {'cursor_model': 'chosen-model', **CURSOR, 'in_run_folder': True},
+    ('agent', 'cursor', 'resumed'): {'cursor_model': 'resumed-model', **CURSOR, 'in_run_folder': False},
     ('agent', 'codex', 'configured'): {'codex_model': 'gpt-6.3-astra', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('agent', 'codex', 'chosen'): {'codex_model': 'chosen-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
     ('agent', 'codex', 'resumed'): {'codex_model': 'resumed-model', 'codex_effort': 'xhigh', 'codex_home': '/codex-home'},
@@ -132,6 +132,7 @@ def observe(mode: str, sdk: str, how: str, tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = MagicMock()
     engine.return_value.analyze_and_generate = AsyncMock(return_value=None)
+    engine.return_value.work_dir = tmp_path / "work"
     monkeypatch.setattr(ENGINES[(mode, sdk)], engine)
 
     model = "chosen-model" if how == "chosen" else None
@@ -196,6 +197,7 @@ def run_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sdk: str, engine
     monkeypatch.setattr(context, "session_manager", SessionManager(tmp_path / "history.json"))
     engine = MagicMock()
     engine.return_value.analyze_and_generate = AsyncMock(return_value=None)
+    engine.return_value.work_dir = tmp_path / "work"
     monkeypatch.setattr(engine_path, engine)
     return engine
 
@@ -223,10 +225,11 @@ def test_an_empty_model_setting_falls_back_to_the_chosen_model(tmp_path, monkeyp
     assert engine.call_args.kwargs[key] == expected
 
 
-def test_an_sdk_name_in_another_case_runs_on_claude(tmp_path, monkeypatch):
-    engine = run_engine(tmp_path, monkeypatch, "Codex", ENGINES[("engineer", "claude")])
-    cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
-    assert engine.call_args.kwargs["sdk"] == "Codex" and engine.call_args.kwargs["model"] == "claude-opus-5-5"
+@pytest.mark.parametrize("name", ["codx", "Codex"])
+def test_an_sdk_rae_does_not_know_never_runs_on_claude(tmp_path, monkeypatch, name):
+    engine = run_engine(tmp_path, monkeypatch, name, ENGINES[("engineer", "claude")])
+    result = cli_runs.run_engineer("run1", har_path=har(tmp_path), prompt="p", output_dir=str(tmp_path), interactive=False)
+    assert engine.call_args is None and result["error_kind"] == "config_invalid"
 
 
 def test_hermes_refuses_agent_mode_before_recording_a_run(tmp_path, monkeypatch):
@@ -243,3 +246,14 @@ def test_an_empty_agent_model_leaves_the_choice_to_the_settings(tmp_path, monkey
     engine = run_engine(tmp_path, monkeypatch, sdk, ENGINES[("agent", sdk)])
     capture.run_auto_capture(prompt="p", model="", output_dir=str(tmp_path), agent_provider="auto", interactive=False, headless=True)
     assert engine.call_args.kwargs[key] == expected
+
+
+@pytest.mark.parametrize("mode", ["agent", "engineer"])
+def test_a_mixed_case_sdk_in_history_reopens_the_claude_session(tmp_path, monkeypatch, mode):
+    engine = run_engine(tmp_path, monkeypatch, "codex", ENGINES[(mode, "claude")])
+    session = {"id": "s1", "sdk": "Codex", "mode": mode, "model": "claude-opus-5-5", "output_dir": str(tmp_path)}
+    context.session_manager.add_run("run1", "p", mode="auto", paths={"har_dir": str(har(tmp_path).parent)})
+    context.session_manager.update_run("run1", sdk_session=session)
+    cli_runs.resume_run("run1")
+    assert engine.call_args.kwargs["sdk"] == "claude" and engine.call_args.kwargs["model"] == "claude-opus-5-5"
+    assert engine.return_value.resume_session == "s1"

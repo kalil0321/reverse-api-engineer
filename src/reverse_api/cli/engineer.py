@@ -8,11 +8,21 @@ import sys
 import click
 
 from . import runs, start
-from .options import LazyModelChoice, Usd
-from .start import choose_effort, choose_sandbox, emit_dry_run, end_as_misuse, isolation_policy, refuse_isolated, set_process_title, swallowed
+from .options import Command, Folder, LazyModelChoice, Usd
+from .start import (
+    choose_credentials,
+    choose_effort,
+    choose_sandbox,
+    emit_dry_run,
+    end_as_misuse,
+    isolation_policy,
+    refuse_isolated,
+    set_process_title,
+)
 
 
 @click.command(
+    cls=Command,
     epilog="""\b
 Examples:
   reverse-api-engineer engineer abc123def456
@@ -72,7 +82,7 @@ Exit codes:
     type=LazyModelChoice(),
     default=None,
 )
-@click.option("--output-dir", "-o", default=None, help="Custom output directory.")
+@click.option("--output-dir", "-o", type=Folder(), default=None, help="Custom output directory.")
 @click.option(
     "--no-interactive",
     is_flag=True,
@@ -100,7 +110,8 @@ Exit codes:
 )
 @click.option("--max-cost", type=Usd(), default=None, help="Stop the run once it has spent this many USD (claude and opencode SDKs).")
 @click.option("--effort", default=None, metavar="LEVEL", help="How hard the model thinks, from low to max; the levels depend on the model.")
-@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude SDK, not on Windows).")
+@click.option("--sandbox", is_flag=True, help="Hold the agent's commands and files in a sandbox (claude and opencode SDKs, not on Windows).")
+@click.option("--show-credentials", is_flag=True, help="Let the model see the site's cookies, tokens and passwords, hidden by default.")
 @click.option(
     "--isolated",
     is_flag=True,
@@ -121,6 +132,7 @@ def engineer(
     max_cost: float | None = None,
     effort: str | None = None,
     sandbox: bool = False,
+    show_credentials: bool = False,
 ) -> None:
     """Run reverse engineering on a previous run."""
     from ..output.payload import (
@@ -130,14 +142,15 @@ def engineer(
         _write_json_line,
         _write_json_stdout,
     )
-    from .dryrun import _is_run_id, build_engineer_dry_run_payload, build_isolated_dry_run_payload
+    from ..paths import is_run_id
+    from .dryrun import build_engineer_dry_run_payload, build_isolated_dry_run_payload
 
     set_process_title()
-    isolated = isolated or swallowed(run_id, prompt, model, output_dir, effort)
+    choose_credentials(show_credentials)
     policy = isolation_policy(isolated)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
-    shown_id = (run_id or "") if policy is None or (run_id and _is_run_id(run_id)) else ""
+    shown_id = (run_id or "") if policy is None or (run_id and is_run_id(run_id)) else ""
     if refused := choose_effort(effort, model, isolated=policy is not None) or choose_sandbox(sandbox, isolated=policy is not None):
         end_as_misuse(
             refused,
@@ -150,7 +163,7 @@ def engineer(
             emit_dry_run(
                 build_isolated_dry_run_payload("engineer", policy, run_id=run_id, model=model, output_dir=output_dir, fresh=fresh)
             )
-        emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir, fresh=fresh))
+        emit_dry_run(build_engineer_dry_run_payload(run_id=run_id, model=model, output_dir=output_dir, fresh=fresh, max_cost=max_cost))
     if policy is not None:
         refuse_isolated(
             "engineer",

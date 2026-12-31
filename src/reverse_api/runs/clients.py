@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -30,6 +31,42 @@ OUTPUT_LANGUAGE_EXTENSIONS = {
 SCRIPT_EXTENSIONS = frozenset(OUTPUT_LANGUAGE_EXTENSIONS.values())
 
 
+def preferred_client(folder: Path, run: dict[str, Any] | None) -> tuple[str, Path] | None:
+    """The recorded client in this folder, otherwise its most recently written client."""
+    paths = (run or {}).get("paths")
+    recorded = paths.get("script_path") if isinstance(paths, dict) else None
+    candidates = {name: folder / f"api_client{extension}" for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items()}
+    files = {name: path for name, path in candidates.items() if path.is_file()}
+    if isinstance(recorded, str):
+        for name, path in files.items():
+            if path == Path(recorded):
+                return name, path
+    return max(files.items(), key=lambda item: item[1].stat().st_mtime_ns, default=None)
+
+
+def client_language(run_id: str, output_dir: str | None) -> str | None:
+    from ..paths import _validate_path_component
+    from . import context
+
+    _validate_path_component(run_id)
+    folder = get_base_output_dir(output_dir) / "scripts" / run_id
+    client = preferred_client(folder, context.session_manager.get_run(run_id))
+    return client[0] if client else None
+
+
+def skip_sync_path(relative_path: Path) -> bool:
+    """Files and folders left out of the project copy."""
+    name = relative_path.name
+    if {"node_modules", "__pycache__", ".cc-writes"} & set(relative_path.parts):
+        return True
+    return name.endswith(".tmp") or ".tmp." in name or (name.startswith(".") and name.endswith(".swp")) or name.startswith("~")
+
+
+def history_search_key(value: str) -> str:
+    """Match canonical Unicode spellings without changing the saved text or paths."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+
+
 def resolve_run(identifier: str, session_manager: SessionManager, *, interactive: bool = True) -> dict:
     """The run with this ID, or the one whose prompt or folder name matches. Raises a ClickException when none does,
     or when several do and nobody can be asked."""
@@ -41,16 +78,17 @@ def resolve_run(identifier: str, session_manager: SessionManager, *, interactive
         return run
 
     # 2. Fuzzy match against prompt and folder names
-    identifier_lower = identifier.lower()
+    identifier_lower = identifier.lower()  # Keep the existing ASCII run_id match.
+    needle = history_search_key(identifier)
     matches = []
     for run in session_manager.history:
-        prompt = (run.get("prompt") or "").lower()
+        prompt = history_search_key(run.get("prompt") or "")
         run_id = run.get("run_id", "")
         # Also check the script folder name from paths
         script_path = run.get("paths", {}).get("script_path", "")
         folder_name = Path(script_path).parent.name if script_path else ""
 
-        if identifier_lower in prompt or identifier_lower in folder_name.lower() or identifier_lower in run_id:
+        if needle in prompt or needle in history_search_key(folder_name) or identifier_lower in run_id:
             matches.append(run)
 
     if not matches:
@@ -93,7 +131,7 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
     # Validate run_id (same rules as get_scripts_dir)
     if not run_id:
         raise ValueError("run_id cannot be empty")
-    if not re.match(r"^[a-zA-Z0-9_-]+$", run_id):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", run_id):
         raise ValueError(f"Invalid run_id: {run_id}")
     if len(run_id) > 64:
         raise ValueError(f"run_id too long: {len(run_id)} characters (max 64)")
@@ -112,7 +150,7 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
         base_dir = get_base_output_dir(output_dir)
         scripts_dir = base_dir / "scripts" / run_id
 
-    if not scripts_dir.exists():
+    if not scripts_dir.is_dir():
         return []
 
     # Support files, never the client. Folder names are not filtered: a parent may well be called target or bin.

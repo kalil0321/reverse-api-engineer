@@ -1,7 +1,7 @@
 """``--sandbox``: whether this process's runs are held in one, and why a run cannot be.
 
-What the sandbox does is each engine's own, see claude/sandbox.py. A run that asks for one and cannot have it does
-not start: it never runs with less.
+What a held agent may touch is in confines.py, and how it is held in claude/sandbox.py and opencode/sandbox.py. A run
+that asks for one and cannot have it does not start: it never runs with less.
 """
 
 from __future__ import annotations
@@ -30,15 +30,16 @@ def wanted(config: Any, resume: dict[str, Any] | None = None) -> bool:
     return _chosen or config.get("sandbox", False) not in (False, None) or ((resume or {}).get("sdk_session") or {}).get("sandbox") is True
 
 
-def _missing_programs() -> str | None:
-    """What this machine lacks: macOS has its own sandbox, Linux needs two programs, Windows has none."""
+def _missing_programs(sdk: str = "claude") -> str | None:
+    """What this machine lacks: macOS has its own sandbox, Linux needs some programs, Windows has none."""
     system = platform.system()
     if system == "Windows":
         return "--sandbox does not work on Windows; use WSL"
     if system == "Darwin":
         return None
-    missing = [name for name in ("bwrap", "socat") if shutil.which(name) is None]
-    return f"--sandbox needs {' and '.join(missing)}: install bubblewrap and socat" if missing else None
+    needed = {"bwrap": "bubblewrap", "socat": "socat", **({"rg": "ripgrep"} if sdk == "opencode" else {})}
+    missing = [name for name in needed if shutil.which(name) is None]
+    return f"--sandbox needs {' and '.join(missing)}: install {' and '.join(needed[name] for name in missing)}" if missing else None
 
 
 def _refused(message: str, kind: str = "misuse") -> dict[str, Any]:
@@ -89,7 +90,7 @@ def refusal(
         return _refused("this run did not start in a sandbox, so it cannot be reopened in one; start a new run")
     if refused := (language_refusal(language) if language else None) or site_refusal(url):
         return refused
-    missing = _missing_programs()
+    missing = _missing_programs(sdk)
     return _refused(missing, "config_invalid") if missing else None
 
 

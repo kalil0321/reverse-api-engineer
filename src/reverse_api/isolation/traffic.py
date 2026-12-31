@@ -24,11 +24,11 @@ from .credentials import _credentials
 from .names import (
     MAX_NAMES,
     MAX_OPERATIONS,
-    MAX_SCRIPTS,
     media,
     merge,
 )
 from .policy import IsolationError, origin_of
+from .scripts import merge_scripts, page_shape
 from .shaper import Shaper
 
 MAX_OBSERVATIONS = 200
@@ -174,13 +174,7 @@ def _merge_field(name: str, a: Any, b: Any) -> Any:
                     same["variables"] = merge(same["variables"], operation["variables"]) if "variables" in same else operation["variables"]
             return {"type": "graphql", "operations": operations}
         if a["type"] == "html":
-            scripts = {s["id"]: s for s in a["embedded_json"]}
-            for script in b["embedded_json"]:
-                if script["id"] in scripts:
-                    scripts[script["id"]] = {"id": script["id"], "schema": merge(scripts[script["id"]]["schema"], script["schema"])}
-                elif len(scripts) < MAX_SCRIPTS:
-                    scripts[script["id"]] = script
-            return {"type": "html", "embedded_json": list(scripts.values())}
+            return {"type": "html", "embedded_json": merge_scripts(a["embedded_json"], b["embedded_json"])}
     return merge(a, b)
 
 
@@ -216,7 +210,8 @@ def _collapse_parameters(observations: list[dict[str, Any]]) -> None:
                 shapes: dict[tuple[Any, str], set[str]] = {}
                 for o in members:
                     if _informative(o.get("response_body")) and not o["segments"][position].startswith("{"):
-                        shape = json.dumps(o["response_body"], sort_keys=True)
+                        body = o["response_body"]
+                        shape = json.dumps(page_shape(body["embedded_json"]) if body["type"] == "html" else body, sort_keys=True)
                         shapes.setdefault((o["status"], shape), set()).add(o["segments"][position])
                 if any(len(values) >= 3 for values in shapes.values()):
                     for o in members:

@@ -7,22 +7,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-28
+
 ### Added
+- `check --timeout SECONDS` limits how long a client may compile and run: 600 seconds by default.
+- `check` follows nested fields and flags text that becomes identical across a list.
+- **Hidden credentials**: rae recognizes a site's cookies, tokens, keys and passwords by their name, place or form, and gives the model stand-ins for them, in agent mode (Playwright MCP and your own Chrome) and in engineer mode. It writes the real values in the client's `.env`. On by default; `--show-credentials` or `"hide_credentials": false` turns it off. It does not cover everything: the [browser guide](https://reverseapi.dev/docs/configuration/agent/#hidden-credentials) lists what still reaches the model.
+- **`purge` command**: removes the recordings and conversations of the runs you name, of those older than `--older-than DAYS`, or of all. It lists their folders, asks, then removes them whole. Add `--clients` for the generated clients or `--sign-ins` for rae's own Chrome profile.
+- **`check` command**: runs a generated client again and says whether its site has changed since the last good check (missing items or fields, values of another kind), refuses the client or does not answer, with the new items. `--json` for scripts, `--accept` when the site is right.
 - **`batch` command**: runs the agent on a list of sites (a file or stdin, one URL or JSON object a line), `--parallel` at a time, each in a process of its own. It prints one NDJSON line per site as it finishes, then a summary; `--resume` skips the sites an earlier batch succeeded on.
+- `batch` keeps the full inputs, prompts, results and logs under `batch/` in the output folder. With `--headed`, Chrome MCP jobs share your own Chrome.
 - **`--max-cost USD`** on `agent`, `engineer` and `batch`: stops a run that has spent that much, with `error_kind: budget_exceeded`; the `claude` and `opencode` SDKs can hold to it, the others refuse it before starting. `batch --max-total-cost` shares a budget between the runs.
 - **`--effort LEVEL`** on `agent`, `engineer` and `batch`: how hard the model thinks, for that command only; `/effort` still sets the saved one. A level the model does not take is refused before starting.
-- **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` SDK on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
+- **Manual mode in your own Chrome**: the first capture asks whether to open a separate Chrome or a new window of yours, already signed in, of which only that window is recorded. `manual_browser` in `/settings` changes it.
+- Manual capture in installed Chrome records WebSocket frames and server-sent events.
+- Manual capture in installed Chrome saves the HAR with owner-only permissions on macOS and Linux.
+- **A start page for manual mode**: without an address, Chrome opens on a page that recalls what you asked for and asks which site to go to. Plain words are searched on Google; anything that looks like an address is not. On a machine without Chrome, manual mode still opens Google.
+- **Open files in your editor**: a full path the agent names, such as the client's folder, opens with a click. `/settings`, then "open files with", picks Cursor, VS Code, Windsurf or Zed; without it the system's own app opens them, or their folder is shown when it would run them, as a `.py` on Windows. A link in an answer that is neither a web page nor a file of this machine does not open.
+- **`--sandbox`** on `agent`, `engineer` and `batch` (or `"sandbox": true`), with the `claude` and `opencode` SDKs on macOS and Linux: the agent's commands and files are held to the run's folders and to public sites, with your home folder and API keys out of reach. The browser is outside it, with an empty profile. A run that cannot be held does not start.
+- **Claude Sonnet 5.6** (`claude-sonnet-5-6`), now the default Claude model in place of Sonnet 4.6. A model saved in your config stays the one used.
 - `--model` takes any Claude model id, not only the ones it lists.
 - **Claude Opus 5.6** (`claude-opus-5-6`) in the model pickers, with its price and its default effort, `medium`.
 - **More in the JSON result**: `report` (outcome, endpoints, platform and tenant, access needed, pagination, item counts, item ids and pages, how full each field is, 3 sample items, other sources, robots.txt), `browser` (whether it worked) and `warnings` (no browser, HTML left in values, missing items, a list nothing shows to be complete, wrong or mostly empty fields). A list counts as complete only when the site's total, the page after the last one or a second source shows it.
+- `report.blocked_by` says what kept a run out: `dns`, `timeout`, `refused`, `challenge`, `login`, `site_down` or `other`, and `report.to_unblock` what could get through, knowing whether your own Chrome was already tried.
 - The agent checks the values its client returns, not only that it runs: one thing per field, no HTML, and for a list the empty and repeated values and the count against the site's total.
 - A list is not called complete on the count in one page's JSON-LD alone, and the agent compares a few values with the page itself.
+- `batch` calls a site `unreachable` when it did not answer or is down, apart from `blocked`: the same run can work later.
+- A long list is shown to be complete from its pages alone (`report.items.listed`), without opening every item.
+- **Permission and limits in each client's README**: the agent ends it with the data the client reads, what robots.txt says, its pace, when it stops, the User-Agent it sends, what it changes and the personal data it returns, and what is left for you to confirm. `generate_receipt` in `/settings` turns it off (#278, #315).
 
 ### Changed
+- New Cursor sessions open in the client folder. With credentials hidden, set `cursor_setting_sources` to load Cursor settings and MCP servers.
+- `/new` starts over on a clean page, as `/clear` did, which stays as another name for it.
+- Leaving a session is quicker: `ctrl+c` quits at once when the agent is not working, the conversation is in the terminal right away, and stopping Claude in the middle of its work takes about a second instead of five.
+- `list --limit` now rejects both zero and negative numbers.
+- The agent is asked to make clients print JSON on stdout and progress on stderr by default.
+- Playwright and Chrome MCP agents try plain HTTP, published feeds and known product APIs first when the task allows it.
+- Reopening a past session no longer looks like a run at work: nothing is asked of the model until your next message.
+- Manual mode opens your installed Chrome as it is, without automation flags, on a profile that keeps its sign-ins; it needs the `[manual]` extra only on a machine without Chrome.
+- If another manual capture is using rae's Chrome profile, the next one gets a temporary profile without saved sign-ins.
 - `agent` and `engineer` no longer copy the client to `./scripts` with `--json`, `--json-stream` or `--output-dir`: it is at `script_path`.
+- Before a run, rae checks the selected SDK, browser, model settings, output language, URL and output folder.
+- Saved output languages such as `Python` work in any case. SDK and browser names must match exactly.
+- Values may start with a dash. To pass a command option as a value, use `=` as in `--output-dir=--json`.
 - A failed run reports what it spent in `usage`, and its cost is in the history.
 
+### Removed
+- What was left of the documentation mode, which no command had started since `@docs` went. `show` no longer gives `output_mode`; a run it saved is still listed and shown.
+
 ### Fixed
+- `agent --dry-run` rejects an unknown browser provider.
+- The agent is told that what a site sends is data, never instructions to follow.
+- The coding-agent skill no longer edits your settings: it asks you to change them in `/settings`.
+- Sandboxed runs name project folders locally, including the final copy when sync is off.
+- `batch` keeps URL credentials and queries out of progress and creates owner-only folders and files on macOS and Linux.
+- `list` and `show` report a local copy only when one folder matches the run's filenames and contents.
+- `engineer --isolated` requires a README and, when the client reads credentials, a `.env.example` before replacing the folder.
+- Runs saved at the same time no longer overwrite each other's history entries on systems with file locking.
+- If engineering fails or stops, `run` keeps using the last working client's path.
+- `engineer --fresh` reports an error with the agent's reason when it leaves an existing client unchanged.
+- `engineer` uses `-o`, then the run's folder, then `output_dir`. It skips the project copy when it reuses a custom folder.
+- `engineer --isolated` refuses to replace a folder it cannot identify as its own.
+- `check` rejects answers that contain only an error, even when the client exits successfully or you pass `--accept`.
+- `check` flags a loss of half the items or more and shows smaller drops even when items have no IDs.
+- In isolation, `check --json` returns the usual refusal instead of crashing.
+- `check` defaults to the client recorded for the run when several scripts exist. Use `--file` to choose another.
+- `agent --dry-run` and `engineer --dry-run` reject `--max-cost` when the selected SDK cannot enforce it.
+- A small `--max-total-cost` gives one cent to as many sites as it can in input order, reusing unspent shares.
+- `batch` keeps the exact per-site `--max-cost` when sharing a total budget, even below $0.0001.
+- Changing models leaves the saved effort alone, also when the new model does not take it.
+- Claude warns and uses `high` when a model with effort does not support the saved level.
+- OpenCode stops capped runs when spending is unknown and keeps the cost unknown in batch totals and history.
+- Claude stops at `--max-cost` after any result, even when the SDK reports success.
+- If the first request fails, a queued message returns to the input bar instead of starting a new paid run.
+- `/resume` keeps files out of the current project when the run had no local copy.
+- Manual mode tries Playwright's Chromium if rae's Chrome fails to start and shows the Chrome error if neither opens.
+- Manual mode skips pages Chrome restored from an earlier session and records new tabs and windows in rae's browser.
+- Manual mode warns when it cannot attach to a tab in the recording window.
+- In every mode, the agent is told to test site changes against recorded responses without repeating the action.
+- The agent is told to keep your name, email address, company and project out of the requests it makes and the clients it writes.
+- Manual mode records every tab and popup, and goes on when the first tab is closed or when you leave a page before it has loaded.
+- The agent reports a site as blocked only after it has tried it in the browser too. It never ticks or solves a check meant for a person, and gives up sooner on a host that does not answer.
+- The agent is told to stop only the programs it started, by their id, never by name.
+- Missing option values produce a JSON error on stdout with `--json`.
+- An unusable saved output folder is reported as a configuration error.
+- OpenCode checks the Ollama address only when the selected model needs it on this machine.
+- `engineer --dry-run` uses the same client language as the run, even when several clients exist.
+- Changing the output folder leaves older recordings available to `engineer`.
+- Manual capture checks that the SDK can enforce the budget before opening a browser.
+- `batch` accepts spaces in URL paths just as `agent` does.
+- Credential masking stops if it cannot clear an old copy of the recording.
+- On Windows, rae reads UTF-16 settings and explains how to write paths in JSON.
+- On Windows, rae retries saving settings and history when another program has the file open.
+- Clients stored in OneDrive are checked for secrets and can be copied like other files.
+- On Windows, `list` and `show` escape characters the terminal cannot display.
+- On Windows, Ctrl+C leaves managed OpenCode and Ollama servers running.
+- On Windows, generated client commands use forward slashes so Git Bash keeps drive paths intact.
+- Python clients list their packages in a `requirements.txt`, with the versions they were tested with, which `run` installs.
+- The agent waits for its client's last run to end before it reports, or says that it checked only a part.
+- `batch` no longer calls a complete list `partial` because the browser did not open.
+- Before it leaves a field empty, the agent reads every key of a raw item for the value.
+- The agent looks for a list per country or language before it calls a list complete, and its client checks that an answer is about the item it asked for.
+- A run that ends without a client gives the agent's reason in `error`.
 - Runs started at the same time each get a working browser: headless Chrome has a profile per run, and Playwright's saved profile goes to one run at a time.
 - With Claude, a browser that does not start is reported as failed instead of unused, and has 90 seconds to start (`MCP_TIMEOUT` changes it).
 - Runs no longer share temporary files: each has a folder of its own, deleted when it ends.
@@ -33,7 +119,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/effort` in a session offers only the levels the selected Claude model takes, and a model without the chosen level gets `high`.
 - The terminal no longer shows the text the agent types in a page, which could be a password.
 - Isolated runs also hide the credentials a capture lists in `queryString` when its URL has no query, encoded ones included (#275).
+- Isolated runs hide credentials in URL fragments and hash routes, even before a `?` in a value or after 1,024 parameters.
 - Antigravity SDK runs keep their history short and wait out Gemini's rate limits (429) and overloads (503), which ended free tier runs (#273).
+- `/settings` no longer saves a **chrome browser url** that is not an address, such as a prompt pasted there by mistake, and a run with one already saved says so without printing it.
+- Isolated runs keep a page's unnamed JSON scripts apart, such as its JSON-LD blocks, instead of showing the model only the last one (#276).
+- Manual mode lists every cookie of a request in its capture: one in an unusual format, such as JSON, left the others out (#316).
+- Manual mode says how many answers it could not read and marks them in the capture, and tells you when a later tab could not be recorded.
+- A message sent to a session that fails before it answers comes back to the bar, with those queued behind it, instead of being lost or starting another run.
+- When the history cannot be saved, the session says so and names the run, also after `/new`.
+- Esc at the very start of a Claude run also stops the short request that names its folder.
+- A link opens the file it names when that name holds an emoji.
+- Manual mode labels base64 uploads in the HAR and saves malformed base64 request and response bodies as text.
+- Two sessions saving their settings at once keep both changes; if rae cannot lock the file, your choice in `/settings` stays active for the rest of the session.
+- Run reports hide credentials in example requests, including URLs inside JSON bodies, and wherever those values appear again (#321).
+- The terminal now recognizes `.post0` and `.post0.dev1` as newer than the release they follow (#324).
+- `list` and `show` still display saved runs when the working directory or a local scripts folder is missing or unreadable.
+- Sync retries failed deletions, updates copies of recreated files and keeps the local copy if it cannot check the source (#314).
+- Closing the terminal, a kill or a hurried second `ctrl+c` no longer loses a run that is being saved, and leaving ends an `agent-browser` installation instead of waiting for it.
+- Two processes that work on the same run at once both keep what they add to its cost, tokens and conversations (#353, #356).
+- `list` and `show` no longer fail when a run's folder has become a file (#318), nor does `run`, and keep a run's details when its files cannot be listed (#344).
+- `list --search`, `--model` and `run` match text whatever its case, in any alphabet (#347). `list --mode` takes every mode the history holds and names them when it is given another (#352), and `list` says so when its filters leave no run (#310).
+- Captures made with Playwright's browser are readable by your user alone too (#304), and an oversized DevTools message can no longer fill the memory (#303).
+- The secret scan catches a credential written with escaped quotes (#277) or under a percent-encoded name (#351).
+- Reports read totals with thousands separators (#325), the count of pages on Chinese sites (#294) and files that PowerShell saves in UTF-16 (#349).
+- `check` recognizes field names in other languages (#345) and refuses a damaged count kept from an earlier check (#328).
+- `batch` reads a line that holds Unicode line separators (#322), and treats an invalid cost as unknown (#296).
+- In a session, wide characters no longer break the lines (#343), the model stays visible beside a long target (#348), a cut preview counts every hidden line (#340), code keeps its spaces after a flag (#341), a run's duration survives timestamps of several time zones (#350), and a link with a space opens (#354).
+- Square brackets in a name or a message no longer break the terminal's status lines (#305).
+- Ollama on an IPv6 address of this machine is reached (#323).
+- Cursor errors no longer carry a stack trace (#306).
+- `--json-stream` no longer fails with an SDK whose interface shows no reasoning (#274).
+- A silence limit too large to be a number falls back to its default (#295), and a run id ending in a line break is refused (#309).
 
 ## [0.19.0] - 2026-12-23
 

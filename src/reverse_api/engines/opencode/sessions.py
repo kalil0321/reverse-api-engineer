@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2 as httpx
 
+from ..pricing import calculate_cost, get_model_pricing
+from .catalog import opencode_model_is_free
 from .client import is_transient_http_status, opencode_data, opencode_request
 from .events import _dict, _questions, _refused, content_text, debug_log, form_value, usage_of
 from .redact import redact_urls
@@ -40,6 +42,7 @@ class SessionTracker:
 
     def __init__(self, engineer: OpenCodeEngineer) -> None:
         self.engineer = engineer
+        self.model_info: dict[str, Any] = {}
         self._lineage: dict[str, bool] = {}  # other sessions seen: whether each descends from ours
         self._texts: dict[str, str] = {}  # "<message id>:<ordinal>" -> the text so far
         self._session_totals: dict[str, dict[str, float]] = {}  # each session's usage so far, OpenCode's own count
@@ -224,17 +227,23 @@ class SessionTracker:
         elif kind == "session.tool.called":
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             tool_input = _dict(data.get("input"))
-            self.engineer.opencode_ui.tool_start(name, tool_input, call_id=str(data.get("id")))
-            self.engineer.message_store.save_tool_start(name, tool_input)
+            shown = self.engineer._redacted(tool_input)
+            if self.engineer._sandbox:
+                self.engineer._tool_inputs[str(data.get("id"))] = tool_input
+            self.engineer.opencode_ui.tool_start(name, shown, call_id=str(data.get("id")))
+            self.engineer.message_store.save_tool_start(name, shown)
         elif kind == "session.tool.success":
+            if self.engineer._sandbox:
+                self.engineer._sandbox.saved({"content": data.get("content"), "metadata": data.get("metadata")})
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
-            output = content_text(data.get("content"))
+            output = self.engineer._redacted(content_text(data.get("content")))
             self.engineer.opencode_ui.tool_result(name, False, output, call_id=str(data.get("id")))
             self.engineer.message_store.save_tool_result(name, False, output)
         elif kind == "session.tool.failed":
             name = self.engineer._tool_names.get(str(data.get("id")), "tool")
             error = _dict(data.get("error"))
             output = redact_urls(str(error.get("message") or content_text(data.get("content")) or "Tool error"))
+            output = self.engineer._redacted(output)
             self.engineer.opencode_ui.tool_result(name, True, output, call_id=str(data.get("id")))
             self.engineer.message_store.save_tool_result(name, True, output)
         elif kind == "session.usage.updated":
@@ -259,11 +268,19 @@ class SessionTracker:
             resources = data.get("resources")
             resources = resources if isinstance(resources, list) else []
             self.engineer.opencode_ui.permission_requested(action, ", ".join(map(str, resources)) or action)
-            response = await opencode_request(client, "POST", f"/api/session/{sid}/permission/{data['id']}/reply", json={"decision": "once"})
+            decision, held = {"decision": "once"}, self.engineer._sandbox
+            if held:
+                call = str(_dict(data.get("source")).get("id"))
+                if refused := await held.refusal(action, [str(resource) for resource in resources], self.engineer._tool_inputs.get(call)):
+                    decision = {"decision": "reject", "message": refused}
+            response = await opencode_request(client, "POST", f"/api/session/{sid}/permission/{data['id']}/reply", json=decision)
+            if held and response.status_code == 404:
+                return False  # a refusal also ends what the agent asked for at the same time
             if not 200 <= response.status_code < 300:
                 self.engineer._last_error = f"Permission approval failed for {action}: OpenCode returned HTTP {response.status_code}."
                 return True
-            self.engineer.opencode_ui.permission_approved(action)
+            if decision["decision"] == "once":
+                self.engineer.opencode_ui.permission_approved(action)
         elif kind == "session.compaction.ended" and own:
             self.engineer.opencode_ui.session_compacted()
         elif kind == "session.inbox.enqueued":
@@ -295,27 +312,35 @@ class SessionTracker:
         while none has reported any."""
         if not self._session_totals:
             return
-        totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write", "cost"), 0.0)
+        totals = dict.fromkeys(("input", "output", "reasoning", "cache_read", "cache_write"), 0.0)
+        model = self.engineer._model_ref()
+        provider, model_id = model["providerID"], model["id"]
+        free = provider == "ollama" or opencode_model_is_free(provider, model_id, self.model_info)
+        cost: float | None = 0.0
         for sid, usage in self._session_totals.items():
             before = self.engineer._baselines.get(sid, {})
-            for key in totals:
-                totals[key] += max(usage.get(key, 0.0) - before.get(key, 0.0), 0.0)
-
-        # A zero API cost is estimated only for a model with known prices: free models
-        # (opencode/big-pickle) and local Ollama ones really cost nothing.
-        from ..pricing import calculate_cost, get_model_pricing
-
-        model_id = self.engineer._model_ref()["id"]
-        cost = totals["cost"]
-        if cost == 0 and (totals["input"] or totals["output"]) and get_model_pricing(model_id) is not None:
-            cost = calculate_cost(
-                model_id=model_id,
-                input_tokens=int(totals["input"]),
-                output_tokens=int(totals["output"]),
-                cache_creation_tokens=int(totals["cache_write"]),
-                cache_read_tokens=int(totals["cache_read"]),
-                reasoning_tokens=int(totals["reasoning"]),
-            )
+            tokens = {key: max(usage.get(key, 0.0) - before.get(key, 0.0), 0.0) for key in totals}
+            for key, count in tokens.items():
+                totals[key] += count
+            if cost is None:
+                continue
+            # OpenCode also reports zero for models it cannot price.
+            paid = usage.get("cost", 0.0) - before.get("cost", 0.0)
+            if paid > 0 and (not before or "cost" in before):
+                cost += paid
+            elif free or (before and usage == before):
+                continue
+            elif get_model_pricing(model_id) is None or ("cost" not in usage and not any(tokens.values())):
+                cost = None
+            else:
+                cost += calculate_cost(
+                    model_id=model_id,
+                    input_tokens=int(tokens["input"]),
+                    output_tokens=int(tokens["output"]),
+                    cache_creation_tokens=int(tokens["cache_write"]),
+                    cache_read_tokens=int(tokens["cache_read"]),
+                    reasoning_tokens=int(tokens["reasoning"]),
+                )
         self.engineer.usage_metadata.update(
             {
                 "input_tokens": int(totals["input"]),
@@ -336,6 +361,7 @@ class SessionTracker:
                 self._session_totals[sid] = usage_of(_dict(opencode_data(await opencode_request(client, "GET", f"/api/session/{sid}"))))
             except (httpx.HTTPError, OpenCodeSetupError, ValueError) as e:
                 debug_log(f"Usage of {sid} unknown: {e}")
+                self._session_totals.setdefault(sid, {})
         self.update_usage()
 
     async def answer_form(self, client: httpx.AsyncClient, form: dict[str, Any]) -> None:
