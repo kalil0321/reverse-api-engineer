@@ -31,7 +31,7 @@ def _retry_delay_seconds(message: str, attempt: int) -> float | None:
         return None
     if match := _RETRY_IN_RE.search(message) or _RETRY_DELAY_RE.search(message):
         return min(float(match.group(1)) + 2.0, MAX_RETRY_DELAY_SECONDS)
-    return min(DEFAULT_RETRY_DELAY_SECONDS * (2**attempt), MAX_RETRY_DELAY_SECONDS)
+    return min(float(DEFAULT_RETRY_DELAY_SECONDS * (2**attempt)), MAX_RETRY_DELAY_SECONDS)
 ANTIGRAVITY_KEY_ENV = "GEMINI_API_KEY"  # the only key the SDK reads for the Gemini API
 INSTALL_HELP = "Antigravity SDK not installed. From source: uv sync --extra antigravity. Installed: pip install 'reverse-api-engineer[antigravity]'"
 VALID_THINKING_LEVELS = frozenset({"minimal", "low", "medium", "high", "xhigh"})

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -68,10 +69,11 @@ async def test_429_closes_session_sleeps_and_reopens_with_conversation_id(
         stop_reason = None
 
         @property
-        def chunks(self):
-            async def _gen():
-                if False:
-                    yield None
+        def chunks(self) -> Any:
+            async def _gen() -> Any:
+                empty: tuple[Any, ...] = ()
+                for item in empty:
+                    yield item
 
             return _gen()
 
@@ -116,6 +118,9 @@ async def test_429_closes_session_sleeps_and_reopens_with_conversation_id(
         ModelAPIRetryConfig=lambda **kw: kw,
         StopReason=SimpleNamespace(UNSPECIFIED="UNSPECIFIED"),
     )
+    fake_google = pytypes.ModuleType("google")
+    fake_google.antigravity = fake_ag  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "google", fake_google)
     monkeypatch.setitem(sys.modules, "google.antigravity", fake_ag)
     monkeypatch.setitem(sys.modules, "google.antigravity.hooks", fake_ag.hooks)
     monkeypatch.setitem(sys.modules, "google.antigravity.policy", fake_ag.policy)
@@ -138,7 +143,7 @@ async def test_429_closes_session_sleeps_and_reopens_with_conversation_id(
         interactive=False,
     )
     eng.ui = MagicMock()
-    eng._opening_message = AsyncMock(return_value="start")  # type: ignore[method-assign]
+    eng._opening_message = AsyncMock(return_value="start")
     eng.sdk_session_id = conv_id
 
     result = await eng.analyze_and_generate()
