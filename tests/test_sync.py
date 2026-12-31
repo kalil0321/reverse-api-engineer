@@ -4,6 +4,7 @@ import os
 import shutil
 import threading
 import time
+import venv
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -936,6 +937,25 @@ def test_sync_directory_once_skips_temporary_and_ignored_paths(tmp_path):
 
     copied = sorted(p.relative_to(result_dir).as_posix() for p in result_dir.rglob("*") if p.is_file())
     assert copied == ["api_client.py", "pkg/helper.py"]
+
+
+@pytest.mark.parametrize("name", [".venv", "venv"])
+def test_a_python_environment_is_not_copied_and_the_copy_is_still_the_runs_own(tmp_path, name):
+    from reverse_api.cli.history import _copy_key
+
+    source, dest = _folders(tmp_path)
+    (source / "api_client.py").write_text("client\n")
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(source / name)
+
+    once = sync_directory_once(source, dest / "once")
+    live = dest / "live"
+    watcher = FileSyncWatcher(source, live)
+    watcher.start()
+    watcher.stop()
+
+    for copy in (once, live):
+        assert [p.name for p in copy.iterdir()] == ["api_client.py"]
+        assert _copy_key(source) == _copy_key(copy) != frozenset()
 
 
 def test_run_engineer_without_realtime_sync_copies_nested_files_and_skips_symlinks(tmp_path, monkeypatch):
