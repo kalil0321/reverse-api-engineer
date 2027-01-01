@@ -20,7 +20,7 @@ from typing import Any
 from ..engines.codex.transcripts import databases
 from ..system.files import names_another
 from . import context
-from .conversations import conversation, key, sessions
+from .conversations import Listing, conversation, key, sessions
 from .files import (
     BATCH_RE,
     GENERATED,
@@ -191,6 +191,7 @@ def _select(plan: Plan, runs: Runs, only: Path | None, clients: bool, cutoff: fl
         for session in sessions(run):
             owners[key(run, session)].add(rid)
     forgotten: dict[tuple[str, str], set[str]] = defaultdict(set)
+    listing = Listing()
     for rid, trace in list(plan.runs.items()):
         if rid in plan.away:
             del plan.runs[rid]
@@ -208,7 +209,7 @@ def _select(plan: Plan, runs: Runs, only: Path | None, clients: bool, cutoff: fl
             if not others <= forgotten[sdk, sid]:
                 continue
             trace.shared.update(others)
-            trace.files.update(conversation(sdk, sid, session.get("store"), trace.copies, trace.threads))
+            trace.files.update(conversation(sdk, sid, session.get("store"), trace.copies, trace.threads, listing))
         if (engine := run_sdk(run)) and engine in ("opencode", "copilot", "cursor", "hermes", "agy"):
             trace.copies.add(engine)
         if free is None and _legacy_busy(trace.files):

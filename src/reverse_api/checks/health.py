@@ -29,7 +29,9 @@ def _json_in(output: str) -> Any:
     with suppress(ValueError, RecursionError):
         return json.loads(output)
     with suppress(ValueError, RecursionError):
-        return [json.loads(line) for line in output.splitlines() if line.strip()] or None
+        # Use physical line endings, not Unicode separators inside JSON strings.
+        lines = output.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        return [json.loads(line) for line in lines if line.strip()] or None
     # Logs can surround an answer. A broken record invalidates the whole stream.
     found = []
     line_end = re.compile(r"[ \t\r]*(?:\n|$)")

@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from ..browser.agentbrowser import agent_browser_prompt_fields, ensure_agent_browser_runtime, print_agent_browser_setup_notices
-from ..browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args
+from ..browser.chrome import CHROME_DEVTOOLS_MCP_PACKAGE, chrome_connect_args, user_chrome_socket
 from ..browser.profile import SavedProfile
+from ..browser.relay import Relay
+from ..browser.working_tab import LABEL
 from ..checks.report import BrowserLog
 from ..config import playwright_mcp_args
 from ..paths import get_har_dir
@@ -33,11 +35,13 @@ class BrowserServer:
     args: list[str]
     shield: Callable[[list[str]], list[str]] | None = None
     """Puts rae between the server and the agent, to hide the credentials."""
+    args_here: Callable[[], list[str]] | None = None
+    """The arguments instead of ``args`` when it starts on this machine."""
 
     def command(self, *, here: bool = True) -> list[str]:
         """rae's own copy of the package, or npx for a server that starts it on another machine."""
         if here:
-            command = node.node_command(self.package, self.args)
+            command = node.node_command(self.package, self.args_here() if self.args_here else self.args)
             return self.shield(command) if self.shield else command
         return node.npx_command(self.package, self.args)
 
@@ -77,6 +81,7 @@ class AgentMode(BaseEngineer):
         self.headless = headless
         self.start_url = start_url
         self._profile = SavedProfile()
+        self._relay: Relay | None = None
         self._browser_log = BrowserLog()
         self.message_store.on_tool_result = self._browser_log.record
 
@@ -103,6 +108,9 @@ class AgentMode(BaseEngineer):
 
     def _run_ended(self) -> None:
         self._profile.release()
+        relay, self._relay = self._relay, None
+        if relay:
+            relay.stop()
         super()._run_ended()
 
     def _browser_server(self) -> BrowserServer | None:
@@ -110,15 +118,24 @@ class AgentMode(BaseEngineer):
         if self.agent_provider == "agent-browser":
             return None
         if self.agent_provider == "chrome-mcp":
-            chrome_args = ["--no-usage-statistics", *chrome_connect_args(self.headless)]
-            if self.privacy:  # a trace would send the pages' addresses to Google
-                chrome_args.append("--no-performance-crux")
-            return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, chrome_args, self._shield(None, own_temporary=True))
+            # A trace would send the pages' addresses to Google.
+            chrome_args = ["--no-usage-statistics", *(["--no-performance-crux"] if self.privacy else [])]
+            connect = chrome_connect_args(self.headless)
+            here = None if self.headless else lambda: [*chrome_args, *(self._through_relay() or connect)]
+            shield = self._shield(None, own_temporary=True)
+            return BrowserServer("chrome-devtools", CHROME_DEVTOOLS_MCP_PACKAGE, [*chrome_args, *connect], shield, here)
         fresh_profile = self.sandboxed or not self._profile.claim()  # the saved one holds the user's sign-ins
         package, *args = playwright_mcp_args(self.mcp_run_id, self.har_path, headless=self.headless, isolated=fresh_profile)
         if self.sandboxed or self.privacy:  # its page copies and logs would go in the client's folder
             args += ["--output-dir", str(self.work_dir / "browser")]
-        return BrowserServer("playwright", package, args, self._shield(self.har_path.parent.parent / self.mcp_run_id))
+        labelled = None if self.headless else lambda: [*args, "--init-script", str(LABEL)]
+        return BrowserServer("playwright", package, args, self._shield(self.har_path.parent.parent / self.mcp_run_id), labelled)
+
+    def _through_relay(self) -> list[str]:
+        """The arguments that lead to the user's Chrome through rae's relay; none when it cannot start."""
+        self._relay = self._relay or Relay(user_chrome_socket)
+        folder = self._relay.start()
+        return ["--autoConnect", "--userDataDir", str(folder)] if folder else []
 
     def _shield(self, recording: Path | None, *, own_temporary: bool = False) -> Callable[[list[str]], list[str]] | None:
         """``own_temporary`` not for Playwright: its sockets go in the temporary folder, whose path must be short."""

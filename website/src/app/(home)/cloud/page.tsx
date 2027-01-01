@@ -5,7 +5,7 @@ import { appName, contactEmail, siteUrl } from '@/lib/shared';
 import { ContactForm } from './contact-form';
 
 const title = 'Would you use a hosted version of rae?';
-const description = 'Reverse API Engineer runs locally. Tell us what you would use a hosted version for and how often you would run it.';
+const description = 'Reverse API Engineer runs locally. Tell us which website you’d like to automate with a hosted version of rae and what you’d like it to do.';
 
 export const metadata: Metadata = {
   title,
@@ -53,7 +53,7 @@ export default function CloudPage() {
           <RaeLogo /> <span className="ml-[0.09em]">in the</span> <em className="text-fd-primary max-[370px]:block lg:block">cloud?</em>
         </h1>
         <p className="mt-5 max-w-md text-base leading-relaxed text-ink-soft lg:mt-7 lg:text-lg">
-          What would you like to run, and how often?
+          What website would you like to automate, and what would you like to do with it?
         </p>
         <p className="mt-4 text-sm text-ink-soft lg:mt-7">
           Prefer email?{' '}

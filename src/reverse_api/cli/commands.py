@@ -27,7 +27,7 @@ CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
     help="Print the agent/engineer JSON schema_version this binary emits and exit.",
 )
 def main(ctx: click.Context, show_schema_version: bool) -> None:
-    """reverse-api-engineer: reverse engineer apis.
+    """reverse-api-engineer, or rae for short: reverse engineer apis.
 
     Run without a subcommand to open the interactive session (agent, manual
     and engineer modes); in a terminal, agent and engineer open it too.
@@ -430,3 +430,18 @@ def run_script(
     from . import run as run_command
 
     run_command.run(ctx, identifier, script_args, file_name, list_scripts, no_interactive, auto_install, as_json, json_stream)
+
+
+@main.command(
+    "update",
+    epilog="""\b
+Exit codes:
+  0  updated, or already the latest version
+  1  the update failed, or this rae has to be updated another way
+""",
+)
+def update_rae() -> None:
+    """Install the latest version of rae, with the tool that installed this one."""
+    from . import update
+
+    update.update()

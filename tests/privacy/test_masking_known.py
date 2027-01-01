@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from reverse_api.output.stream import StreamingUIWrapper
+from reverse_api.privacy import masking
 from reverse_api.privacy.capture import masked_file
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.vault import STAND_IN_RE, Vault
@@ -167,6 +168,16 @@ def test_many_values_alike_do_not_slow_the_search(masker, kind):
             took[at], shown = spent()
     assert not any(value in shown for value in values[:30])
     assert took[3000] < 4 * took[100] + 0.02, took
+
+
+def test_only_the_names_before_a_known_word_are_judged(masker, monkeypatch):
+    stand_in = masker.vault.hide("sunshine", "password")
+    judged = []
+    monkeypatch.setattr(masking, "_may_name", lambda name: bool(judged.append(name)) or name == "password")
+    code = " ".join(f"part{at}: {at}," for at in range(500))
+    text = f"{code} password: sunshine, weather: sunshine"
+    assert masker.without_known(text) == f"{code} password: {stand_in}, weather: sunshine"
+    assert judged == ["password", "weather"]
 
 
 @pytest.mark.parametrize("works", [True, False])

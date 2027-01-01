@@ -7,7 +7,7 @@ import binascii
 import html
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
@@ -52,7 +52,7 @@ _WORD_RE = re.compile(r"[^\s,\"']+")
 _NEXT_COOKIE_RE = re.compile(r"(\n|,\s{0,4}(?=[^\s;,=]{1,128}=))")
 _ESCAPE_REST_RE = re.compile(r"^(?:u0022|u0027|(?:25){0,3}(?:2[0267]|3[AaFfDd]|7[Bb]))")
 _ASSIGNED_RE = re.compile(
-    r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63})(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
+    r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63}+)(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
 )
 _PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]%+-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
 # A tag as HTML has it, in a text of JSON (backslashes, \\u003c) or of another tag (&lt;).
@@ -249,7 +249,7 @@ class Masker:
             return text.replace(bare, self.vault.hide(bare, "printed"), 1)
         if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
             return shown
-        text = masked_form(text, self.vault.hide)
+        text = masked_form(text, self.vault.hide, also=self._signs_in)
         # A saved credential may hold fields: it goes whole, before they are looked for.
         text = self.vault.without_known(text, phrases=True, also=self._plain_known(text))
         return str(self.without_known(self._sure(text, literal=True)))
@@ -288,7 +288,8 @@ class Masker:
         if "eyJ" in text:
             text = _JWT_RE.sub(lambda m: hide(m[0], "jwt"), text)
         text = _NUMBER_RE.sub(lambda m: self._number(m, literal), text)
-        text = _BEARER_RE.sub(lambda m: _put(m, 1, hide(m[1], "bearer")) if is_literal(m[1]) else m[0], text)
+        if "bearer" in text.lower():
+            text = _BEARER_RE.sub(lambda m: _put(m, 1, hide(m[1], "bearer")) if is_literal(m[1]) else m[0], text)
         if any(start in text for start in _KEY_STARTS):
             for _, pattern in _PREFIX_PATTERNS:
                 text = pattern.sub(lambda m: hide(m[0], "key"), text)
@@ -298,8 +299,10 @@ class Masker:
             text = _PARAMETER_RE.sub(parameter, text)
         if "ookie" in text or "OOKIE" in text:
             text = _COOKIES_RE.sub(lambda m: _put(m, "value", self.header(m["name"], m["value"], literal=True)), text)
-        text = _COOKIE_OPTION_RE.sub(lambda m: _put(m, "value", self.cookies(m["value"], literal=True)), text)
-        text = _USER_OPTION_RE.sub(lambda m: _put(m, "value", hide(m["value"], "password")) if self._sits(m["value"]) else m[0], text)
+        if "-b" in text or "--cookie" in text:
+            text = _COOKIE_OPTION_RE.sub(lambda m: _put(m, "value", self.cookies(m["value"], literal=True)), text)
+        if "-u" in text:
+            text = _USER_OPTION_RE.sub(lambda m: _put(m, "value", hide(m["value"], "password")) if self._sits(m["value"]) else m[0], text)
         for sign, pattern in _BESIDE_A_NAME:
             if sign in text:
                 text = pattern.sub(cookie, text)
@@ -328,7 +331,8 @@ class Masker:
         """Where known values that are common words, such as a password made of them, stand as a credential."""
         if len(text) < 6 or not self.vault.may_hold_plain(text):
             return []
-        places = {m.end(): m for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
+        # A text holds many names and few known values: judging a name comes last.
+        places = {m.end(): m for m in _NAME_RE.finditer(text) if self.vault.plain_at(text, m.end()) and _may_name(m["name"])}
         found: list[Found] = []
         for start in sorted({*places, *(m.end() for m in _VARIABLE_RE.finditer(text))}):
             if (not found or start >= found[-1][1]) and (plain := self.vault.plain_at(text, start)):
@@ -392,7 +396,7 @@ class Masker:
                 return _put(m, "value", self.vault.hide(_as_sent(name, value), name))
             return m[0]
 
-        text = _in_fields(masked_form(text, self.vault.hide), field)
+        text = _in_fields(masked_form(text, self.vault.hide, also=self._signs_in), field)
         text = _ASSIGNED_RE.sub(assigned, text)
         text = _PARAMETER_RE.sub(parameter, text)
         if 'textbox "' in text:
@@ -470,9 +474,9 @@ class Masker:
             if isinstance(content.get("text"), str):
                 if str(content.get("mimeType")).lower().startswith(("text/css", "font/")):
                     continue
-                content["text"] = self._body(content["text"], content.get("encoding") == "base64", str(content.get("mimeType")))
-                for password in passwords:
-                    content["text"] = without_password(content["text"], password, self.vault.hide(password, "password"))
+                content["text"] = self._body(
+                    content["text"], content.get("encoding") == "base64", str(content.get("mimeType")), passwords
+                )
 
     def _parameter(self, parameter: Any) -> None:
         if isinstance(parameter, dict) and isinstance(parameter.get("value"), str):
@@ -480,15 +484,21 @@ class Masker:
             hidden = signs_in(name, value) or self._signs_in(name, value) or (names_a_credential(name) and holds_value(name, value))
             parameter["value"] = self.vault.hide(value, name) if hidden else self._recognized(value)
 
-    def _body(self, text: str, encoded: bool, mime: str) -> str:
+    def _body(self, text: str, encoded: bool, mime: str, passwords: Iterable[str] = ()) -> str:
+        def scrub(plain: str) -> str:
+            shown = self._recognized(plain)
+            for password in passwords:
+                shown = without_password(shown, password, self.vault.hide(password, "password"))
+            return shown
+
         if not mime.lower().startswith("multipart/"):
-            return self._in_base64(text, self._recognized) if encoded else self._recognized(text)
+            return self._in_base64(text, scrub) if encoded else scrub(text)
         if encoded:
             try:
                 text = base64.b64decode(text, validate=True).decode()
             except (binascii.Error, ValueError):
                 return base64.b64encode(WITHHELD.encode()).decode()
-        shown = self._recognized(masked_form(text, self.vault.hide, mime))
+        shown = scrub(masked_form(text, self.vault.hide, mime, also=self._signs_in))
         return base64.b64encode(shown.encode()).decode() if encoded else shown
 
     def _in_base64(self, text: str, mask: Callable[[str], str]) -> str:

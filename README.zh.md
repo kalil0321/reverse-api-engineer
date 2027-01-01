@@ -15,6 +15,9 @@ reverse-api-engineer
 
 <p align="center">你会使用托管版 rae 吗？ <a href="https://reverseapi.dev/cloud/">告诉我们你的需求</a></p>
 
+rae 默认会[隐藏识别到的凭据](https://reverseapi.dev/docs/zh/configuration/agent/#隐藏凭据)，不让模型看到。
+使用 [`purge`](https://reverseapi.dev/docs/zh/configuration/output/) 删除保存的录制文件和对话。
+
 <br>
 
 <p align="center"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/rae-agent-steam.gif" width="85%" alt="rae 为 Steam 排行榜页面生成 API client"></p>
