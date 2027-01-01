@@ -316,7 +316,8 @@ class TestCheckForUpdates:
     def test_non_200_returns_none(self):
         """Returns None on non-200 response."""
         mock_response = MagicMock()
-        mock_response.status_code = 500
+        mock_response.raise_for_status.side_effect = Exception("500")
+        mock_response.json.return_value = {"info": {"version": "99.0.0"}}
         with patch("httpx2.get", return_value=mock_response):
             assert check_for_updates() is None
 

@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "rae",
+  "version": "1.0",
+  "description": "Opens the tabs rae works in, in a group. rae adds it for a run and removes it at the end.",
+  "icons": { "128": "icon.png" },
+  "permissions": ["tabGroups"],
+  "background": { "service_worker": "rae-tabs.js" }
+}

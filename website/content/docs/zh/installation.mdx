@@ -25,6 +25,8 @@ rae 需要 Python 3.11 或更高版本。
 reverse-api-engineer
 ```
 
+`rae` 是同一条命令的简写。
+
 ## 连接你的 agent
 
 rae 可以直接用你现有的账号。默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
@@ -54,8 +56,10 @@ reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
 ## 更新
 
 ```bash
-uv tool upgrade reverse-api-engineer   # or: pip install -U reverse-api-engineer
+rae update
 ```
+
+它会使用当初安装 rae 的工具：uv、pipx 或 pip。在 Windows 上，rae 会给出需要运行的命令。0.21.0 之前的版本请运行 `uv tool upgrade reverse-api-engineer`、`pipx upgrade reverse-api-engineer` 或 `pip install -U reverse-api-engineer`。
 
 ## 更多细节
 
