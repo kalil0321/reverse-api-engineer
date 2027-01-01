@@ -123,6 +123,9 @@ def test_one_private_address_is_enough_to_refuse_a_host(held):
         "http://127.0.0.1\\foo",
         "http:/\\127.0.0.1/secret",
         "http:\\\\127.0.0.1/secret",
+        "http:\\127.0.0.1/secret",
+        "http:/127.0.0.1/secret",
+        "HTTP:127.0.0.1/secret",
         "http://[::1]\\@site.example/secret",
     ],
 )
@@ -274,6 +277,7 @@ def test_isolated_and_sandbox_do_not_mix():
         ("http://[::1]:80/", False), ("http://10.0.0.8", False),
         ("http://127.0.0.1\\@example.com/secret", False), ("http://127.0.0.1\\foo", False),
         ("http://localhost\\foo", False), ("http:/\\127.0.0.1/secret", False),
+        ("http:\\127.0.0.1/secret", False), ("http:///127.0.0.1/secret", False),
     ],
 )  # fmt: skip
 def test_a_site_on_this_machine_is_refused_before_the_run(url, reached):
