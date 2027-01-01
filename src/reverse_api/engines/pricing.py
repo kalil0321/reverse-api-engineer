@@ -58,6 +58,28 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
         "cache_read": 0.10,
         "reasoning": 5.00,
     },
+    # Until 2027-01-12 Google bills Gemini 4 cache writes as input. The free tier of Hydrogen costs nothing.
+    "gemini-4-hydrogen": {
+        "input": 1.50,
+        "output": 7.50,
+        "cache_creation": 1.50,
+        "cache_read": 0.075,
+        "reasoning": 7.50,
+    },
+    "gemini-4-neon": {
+        "input": 3.00,
+        "output": 15.00,
+        "cache_creation": 3.00,
+        "cache_read": 0.15,
+        "reasoning": 15.00,
+    },
+    "gemini-4-carbon": {
+        "input": 4.00,
+        "output": 20.00,
+        "cache_creation": 4.00,
+        "cache_read": 0.20,
+        "reasoning": 20.00,
+    },
     "gemini-3-flash": {
         "input": 0.5,
         "output": 3,

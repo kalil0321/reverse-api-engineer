@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Accepting Chrome's connection prompt after more than a minute counts for the agent's next try, instead of being asked again.
+- Runs with the `antigravity` SDK show what Gemini 4 Hydrogen (the default), Neon and Carbon cost. They were shown as $0.
 
 ## [0.20.0] - 2026-12-28
 
