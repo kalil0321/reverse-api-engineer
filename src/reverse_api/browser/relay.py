@@ -152,7 +152,8 @@ class Link:
             await asyncio.gather(asking, *self._tasks, return_exceptions=True)
             if self._browser and not reading.done() and not watching.done():
                 with contextlib.suppress(DevToolsError, TimeoutError):
-                    await asyncio.wait_for(self._tabs.leave(), _GOODBYE - 2)
+                    async with asyncio.timeout(_GOODBYE - 2):
+                        await self._tabs.leave()
         finally:
             every = (arriving, reading, asking, ending, watching)
             for task in every:
@@ -274,7 +275,8 @@ class Link:
         self._waiting[number] = (session, answer)
         try:
             await self._chrome.send_json({"id": number, "method": method, "params": params or {}, "sessionId": session})
-            return await asyncio.wait_for(answer, timeout)
+            async with asyncio.timeout(timeout):  # wait_for, before Python 3.12, goes on when it is cancelled as the answer comes
+                return await answer
         except TimeoutError as error:
             raise DevToolsTimeout(f"{method}: no answer") from error
         except (aiohttp.ClientError, ConnectionError) as error:

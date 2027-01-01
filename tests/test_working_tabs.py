@@ -34,7 +34,7 @@ class FakeChrome:
         self.asked, self.pages, self.connections = [], {}, 0
         self.worker = False
         self.dead_worker = False
-        self.silent = set()
+        self.silent, self.silent_sessions = set(), {"session-of-dead"}
         self.runs = 0
         self.allowed = asyncio.Event()
         self.allowed.set()
@@ -55,7 +55,7 @@ class FakeChrome:
         async for received in self.socket:
             message = json.loads(received.data)
             self.asked.append(message)
-            if message["method"] in self.silent or message.get("sessionId") == "session-of-dead":
+            if message["method"] in self.silent or message.get("sessionId") in self.silent_sessions:
                 continue
             reply = {"id": message["id"], **self.answer(message["method"], message.get("params") or {})}
             await self.socket.send_json(reply | ({"sessionId": message["sessionId"]} if "sessionId" in message else {}))
@@ -300,6 +300,16 @@ async def test_a_tab_cut_short_before_its_site_answers_is_closed():
         chrome.pages["users"], chrome.pages[shown] = "about:blank", "https://shop.example/"
         assert slow in chrome.pages
     assert set(chrome.pages) == {"users", shown}
+
+
+async def test_tabs_that_no_longer_answer_do_not_keep_the_extension_in_chrome():
+    chrome = FakeChrome()
+    async with connected(chrome) as run:
+        for _ in range(3):
+            await run.tool.ask("Target.createTarget", url="about:blank")
+        await until(lambda: chrome.methods().count("Page.getNavigationHistory") == 3)
+        chrome.silent_sessions = {f"session-of-{target}" for target in chrome.pages}
+    assert not chrome.worker
 
 
 async def test_a_tab_whose_opening_is_not_confirmed_is_used_and_not_opened_twice(monkeypatch):

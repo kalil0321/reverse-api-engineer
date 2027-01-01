@@ -48,7 +48,8 @@ class WorkingTabs:
         address = f"about:blank#rae-{secrets.token_hex(8)}"
         self._addresses.add(address)
         with contextlib.suppress(TimeoutError, DevToolsError):
-            await asyncio.wait_for(self._extension.open(address), _OPENING)
+            async with asyncio.timeout(_OPENING):
+                await self._extension.open(address)
         with contextlib.suppress(DevToolsError):  # the tab may be there even when its extension has not answered
             return await self._extension.page_at(address)
         return None
@@ -72,7 +73,8 @@ class WorkingTabs:
             if _is_empty(history["entries"][history["currentIndex"]]["url"]):
                 await answered.wait()
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(drawn.wait(), _PATIENCE)
+                async with asyncio.timeout(_PATIENCE):
+                    await drawn.wait()
             await self._link.call("Page.bringToFront", session=session)
 
     def event(self, method: str, params: dict[str, Any], session: str) -> None:
@@ -86,17 +88,20 @@ class WorkingTabs:
 
     async def leave(self) -> None:
         """Gives the tabs left open back as they were, and closes those still empty."""
-        for session in list(self._sessions.values()):
-            with contextlib.suppress(DevToolsError):
-                script = {"identifier": self._scripts.get(session, "")}
-                await self._link.call("Page.removeScriptToEvaluateOnNewDocument", script, session, timeout=1.0)
-            with contextlib.suppress(DevToolsError):
-                await self._link.call("Runtime.evaluate", {"expression": _LEAVE}, session, timeout=1.0)
-        await self._extension.remove()
+        # All at once: a tab whose site does not answer does not answer either, and there is little time.
+        labels = (self._remove_label(session) for session in self._sessions.values())
+        await asyncio.gather(self._extension.remove(), *labels, return_exceptions=True)
         found = await self._link.call("Target.getTargets", {"filter": [{"type": "page"}]}, timeout=1.0)
         for info in found["targetInfos"]:
             if info["url"] in self._addresses:
                 await self._link.call("Target.closeTarget", {"targetId": info["targetId"]}, timeout=1.0)
+
+    async def _remove_label(self, session: str) -> None:
+        with contextlib.suppress(DevToolsError):
+            script = {"identifier": self._scripts.get(session, "")}
+            await self._link.call("Page.removeScriptToEvaluateOnNewDocument", script, session, timeout=1.0)
+        with contextlib.suppress(DevToolsError):
+            await self._link.call("Runtime.evaluate", {"expression": _LEAVE}, session, timeout=1.0)
 
 
 def _is_empty(url: str) -> bool:

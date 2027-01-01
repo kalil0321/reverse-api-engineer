@@ -71,7 +71,7 @@ def installer() -> list[str]:
     elif (distribution.read_text("INSTALLER") or "").strip() == "pip" and importlib.util.find_spec("pip"):
         command = [sys.executable, "-P", "-m", "pip", "install", "--upgrade", _with_extras()]
     else:
-        by_uv = shlex.join(["uv", "pip", "install", "--python", sys.executable, "--upgrade", PACKAGE])
+        by_uv = shlex.join(["uv", "pip", "install", "--python", sys.executable, "--upgrade", _with_extras()])
         raise ByHand(f"update it with the tool that manages {prefix}, for example `{by_uv}`")
     if sys.platform == "win32":
         raise ByHand(f"Windows does not let a running program be replaced: run `{subprocess.list2cmdline(command)}`")
