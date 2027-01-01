@@ -87,3 +87,22 @@ def test_an_unavailable_process_list_leaves_only_the_group_to_stop(monkeypatch, 
     group.assert_called_once_with(process.pid, signal.SIGKILL)
     process.kill.assert_called_once()
     single.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows jobs")
+def test_what_runs_outside_the_job_of_a_client_is_stopped_too():
+    """As with Python from the Microsoft Store, whose processes leave the job."""
+    import ctypes
+
+    from reverse_api.system import processes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    job = kernel.CreateJobObjectW(None, None)
+    worker = "import time; print('ready', flush=True); time.sleep(30)"
+    client = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {worker!r}])"
+    with subprocess.Popen([sys.executable, "-c", client], stdout=subprocess.PIPE) as process:
+        assert process.stdout.readline().strip() == b"ready"
+        processes._kill_tree(process, {}, job)
+        process.wait(timeout=10)
+    kernel.CloseHandle(ctypes.c_void_p(job))
