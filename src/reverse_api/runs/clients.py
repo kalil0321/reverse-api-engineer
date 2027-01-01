@@ -57,7 +57,7 @@ def client_language(run_id: str, output_dir: str | None) -> str | None:
 def skip_sync_path(relative_path: Path) -> bool:
     """Files and folders left out of the project copy."""
     name = relative_path.name
-    if {"node_modules", "__pycache__", ".cc-writes"} & set(relative_path.parts):
+    if {"node_modules", ".venv", "venv", "__pycache__", ".cc-writes"} & set(relative_path.parts):
         return True
     return name.endswith(".tmp") or ".tmp." in name or (name.startswith(".") and name.endswith(".swp")) or name.startswith("~")
 
