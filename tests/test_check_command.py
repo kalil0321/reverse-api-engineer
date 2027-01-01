@@ -376,6 +376,32 @@ def test_a_client_that_prints_a_table_is_pointed_to_its_json_option(tmp_path):
     assert hint not in _judge(ran, (), False)["error"]
 
 
+@pytest.mark.parametrize("tag", ["[1/3]", "[*]", "[+]", "[page 1]", "[INFO]:", "[2026-12-28 10:00:00,123]", "[12:00:01] [INFO]"])
+def test_progress_after_a_tag_in_brackets_does_not_hide_the_answer(client, tag):
+    answer = json.dumps(JOBS, indent=2)
+    code, result = client(f"{tag} Fetching jobs\n{answer}\n{tag} Done")
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+    # A list cut short, or with more behind it, is no log line.
+    for broken in (f"{tag} Fetching jobs\n{answer[:-1]}", f"{tag} Fetching jobs\n[1, 2]\n[3, 4] trailing"):
+        code, result = client(broken)
+        assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")
+
+
+@pytest.mark.parametrize("said", ["[{}/3] Fetching", "Fetching page {}"])
+def test_pages_printed_one_by_one_among_logs_all_count(client, said):
+    pages = [JOBS[:6], JOBS[6:], []]
+    code, result = client("\n".join(f"{said.format(at)}\n{json.dumps(page)}" for at, page in enumerate(pages, 1)))
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+    code, result = client(f"{said.format(1)}\n{json.dumps(pages[0])}\n{said.format(2)}\nno more jobs")
+    assert (result["previous_count"], result["count"]) == (10, 6)
+
+
+@pytest.mark.parametrize("before", [[{"title": "Paris", "zip": n, "country": "FR"} for n in range(4)], JOBS[:3], [{"step": "sign in"}], [1, 2]])
+def test_a_list_printed_before_the_answer_is_not_added_to_it(client, before):
+    code, result = client(f"[1/2] Started\n{json.dumps(before)}\n[2/2] Done\n{json.dumps(JOBS)}")
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+
+
 def test_a_client_that_prints_text_is_told_how_to_print_json(client, tmp_path):
     code, result = client("Found 10 jobs")
     assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")

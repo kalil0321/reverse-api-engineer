@@ -18,6 +18,8 @@ _ID_KEYS = ("id", "url", "link", "href", "slug", "key", "sku")
 _MAX_NEW = 20
 SHAPE_VERSION = 3
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z_-]*\d?")
+# What a log line starts with, and some of its text: "[1/3] Fetching", "[*] Done", "[2026-01-01 10:00:00]: Started".
+_LOG_TAG_RE = re.compile(r"""\[[^\[\]{}"\n]+\]:?[ \t]+[^\s,\]}]""")
 
 
 @lru_cache(maxsize=1)  # the same output is read for its items, its errors and what stands beside the items
@@ -40,6 +42,8 @@ def _json_in(output: str) -> Any:
         try:
             value, end = decoder.raw_decode(output, start.end())
         except (ValueError, RecursionError):
+            if _LOG_TAG_RE.match(output, start.end()):
+                continue
             return None
         if not line_end.match(output, end):
             return None
@@ -48,7 +52,20 @@ def _json_in(output: str) -> Any:
     if len(values) > 1 and all(isinstance(value, dict) for value in values):
         if set.intersection(*(set(value) for value in values)) or not any(map(_lists_in, values)):
             return values
-    return max(found, key=lambda pair: pair[0])[1] if found else None
+    return _pages_of(values) or max(found, key=lambda pair: pair[0])[1] if found else None
+
+
+def _pages_of(values: list[Any]) -> list[Any] | None:
+    """One list of the alike records that several lists hold, such as the pages of an answer printed one by one. None
+    when the records have less than half of their fields in common, or when one of the lists holds all the others."""
+    pages = [value for value in values if value != []]
+    if len(pages) < 2 or not all(isinstance(page, list) and all(isinstance(row, dict) for row in page) for page in pages):
+        return None
+    rows = [row for page in pages for row in page]
+    if 2 * len(set.intersection(*map(set, rows))) < len(set.union(*map(set, rows))):
+        return None
+    longest = {json.dumps(row, sort_keys=True) for row in max(pages, key=len)}
+    return None if all(json.dumps(row, sort_keys=True) in longest for row in rows) else rows
 
 
 def _lists_in(value: dict[str, Any], path: str = "", depth: int = 0) -> dict[str, list[Any]]:
