@@ -483,3 +483,30 @@ def test_a_number_of_parallel_runs_is_between_1_and_16(given):
     assert Count(16).convert("16", None, None) == 16
     with pytest.raises(click.BadParameter, match="from 1 to 16"):
         Count(16).convert(given, None, None)
+
+
+@pytest.mark.parametrize(
+    ("recording", "expected"),
+    [
+        ('{"log": {"entries": [{}, {}]}}', 2),
+        ('{"log": {"entries": []}}', 0),
+        ('{"log": {"entries": "two requests"}}', None),
+        ('{"log": {"entries": {"first": {}, "second": {}}}}', None),
+        ('{"log": {}}', None),
+        ('{}', None),
+        ('{"log": {"entries": null}}', None),
+        ('{"log": null}', None),
+        ('{"log":', None),
+    ],
+)
+def test_show_reports_a_har_entry_count_only_for_an_entries_array(history, tmp_path, recording, expected):
+    paths = saved_run(tmp_path / "default", "run1")
+    (Path(paths["har_dir"]) / "recording.har").write_text(recording, encoding="utf-8")
+    history.add_run("run1", "p", paths=paths)
+
+    result = CliRunner().invoke(cli.main, ["show", "run1", "--json"])
+    assert result.exit_code == 0, result.output
+    details = json.loads(result.stdout)
+    assert details["har_dir_exists"] is True
+    assert details["har_entries"] == expected
+    assert details["files"] == ["api_client.py"]
