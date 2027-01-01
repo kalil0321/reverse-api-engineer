@@ -131,20 +131,21 @@ class Capture:
 
     async def start(self, url="https://a.example"):
         self.done = asyncio.create_task(self.recording.record(url, self.har, self.stop, accept_within=30))
-        await self._until(lambda: self.recording.windows or self.done.done() or self.chrome.slow_start)
+        await asyncio.sleep(0.15)
         return self
 
     async def opens(self, *tabs):
+        await self._until(lambda: self.recording.windows)
         for target, opener in tabs:
             self.recording._event("Target.targetCreated", {"targetInfo": {"targetId": target, "type": "page", "url": "", "openerId": opener}}, None)
         await self._until(lambda: not self.recording._arriving)
+        await asyncio.sleep(0.15)
 
     async def _until(self, true):
         for _ in range(250):
             if true():
-                break
+                return
             await asyncio.sleep(0.02)
-        await asyncio.sleep(0.15)
 
     def closes(self, target):
         self.recording._event("Target.targetDestroyed", {"targetId": target}, None)
