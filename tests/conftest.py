@@ -42,6 +42,8 @@ def app_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setattr("reverse_api.system.node._install_later", lambda spec, root: None)
     # Nor hold the browser profile's lock, which a real run or another test process may have.
     monkeypatch.setattr("reverse_api.browser.profile._lock_path", lambda: app / "profile.lock")
+    # Nor start a relay to the user's Chrome: its own tests do.
+    monkeypatch.setattr("reverse_api.browser.relay.Relay.start", lambda self: None)
     # Nor take the machine's uv for the shared venv: a test of uv says so.
     monkeypatch.setattr("reverse_api.runs.scripts._find_uv", lambda: None)
     # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.

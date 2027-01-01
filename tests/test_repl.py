@@ -3423,7 +3423,7 @@ def test_an_update_is_only_a_newer_release():
         assert updates.check_for_updates() is None
     response.json.return_value = {"info": {"version": "0.15.1"}}
     with patch("httpx2.get", return_value=response), patch.object(updates, "__version__", "0.15.0"):
-        assert "0.15.0 → 0.15.1" in (updates.check_for_updates() or "")
+        assert updates.check_for_updates() == "update available: 0.15.0 → 0.15.1  (rae update)"
     assert updates.version_key("0.10.0") > updates.version_key("0.9.3")
     assert updates.version_key("0.15.0") > updates.version_key("0.15.0rc1") > updates.version_key("0.15.0.dev1")
     assert updates.version_key("0.15.0.dev2") > updates.version_key("0.15.0.dev1")
