@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 from threading import Thread
 from typing import Any
@@ -77,8 +78,9 @@ def _run_showing_stderr(cmd: list[str], folder: Path, env: dict[str, str]) -> tu
                 chunk = pipe.read(65536)
                 text = decoder.decode(chunk, final=not chunk)
                 written.append(text)
-                sys.stderr.write(text)
-                sys.stderr.flush()
+                with suppress(OSError, ValueError):  # nobody reads any more; the client goes on
+                    sys.stderr.write(text)
+                    sys.stderr.flush()
                 if not chunk:
                     return
 

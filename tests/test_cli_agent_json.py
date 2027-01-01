@@ -467,7 +467,7 @@ class TestRunCommandNonInteractive:
         runner = CliRunner()
         # First subprocess.run returns missing-module error; subsequent ones (venv setup, pip install, retry)
         # all succeed.
-        ok =MagicMock(returncode=0, stdout="", stderr="")
+        ok = MagicMock(returncode=0, stdout="", stderr="")
 
         def fake_subprocess(cmd, *args, **kwargs):
             # Detect the script execution call by looking for the .py path

@@ -837,6 +837,35 @@ def test_the_progress_of_a_python_client_is_shown_while_it_runs(mock_cli_env, mo
     assert shown.getvalue() == ("page 1 中\ndone\n" if ending else "page 1 中done\n")
 
 
+class Closed(io.StringIO):
+    """A stderr that nobody reads any more."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def write(self, text: str) -> int:
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError("Broken pipe"), ValueError("I/O operation on closed file")])
+def test_a_client_whose_progress_nobody_reads_goes_on_to_its_end(mock_cli_env, monkeypatch, error):
+    from reverse_api.cli import main
+
+    folder = mock_cli_env[0] / "scripts" / "def789ghi012"
+    (folder / "api_client.py").write_text(
+        "import pathlib, sys\n"
+        "for page in range(40):\n"
+        "    print('page', page, 'x' * 9000, file=sys.stderr, flush=True)\n"
+        "pathlib.Path('finished').touch()\n"
+    )
+    monkeypatch.setattr("reverse_api.cli.run.SharedVenv.under", lambda output_dir: MagicMock(is_ready=True, python=sys.executable))
+    monkeypatch.setattr(sys, "stderr", Closed(error))
+    with pytest.raises(SystemExit) as ended:
+        main.main(["run", "def789ghi012", "--no-interactive"])
+    assert ended.value.code == 0 and (folder / "finished").exists()
+
+
 class TestRunCommandOutputMessages:
     """Test user-facing output messages."""
 
