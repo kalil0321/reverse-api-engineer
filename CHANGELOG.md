@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2027-01-01
+
 ### Added
 - **`rae`**, the short name of `reverse-api-engineer`: both start the same command.
 - **`update` command**: `rae update` installs the latest version with the tool that installed rae (uv, pipx or pip). The notice of a new version in the session names it. On Windows, it gives the command to run.
@@ -14,10 +16,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - In your own Chrome, a tab of rae opens behind yours and comes forward once its site has answered, so an empty page no longer shows first.
+- `run` shows what a Python client writes on stderr while it runs, not once it has ended (#365).
+- An address of your own computer typed without a scheme, such as `localhost:3000` or `127.0.0.1`, opens over `http://`. Every other one still gets `https://` (#367).
+- Masking a large recording takes about a quarter less time (#369), and `purge` reads the agents' conversation folders once instead of once for each run (#375).
 
 ### Fixed
 - Accepting Chrome's connection prompt after more than a minute counts for the agent's next try, instead of being asked again.
 - Runs with the `antigravity` SDK show what Gemini 4 Hydrogen (the default), Neon and Carbon cost. They were shown as $0.
+- A password sent in a multipart sign-in, or repeated in an answer encoded in base64, no longer reaches the model (#374).
+- `--sandbox` refuses an address whose backslash makes a browser open this machine or its network, such as `http://127.0.0.1\@example.com/` (#373).
+- Isolated mode refuses Ollama's cloud models when their name also has a tag or a digest (#372).
+- With Codex, a follow-up that ends in a crash keeps the client that the run had finished, unless the follow-up had changed it, and the error says why it failed (#371).
+- `check` finds the JSON answer among log lines that start with a tag in brackets, such as `[1/3] Fetching`, and counts every page of a list printed page by page (#364).
+- `check` reads JSON Lines whose texts hold a Unicode line separator (#360).
+- A client with a Python environment named `venv` in its folder no longer makes its run fail for the example passwords in pip's own code (#379), and its copy in `./scripts` leaves that environment out (#378).
+- `run` installs the right package for clients that import `dns`, `engineio`, `execjs`, `grpc` or `snappy` (#381).
+- A page that sends a lone surrogate no longer stops its recording from being saved (#368).
+- Japanese and Chinese counters such as `全120件中 1～20件` are read as one page of a longer list (#361).
 
 ## [0.20.0] - 2026-12-28
 
