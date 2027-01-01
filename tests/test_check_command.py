@@ -396,12 +396,7 @@ def test_pages_printed_one_by_one_among_logs_all_count(client, said):
     assert (result["previous_count"], result["count"]) == (10, 6)
 
 
-def test_pages_printed_one_a_line_all_count(client):
-    code, result = client("\n".join(json.dumps(page) for page in (JOBS[:6], JOBS[6:], [])))
-    assert (code, result["status"], result["count"]) == (0, "ok", 10)
-
-
-@pytest.mark.parametrize("before", [JOBS[:3], [{"step": "sign in"}], [1, 2]])
+@pytest.mark.parametrize("before", [[{"title": "Paris", "zip": n, "country": "FR"} for n in range(4)], JOBS[:3], [{"step": "sign in"}], [1, 2]])
 def test_a_list_printed_before_the_answer_is_not_added_to_it(client, before):
     code, result = client(f"[1/2] Started\n{json.dumps(before)}\n[2/2] Done\n{json.dumps(JOBS)}")
     assert (code, result["status"], result["count"]) == (0, "ok", 10)

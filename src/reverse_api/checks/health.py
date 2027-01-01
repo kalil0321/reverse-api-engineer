@@ -31,8 +31,7 @@ def _json_in(output: str) -> Any:
     with suppress(ValueError, RecursionError):
         # Use physical line endings, not Unicode separators inside JSON strings.
         lines = output.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        printed = [json.loads(line) for line in lines if line.strip()]
-        return _pages_of(printed) or printed or None
+        return [json.loads(line) for line in lines if line.strip()] or None
     # Logs can surround an answer. A broken record invalidates the whole stream.
     found = []
     line_end = re.compile(r"[ \t\r]*(?:\n|$)")
@@ -58,12 +57,12 @@ def _json_in(output: str) -> Any:
 
 def _pages_of(values: list[Any]) -> list[Any] | None:
     """One list of the alike records that several lists hold, such as the pages of an answer printed one by one. None
-    when one of the lists holds all the others, as an answer printed after a part of it."""
+    when the records have less than half of their fields in common, or when one of the lists holds all the others."""
     pages = [value for value in values if value != []]
     if len(pages) < 2 or not all(isinstance(page, list) and all(isinstance(row, dict) for row in page) for page in pages):
         return None
     rows = [row for page in pages for row in page]
-    if not set.intersection(*(set(row) for row in rows)):
+    if 2 * len(set.intersection(*map(set, rows))) < len(set.union(*map(set, rows))):
         return None
     longest = {json.dumps(row, sort_keys=True) for row in max(pages, key=len)}
     return None if all(json.dumps(row, sort_keys=True) in longest for row in rows) else rows
