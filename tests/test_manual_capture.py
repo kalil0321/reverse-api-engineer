@@ -19,6 +19,9 @@ from reverse_api.browser.har import Recorder
 from reverse_api.browser.start import start_page
 from reverse_api.browser.window import WindowRecording
 from reverse_api.config import ConfigManager
+from reverse_api.privacy.capture import masked_file
+from reverse_api.privacy.masking import Masker
+from reverse_api.privacy.vault import Vault
 from reverse_api.runs import capture, context
 
 
@@ -135,9 +138,17 @@ class Capture:
         return self
 
     async def opens(self, *tabs):
+        await self._until(lambda: self.recording.windows)
         for target, opener in tabs:
             self.recording._event("Target.targetCreated", {"targetInfo": {"targetId": target, "type": "page", "url": "", "openerId": opener}}, None)
+        await self._until(lambda: not self.recording._arriving)
         await asyncio.sleep(0.15)
+
+    async def _until(self, true):
+        for _ in range(250):
+            if true():
+                return
+            await asyncio.sleep(0.02)
 
     def closes(self, target):
         self.recording._event("Target.targetDestroyed", {"targetId": target}, None)
@@ -929,6 +940,18 @@ def test_recorder_save_writes_private_har_file(tmp_path):
     assert data["log"]["version"] == "1.2"
     if sys.platform != "win32":
         assert (os.stat(har_path).st_mode & 0o777) == 0o600
+
+
+async def test_a_lone_surrogate_is_saved_and_masked_as_its_json_escape(tmp_path):
+    recorder, half = Recorder(FakeChrome({})), "caf\u00e9 \ud83d"
+    await recorder.follow("s", "tab", "https://shop.example")
+    recorder.event("Network.webSocketCreated", {"requestId": "1", "url": "wss://shop.example/live"}, "s")
+    recorder.event("Network.webSocketFrameSent", {"requestId": "1", "timestamp": 1.0, "response": {"opcode": 1, "payloadData": half}}, "s")
+    recorder.save(har := tmp_path / "recording.har")
+    masked_file(har, masked := tmp_path / "masked.har", Masker(Vault(tmp_path / "vault", b"k" * 32)))
+    for file in (har, masked):
+        [entry] = json.loads(file.read_text(encoding="utf-8"))["log"]["entries"]
+        assert [message["data"] for message in entry["_webSocketMessages"]] == [half]
 
 
 def test_recorder_save_tightens_existing_file_permissions(tmp_path):

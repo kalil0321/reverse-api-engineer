@@ -95,6 +95,7 @@ Changelog = "https://github.com/kalil0321/reverse-api-engineer/blob/main/CHANGEL
 
 [project.scripts]
 reverse-api-engineer = "reverse_api.cli:main"
+rae = "reverse_api.cli:main"
 
 [build-system]
 requires = ["hatchling"]

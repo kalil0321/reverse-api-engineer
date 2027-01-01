@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import sys
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -385,6 +386,41 @@ def test_many_conversations_are_forgotten_with_few_reads_of_the_history(record, 
     purge("--all", "--yes")
     assert len(reads) == 2  # for the preview and again under the lock
     assert not any("id" in run["sdk_session"] for run in json.loads(context.session_manager.history_path.read_text()))
+
+
+@pytest.mark.parametrize("sdk", ["claude", "codex"])
+def test_the_folders_of_an_sdk_are_read_once_for_all_the_runs(record, monkeypatch, app_dir, claude, sdk):
+    """Each run used to read every folder again: minutes for a few hundred runs and projects."""
+    transcripts = []
+    for n in range(1, 9):
+        session = str(uuid.uuid4())
+        record(f"{n:012x}", session=session, sdk=sdk)
+        day = app_dir / "codex" / "sessions" / "2026" / "01" / f"{n:02}"
+        folder, name = (claude / f"-project-{n}", session) if sdk == "claude" else (day, f"rollout-2026-01-02T03-04-05-{session}")
+        transcripts.append(write(folder / f"{name}.jsonl"))
+        age(folder)
+    root, looks = str(claude if sdk == "claude" else app_dir / "codex"), []
+    lstat = Path.lstat
+    monkeypatch.setattr(Path, "lstat", lambda self: (looks.append(1) if str(self) == root else None, lstat(self))[1])
+    said = purge("--all", "--dry-run", "--json")
+    assert set(map(str, transcripts)) <= set(said["files"])
+    assert len(looks) < 100  # a few for each file found, none for each pair of a run and a folder
+
+
+@pytest.mark.skipif(sys.platform == "win32" or not getattr(os, "geteuid", lambda: 0)(), reason="needs a folder its owner cannot list")
+def test_a_project_that_cannot_be_listed_keeps_nothing_from_going(record, claude):
+    """Its conversations can still be reached by their names."""
+    session = str(uuid.uuid4())
+    inside, elsewhere = record(A, session=session)[2], record(B)[2]
+    closed = claude / "-closed"
+    closed.mkdir()
+    inside = inside.rename(closed / inside.name)
+    closed.chmod(0o111)
+    try:
+        said = purge("--all", "--dry-run", "--json")
+    finally:
+        closed.chmod(0o700)
+    assert said["runs"] == [A, B] and {str(inside), str(elsewhere)} <= set(said["files"])
 
 
 def test_a_finished_run_whose_browser_recorded_nothing_goes(app_dir, record):
