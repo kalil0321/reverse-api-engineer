@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..browser.address import readings
 from ..paths import get_app_dir
 
 # Where the tools a client is written with live in a home folder. None of them keeps a credential.
@@ -108,16 +109,23 @@ class Confines:
         return None
 
     async def url_refusal(self, url: Any) -> str | None:
+        raw = str(url)
         try:
-            parts = urlsplit(str(url))
-            scheme, host = parts.scheme.lower(), parts.hostname
+            scheme = urlsplit(raw).scheme.lower()
         except ValueError:
             return "this address cannot be read"
-        if str(url) == "about:blank":
+        if raw == "about:blank":
             return None
         if scheme not in ("", "http", "https"):
             return f"a sandboxed run opens http and https addresses, not {scheme}:"
-        return await self.host_refusal(host or urlsplit(f"//{url}").hostname)
+        try:
+            hosts = {urlsplit(read).hostname or urlsplit(f"//{read}").hostname for read in readings(raw)}
+        except ValueError:
+            return "this address cannot be read"
+        for host in hosts:
+            if reason := await self.host_refusal(host):
+                return reason
+        return None
 
     async def browser_refusal(self, tool: str, given: dict[str, Any]) -> str | None:
         """Why this use of a browser tool is refused. The browser itself is outside the sandbox."""

@@ -33,3 +33,11 @@ def typed_address(text: str) -> str:
     host = re.split(r"[/?#]", text)[0].rsplit("@", 1)[-1]
     local = host.startswith("[") or "." not in host or re.fullmatch(r"[\d.]+(?::\d+)?", host)
     return f"http://{text}" if local else normalize_url(text)
+
+
+def readings(url: str) -> tuple[str, ...]:
+    """The address as Python reads it and, when they differ, as a browser does: to it, a backslash before the query is a
+    slash, and the site's name follows ``http:`` after any number of slashes."""
+    before_query = re.split(r"[?#]", url, maxsplit=1)[0]
+    browsers = re.sub(r"(?i)^(\s*https?:)/*", r"\1//", before_query.replace("\\", "/"))
+    return (url,) if browsers == before_query else (url, browsers)
