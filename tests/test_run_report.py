@@ -340,6 +340,44 @@ def test_a_credential_in_a_url_fragment_is_masked_not_dropped(tmp_path):
     assert report["endpoints"][0]["url"].endswith("#state=x&access_token=***")
 
 
+@pytest.mark.parametrize(
+    ("userinfo", "expected_userinfo", "leaked"),
+    [
+        ("alice:{secret}", "***:***", "{secret}"),
+        ("{secret}", "***", "{secret}"),
+        ("{secret}:", "***:", "{secret}"),
+        (":{secret}", ":***", "{secret}"),
+        ("alice:p@{secret}", "***:***", "p@{secret}"),
+        ("alice:p%40{secret}", "***:***", "p@{secret}"),
+    ],
+)
+def test_credentials_in_url_userinfo_are_masked_not_dropped(tmp_path, userinfo, expected_userinfo, leaked):
+    secret = fake_secret()
+    url = f"https://{userinfo.format(secret=secret)}@api.acme.test/v1/items?page=1"
+    quoted = leaked.format(secret=secret)
+    call = {"method": "GET", "url": url, "body": "", "purpose": "list"}
+    report, warnings = read(tmp_path, {**REPORT, "notes": [f"Used {quoted}"], "endpoints": [call]})
+    assert report is not None and warnings == []
+    assert report["endpoints"][0]["url"] == f"https://{expected_userinfo}@api.acme.test/v1/items?page=1"
+    assert report["notes"] == ["Used ***"]
+    assert secret not in json.dumps(report)
+
+
+def test_url_userinfo_in_json_body_is_masked_and_path_at_signs_stay(tmp_path):
+    secret = fake_secret()
+    call = {
+        "method": "POST",
+        "url": "https://api.acme.test/users/@alice/posts?email=alice@acme.test",
+        "body": json.dumps({"redirect": f"https://alice:{secret}@api.acme.test/cb?next=/@alice"}),
+        "purpose": "create",
+    }
+    report, warnings = read(tmp_path, {**REPORT, "endpoints": [call]})
+    assert report is not None and warnings == []
+    assert report["endpoints"][0]["url"] == "https://api.acme.test/users/@alice/posts?email=alice@acme.test"
+    assert report["endpoints"][0]["body"] == json.dumps({"redirect": "https://***:***@api.acme.test/cb?next=/@alice"})
+    assert secret not in json.dumps(report)
+
+
 def test_an_env_value_is_masked_even_where_the_text_is_cut(tmp_path):
     secret = fake_secret("s3ss")
     (tmp_path / ".env").write_text(f"SESSION_TOKEN={secret}\n")

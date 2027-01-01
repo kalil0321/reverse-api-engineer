@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote_plus, urlsplit
+from urllib.parse import unquote, unquote_plus, urlsplit
 
 from ..privacy.env_lines import ASSIGN_RE, SINGLE, readable, readings, saved_pairs, statements, unescaped
 from ..system.files import names_another
@@ -450,6 +450,27 @@ def scan_output_dir(script_path: str | Path) -> list[SecretFinding]:
     ]
 
 
+def _mask_userinfo(address: str, secrets: set[str]) -> str:
+    """Replace URL userinfo (``user:pass@`` or ``token@``) and record its parts as secrets."""
+    scheme, sep, rest = address.partition("://")
+    if not sep:
+        return address
+    match = re.match(r"[^/\s]*", rest)
+    authority = match.group(0) if match else ""
+    tail = rest[len(authority) :]
+    userinfo, at, host = authority.rpartition("@")
+    if not at or not userinfo:
+        return address
+    user, colon, password = userinfo.partition(":")
+    for part in (user, password):
+        if part:
+            secrets.add(part)
+            if (decoded := unquote(part)) != part:
+                secrets.add(decoded)
+    masked = f"{'***' if user else ''}:{'***' if password else ''}" if colon else "***"
+    return f"{scheme}{sep}{masked}@{host}{tail}"
+
+
 def _fields_masked(text: str, secrets: set[str]) -> str:
     """A request's body or address with the value of each field named like a credential replaced."""
     # A JSON body quoting a URL is still JSON, not an address.
@@ -457,6 +478,8 @@ def _fields_masked(text: str, secrets: set[str]) -> str:
     # A URL's fragment can hold credentials too (OAuth implicit flow): mask its pairs like the query's.
     text, hashmark, fragment = text.partition("#") if is_url else (text, "", "")
     address, mark, query = text.partition("?") if is_url else ("", "", text)
+    if is_url:
+        address = _mask_userinfo(address, secrets)
 
     def pairs_masked(pairs_text: str) -> str:
         pairs = []
