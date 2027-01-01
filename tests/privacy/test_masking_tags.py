@@ -70,7 +70,7 @@ TAGS = [
 @pytest.mark.parametrize("written", WRITTEN)
 @pytest.mark.parametrize("ending", ["Q", "/+x=="])
 def test_a_token_in_a_tag_is_hidden_however_the_page_is_quoted(masker, shown, tag, written, ending):
-    secret = "a7" + secrets.token_hex(16) + ending
+    secret = "a7" + "".join(secrets.choice("0123456789") + secrets.choice("abcdef") for _ in range(16)) + ending
     page = f'<head><title>Jobs & "more"</title>{tag}</head><p class="a">text</p>'
     text = WRITTEN[written](page.format(secret))
     masked = getattr(masker, shown)(text)
