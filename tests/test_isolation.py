@@ -208,13 +208,56 @@ class TestLocalModel:
             on(isolated_model="  ")
         assert on(isolated_model=" qwen3-coder:30b ").model == "qwen3-coder:30b"
 
-    @pytest.mark.parametrize("model", ["gemma4:cloud", "gpt-oss:120b-cloud", "kimi-k2-cloud"])
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "gemma4:cloud",
+            "gpt-oss:120b-cloud",
+            "kimi-k2-cloud",
+            "kimi-k2-cloud:latest",
+            "kimi-k2-cloud:1t",
+            "gemma4:cloud@sha256:0123456789abcdef",
+            "gpt-oss:120b-cloud@sha256:0123456789abcdef",
+            "kimi-k2-cloud@sha256:0123456789abcdef",
+            "ollama.com/library/kimi-k2-cloud:latest@sha256:0123456789abcdef",
+        ],
+    )
     def test_ollama_cloud_models_are_refused(self, model):
         assert isolation.checks(on(), "engineer", model=model)[1] == {
             "name": "isolated:model",
             "status": "error",
             "message": "an Ollama cloud model runs off this machine",
         }
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "qwen3:8b",
+            "qwen3:8b@sha256:0123456789abcdef",
+            "localhost:5000/qwen3:8b",
+            "my-cloud:5000/qwen3:8b",
+        ],
+    )
+    def test_local_models_with_registry_or_digest_are_not_cloud(self, model):
+        assert isolation.checks(on(), "engineer", model=model)[1]["status"] == "ok"
+
+    def test_cloud_classification_is_invariant_to_registry_digest_and_case(self):
+        bases = [
+            ("gemma4:cloud", True),
+            ("gpt-oss:120b-cloud", True),
+            ("kimi-k2-cloud", True),
+            ("kimi-k2-cloud:latest", True),
+            ("qwen3:8b", False),
+            ("llama3.3", False),
+        ]
+        prefixes = ("", "ollama.com/library/", "localhost:5000/", "my-cloud:5000/ns/")
+        suffixes = ("", "@sha256:0123456789abcdef")
+        for base, expected in bases:
+            for prefix in prefixes:
+                for suffix in suffixes:
+                    ref = f"{prefix}{base}{suffix}"
+                    assert isolation.is_cloud_model(ref) is expected
+                    assert isolation.is_cloud_model(f"  {ref.upper()}  ") is expected
 
     @pytest.mark.parametrize(
         "url",

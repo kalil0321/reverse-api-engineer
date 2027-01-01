@@ -4,7 +4,7 @@ from __future__ import annotations
 
 EXCLUDED_FILENAMES = frozenset({".env", ".gitignore"})
 
-EXCLUDED_DIRS = frozenset({"__pycache__", "node_modules", ".venv", ".git", "dist", "build", "target"})
+EXCLUDED_DIRS = frozenset({"__pycache__", "node_modules", ".venv", "venv", ".git", "dist", "build", "target"})
 
 
 BINARY_EXTENSIONS = frozenset(

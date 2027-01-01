@@ -25,6 +25,8 @@ Then start it:
 reverse-api-engineer
 ```
 
+`rae` is short for the same command.
+
 ## Connect your agent
 
 rae uses the account you already have. Claude is the default: it takes your Claude Code sign-in, or an `ANTHROPIC_API_KEY`.
@@ -54,8 +56,10 @@ reverse-api-engineer agent --headless --dry-run -p "All the open jobs"
 ## Update
 
 ```bash
-uv tool upgrade reverse-api-engineer   # or: pip install -U reverse-api-engineer
+rae update
 ```
+
+It uses the tool you installed rae with: uv, pipx or pip. On Windows, it gives you the command to run. Before 0.21.0, run `uv tool upgrade reverse-api-engineer`, `pipx upgrade reverse-api-engineer` or `pip install -U reverse-api-engineer`.
 
 ## Details
 

@@ -302,6 +302,17 @@ def test_dependency_folders_are_pruned_before_the_walk_enters_them(tmp_path: Pat
     assert not [p for p in listed if {"node_modules", ".venv"} & set(p.parts)]
 
 
+@pytest.mark.parametrize("name", [".venv", "venv"])
+def test_code_of_a_python_environment_does_not_fail_the_run(tmp_path: Path, name: str) -> None:
+    client = _write_clean_client(tmp_path / "scripts" / "r1")
+    vendored = client.parent / name / "lib" / "python3.13" / "site-packages" / "urllib3" / "util"
+    vendored.mkdir(parents=True)
+    (vendored / "url.py").write_text(f'"""For example ``http://username:{fake_secret()}@host.com:80``."""\n', encoding="utf-8")
+
+    for payload in _payloads(client):
+        assert (payload["status"], payload["error"]) == ("ok", None)
+
+
 def _payloads(client: Path) -> tuple[dict, dict]:
     return (
         _build_agent_payload({"run_id": "r1", "mode": "auto", "script_path": str(client), "usage": {}}, prompt="p", url=None),
