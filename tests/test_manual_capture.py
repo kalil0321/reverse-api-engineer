@@ -135,9 +135,17 @@ class Capture:
         return self
 
     async def opens(self, *tabs):
+        await self._until(lambda: self.recording.windows)
         for target, opener in tabs:
             self.recording._event("Target.targetCreated", {"targetInfo": {"targetId": target, "type": "page", "url": "", "openerId": opener}}, None)
+        await self._until(lambda: not self.recording._arriving)
         await asyncio.sleep(0.15)
+
+    async def _until(self, true):
+        for _ in range(250):
+            if true():
+                return
+            await asyncio.sleep(0.02)
 
     def closes(self, target):
         self.recording._event("Target.targetDestroyed", {"targetId": target}, None)
