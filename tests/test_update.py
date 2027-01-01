@@ -17,7 +17,8 @@ from reverse_api.cli import main, update
 @pytest.fixture
 def rae(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """rae 1.0.0 from PyPI in an environment of its own, whose installer brings `gets`; PyPI has 1.1.0."""
-    state = SimpleNamespace(version="1.0.0", gets="1.1.0", code=0, ran=[], direct_url=None, installer="pip\n", requires=[], others=set())
+    state = SimpleNamespace(version="1.0.0", gets="1.1.0", code=0, ran=[], direct_url=None, installer="pip\n", requires=[])
+    state.others = {update.CLAUDE_SDK}
 
     def version(name: str) -> str:
         if name == update.PACKAGE and state.version:
@@ -81,9 +82,16 @@ def test_pip_is_told_the_extras_in_use(rae):
         'playwright>=1; extra == "manual"',
         'playwright-stealth>=1; extra == "manual"',
     ]
-    rae.others = {"click", "openai-codex", "playwright"}
+    rae.others |= {"click", "openai-codex", "playwright"}
     assert call().exit_code == 0
     assert rae.ran[0][-1] == "reverse-api-engineer[codex]"
+
+
+def test_uv_updates_a_rae_it_installed_without_the_claude_sdk(rae, tmp_path):
+    rae.others.clear()
+    (tmp_path / "uv-receipt.toml").write_text('overrides = [{ name = "claude-agent-sdk", marker = "python_version < \'0\'" }]')
+    assert call().exit_code == 0
+    assert rae.ran[0][:3] == ["/bin/uv", "tool", "upgrade"]
 
 
 @pytest.mark.parametrize("latest", ["1.0.0", "0.9.0"])
@@ -156,6 +164,13 @@ class TestByHand:
         (tmp_path / "uv-receipt.toml").touch()
         monkeypatch.setattr(update, "trusted_which", lambda _: None)
         assert "not on your PATH: run `uv tool upgrade reverse-api-engineer" in self.refused(rae)
+
+    @pytest.mark.parametrize("receipt", [None, "uv-receipt.toml", "pipx_metadata.json"])
+    def test_a_claude_sdk_removed_by_hand_does_not_come_back(self, rae, tmp_path, receipt):
+        rae.others.clear()
+        if receipt:
+            (tmp_path / receipt).write_text('requirements = [{ name = "reverse-api-engineer" }]')
+        assert "the update would install it: see https://reverseapi.dev/docs/installation#without-claude" in self.refused(rae)
 
     def test_windows(self, rae, monkeypatch, tmp_path):
         (tmp_path / "uv-receipt.toml").touch()

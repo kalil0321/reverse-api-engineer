@@ -226,6 +226,14 @@ def test_every_command_says_it_the_same_way(saved, tmp_path, sdk, settings, says
     assert dry["status"] == "error" and dry["error_kind"] == "config_invalid"
 
 
+def test_without_the_claude_sdk_only_a_run_on_claude_is_refused(saved, tmp_path, monkeypatch):
+    monkeypatch.setattr(inputs, "find_spec", lambda _: None)
+    test_every_command_says_it_the_same_way(saved, tmp_path, "claude", {}, "needs claude-agent-sdk, which is not installed")
+    for sdk in [None, *SDKS]:
+        refused = inputs.refusal(saved(sdk=sdk or "claude"), sdk)
+        assert (refused is not None) == (sdk == "claude"), sdk
+
+
 @pytest.mark.parametrize(("sdk", "settings"), [("claude", {"codex_effort": "zz", "opencode_base_url": "x"}), ("codex", {"claude_effort": "zz"})])
 def test_a_setting_the_run_does_not_use_does_not_stop_it(saved, sdk, settings):
     assert inputs.refusal(saved(sdk=sdk, **settings), sdk) is None

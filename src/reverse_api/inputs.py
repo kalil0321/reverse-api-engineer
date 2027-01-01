@@ -11,6 +11,7 @@ import re
 import sys
 import urllib.parse
 from collections.abc import Iterator
+from importlib.util import find_spec
 from itertools import chain
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -26,6 +27,7 @@ CHOICES = {
     "manual_browser": ("rae", "mine"),
     **{setting: effort.LEVELS[sdk] for sdk, setting in effort.SETTINGS.items()},
 }
+WITHOUT_CLAUDE = "https://reverseapi.dev/docs/installation#without-claude"
 _ADDRESSES = {"opencode_base_url": "OPENCODE_BASE_URL", "ollama_base_url": "RAE_OLLAMA_BASE_URL"}
 """With the variable that comes before each."""
 _SECONDS = {"opencode_silence_limit": "RAE_OPENCODE_SILENCE_LIMIT", "copilot_silence_limit": "RAE_COPILOT_SILENCE_LIMIT"}
@@ -190,6 +192,9 @@ def settings_refusal(
 ) -> dict[str, Any] | None:
     if refused := language_refusal(language):
         return refused
+    if sdk == "claude" and find_spec("claude_agent_sdk") is None:
+        missing = f"sdk claude needs claude-agent-sdk, which is not installed: choose another sdk in /settings, or see {WITHOUT_CLAUDE}"
+        return _refused(missing, "config_invalid")
     given = _given(config, sdk, model, resume) if sdk is not None else ()
     for key, name, value in chain([("agent_provider", "agent_provider", browser)], given):
         if problem := setting_problem(key, value):

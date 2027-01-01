@@ -16,8 +16,11 @@ from typing import NoReturn
 import click
 
 from .. import __version__
+from ..inputs import WITHOUT_CLAUDE
 from ..repl.updates import PACKAGE, latest_version, version_key
 from ..system.node import trusted_which
+
+CLAUDE_SDK = "claude-agent-sdk"
 
 
 class ByHand(Exception):
@@ -61,7 +64,11 @@ def installer() -> list[str]:
     if distribution is None or distribution.read_text("direct_url.json"):
         raise ByHand("this rae was installed from a folder, a file or a repository, not from PyPI: update it there")
     prefix = Path(sys.prefix)
-    if (prefix / "uv-receipt.toml").is_file():
+    receipt = prefix / "uv-receipt.toml"
+    # uv keeps out what its receipt leaves out. Any other update installs every dependency again.
+    if _version(CLAUDE_SDK) is None and not (receipt.is_file() and CLAUDE_SDK in receipt.read_text(encoding="utf-8")):
+        raise ByHand(f"{CLAUDE_SDK} is not installed here, and the update would install it: see {WITHOUT_CLAUDE}")
+    if receipt.is_file():
         # Reinstalling the package also makes uv ask PyPI again: its cache can miss a release for ten minutes.
         command = ["uv", "tool", "upgrade", PACKAGE, "--reinstall-package", PACKAGE]
     elif (prefix / "pipx_metadata.json").is_file():

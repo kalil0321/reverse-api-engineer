@@ -86,6 +86,20 @@ Avec `rae`, le mode manuel essaie le Chromium de Playwright si Chrome est absent
   </Tab>
 </Tabs>
 
+### Sans Claude
+
+Claude est l’agent par défaut : rae installe donc `claude-agent-sdk` d’Anthropic, qui contient une copie de Claude Code. Si vous utilisez un autre agent, uv peut s’en passer :
+
+```bash
+echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engineer --overrides -
+```
+
+Si votre agent demande un paquet en plus, indiquez-le ici aussi : `"reverse-api-engineer[codex]"`. Choisissez ensuite votre agent dans `/settings`.
+
+`rae update` ne réinstalle pas ce paquet. Pour le retrouver, lancez `uv tool install reverse-api-engineer`. pip ne sait pas écarter un paquet.
+
+Avec OpenCode, `--sandbox` installe avec npm un autre paquet d’Anthropic, [Sandbox Runtime](/docs/configuration/sandbox). rae ne l’installe que si vous demandez un bac à sable.
+
 ### Installation depuis les sources
 
 ```bash

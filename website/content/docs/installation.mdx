@@ -86,6 +86,20 @@ With `rae`, manual mode tries Playwright's Chromium if Chrome is missing or fail
   </Tab>
 </Tabs>
 
+### Without Claude
+
+Claude is the default agent, so rae installs Anthropic's `claude-agent-sdk`, which holds a copy of Claude Code. If you use another agent, uv can leave it out:
+
+```bash
+echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engineer --overrides -
+```
+
+If your agent needs an extra, name it here too: `"reverse-api-engineer[codex]"`. Then pick your agent in `/settings`.
+
+`rae update` keeps the package out. To have it back, run `uv tool install reverse-api-engineer`. pip has no way to leave a package out.
+
+With OpenCode, `--sandbox` installs another package of Anthropic's with npm, the [Sandbox Runtime](/docs/configuration/sandbox). rae installs it only when you ask for a sandbox.
+
 ### From source
 
 ```bash

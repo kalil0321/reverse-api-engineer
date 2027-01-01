@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- rae can be installed without Anthropic's `claude-agent-sdk`, for those who use another agent: [how to](https://reverseapi.dev/docs/installation#without-claude). `rae update` no longer installs it again where it was removed, and a run on Claude without it says what is missing (#392).
+
 ## [0.21.0] - 2027-01-01
 
 ### Added
