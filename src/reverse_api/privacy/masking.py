@@ -52,7 +52,7 @@ _WORD_RE = re.compile(r"[^\s,\"']+")
 _NEXT_COOKIE_RE = re.compile(r"(\n|,\s{0,4}(?=[^\s;,=]{1,128}=))")
 _ESCAPE_REST_RE = re.compile(r"^(?:u0022|u0027|(?:25){0,3}(?:2[0267]|3[AaFfDd]|7[Bb]))")
 _ASSIGNED_RE = re.compile(
-    r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63})(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
+    r"""(?<![\w$"'-])(?P<name>[A-Za-z_$][\w$]{1,63}+)(?P<sep>\s{0,4}[:=]\s{0,4})(?P<q>["'`])(?P<value>[^"'`\\\n]{6,8192})(?P=q)"""
 )
 _PARAMETER_RE = re.compile(r"""(?m)(?P<lead>^|[?&;#]|&amp;|\\u0026)(?P<name>[\w.$\[\]%+-]{2,64})=(?P<value>[^&\s"'<>#;\\]{1,8192})""")
 # A tag as HTML has it, in a text of JSON (backslashes, \\u003c) or of another tag (&lt;).
@@ -288,7 +288,8 @@ class Masker:
         if "eyJ" in text:
             text = _JWT_RE.sub(lambda m: hide(m[0], "jwt"), text)
         text = _NUMBER_RE.sub(lambda m: self._number(m, literal), text)
-        text = _BEARER_RE.sub(lambda m: _put(m, 1, hide(m[1], "bearer")) if is_literal(m[1]) else m[0], text)
+        if "bearer" in text.lower():
+            text = _BEARER_RE.sub(lambda m: _put(m, 1, hide(m[1], "bearer")) if is_literal(m[1]) else m[0], text)
         if any(start in text for start in _KEY_STARTS):
             for _, pattern in _PREFIX_PATTERNS:
                 text = pattern.sub(lambda m: hide(m[0], "key"), text)
@@ -298,8 +299,10 @@ class Masker:
             text = _PARAMETER_RE.sub(parameter, text)
         if "ookie" in text or "OOKIE" in text:
             text = _COOKIES_RE.sub(lambda m: _put(m, "value", self.header(m["name"], m["value"], literal=True)), text)
-        text = _COOKIE_OPTION_RE.sub(lambda m: _put(m, "value", self.cookies(m["value"], literal=True)), text)
-        text = _USER_OPTION_RE.sub(lambda m: _put(m, "value", hide(m["value"], "password")) if self._sits(m["value"]) else m[0], text)
+        if "-b" in text or "--cookie" in text:
+            text = _COOKIE_OPTION_RE.sub(lambda m: _put(m, "value", self.cookies(m["value"], literal=True)), text)
+        if "-u" in text:
+            text = _USER_OPTION_RE.sub(lambda m: _put(m, "value", hide(m["value"], "password")) if self._sits(m["value"]) else m[0], text)
         for sign, pattern in _BESIDE_A_NAME:
             if sign in text:
                 text = pattern.sub(cookie, text)
@@ -328,7 +331,8 @@ class Masker:
         """Where known values that are common words, such as a password made of them, stand as a credential."""
         if len(text) < 6 or not self.vault.may_hold_plain(text):
             return []
-        places = {m.end(): m for m in _NAME_RE.finditer(text) if _may_name(m["name"])}
+        # A text holds many names and few known values: judging a name comes last.
+        places = {m.end(): m for m in _NAME_RE.finditer(text) if self.vault.plain_at(text, m.end()) and _may_name(m["name"])}
         found: list[Found] = []
         for start in sorted({*places, *(m.end() for m in _VARIABLE_RE.finditer(text))}):
             if (not found or start >= found[-1][1]) and (plain := self.vault.plain_at(text, start)):
