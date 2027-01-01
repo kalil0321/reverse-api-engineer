@@ -2,7 +2,7 @@
 
 <p align="center"><a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.md">English</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">简体中文</a> · Türkçe</p>
 
-<p align="center"><b>Web sitelerini API'lere dönüştürün.</b> Gezinin (veya bir ajanın gezinmesine izin verin) ve sitenin gerçekten kullandığı uç noktalar için temiz, tipli (typed) bir istemci elde edin.</p>
+<p align="center">API'si olmayan bir siteden ne istediğinizi söyleyin. Kendiniz gezinin ya da bir ajanın gezinmesine izin verin.<br>rae sayfaların arkasındaki istekleri okur, seçtiğiniz dilde bir istemci yazar ve çalıştığını doğrular.</p>
 
 ```bash
 uv tool install reverse-api-engineer
@@ -15,12 +15,8 @@ reverse-api-engineer
 
 <p align="center">rae’yi bulutta kullanmak ister misiniz? <a href="https://reverseapi.dev/cloud/">İhtiyaçlarınızı paylaşın</a></p>
 
-## Nasıl Çalışır?
-
-1. Araca bir web sitesi ve bir hedef verirsiniz (ör. "tüm Apple iş ilanlarını getir").
-2. Sizin tarafınızdan veya bir ajan tarafından yönlendirilen bir tarayıcı siteyi ziyaret eder.
-3. Ağ trafiği bir HAR dosyasına kaydedilir.
-4. Yapılandırdığınız model trafiği okur ve Python, JavaScript, TypeScript, Go, Java, C#, PHP, Ruby, C veya PowerShell dillerinde çalışan bir API istemcisi yazar.
+rae, tanıdığı kimlik bilgilerini varsayılan olarak modelden [gizler](https://reverseapi.dev/docs/configuration/agent/#hidden-credentials).
+Kaydedilen kayıtları ve konuşmaları silmek için [`purge`](https://reverseapi.dev/docs/configuration/output/) kullanın.
 
 <br>
 
