@@ -284,8 +284,16 @@ def test_what_cannot_be_done_locally_is_refused_and_nothing_is_written(ollama, r
     assert tree(home() / "runs") == before
 
 
-def test_a_cloud_model_is_refused_before_ollama_is_asked_anything(ollama, run):
-    payload = json.loads(engineer(run[0], "-m", "gpt-oss:120b-cloud", "--json").stdout)
+@pytest.mark.parametrize(
+    "model",
+    [
+        "gpt-oss:120b-cloud",
+        "kimi-k2-cloud:latest",
+        "gemma4:cloud@sha256:0123456789abcdef",
+    ],
+)
+def test_a_cloud_model_is_refused_before_ollama_is_asked_anything(ollama, run, model):
+    payload = json.loads(engineer(run[0], "-m", model, "--json").stdout)
     assert payload["error_kind"] == "config_invalid"
     assert ollama.requests == []
 
