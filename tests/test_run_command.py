@@ -866,6 +866,30 @@ def test_a_client_whose_progress_nobody_reads_goes_on_to_its_end(mock_cli_env, m
     assert ended.value.code == 0 and (folder / "finished").exists()
 
 
+def test_a_stopped_run_does_not_wait_for_what_its_client_left_running(tmp_path, monkeypatch):
+    import subprocess
+    import time
+
+    from reverse_api.cli import run
+
+    left = []
+
+    def stopped(cmd, **kwargs):
+        left.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stderr=kwargs["stderr"]))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run.subprocess, "run", stopped)
+    started = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run._run_showing_stderr(["client"], tmp_path, {})
+        assert time.monotonic() - started < 15
+    finally:
+        for process in left:
+            process.kill()
+            process.wait()
+
+
 class TestRunCommandOutputMessages:
     """Test user-facing output messages."""
 

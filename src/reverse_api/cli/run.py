@@ -86,11 +86,13 @@ def _run_showing_stderr(cmd: list[str], folder: Path, env: dict[str, str]) -> tu
 
     reader = Thread(target=show, daemon=True)
     reader.start()
+    wait: float | None = 1.0  # a stopped client may leave a program that holds the pipe open
     try:
         returncode = subprocess.run(cmd, cwd=str(folder), env=env, stderr=write_end).returncode
+        wait = None
     finally:
         os.close(write_end)
-        reader.join()
+        reader.join(wait)
     return returncode, "".join(written)
 
 
