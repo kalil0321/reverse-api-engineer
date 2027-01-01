@@ -234,13 +234,14 @@ class ClaudeEngineer(BaseEngineer):
         cache_read_tokens = self.usage_metadata.get("cache_read_input_tokens", 0)
 
         from ..pricing import calculate_cost
+        from ...config import DEFAULT_CLAUDE_MODEL
 
         # total_cost_usd is the SDK's own figure, cumulative over the session, a resumed one included.
         cost = (
             max(0.0, float(message.total_cost_usd) - self.cost_before)
             if isinstance(message.total_cost_usd, (int, float))
             else calculate_cost(
-                model_id=self.model,
+                model_id=self.model or DEFAULT_CLAUDE_MODEL,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cache_creation_tokens=cache_creation_tokens,
