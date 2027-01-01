@@ -55,15 +55,21 @@ def verify_server(eng: Any, *, has_browser: bool) -> dict[str, Any]:
 
 
 class FakeTurn:
-    def __init__(self, events: list[Notification], block: bool = False) -> None:
-        self.events, self.block = events, block
+    def __init__(
+        self, events: list[Notification], block: bool = False, error: Exception | None = None, writes: tuple[Path, str] | None = None
+    ) -> None:
+        self.events, self.block, self.error, self.writes = events, block, error, writes
         self.streaming = asyncio.Event()
         self.interrupted = False
 
     async def stream(self) -> Any:
         self.streaming.set()
+        if self.writes:
+            self.writes[0].write_text(self.writes[1])
         for event in self.events:
             yield event
+        if self.error:
+            raise self.error
         if self.block:
             await asyncio.Event().wait()
 
@@ -226,6 +232,51 @@ class TestConversation:
         result = await eng.analyze_and_generate()
         assert result is not None and result["script_path"].endswith("api_client.py")
         assert fake.messages[1] == "add auth" and logged(eng, "prompt")[-1]["content"] == "add auth"
+
+    @pytest.mark.parametrize("closes", [True, False])
+    async def test_a_codex_that_dies_in_a_follow_up_keeps_the_last_client(self, tmp_path, fake_codex, closes):
+        eng = engineer(tmp_path, interactive=True)
+        client = eng.scripts_dir / "api_client.py"
+        fake = fake_codex([FakeTurn([turn_end()], writes=(client, "print([1])")), FakeTurn([], error=RuntimeError("Codex exited"))])
+        if not closes:  # as the SDK does once its process is gone
+            fake.close = AsyncMock(side_effect=BrokenPipeError("Broken pipe"))
+        eng._prompt_follow_up = AsyncMock(return_value="add auth")
+        result = await eng.analyze_and_generate()
+        assert result is not None and result["script_path"] == str(client)
+        eng.ui.error.assert_called_once_with("Codex exited")
+
+    async def test_a_follow_up_that_dies_before_there_is_a_client_has_none_to_keep(self, tmp_path, fake_codex):
+        eng = engineer(tmp_path, interactive=True)
+        fake_codex([FakeTurn([turn_end()]), FakeTurn([], error=RuntimeError("Codex exited"))])
+        eng._prompt_follow_up = AsyncMock(return_value="add auth")
+        assert await eng.analyze_and_generate() is None
+
+    async def test_a_client_that_the_dying_follow_up_changed_is_not_given_as_finished(self, tmp_path, fake_codex):
+        eng = engineer(tmp_path, interactive=True)
+        client = eng.scripts_dir / "api_client.py"
+        cut = FakeTurn([], error=RuntimeError("Codex exited"), writes=(client, "print([1]"))
+        fake_codex([FakeTurn([turn_end()], writes=(client, "print([1])")), cut])
+        eng._prompt_follow_up = AsyncMock(return_value="add auth")
+        assert await eng.analyze_and_generate() is None
+        eng.ui.error.assert_called_once_with("Codex exited")
+
+    async def test_a_first_turn_that_raises_or_a_failed_close_still_fails_the_run(self, tmp_path, fake_codex):
+        fake_codex([FakeTurn([], error=BrokenPipeError("Broken pipe"))])
+        assert await engineer(tmp_path).analyze_and_generate() is None
+        fake_codex([FakeTurn([turn_end()])]).close = AsyncMock(side_effect=RuntimeError("close failed"))
+        assert await engineer(tmp_path).analyze_and_generate() is None
+
+    async def test_a_command_that_would_show_credentials_fails_the_run_in_a_follow_up_too(self, tmp_path, monkeypatch, fake_codex):
+        command = item("item/started", type="commandExecution", id="c1", command="env", commandActions=[], cwd="/", status="inProgress")
+        stopped = FakeTurn([command])
+        fake_codex([FakeTurn([turn_end()]), stopped]).close = AsyncMock(side_effect=BrokenPipeError("Broken pipe"))
+        monkeypatch.setattr(CodexEngineer, "_masking_vault", tmp_path / "vault")
+        monkeypatch.setattr(codex_engineer.commands, "thread_config", AsyncMock(return_value={}))
+        eng = engineer(tmp_path, interactive=True)
+        eng._prompt_follow_up = AsyncMock(return_value="add auth")
+        assert await eng.analyze_and_generate() is None
+        eng.ui.error.assert_called_once_with(codex_engineer.UNMASKED_HELP)
+        assert stopped.interrupted
 
     async def test_stopping_interrupts_codex_and_keeps_the_finished_turn(self, tmp_path, fake_codex):
         stuck = FakeTurn([], block=True)

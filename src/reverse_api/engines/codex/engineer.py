@@ -269,6 +269,9 @@ class CodexEngineer(BaseEngineer):
             return None
 
         last_result: dict[str, Any] | None = None
+        finished: bytes | None = None  # that client, as its turn left it
+        kept: dict[str, Any] | None = None  # the client a follow-up that raised leaves
+        failure: Exception | None = None  # what a turn raised: closing Codex can raise too, and would hide it
         try:
             async with open_codex(self.codex_home, self._masking_vault) as codex:
                 if (await codex.account()).account is None:
@@ -279,9 +282,16 @@ class CodexEngineer(BaseEngineer):
                     return {}
                 thread = await self._open_thread(codex, system_prompt)
                 while message:
-                    result = await self._turn(thread, message)
+                    try:
+                        result = await self._turn(thread, message)
+                    except commands.CannotMask as exc:  # a run stopped to protect credentials fails
+                        failure = exc
+                        raise
+                    except Exception as exc:  # the run ends with the client the turn before finished, if this one did not change it
+                        failure, kept = exc, last_result if finished and self._client_now() == finished else None
+                        raise
                     if result is not None:
-                        last_result = result
+                        last_result, finished = result, self._client_now()
                     elif last_result is None:
                         return None
                     message = await self._prompt_follow_up()
@@ -294,7 +304,14 @@ class CodexEngineer(BaseEngineer):
             raise
         except Exception as exc:  # the runtime failing to start, a closed transport, an RPC error
             logger.debug("Codex run failed", exc_info=True)
-            self._fail(str(exc) or type(exc).__name__)
+            cause = failure or exc
+            self._fail(str(cause) or type(cause).__name__)
+            return kept
+
+    def _client_now(self) -> bytes | None:
+        try:
+            return (self.scripts_dir / self._get_client_filename()).read_bytes()
+        except OSError:
             return None
 
     @property
