@@ -27,7 +27,7 @@ reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}"
 ```
 
 - Use UTF-8. rae skips blank lines and lines that start with `#`.
-- Give each object a nonempty `url` with no spaces inside it. rae adds `https://` to bare hosts and replaces every `{url}` in the prompt with the resulting address.
+- Give each object a nonempty `url` with no spaces inside it. rae adds `https://` to bare hosts, or `http://` to those of your own computer such as `localhost:3000` and `127.0.0.1`, and replaces every `{url}` in the prompt with the resulting address.
 - Every task needs a goal. A nonempty `prompt` overrides `-p` or `--prompt`. A prompt made entirely of spaces is invalid.
 
 ## Choose how jobs run

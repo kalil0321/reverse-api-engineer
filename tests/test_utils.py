@@ -625,6 +625,28 @@ class TestNormalizeUrl:
         assert normalize_url("http://a.com") == "http://a.com"
         assert normalize_url("  https://b.com  ") == "https://b.com"
 
+    @pytest.mark.parametrize(
+        "typed", ["localhost:3000/a", "127.0.0.1:8000", "[::1]:8000/x", "LocalHost./a?q=b.c", "app.localhost", "user:pw@localhost"]
+    )
+    def test_a_server_on_this_machine_gets_http(self, typed):
+        from reverse_api.browser.address import normalize_url
+
+        assert normalize_url(typed) == f"http://{typed}"
+        assert normalize_url(f"//{typed}") == f"http://{typed}"
+        assert normalize_url(f"https://{typed}") == f"https://{typed}"
+
+    @pytest.mark.parametrize(
+        "typed",
+        [
+            "93.184.216.34/a", "[2606:4700::1111]/a", "192.168.1.10:8080", "intranet/jobs?q=a.b", "localhost.example.com", "a.com/localhost",
+            "a.com\\@localhost",
+        ],
+    )  # fmt: skip
+    def test_any_other_host_keeps_https(self, typed):
+        from reverse_api.browser.address import normalize_url
+
+        assert normalize_url(typed) == f"https://{typed}"
+
 
 class TestBuildSdkSettings:
     """Claude SDK sessions are isolated from the user's Claude Code setup by default."""

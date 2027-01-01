@@ -27,7 +27,7 @@ reverse-api-engineer batch sites.txt -p "List job titles and locations at {url}"
 ```
 
 - 使用 UTF-8 编码。rae 会跳过空行和以 `#` 开头的行。
-- 每个对象都要有非空的 `url`，里面不能有空格。如果只写了主机名，rae 会补上 `https://`，再用完整地址替换 prompt 里的每个 `{url}`。
+- 每个对象都要有非空的 `url`，里面不能有空格。如果只写了主机名，rae 会补上 `https://`（`localhost:3000`、`127.0.0.1` 这类本机地址则补上 `http://`），再用完整地址替换 prompt 里的每个 `{url}`。
 - 每个任务都要有目标。非空的 `prompt` 会覆盖 `-p` 或 `--prompt`。只包含空格的 prompt 无效。
 
 ## 设置任务的运行方式

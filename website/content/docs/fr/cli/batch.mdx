@@ -27,7 +27,7 @@ reverse-api-engineer batch sites.txt -p "Liste les intitulés de poste et les li
 ```
 
 - Utilisez UTF-8. rae ignore les lignes vides et celles qui commencent par `#`.
-- Dans chaque objet, renseignez le champ `url` avec une adresse non vide et sans espaces. Si vous indiquez seulement un nom d’hôte, rae ajoute `https://` puis remplace chaque occurrence de `{url}` dans le prompt par l’adresse obtenue.
+- Dans chaque objet, renseignez le champ `url` avec une adresse non vide et sans espaces. Si vous indiquez seulement un nom d’hôte, rae ajoute `https://`, ou `http://` pour une adresse de votre ordinateur comme `localhost:3000` ou `127.0.0.1`, puis remplace chaque occurrence de `{url}` dans le prompt par l’adresse obtenue.
 - Chaque tâche doit avoir un objectif. Un champ `prompt` non vide prime sur `-p` ou `--prompt`. Un prompt composé uniquement d’espaces est invalide.
 
 ## Configurer l’exécution des tâches
