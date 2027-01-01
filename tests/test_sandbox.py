@@ -128,11 +128,7 @@ def test_one_private_address_is_enough_to_refuse_a_host(held):
 )
 def test_a_backslash_in_the_authority_does_not_reach_a_private_host(held, url):
     async def getaddrinfo(self, host, port, **kwargs):
-        if host == "site.example":
-            return [(0, 0, 0, "", ("93.184.216.34", 0))]
-        if host in ("127.0.0.1", "::1"):
-            return [(0, 0, 0, "", (host, 0))]
-        raise OSError(f"unresolvable host: {host}")
+        return [(0, 0, 0, "", (host if host in ("127.0.0.1", "::1") else "93.184.216.34", 0))]
 
     with patch("asyncio.base_events.BaseEventLoop.getaddrinfo", getaddrinfo):
         assert refusal(held, "mcp__playwright__browser_navigate", url=url)

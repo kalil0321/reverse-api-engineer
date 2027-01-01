@@ -12,6 +12,8 @@ import shutil
 from typing import Any
 from urllib.parse import urlsplit
 
+from ..browser.address import readings
+
 LANGUAGES = ("python", "javascript", "php", "ruby", "c")
 """Those whose clients reach a site through the sandbox's proxy. Go, Java and .NET do not, and TypeScript's runner needs
 a socket the sandbox refuses."""
@@ -55,15 +57,10 @@ def language_refusal(language: str) -> dict[str, Any] | None:
 
 def site_refusal(url: str | None) -> dict[str, Any] | None:
     """The error of a run that starts at an address the sandbox's proxy does not serve."""
-    raw = url or ""
-    head = raw.split("#", 1)[0].split("?", 1)[0]
-    candidates = (raw, head.replace("\\", "/")) if "\\" in head else (raw,)
-    for candidate in candidates:
+    for read in readings(url or ""):
         try:
-            host = (urlsplit(candidate).hostname or "").rstrip(".").lower()
+            host = (urlsplit(read).hostname or "").rstrip(".").lower()
         except ValueError:
-            continue
-        if not host:
             continue
         try:
             near = not ipaddress.ip_address(host).is_global
