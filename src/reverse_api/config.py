@@ -203,7 +203,13 @@ def _read(path: Path) -> Any:
     """What the settings file holds. PowerShell 5 writes UTF-16 with ``>``."""
     raw = path.read_bytes()
     try:
-        return json.loads(raw.decode("utf-16" if raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig"), object_pairs_hook=_object)
+        if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+            encoding = "utf-32"
+        elif raw[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
+            encoding = "utf-16"
+        else:
+            encoding = "utf-8-sig"
+        return json.loads(raw.decode(encoding), object_pairs_hook=_object)
     except json.JSONDecodeError as e:
         if "escape" in e.msg:
             raise ValueError(f"{e}: write a Windows path with / or with two backslashes, as in C:/Users or C:\\\\Users") from e
