@@ -378,6 +378,65 @@ def test_url_userinfo_in_json_body_is_masked_and_path_at_signs_stay(tmp_path):
     assert secret not in json.dumps(report)
 
 
+def test_url_userinfo_with_apostrophe_in_json_body_is_masked(tmp_path):
+    secret = fake_secret()
+    password = f"pa'{secret}"
+    call = {
+        "method": "POST",
+        "url": "https://api.acme.test/login",
+        "body": json.dumps(
+            {
+                "redirect": f"https://alice:{password}@api.acme.test/cb",
+                "hint": f"Use 'https://bob:{password}@api.acme.test/alt' next",
+            }
+        ),
+        "purpose": "login",
+    }
+    report, warnings = read(tmp_path, {**REPORT, "notes": [f"Used {password}"], "endpoints": [call]})
+    assert report is not None and warnings == []
+    assert report["endpoints"][0]["body"] == json.dumps(
+        {
+            "redirect": "https://***:***@api.acme.test/cb",
+            "hint": "Use 'https://***:***@api.acme.test/alt' next",
+        }
+    )
+    assert report["notes"] == ["Used ***"]
+    assert secret not in json.dumps(report)
+
+
+def test_multiple_urls_in_non_json_body_mask_every_userinfo(tmp_path):
+    first, second, third = fake_secret(), fake_secret(), fake_secret()
+    form_call = {
+        "method": "POST",
+        "url": "https://api.acme.test/sync",
+        "body": f"next=https://alice:{first}@a.acme.test/1&fallback=https://bob:{second}@b.acme.test/2&password={third}",
+        "purpose": "sync",
+    }
+    multiline_call = {
+        "method": "POST",
+        "url": "https://api.acme.test/proxy",
+        "body": f"GET https://alice:{first}@a.acme.test/1?token={third} HTTP/1.1\nReferer: https://bob:{second}@b.acme.test/2",
+        "purpose": "proxy",
+    }
+    pathless_call = {
+        "method": "POST",
+        "url": "https://api.acme.test/hosts",
+        "body": f"primary=https://alice:{first}@a.acme.test&backup=https://bob:{second}@b.acme.test",
+        "purpose": "hosts",
+    }
+    report, warnings = read(
+        tmp_path,
+        {**REPORT, "notes": [f"Saw {first}, {second}, {third}"], "endpoints": [form_call, multiline_call, pathless_call]},
+    )
+    assert report is not None and warnings == []
+    assert report["endpoints"][0]["body"] == "next=https://***:***@a.acme.test/1&fallback=https://***:***@b.acme.test/2&password=***"
+    assert report["endpoints"][1]["body"] == "GET https://***:***@a.acme.test/1?token=*** HTTP/1.1\nReferer: https://***:***@b.acme.test/2"
+    assert report["endpoints"][2]["body"] == "primary=https://***:***@a.acme.test&backup=https://***:***@b.acme.test"
+    assert report["notes"] == ["Saw ***, ***, ***"]
+    dumped = json.dumps(report)
+    assert first not in dumped and second not in dumped and third not in dumped
+
+
 def test_an_env_value_is_masked_even_where_the_text_is_cut(tmp_path):
     secret = fake_secret("s3ss")
     (tmp_path / ".env").write_text(f"SESSION_TOKEN={secret}\n")

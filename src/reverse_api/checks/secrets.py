@@ -46,8 +46,9 @@ _COOKIE_PAIR_RE = re.compile(r"\s{0,16}[A-Za-z0-9_.-]{1,128}=(?!=)")
 _WORD_SPLIT_RE = re.compile(r"[\s,]+")
 _URL_PATTERN = r"\bhttps?://[^\s\"'`<>]"
 _URL_RE = re.compile(_URL_PATTERN + "{1,4096}", re.IGNORECASE)
-# Mask the entire address so a long token cannot leave its end visible.
-_BODY_URL_RE = re.compile(_URL_PATTERN + "+", re.IGNORECASE)
+_REQUEST_URL_START_RE = re.compile(r"\bhttps?://", re.IGNORECASE)
+_REQUEST_AUTHORITY_END_RE = re.compile(r"[/?#\s\"`<>]")
+_REQUEST_URL_END_RE = re.compile(r"[\s\"'`<>]")
 _BARE_PATH_RE = re.compile(r"^/[A-Za-z0-9._~:/-]{0,4096}$")
 _MIME_TYPE_RE = re.compile(r"^(?:application|text|image|audio|video|multipart)/[A-Za-z0-9.+-]{1,128}$")
 
@@ -471,31 +472,67 @@ def _mask_userinfo(address: str, secrets: set[str]) -> str:
     return f"{scheme}{sep}{masked}@{host}{tail}"
 
 
+def _request_url_spans(text: str) -> Iterator[tuple[int, int]]:
+    """HTTP(S) URL spans inside a request field, keeping RFC-valid apostrophes inside userinfo."""
+    at = 0
+    while (start := _REQUEST_URL_START_RE.search(text, at)) is not None:
+        authority = _REQUEST_AUTHORITY_END_RE.search(text, start.end())
+        next_url = _REQUEST_URL_START_RE.search(text, start.end())
+        authority_end = min((m.start() for m in (authority, next_url) if m), default=len(text))
+        credentials = text.rfind("@", start.end(), authority_end)
+        body = credentials + 1 if credentials >= 0 else start.end()
+        stop = _REQUEST_URL_END_RE.search(text, body)
+        following = _REQUEST_URL_START_RE.search(text, body)
+        at = min((m.start() for m in (stop, following) if m), default=len(text))
+        yield start.start(), at
+
+
+def _mask_pairs(pairs_text: str, secrets: set[str]) -> str:
+    pairs = []
+    for part in pairs_text.split("&"):
+        name, _, value = part.partition("=")
+        if value and "://" not in name and not any(c.isspace() for c in name) and reads_as_credential(unquote_plus(name)):
+            secrets.add(value)
+            part = f"{name}=***"
+        pairs.append(part)
+    return "&".join(pairs)
+
+
+def _mask_url(url: str, secrets: set[str]) -> str:
+    """Mask userinfo, query credentials, and fragment credentials in a single URL."""
+    base, hashmark, fragment = url.partition("#")
+    address, mark, query = base.partition("?")
+    address = _mask_userinfo(address, secrets)
+    tail = hashmark + _mask_pairs(fragment, secrets) if hashmark else ""
+    masked_query = _fields_masked(query, secrets) if query.lstrip()[:1] in ("{", "[") else _mask_pairs(query, secrets)
+    return address + mark + masked_query + tail
+
+
+def _mask_urls(text: str, secrets: set[str]) -> str:
+    """Mask credentials in every HTTP(S) URL span inside ``text``."""
+    if _REQUEST_URL_START_RE.match(text) and not any(c.isspace() for c in text) and _REQUEST_URL_START_RE.search(text, 8) is None:
+        return _mask_url(text, secrets)
+    pieces: list[str] = []
+    at = 0
+    for start, end in _request_url_spans(text):
+        pieces.append(text[at:start])
+        pieces.append(_mask_url(text[start:end], secrets))
+        at = end
+    if not pieces:
+        return text
+    pieces.append(text[at:])
+    return "".join(pieces)
+
+
 def _fields_masked(text: str, secrets: set[str]) -> str:
     """A request's body or address with the value of each field named like a credential replaced."""
-    # A JSON body quoting a URL is still JSON, not an address.
-    is_url = "://" in text.partition("?")[0] and text.lstrip()[:1] not in ("{", "[", '"')
-    # A URL's fragment can hold credentials too (OAuth implicit flow): mask its pairs like the query's.
-    text, hashmark, fragment = text.partition("#") if is_url else (text, "", "")
-    address, mark, query = text.partition("?") if is_url else ("", "", text)
-    if is_url:
-        address = _mask_userinfo(address, secrets)
-
-    def pairs_masked(pairs_text: str) -> str:
-        pairs = []
-        for part in pairs_text.split("&"):
-            name, _, value = part.partition("=")
-            if value and reads_as_credential(unquote_plus(name)):
-                secrets.add(value)
-                part = f"{name}=***"
-            pairs.append(part)
-        return "&".join(pairs)
-
-    tail = hashmark + pairs_masked(fragment) if hashmark else ""
     try:
-        data = json.loads(query)
+        data = json.loads(text)
     except ValueError:
-        return address + mark + pairs_masked(query) + tail
+        masked_text = _mask_urls(text, secrets)
+        if _REQUEST_URL_START_RE.match(text.lstrip()):
+            return masked_text
+        return _mask_pairs(masked_text, secrets)
 
     def masked(value: Any, credential: bool = False) -> Any:
         if isinstance(value, dict):
@@ -505,12 +542,12 @@ def _fields_masked(text: str, secrets: set[str]) -> str:
         elif isinstance(value, str):
             if credential and value:
                 secrets.add(value)
-            value = _BODY_URL_RE.sub(lambda match: _fields_masked(match[0], secrets), value)
+            value = _mask_urls(value, secrets)
         # Collect the contents before hiding the whole credential field.
         return "***" if credential and value else value
 
     hidden = masked(data)
-    return address + mark + (json.dumps(hidden, ensure_ascii=False) if hidden != data else query) + tail
+    return json.dumps(hidden, ensure_ascii=False) if hidden != data else text
 
 
 def without_secrets(value: Any, scripts_dir: Path) -> Any:
