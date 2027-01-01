@@ -243,3 +243,9 @@ def test_a_search_that_found_nothing_is_no_record(answer):
 ])  # fmt: skip
 def test_a_record_without_details_stays_one(record):
     assert items_of(json.dumps(record))[0] == [record]
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_json_lines_preserve_values_with_unicode_separators(newline):
+    values = [1, "中文\u0085続き\u2028下一行\u2029終わり", 2]
+    output = newline.join(json.dumps(value, ensure_ascii=False) for value in values)
+    assert items_of(output) == (values, None)

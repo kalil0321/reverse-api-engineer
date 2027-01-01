@@ -21,8 +21,9 @@ from reverse_api.engines.antigravity.engineer import (
     AntigravityEngineer,
     antigravity_check,
 )
-from reverse_api.engines.pricing import calculate_cost
+from reverse_api.engines.pricing import calculate_cost, get_model_pricing
 from reverse_api.engines.registry import SDKS
+from reverse_api.repl.settings import SUGGESTIONS
 
 CONVERSATION = "conv-antigravity-12345678901234567890"
 
@@ -365,8 +366,19 @@ async def test_auto_engineer_attaches_the_browser_mcp_server(tmp_path: Path, fak
     assert server.name == "playwright" and server.kwargs["command"] == "node"
 
 
+@pytest.mark.parametrize(("model", "cost"), [(None, 1.3125), ("gemini-4-hydrogen", 1.3125), ("gemini-4-neon", 2.625), ("gemini-4-carbon", 3.5)])
+def test_gemini_4_runs_cost_the_list_price(tmp_path: Path, model: str | None, cost: float) -> None:
+    eng = engineer(tmp_path, **({"antigravity_model": model} if model else {}))
+    eng._accumulate_usage(usage(prompt=2_000_000, cached=1_500_000, out=40_000, thoughts=20_000))
+    assert eng.usage_metadata["estimated_cost_usd"] == cost
+
+
+def test_every_suggested_model_has_a_price() -> None:
+    assert [model for model, _, _ in SUGGESTIONS["antigravity_model"] if get_model_pricing(model) is None] == []
+
+
 def test_a_model_without_a_known_price_costs_nothing(tmp_path: Path) -> None:
-    eng = AntigravityEngineer(run_id="r", har_path=tmp_path / "recording.har", prompt="p", output_dir=str(tmp_path), interactive=False)
+    eng = engineer(tmp_path, antigravity_model="gemini-unlisted")
     eng._accumulate_usage(SimpleNamespace(prompt_token_count=1000, candidates_token_count=500))
     assert eng.usage_metadata["estimated_cost_usd"] == 0
 

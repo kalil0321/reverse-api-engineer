@@ -28,6 +28,15 @@ _CODE = r"(?P<value>\d{4,8}|\d{3}[ -]\d{3})(?![\w-]|[.,:]\d)"
 _CODE_RE = re.compile(rf"(?i)(?<![\w$.-])(?:{_ONE_TIME}|your\scode|votre\scode|otp){_GAP}{_CODE}")
 _CODE_FIRST_RE = re.compile(rf"(?i)(?<![\w.,:/-]){_CODE}\s(?:is\syour|est\svotre)\s(?:[\w.-]{{1,24}}\s){{0,2}}{_ONE_TIME}")
 _LINKED_RE = re.compile(rf"(?i):|{_IS}")
+# What each of these patterns starts with, in lowercase: a new alternative needs its start here too.
+_KEY_STARTS = ("api", "access", "secret", "private", "auth", "licen", "token", "jeton", "cle", "clé", "cl\\", "cl&")
+_PASSWORD_STARTS = ("password", "passphrase", "passcode", "mot", "mdp")
+_CODE_STARTS = (
+    "verification", "security", "login", "log-in", "signin", "sign-in", "one-time", "single-use", "confirmation", "authentication",
+    "code", "your", "votre", "otp",
+)
+# "12345678 is your" and "123 456 est votre": how far before the last word the code may start.
+_CODE_BEFORE = range(8, 14)
 
 # Up to the quote or the dashes that end it, or to where the text was cut.
 _PRIVATE_KEY_RE = re.compile(r"""-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?P<body>.{16,16384}?)(?=-----|["'`<]|\Z)""", re.S)
@@ -41,6 +50,25 @@ _IN_ADDRESS_RE = re.compile(
 def _put(match: re.Match[str], value: str) -> str:
     start = match.start()
     return match[0][: match.start("value") - start] + value + match[0][match.end("value") - start :]
+
+
+def _sub_near(pattern: re.Pattern[str], words: tuple[str, ...], put: Callable[[re.Match[str]], str], text: str, before: range = range(1)) -> str:
+    """``pattern.sub``, tried only ``before`` one of the words: finding these takes far less than trying the pattern at every letter."""
+    low = text.lower()
+    if len(low) != len(text) or "ſ" in low or "ı" in low:  # also an s and an i to the pattern, but not to lower()
+        return pattern.sub(put, text)
+    starts: set[int] = set()
+    for word in words:
+        at = low.find(word)
+        while at >= 0:
+            starts.update(at - back for back in before)
+            at = low.find(word, at + 1)
+    parts, kept = [], 0
+    for start in sorted(starts):
+        if start >= kept and (match := pattern.match(text, start)):
+            parts += [text[kept:start], put(match)]
+            kept = match.end()
+    return "".join(parts) + text[kept:] if parts else text
 
 
 def _private_key(match: re.Match[str], hide: Hide) -> str:
@@ -77,8 +105,9 @@ def without_told(text: str, hide: Hide, sits: Callable[[str], bool], *, literal:
         text = _PRIVATE_KEY_RE.sub(lambda m: _private_key(m, hide), text)
     if "@" in text:
         text = _IN_ADDRESS_RE.sub(address, text)
-    text = _KEY_RE.sub(key, text)
-    text = _PASSWORD_RE.sub(password, text)
+    text = _sub_near(_KEY_RE, _KEY_STARTS, key, text)
+    text = _sub_near(_PASSWORD_RE, _PASSWORD_STARTS, password, text)
     if not literal:
-        text = _CODE_FIRST_RE.sub(code, _CODE_RE.sub(code, text))
+        text = _sub_near(_CODE_RE, _CODE_STARTS, code, text)
+        text = _sub_near(_CODE_FIRST_RE, ("your", "votre"), code, text, _CODE_BEFORE)
     return text
