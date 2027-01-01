@@ -13,7 +13,7 @@ from reverse_api.cli.agent import agent
 from reverse_api.cli.commands import list_runs, show_run
 from reverse_api.output.payload import AGENT_JSON_SCHEMA_VERSION, ERROR_KINDS, _build_agent_payload, _build_engineer_payload
 from reverse_api.runs.session import SessionManager
-from tests.fake_venv import ready_venv
+from tests.fake_venv import failed_client, ready_venv
 
 EXPECTED_PAYLOAD_KEYS = {
     "schema_version",
@@ -467,7 +467,6 @@ class TestRunCommandNonInteractive:
         runner = CliRunner()
         # First subprocess.run returns missing-module error; subsequent ones (venv setup, pip install, retry)
         # all succeed.
-        first = MagicMock(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'foo'")
         ok = MagicMock(returncode=0, stdout="", stderr="")
 
         def fake_subprocess(cmd, *args, **kwargs):
@@ -477,7 +476,7 @@ class TestRunCommandNonInteractive:
                 # First and second invocation of the script path
                 fake_subprocess.script_calls += 1
                 if fake_subprocess.script_calls == 1:
-                    return first
+                    return failed_client("ModuleNotFoundError: No module named 'foo'", kwargs)
             return ok
 
         fake_subprocess.script_calls = 0
@@ -494,7 +493,6 @@ class TestRunCommandNonInteractive:
     def test_no_interactive_skips_confirm_and_does_not_install(self, multi_script_env):
         """--no-interactive (without --auto-install) must NOT install missing deps; it surfaces the failure."""
         runner = CliRunner()
-        first = MagicMock(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'foo'")
         ok = MagicMock(returncode=0, stdout="", stderr="")
 
         def fake_subprocess(cmd, *args, **kwargs):
@@ -502,7 +500,7 @@ class TestRunCommandNonInteractive:
             if "api_client.py" in cmd_str:
                 fake_subprocess.script_calls += 1
                 if fake_subprocess.script_calls == 1:
-                    return first
+                    return failed_client("ModuleNotFoundError: No module named 'foo'", kwargs)
             # pip install must NOT happen — assert it
             if "pip" in cmd_str and "install" in cmd_str and "foo" in cmd_str:
                 pytest.fail("pip should not have been called to install 'foo' under --no-interactive")

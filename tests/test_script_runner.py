@@ -13,7 +13,7 @@ import pytest
 from reverse_api.runs import context
 from reverse_api.runs.scripts import ScriptChoiceError, SharedVenv, _find_uv, _pip_config_files, choose_script
 from reverse_api.system.node import trusted_which
-from tests.fake_venv import ready_venv
+from tests.fake_venv import failed_client, ready_venv
 
 SCRIPTS = [Path("/runs/scripts/r1/api_client.py"), Path("/runs/scripts/r1/api_client.ts")]
 
@@ -562,7 +562,7 @@ def test_auto_install_installs_the_package_that_provides_the_module(tmp_path, mo
         if installs:
             return subprocess.CompletedProcess(cmd, 0, b"jobs\n", b"")
         stderr = f"ModuleNotFoundError: No module named '{module}'"
-        return subprocess.CompletedProcess(cmd, 1, b"", stderr if kwargs.get("text") else stderr.encode())
+        return failed_client(stderr, kwargs) if "stderr" in kwargs else subprocess.CompletedProcess(cmd, 1, b"", stderr.encode())
 
     result, events = run_json(tmp_path, monkeypatch, [*flags, "--auto-install"], run_client=run_client)
 

@@ -1,7 +1,9 @@
 """Tests for the `run` command and its supporting functions (resolve_run, discover_scripts)."""
 
+import io
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -11,7 +13,7 @@ from click.testing import CliRunner
 
 from reverse_api.runs.clients import discover_scripts, resolve_run
 from reverse_api.runs.session import SessionManager
-from tests.fake_venv import ready_venv
+from tests.fake_venv import failed_client, ready_venv
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -662,7 +664,7 @@ class TestRunCommandSharedVenv:
                 if kind == step:
                     raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
             elif step == "dependency":
-                return MagicMock(returncode=1, stdout="", stderr="ModuleNotFoundError: No module named 'httpx'")
+                return failed_client("ModuleNotFoundError: No module named 'httpx'", kwargs)
             return MagicMock(returncode=0, stdout="", stderr="")
 
         for script in tmp_path.rglob("*.py"):
@@ -760,11 +762,13 @@ class TestRunCommandImportRetry:
         venv = tmp_path / ".venv"
         ready_venv(venv)
 
-        # 1st call: run with captured stderr fails, 2nd: pip install, 3rd: retry succeeds
-        first_run = MagicMock(returncode=1, stderr="ModuleNotFoundError: No module named 'pandas'")
-        pip_ok = MagicMock(returncode=0, stdout="", stderr="")
-        retry_ok = MagicMock(returncode=0)
-        with patch("subprocess.run", side_effect=[first_run, pip_ok, retry_ok]):
+        # 1st call: run with a watched stderr fails, 2nd: pip install, 3rd: retry succeeds
+        def run(cmd, **kwargs):
+            if "stderr" in kwargs:
+                return failed_client("ModuleNotFoundError: No module named 'pandas'", kwargs)
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("subprocess.run", side_effect=run):
             with patch("questionary.confirm") as mock_confirm:
                 mock_confirm.return_value.ask.return_value = True
                 result = cli_runner.invoke(main, ["run", "def789ghi012"])
@@ -777,12 +781,13 @@ class TestRunCommandImportRetry:
         venv = tmp_path / ".venv"
         ready_venv(venv)
 
-        first_run = MagicMock(returncode=1, stderr="ModuleNotFoundError: No module named 'foo'")
-        with patch("subprocess.run", side_effect=[first_run]):
+        with patch("subprocess.run", side_effect=lambda cmd, **kw: failed_client("ModuleNotFoundError: No module named 'foo'", kw)) as mock_sub:
             with patch("questionary.confirm") as mock_confirm:
                 mock_confirm.return_value.ask.return_value = False
                 result = cli_runner.invoke(main, ["run", "def789ghi012"])
         assert result.exit_code == 1
+        mock_confirm.assert_called_once()
+        mock_sub.assert_called_once()
 
     def test_non_import_error_passes_through(self, cli_runner, mock_cli_env):
         from reverse_api.cli import main
@@ -790,10 +795,99 @@ class TestRunCommandImportRetry:
         venv = tmp_path / ".venv"
         ready_venv(venv, pip=False)
 
-        first_run = MagicMock(returncode=1, stderr="TypeError: something else broke")
-        with patch("subprocess.run", side_effect=[first_run]):
+        with patch("subprocess.run", side_effect=lambda cmd, **kw: failed_client("TypeError: something else broke", kw)):
             result = cli_runner.invoke(main, ["run", "def789ghi012"])
         assert result.exit_code == 1
+        assert "TypeError: something else broke" in result.output
+
+
+class Shown(io.StringIO):
+    """The terminal's stderr, which tells the client once its first words are on it."""
+
+    def __init__(self, seen: Path) -> None:
+        super().__init__()
+        self.seen = seen
+
+    def write(self, text: str) -> int:
+        self.seen.touch()
+        return super().write(text)
+
+
+@pytest.mark.parametrize("ending", ["\\n", "\\r", ""])
+def test_the_progress_of_a_python_client_is_shown_while_it_runs(mock_cli_env, monkeypatch, ending):
+    from reverse_api.cli import main
+
+    folder = mock_cli_env[0] / "scripts" / "def789ghi012"
+    (folder / "api_client.py").write_text(
+        "import pathlib, sys, time\n"
+        f"print('page 1 \\u4e2d', end='{ending}', file=sys.stderr, flush=True)\n"
+        "until = time.monotonic() + 5\n"
+        "while not pathlib.Path('seen').exists():\n"
+        "    if time.monotonic() > until:\n"
+        "        sys.exit('nobody saw the progress')\n"
+        "    time.sleep(0.01)\n"
+        "sys.exit('done')\n"
+    )
+    monkeypatch.setattr("reverse_api.cli.run.SharedVenv.under", lambda output_dir: MagicMock(is_ready=True, python=sys.executable))
+    shown = Shown(folder / "seen")
+    monkeypatch.setattr(sys, "stderr", shown)
+    with pytest.raises(SystemExit) as ended:
+        main.main(["run", "def789ghi012", "--no-interactive"])
+    assert ended.value.code == 1
+    assert shown.getvalue() == ("page 1 中\ndone\n" if ending else "page 1 中done\n")
+
+
+class Closed(io.StringIO):
+    """A stderr that nobody reads any more."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    def write(self, text: str) -> int:
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError("Broken pipe"), ValueError("I/O operation on closed file")])
+def test_a_client_whose_progress_nobody_reads_goes_on_to_its_end(mock_cli_env, monkeypatch, error):
+    from reverse_api.cli import main
+
+    folder = mock_cli_env[0] / "scripts" / "def789ghi012"
+    (folder / "api_client.py").write_text(
+        "import pathlib, sys\n"
+        "for page in range(40):\n"
+        "    print('page', page, 'x' * 9000, file=sys.stderr, flush=True)\n"
+        "pathlib.Path('finished').touch()\n"
+    )
+    monkeypatch.setattr("reverse_api.cli.run.SharedVenv.under", lambda output_dir: MagicMock(is_ready=True, python=sys.executable))
+    monkeypatch.setattr(sys, "stderr", Closed(error))
+    with pytest.raises(SystemExit) as ended:
+        main.main(["run", "def789ghi012", "--no-interactive"])
+    assert ended.value.code == 0 and (folder / "finished").exists()
+
+
+def test_a_stopped_run_does_not_wait_for_what_its_client_left_running(tmp_path, monkeypatch):
+    import subprocess
+    import time
+
+    from reverse_api.cli import run
+
+    left = []
+
+    def stopped(cmd, **kwargs):
+        left.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], stderr=kwargs["stderr"]))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run.subprocess, "run", stopped)
+    started = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            run._run_showing_stderr(["client"], tmp_path, {})
+        assert time.monotonic() - started < 15
+    finally:
+        for process in left:
+            process.kill()
+            process.wait()
 
 
 class TestRunCommandOutputMessages:

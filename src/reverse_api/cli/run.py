@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import codecs
+import io
+import os
 import subprocess
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 import click
@@ -59,6 +64,36 @@ def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
         if returncode != 0:
             break
     raise SystemExit(returncode)
+
+
+def _run_showing_stderr(cmd: list[str], folder: Path, env: dict[str, str]) -> tuple[int, str]:
+    """Run a client with its stderr shown as it comes, and return its exit code and what it wrote there."""
+    read_end, write_end = os.pipe()
+    written: list[str] = []
+
+    def show() -> None:
+        decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")("replace"), translate=True)
+        with open(read_end, "rb", buffering=0) as pipe:
+            while True:
+                chunk = pipe.read(65536)
+                text = decoder.decode(chunk, final=not chunk)
+                written.append(text)
+                with suppress(OSError, ValueError):  # nobody reads any more; the client goes on
+                    sys.stderr.write(text)
+                    sys.stderr.flush()
+                if not chunk:
+                    return
+
+    reader = Thread(target=show, daemon=True)
+    reader.start()
+    wait: float | None = 1.0  # a stopped client may leave a program that holds the pipe open
+    try:
+        returncode = subprocess.run(cmd, cwd=str(folder), env=env, stderr=write_end).returncode
+        wait = None
+    finally:
+        os.close(write_end)
+        reader.join(wait)
+    return returncode, "".join(written)
 
 
 def _start(cmd: list[str], folder: Path, deadline: float | None) -> subprocess.CompletedProcess[bytes]:
@@ -431,21 +466,14 @@ def run(
 
     python_path = str(venv.python)
 
-    # Execute with real-time stdout, capture stderr for import error detection
+    # Execute with real-time output, keep stderr for import error detection
     cmd = [python_path, str(script), *script_args]
     launch_env = client_env()
-    result = subprocess.run(
-        cmd, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-        cwd=str(script.parent), env=launch_env,
-    )
+    returncode, stderr = _run_showing_stderr(cmd, script.parent, launch_env)
 
-    # Print stderr so the user sees it, then check for missing imports
-    if result.stderr:
-        sys.stderr.write(result.stderr)
-
-    if result.returncode != 0:
-        if "ModuleNotFoundError: No module named" in (result.stderr or ""):
-            missing = missing_module(result.stderr)
+    if returncode != 0:
+        if "ModuleNotFoundError: No module named" in stderr:
+            missing = missing_module(stderr)
             if missing:
                 package = package_name(missing)
                 console.print(f"[yellow]Missing dependency: {package}[/yellow]")
@@ -476,4 +504,4 @@ def run(
                     retry_result = subprocess.run(cmd, cwd=str(script.parent), env=launch_env)
                     raise SystemExit(retry_result.returncode)
 
-    raise SystemExit(result.returncode)
+    raise SystemExit(returncode)
