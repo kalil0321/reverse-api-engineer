@@ -387,6 +387,26 @@ def test_progress_after_a_tag_in_brackets_does_not_hide_the_answer(client, tag):
         assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")
 
 
+@pytest.mark.parametrize("said", ["[{}/3] Fetching", "Fetching page {}"])
+def test_pages_printed_one_by_one_among_logs_all_count(client, said):
+    pages = [JOBS[:6], JOBS[6:], []]
+    code, result = client("\n".join(f"{said.format(at)}\n{json.dumps(page)}" for at, page in enumerate(pages, 1)))
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+    code, result = client(f"{said.format(1)}\n{json.dumps(pages[0])}\n{said.format(2)}\nno more jobs")
+    assert (result["previous_count"], result["count"]) == (10, 6)
+
+
+def test_pages_printed_one_a_line_all_count(client):
+    code, result = client("\n".join(json.dumps(page) for page in (JOBS[:6], JOBS[6:], [])))
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+
+
+@pytest.mark.parametrize("before", [JOBS[:3], [{"step": "sign in"}], [1, 2]])
+def test_a_list_printed_before_the_answer_is_not_added_to_it(client, before):
+    code, result = client(f"[1/2] Started\n{json.dumps(before)}\n[2/2] Done\n{json.dumps(JOBS)}")
+    assert (code, result["status"], result["count"]) == (0, "ok", 10)
+
+
 def test_a_client_that_prints_text_is_told_how_to_print_json(client, tmp_path):
     code, result = client("Found 10 jobs")
     assert (code, result["status"], result["error_kind"]) == (2, "failed", "misuse")
