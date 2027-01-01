@@ -312,3 +312,36 @@ def test_a_password_sent_as_a_number_is_hidden(masker):
     body = {"email": address(), "password": 347}
     text = shown(masker, posted(json.dumps(body)))[0]["request"]["postData"]["text"]
     assert masker.vault.fill(json.loads(text)["password"]) == "347" and body["email"] not in text
+
+
+@pytest.mark.parametrize(
+    "mime, body",
+    [
+        ("application/xml", lambda e, p: f"<login><email>{e}</email><password>{p}</password></login>"),
+        ("text/plain", lambda e, p: json.dumps([e, p, "/dashboard"])),
+    ],
+)
+def test_a_base64_sign_in_body_hides_its_password(masker, mime, body):
+    email, password = address(), "sunshine"
+    encoded = base64.b64encode(body(email, password).encode()).decode()
+    out = shown(masker, posted(encoded, mime, encoding="base64"))[0]["request"]["postData"]["text"]
+    decoded = base64.b64decode(out).decode()
+    assert email not in decoded and password not in decoded
+    assert password in {masker.vault.fill(one) for one in STAND_IN_RE.findall(decoded)}
+
+
+@pytest.mark.parametrize("field", ["pass", "senha", "mot_de_passe"])
+def test_a_multipart_sign_in_with_extra_part_headers_hides_its_password(masker, field):
+    email, password = address(), "sunshine"
+    form = (
+        f'--b\r\nContent-Disposition: form-data; name="email"\r\nContent-Type: text/plain\r\n\r\n{email}\r\n'
+        f'--b\r\nContent-Disposition: form-data; name="{field}"\r\nContent-Type: text/plain\r\n\r\n{password}\r\n'
+        "--b--\r\n"
+    )
+    har_out = shown(masker, posted(form, "multipart/form-data; boundary=b"))[0]["request"]["postData"]["text"]
+    assert email not in har_out and password not in har_out
+
+    live = Masker(Vault.create())
+    given = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "### Request Body\n" + form}]}}
+    shield_out = Shield(live).line(json.dumps(given).encode()).decode()
+    assert email not in shield_out and password not in shield_out

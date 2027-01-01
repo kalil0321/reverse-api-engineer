@@ -7,7 +7,7 @@ import binascii
 import html
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from typing import Any
 from urllib.parse import unquote_plus
@@ -249,7 +249,7 @@ class Masker:
             return text.replace(bare, self.vault.hide(bare, "printed"), 1)
         if (shown := self._json_text(text, lambda data: self.without_known(self._json(data, "", False, literal=True)))) is not None:
             return shown
-        text = masked_form(text, self.vault.hide)
+        text = masked_form(text, self.vault.hide, also=self._signs_in)
         # A saved credential may hold fields: it goes whole, before they are looked for.
         text = self.vault.without_known(text, phrases=True, also=self._plain_known(text))
         return str(self.without_known(self._sure(text, literal=True)))
@@ -392,7 +392,7 @@ class Masker:
                 return _put(m, "value", self.vault.hide(_as_sent(name, value), name))
             return m[0]
 
-        text = _in_fields(masked_form(text, self.vault.hide), field)
+        text = _in_fields(masked_form(text, self.vault.hide, also=self._signs_in), field)
         text = _ASSIGNED_RE.sub(assigned, text)
         text = _PARAMETER_RE.sub(parameter, text)
         if 'textbox "' in text:
@@ -470,9 +470,9 @@ class Masker:
             if isinstance(content.get("text"), str):
                 if str(content.get("mimeType")).lower().startswith(("text/css", "font/")):
                     continue
-                content["text"] = self._body(content["text"], content.get("encoding") == "base64", str(content.get("mimeType")))
-                for password in passwords:
-                    content["text"] = without_password(content["text"], password, self.vault.hide(password, "password"))
+                content["text"] = self._body(
+                    content["text"], content.get("encoding") == "base64", str(content.get("mimeType")), passwords
+                )
 
     def _parameter(self, parameter: Any) -> None:
         if isinstance(parameter, dict) and isinstance(parameter.get("value"), str):
@@ -480,15 +480,21 @@ class Masker:
             hidden = signs_in(name, value) or self._signs_in(name, value) or (names_a_credential(name) and holds_value(name, value))
             parameter["value"] = self.vault.hide(value, name) if hidden else self._recognized(value)
 
-    def _body(self, text: str, encoded: bool, mime: str) -> str:
+    def _body(self, text: str, encoded: bool, mime: str, passwords: Iterable[str] = ()) -> str:
+        def scrub(plain: str) -> str:
+            shown = self._recognized(plain)
+            for password in passwords:
+                shown = without_password(shown, password, self.vault.hide(password, "password"))
+            return shown
+
         if not mime.lower().startswith("multipart/"):
-            return self._in_base64(text, self._recognized) if encoded else self._recognized(text)
+            return self._in_base64(text, scrub) if encoded else scrub(text)
         if encoded:
             try:
                 text = base64.b64decode(text, validate=True).decode()
             except (binascii.Error, ValueError):
                 return base64.b64encode(WITHHELD.encode()).decode()
-        shown = self._recognized(masked_form(text, self.vault.hide, mime))
+        shown = scrub(masked_form(text, self.vault.hide, mime, also=self._signs_in))
         return base64.b64encode(shown.encode()).decode() if encoded else shown
 
     def _in_base64(self, text: str, mask: Callable[[str], str]) -> str:
