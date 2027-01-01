@@ -288,7 +288,7 @@ class CodexEngineer(BaseEngineer):
                         failure = exc
                         raise
                     except Exception as exc:  # the run ends with the client the turn before finished, if this one did not change it
-                        failure, kept = exc, last_result if self._client_now() == finished else None
+                        failure, kept = exc, last_result if finished and self._client_now() == finished else None
                         raise
                     if result is not None:
                         last_result, finished = result, self._client_now()

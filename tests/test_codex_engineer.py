@@ -245,6 +245,12 @@ class TestConversation:
         assert result is not None and result["script_path"] == str(client)
         eng.ui.error.assert_called_once_with("Codex exited")
 
+    async def test_a_follow_up_that_dies_before_there_is_a_client_has_none_to_keep(self, tmp_path, fake_codex):
+        eng = engineer(tmp_path, interactive=True)
+        fake_codex([FakeTurn([turn_end()]), FakeTurn([], error=RuntimeError("Codex exited"))])
+        eng._prompt_follow_up = AsyncMock(return_value="add auth")
+        assert await eng.analyze_and_generate() is None
+
     async def test_a_client_that_the_dying_follow_up_changed_is_not_given_as_finished(self, tmp_path, fake_codex):
         eng = engineer(tmp_path, interactive=True)
         client = eng.scripts_dir / "api_client.py"
