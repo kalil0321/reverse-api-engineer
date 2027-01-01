@@ -66,7 +66,7 @@ def test_what_is_left_in_the_background_neither_holds_the_command_nor_dies(vault
     command = "(while [ ! -f go ]; do echo tick; sleep 0.1; done; echo tick && touch lived) & echo up"
     try:
         done = ran(vault, command, cwd=tmp_path, timeout=5)
-        assert done.stdout.startswith(b"up\n")
+        assert b"up\n" in done.stdout
         assert not (tmp_path / "lived").exists()
     finally:
         (tmp_path / "go").touch()

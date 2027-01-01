@@ -767,3 +767,21 @@ def test_a_run_in_the_users_own_chrome_is_not_told_to_try_it(tmp_path, blocked_b
     assert elsewhere and "chrome-mcp" in elsewhere["to_unblock"]
     assert own and own["to_unblock"] and "chrome-mcp" not in own["to_unblock"]
 
+
+@pytest.mark.parametrize(("source", "complete"), [
+    ("显示 1～10 条，共 90 条", None),
+    ("顯示 1〜10 筆，共 90 筆", None),
+    ("显示 1~10 条，共 90 条", None),
+    ("全90件中 1～10件", None),
+    ("1〜10件 / 全90件", None),
+    ("全1,234件中 1,001～1,040件", None),
+    ("顯示 1～40 筆，共 40 筆", True),
+    ("全40件中 1～40件", True),
+    ("1〜40件 / 全40件", True),
+    ("联系我们 公司简介", True),
+])
+def test_page_end_recognizes_explicit_east_asian_item_ranges(tmp_path, source, complete):
+    items = {"count": 40, "complete": True, "check": {"method": "page_end", "source": source}}
+    report, warnings = read(tmp_path, {**REPORT, "pagination": {"type": "none"}, "items": items})
+    assert report and report["items"]["complete"] is complete
+    assert warnings == ([] if complete else ["completeness_unverified"])

@@ -492,3 +492,13 @@ def test_a_new_item_does_not_print_the_keys_of_a_session_map(client):
     client([{"id": 1}])
     code, result = client([{"id": 2, "account": {"sessions": {secret: True}}}])
     assert code == 0 and result["new_items"][0]["id"] == 2 and secret not in json.dumps(result)
+
+@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_check_json_lines_keep_unicode_line_separators_inside_strings(client, separator, newline):
+    rows = [1, f"中文{separator}文本", 2]
+    printed = newline.join(json.dumps(row, ensure_ascii=False) for row in rows)
+    code, result = client(printed)
+    assert (code, result["status"], result["count"]) == (0, "ok", 3)
+    code, result = client(newline.join(json.dumps(row, ensure_ascii=False) for row in rows[:2]))
+    assert (code, result["status"], result["previous_count"], result["count"]) == (0, "ok", 3, 2)

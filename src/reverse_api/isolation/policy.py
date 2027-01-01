@@ -156,10 +156,12 @@ def local_endpoint(url: object) -> str:
 
 
 def is_cloud_model(model: str) -> bool:
-    """Ollama serves its cloud models through the local API: their tag is ``cloud`` or ends in ``-cloud``."""
-    name = model.strip().lower()
-    tag = name.rpartition(":")[2] if ":" in name else ""
-    return tag == "cloud" or tag.endswith("-cloud") or name.endswith("-cloud")
+    """Ollama serves its cloud models through the local API: their name ends in ``-cloud``, or their tag is ``cloud``
+    or ends in ``-cloud``."""
+    ref = model.strip().lower().partition("@")[0]
+    last = ref.rsplit("/", 1)[-1]
+    repo, _, tag = last.partition(":")
+    return tag == "cloud" or tag.endswith("-cloud") or repo.endswith("-cloud")
 
 
 def resolve(config: Settings, *, flag: bool = False, environ: Mapping[str, str] | None = None) -> Policy:

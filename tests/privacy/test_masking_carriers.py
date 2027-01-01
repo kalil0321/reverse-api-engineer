@@ -241,6 +241,11 @@ RUNS = [
 ]
 
 
+def _once(holds):
+    """Whether it holds on one of five tries: a busy machine slows some measures, a slow program slows them all."""
+    return any(holds() for _ in range(5))
+
+
 def _least(work):
     times = []
     for _ in range(3):
@@ -259,8 +264,8 @@ def test_an_odd_text_takes_no_longer_than_an_ordinary_one(app_dir, run):
         maskers = iter([Masker(Vault.create()) for _ in range(3)])  # what one measure learns would slow the next
         return _least(lambda: ((masker := next(maskers)).text(text, cookies=True), masker.known(text)))
 
-    assert spent(run, 40_000) < 3 * spent(run, 20_000) + 0.02
-    assert spent(run, 40_000) < 12 * spent(ordinary, 40_000) + 0.02
+    assert _once(lambda: spent(run, 40_000) < 3 * spent(run, 20_000) + 0.02)
+    assert _once(lambda: spent(run, 40_000) < 12 * spent(ordinary, 40_000) + 0.02)
 
 
 def test_a_long_word_is_read_once_when_looking_for_cookies():

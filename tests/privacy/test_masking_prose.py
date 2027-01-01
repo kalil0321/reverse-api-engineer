@@ -7,8 +7,10 @@ import time
 
 import pytest
 
+from reverse_api.privacy import prose
 from reverse_api.privacy.masking import Masker
 from reverse_api.privacy.vault import STAND_IN_RE, Vault
+from tests.clock import clock
 from tests.fake_secrets import fake_secret
 
 
@@ -159,6 +161,55 @@ def test_a_long_text_is_read_in_a_short_time(masker, unit):
     began = time.process_time()
     masker.known(text)
     assert time.process_time() - began < 5
+
+
+NAMES = {
+    "_KEY_RE": [
+        *("api key", "Access-Token", "SECRET_KEY", "private secret", "auth token", "licence key", "License key", "token", "ſecret", "TOKEN", "jeton"),
+        *("jeton d'accès", "clé API", "CLÉ D'ACCÈS", "cle secrete", "cl\\u00e9 privée", "cl&eacute; api", "Cl&#233; d&#39;api"),
+    ],
+    "_PASSWORD_RE": ["password", "PASSPHRASE", "Passcode", "paſſword", "mot de passe", "MDP"],
+    "_CODE_RE": [
+        *("verification code", "Security passcode", "login code", "log-in code", "signin code", "Sign-in code", "sıgn-in code", "SİGN-IN code"),
+        *("one-time code", "one-time password", "single-use code", "confirmation code", "authentication code", "code de vérification"),
+        *("CODE D'AUTHENTIFICATION", "your code", "Votre code", "OTP"),
+    ],
+}
+
+
+@pytest.mark.parametrize(("pattern", "name"), [(pattern, name) for pattern, names in NAMES.items() for name in names])
+def test_a_credential_is_found_wherever_its_name_stands(pattern, name):
+    value = "482913" if pattern == "_CODE_RE" else key()
+    searched, starts = getattr(prose, pattern), getattr(prose, pattern.replace("_RE", "_STARTS"))
+    for text in (f"{name}: {value}", f"İ {name}: {value}", f"{name} {name}: {value}, {name} : {value}\nx{name}: {value}"):
+        shown = prose._sub_near(searched, starts, lambda m: f"<{m['value']}>", text)
+        assert f"<{value}>" in shown and shown == searched.sub(lambda m: f"<{m['value']}>", text)
+
+
+@pytest.mark.parametrize("code", ["4829", "482913", "48291357", "482 913", "482-913"])
+@pytest.mark.parametrize(
+    "said",
+    ["{} is your Example login code", "Hi. {}\nIS YOUR verification code", "{} est votre code de connexion", "ı {} est votre code de validation"],
+)
+def test_a_code_before_its_name_is_found(masker, code, said):
+    shown = masker.text(said.format(code))
+    assert code not in shown and masker.vault.fill(shown) == said.format(code)
+
+
+def test_a_page_without_a_credential_costs_less_than_one_search_for_its_name():
+    page = "<div class=\"card\"><a href='/p/17'>silver garden near the market, 12.50 a night</a></div>\n" * 6_000
+    times = {}
+    for name, read in {
+        "one search": lambda: prose._KEY_RE.sub("", page),
+        "all": lambda: prose.without_told(page, lambda value, label: label, lambda value: True),
+    }.items():
+        spent = []
+        for _ in range(3):
+            began = clock()
+            read()
+            spent.append(clock() - began)
+        times[name] = min(spent)
+    assert times["all"] < times["one search"], times
 
 
 def test_a_long_value_under_a_password_is_read_in_a_short_time(masker):

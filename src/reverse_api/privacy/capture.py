@@ -74,7 +74,7 @@ def masked_file(source: Path, destination: Path, masker: Masker, mask: Callable[
             for fields, url in [(sent(text), "")] if source.suffix == ".network-request" else printed(text):
                 masker.sign_ins.learn(fields, url)
         masked = (mask or (masker.without_known if again else masker.text))(text)
-    destination.write_bytes(masked.encode(encoding, "surrogatepass"))
+    destination.write_bytes(masked.encode(encoding, "backslashreplace"))  # a lone surrogate, as its JSON escape
 
 
 def _file_in_use(error: OSError) -> bool:
