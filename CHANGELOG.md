@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`rae`**, the short name of `reverse-api-engineer`: both start the same command.
+- **`update` command**: `rae update` installs the latest version with the tool that installed rae (uv, pipx or pip). The notice of a new version in the session names it. On Windows, it gives the command to run.
+- **See where rae works in your Chrome**: a pink frame and "rae is working in this tab" on the tabs it opens, in a tab group named `rae`. An extension that can only group tabs is in Chrome for the time of the run. Everything but the tabs goes away at the end. The frame also shows in the window of Playwright MCP.
+
+### Changed
+- In your own Chrome, a tab of rae opens behind yours and comes forward once its site has answered, so an empty page no longer shows first.
+
+### Fixed
+- Accepting Chrome's connection prompt after more than a minute counts for the agent's next try, instead of being asked again.
+
 ## [0.20.0] - 2026-12-28
 
 ### Added

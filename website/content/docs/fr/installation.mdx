@@ -25,6 +25,8 @@ Lancez ensuite rae :
 reverse-api-engineer
 ```
 
+`rae` est le nom court de la même commande.
+
 ## Connecter votre agent
 
 rae utilise votre compte existant. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
@@ -54,8 +56,10 @@ reverse-api-engineer agent --headless --dry-run -p "Toutes les offres d’emploi
 ## Mettre à jour rae
 
 ```bash
-uv tool upgrade reverse-api-engineer   # ou : pip install -U reverse-api-engineer
+rae update
 ```
+
+La mise à jour passe par l’outil qui a installé rae : uv, pipx ou pip. Sous Windows, rae affiche la commande à lancer. Avant la version 0.21.0, lancez `uv tool upgrade reverse-api-engineer`, `pipx upgrade reverse-api-engineer` ou `pip install -U reverse-api-engineer`.
 
 ## Précisions
 
