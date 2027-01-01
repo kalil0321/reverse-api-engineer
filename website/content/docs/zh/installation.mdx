@@ -96,7 +96,7 @@ echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engi
 
 如果你的 agent 需要可选依赖，也在这里写上：`"reverse-api-engineer[codex]"`。然后在 `/settings` 中选择你的 agent。
 
-`rae update` 不会重新安装这个包。想装回来，运行 `uv tool install reverse-api-engineer`。pip 无法跳过某个包。
+`rae update` 不会重新安装这个包。想装回来，按平常的方式重新安装 rae，并带上你使用的可选依赖。pip 无法跳过某个包。
 
 使用 OpenCode 时，`--sandbox` 会通过 npm 安装 Anthropic 的另一个包 [Sandbox Runtime](/docs/configuration/sandbox)。只有在你要求使用沙箱时，rae 才会安装它。
 

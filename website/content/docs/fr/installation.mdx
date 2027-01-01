@@ -96,7 +96,7 @@ echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engi
 
 Si votre agent demande un paquet en plus, indiquez-le ici aussi : `"reverse-api-engineer[codex]"`. Choisissez ensuite votre agent dans `/settings`.
 
-`rae update` ne réinstalle pas ce paquet. Pour le retrouver, lancez `uv tool install reverse-api-engineer`. pip ne sait pas écarter un paquet.
+`rae update` ne réinstalle pas ce paquet. Pour le retrouver, [réinstallez rae](#connecter-votre-agent) de la façon habituelle, avec le paquet en plus de votre agent s’il en a un. pip ne sait pas écarter un paquet.
 
 Avec OpenCode, `--sandbox` installe avec npm un autre paquet d’Anthropic, [Sandbox Runtime](/docs/configuration/sandbox). rae ne l’installe que si vous demandez un bac à sable.
 

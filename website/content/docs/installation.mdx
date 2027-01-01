@@ -96,7 +96,7 @@ echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engi
 
 If your agent needs an extra, name it here too: `"reverse-api-engineer[codex]"`. Then pick your agent in `/settings`.
 
-`rae update` keeps the package out. To have it back, run `uv tool install reverse-api-engineer`. pip has no way to leave a package out.
+`rae update` keeps the package out. To have it back, [install rae](#connect-your-agent) the usual way again, with the extra you use if you have one. pip has no way to leave a package out.
 
 With OpenCode, `--sandbox` installs another package of Anthropic's with npm, the [Sandbox Runtime](/docs/configuration/sandbox). rae installs it only when you ask for a sandbox.
 
