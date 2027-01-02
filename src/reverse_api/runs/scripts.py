@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import paths
+from .clients import installed_tsx
 
 # Seconds to wait for each step of the venv: creating it, seeding pip, installing. pip and uv print nothing meanwhile.
 PIP_INSTALL_TIMEOUT = 300
@@ -205,11 +206,12 @@ _SECRET_PREFIXES = (
 PASS_ENV = "RAE_RUN_PASS_ENV"
 
 
-def client_env() -> dict[str, str]:
+def client_env(script: Path | None = None) -> dict[str, str]:
     """The environment a generated client runs in: this one, less other tools' credentials.
 
     A credential-looking variable reaches the client only when the user names it in ``RAE_RUN_PASS_ENV``
     (comma separated). The client reads its own credentials from the ``.env`` beside it.
+    A TypeScript ``script`` started with its folder's own tsx also gets the ``node_modules/.bin`` folders on PATH.
     """
     passed = {name.strip() for name in os.environ.get(PASS_ENV, "").split(",") if name.strip()}
     if sys.platform == "win32":  # os.environ gives every name in capitals there
@@ -220,6 +222,10 @@ def client_env() -> dict[str, str]:
         if name in passed or not (_SECRET_NAME.search(name) or name.upper().startswith(_SECRET_PREFIXES))
     }
     env["PYTHONIOENCODING"] = "utf-8"
+    if script and script.suffix == ".ts" and installed_tsx(folder := script.resolve().parent):
+        # As npx does: node_modules/.bin of the folder and of every parent, so programs are found by name.
+        bins = [str(directory / "node_modules" / ".bin") for directory in (folder, *folder.parents)]
+        env["PATH"] = os.pathsep.join([*bins, env.get("PATH") or os.defpath])
     return env
 
 

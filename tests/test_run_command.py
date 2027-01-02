@@ -993,6 +993,16 @@ class TestBuildScriptCommands:
         assert steps == [["npx", "tsx", str(script), "--flag"]]
         assert tool == "npx"
 
+    def test_typescript_starts_the_tsx_of_the_client_without_npx(self, tmp_path):
+        from reverse_api.runs.clients import build_script_commands
+        script = tmp_path / "api_client.ts"
+        tsx = tmp_path / "node_modules" / "tsx" / "dist" / "cli.mjs"
+        tsx.parent.mkdir(parents=True)
+        tsx.touch()
+        steps, tool = build_script_commands(script, ("--flag",))
+        assert steps == [["node", str(tsx), str(script), "--flag"]]
+        assert tool == "node"
+
     def test_go(self, tmp_path):
         from reverse_api.runs.clients import build_script_commands
         script = tmp_path / "api_client.go"

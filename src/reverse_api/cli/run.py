@@ -60,7 +60,7 @@ def _run_non_python_script(script: Path, script_args: tuple[str, ...]) -> None:
             raise click.ClickException(str(e)) from e
     returncode = 0
     for cmd in steps:
-        returncode = subprocess.run(cmd, cwd=str(script.parent), env=client_env()).returncode
+        returncode = subprocess.run(cmd, cwd=str(script.parent), env=client_env(script)).returncode
         if returncode != 0:
             break
     raise SystemExit(returncode)
@@ -96,15 +96,15 @@ def _run_showing_stderr(cmd: list[str], folder: Path, env: dict[str, str]) -> tu
     return returncode, "".join(written)
 
 
-def _start(cmd: list[str], folder: Path, deadline: float | None) -> subprocess.CompletedProcess[bytes]:
+def _start(cmd: list[str], script: Path, deadline: float | None) -> subprocess.CompletedProcess[bytes]:
     from ..system.processes import run_within
 
     if deadline is None:
-        return subprocess.run(cmd, cwd=str(folder), capture_output=True, env=client_env())
+        return subprocess.run(cmd, cwd=str(script.parent), capture_output=True, env=client_env(script))
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(cmd, 0)
-    return run_within(cmd, remaining, cwd=str(folder), env=client_env())
+    return run_within(cmd, remaining, cwd=str(script.parent), env=client_env(script))
 
 
 def _run_script_machine_payload(
@@ -211,7 +211,7 @@ def _run_script_machine_payload(
             binary_result = None
             for cmd in steps:
                 emit_event("process_started", run_id=run_id, script_path=str(script))
-                binary_result = _start(cmd, script.parent, deadline)
+                binary_result = _start(cmd, script, deadline)
                 if binary_result.returncode != 0:
                     break
             assert binary_result is not None, "build_script_commands returned no execution steps"
@@ -242,7 +242,7 @@ def _run_script_machine_payload(
         cmd = [str(venv.python), str(script), *script_args]
         emit_event("process_started", run_id=run_id, script_path=str(script))
         def run_client() -> subprocess.CompletedProcess[str]:
-            captured = _start(cmd, script.parent, deadline)
+            captured = _start(cmd, script, deadline)
             return subprocess.CompletedProcess(
                 captured.args, captured.returncode,
                 decode_process_output(captured.stdout, utf8_stream=True),
