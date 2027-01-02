@@ -408,6 +408,51 @@ class TestPaths:
         out = observe([entry("GET", f"https://a.example/api/{n}", body="{}") for n in ("search", "list", "create")])
         assert len(out["observations"]) == 3
 
+    @pytest.mark.parametrize("status", [400, 401, 500])
+    def test_endpoints_that_fail_alike_are_told_apart_by_their_other_answers(self, status):
+        names = ("jobs", "teams", "users")
+        failed = [entry("GET", f"https://a.example/api/{n}", status=status, body='{"error": "x"}') for n in names]
+        answered = [entry("GET", f"https://a.example/api/{n}", body=json.dumps({n: 1})) for n in names]
+        out = observe(failed + answered)["observations"]
+        assert sorted((o["status"], o["url"]) for o in out) == [(s, f"https://a.example/api/{n}") for s in (200, status) for n in names]
+        assert [o["response_body"]["schema"] for o in out if o["status"] == 200] == [{n: "integer"} for n in names]
+
+    def test_an_endpoint_that_only_fails_is_kept_beside_two_that_answer(self):
+        entries = [entry("GET", f"https://a.example/api/{n}", status=401, body='{"error": "x"}') for n in ("jobs", "teams", "users")]
+        entries += [entry("GET", f"https://a.example/api/{n}", body=json.dumps({n: 1})) for n in ("jobs", "teams")]
+        assert {o["url"] for o in observe(entries)["observations"]} == {f"https://a.example/api/{n}" for n in ("jobs", "teams", "users")}
+
+    def test_those_that_only_fail_are_a_parameter_beside_the_endpoints_that_answer(self):
+        names = [word() for _ in range(3)]
+        entries = [entry("GET", f"https://a.example/api/{n}", status=401, body='{"error": "x"}') for n in ("jobs", "teams", *names)]
+        entries += [entry("GET", f"https://a.example/api/{n}", body=json.dumps({n: 1})) for n in ("jobs", "teams")]
+        assert sorted((o["status"], o["url"], o["count"]) for o in observe(entries)["observations"]) == [
+            (200, "https://a.example/api/jobs", 1),
+            (200, "https://a.example/api/teams", 1),
+            (401, "https://a.example/api/jobs", 1),
+            (401, "https://a.example/api/teams", 1),
+            (401, "https://a.example/api/{segment}", 3),
+        ]
+
+    @pytest.mark.parametrize(
+        "answers",
+        [
+            [(0, 200, '{"id": 1}')],
+            [(0, None, '{"id": 1}')],
+            [(0, 200, '{"id": 1}'), (1, 201, '{"id": 1}')],
+            [(0, 201, '{"id": 1, "new": true}'), (0, 200, '{"id": 1}')],
+            [(0, 200, '{"id": 1}'), (1, 200, '{"id": 1}'), (2, 200, '{"id": 1}'), (0, 201, '{"id": 1, "new": true}')],
+            [(i, status, body) for i in (0, 1) for status, body in ((200, '{"id": 1}'), (201, '{"new": true}'))],
+            [(0, 200, '{"id": 1}'), (1, 200, '{"id": 1}'), (1, 201, '{"new": true}')],
+        ],
+    )
+    def test_names_that_fail_alike_and_do_not_differ_otherwise_stay_a_parameter(self, answers):
+        names = [word() for _ in range(3)]
+        entries = [entry("PUT", f"https://a.example/users/{n}", status=400, body='{"error": "x"}') for n in names]
+        entries += [entry("PUT", f"https://a.example/users/{names[i]}", status=status, body=body) for i, status, body in answers]
+        out = json.dumps(observe(entries))
+        assert not any(n in out for n in names)
+
     def test_a_typed_parameter_is_kept_when_its_neighbours_collapse(self):
         entries = [entry("GET", f"https://a.example/u/{n}", body='{"id": 1}') for n in ("alpha", "bravo", "charlie")]
         entries.append(entry("GET", "https://a.example/u/123", body='{"id": 1}'))

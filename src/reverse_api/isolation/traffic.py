@@ -10,7 +10,8 @@ hashes (a hash checked against its document when the document is there).
 A name is kept when it reads as structure. Names that look like data (ids, emails, long digit or hex runs, base64-like
 tokens) and names equal to a credential value seen anywhere in the capture are replaced. A name spelled like a word
 cannot be told from data by its spelling: a username as a lowercase path segment, a person's name as a JSON key or a
-custom header name stays, unless three or more of them answer with the same shape and so read as a parameter.
+custom header name stays, unless three or more of them answer with the same shape and so read as a parameter. An error
+that names share does not count for those that otherwise answer, when no two of them do so with the same shape.
 """
 
 from __future__ import annotations
@@ -187,11 +188,25 @@ def _informative(body: Any) -> bool:
     return body.get("type") == "html" and bool(body.get("embedded_json"))
 
 
+def _endpoints(shapes: dict[tuple[Any, str], set[str]]) -> set[str] | None:
+    """The values that stay when the others are a parameter, or None when there is no parameter."""
+    answers = [(shape, values) for (status, shape), values in shapes.items() if (status or 0) < 400]
+    if any(len(values) >= 3 for _, values in answers):
+        return set()
+    given = {(shape, value) for shape, values in answers for value in values}
+    endpoints = {value for _, value in given}
+    if len(endpoints) < 2 or len({shape for shape, _ in given}) < len(given):  # one alone, or two that answer alike
+        endpoints = set()
+    failed = [values for (status, _), values in shapes.items() if (status or 0) >= 400]
+    return endpoints if any(len(values - endpoints) >= 3 for values in failed) else None
+
+
 def _collapse_parameters(observations: list[dict[str, Any]]) -> None:
     """A path position that takes three or more values, where the rest of the route and an informative response
     shape are the same, is a parameter: /users/alice, /users/bob and /users/carol are /users/{segment}. Endpoints that
-    only share a prefix, such as /api/jobs and /api/teams, answer with different shapes and stay apart. A parameter
-    found for one status holds for the route's other statuses too."""
+    only share a prefix, such as /api/jobs and /api/teams, answer with different shapes and stay apart, also when
+    they share an error, such as a 401 before the login. A parameter found for one status holds for the route's other
+    statuses too."""
     by_route: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
     for observation in observations:
         by_route.setdefault((observation["method"], observation["origin"], len(observation["segments"])), []).append(observation)
@@ -213,9 +228,10 @@ def _collapse_parameters(observations: list[dict[str, Any]]) -> None:
                         body = o["response_body"]
                         shape = json.dumps(page_shape(body["embedded_json"]) if body["type"] == "html" else body, sort_keys=True)
                         shapes.setdefault((o["status"], shape), set()).add(o["segments"][position])
-                if any(len(values) >= 3 for values in shapes.values()):
+                endpoints = _endpoints(shapes)
+                if endpoints is not None:
                     for o in members:
-                        if not o["segments"][position].startswith("{"):
+                        if not o["segments"][position].startswith("{") and o["segments"][position] not in endpoints:
                             o["segments"][position] = "{segment}"
 
 
