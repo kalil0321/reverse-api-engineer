@@ -227,7 +227,7 @@ class TestAdding:
         pip = installation.adding("claude", "claude-agent-sdk")
         assert pip[3:] == ["pip", "install", "--force-reinstall", "claude-agent-sdk>=0.2"]
         (tmp_path / "pipx_metadata.json").touch()
-        assert installation.adding("claude", "claude-agent-sdk")[1:3] == ["inject", "--force"]
+        assert installation.adding("claude", "claude-agent-sdk")[1:-1] == ["runpip", tmp_path.name, "install", "--force-reinstall"]
         receipt = '[tool]\nrequirements = [{ name = "reverse-api-engineer" }]'
         (tmp_path / "uv-receipt.toml").write_text(receipt, encoding="utf-8")
         assert installation.adding("claude", "claude-agent-sdk")[-2:] == ["--reinstall-package", "claude-agent-sdk"]

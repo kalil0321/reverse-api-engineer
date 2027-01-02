@@ -56,7 +56,9 @@ def adding(extra: str, package: str) -> list[str]:
     if (receipt := prefix / "uv-receipt.toml").is_file():
         command = [*_uv_tool_install(receipt, extra), *(["--reinstall-package", package] if again else [])]
     elif (prefix / "pipx_metadata.json").is_file():
-        command = ["pipx", "inject", *(["--force"] if again else []), prefix.name, _requirement(extra, package)]
+        # A forced inject leaves the files as they are.
+        how = ["runpip", prefix.name, "install", "--force-reinstall"] if again else ["inject", prefix.name]
+        command = ["pipx", *how, _requirement(extra, package)]
     elif _of_uvx(prefix):
         raise ByHand(f"uvx started this rae without installing it: run `{_typed(['uvx', '--from', wanted, PACKAGE])}`")
     else:
