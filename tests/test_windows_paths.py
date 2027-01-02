@@ -1,5 +1,6 @@
 """Windows paths, processes and files, as far as any system can show them; the Windows CI runs the same tests."""
 
+import codecs
 import json
 import nturl2path
 import os
@@ -391,6 +392,14 @@ def test_a_settings_file_written_by_powershell_is_read(tmp_path, capsys):
     config.set("sdk", "codex")
     again, _ = _config(path, capsys)
     assert (again.get("sdk"), again.get("output_language")) == ("codex", "go")
+
+
+@pytest.mark.parametrize("encoding,bom", [("utf-32-le", codecs.BOM_UTF32_LE), ("utf-32-be", codecs.BOM_UTF32_BE)])
+def test_a_settings_file_with_a_utf32_bom_is_read(tmp_path, capsys, encoding, bom):
+    path = tmp_path / "config.json"
+    path.write_bytes(bom + json.dumps({"output_language": "go", "output_dir": "C:/Zoé"}).encode(encoding))
+    config, said = _config(path, capsys)
+    assert (config.get("output_language"), config.get("output_dir"), config.isolation_unknown, said) == ("go", "C:/Zoé", None, "")
 
 
 def test_a_path_with_single_backslashes_says_how_to_write_it(tmp_path, capsys):
