@@ -445,7 +445,13 @@ def read_report(
         if len(content) > _MAX_REPORT_BYTES:
             raise ValueError("too large")
         # PowerShell 5 redirection writes UTF-16 with a byte order mark.
-        encoding = "utf-16" if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+        # A UTF-32 BOM starts with the UTF-16 BOM bytes, so UTF-32 is checked first.
+        if content.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+            encoding = "utf-32"
+        elif content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            encoding = "utf-16"
+        else:
+            encoding = "utf-8-sig"
         raw = json.loads(content.decode(encoding))
         if not isinstance(raw, dict):
             raise ValueError("not an object")

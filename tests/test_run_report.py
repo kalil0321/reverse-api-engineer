@@ -57,12 +57,18 @@ def test_a_sound_report_comes_back_whole_without_warnings(tmp_path):
     assert warnings == []
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
 def test_report_reads_bom_marked_windows_json(tmp_path, encoding):
     # PowerShell 5 redirection writes UTF-16 with a BOM. The report is still
     # an ordinary JSON object, including non-ASCII notes and sample fields.
+    # A UTF-32 BOM starts with the UTF-16 BOM bytes, so UTF-32 must be checked first.
     data = {**REPORT, "sample": [{"title": "护士", "town": "Zürich"}], "notes": ["第一段"]}
-    mark = {"utf-16-le": codecs.BOM_UTF16_LE, "utf-16-be": codecs.BOM_UTF16_BE}.get(encoding, b"")
+    mark = {
+        "utf-16-le": codecs.BOM_UTF16_LE,
+        "utf-16-be": codecs.BOM_UTF16_BE,
+        "utf-32-le": codecs.BOM_UTF32_LE,
+        "utf-32-be": codecs.BOM_UTF32_BE,
+    }.get(encoding, b"")
     path = tmp_path / "report.json"
     path.write_bytes(mark + json.dumps(data, ensure_ascii=False).encode(encoding))
     report, warnings = read_report(path, tmp_path)
@@ -70,8 +76,10 @@ def test_report_reads_bom_marked_windows_json(tmp_path, encoding):
     assert warnings == []
 
 
-@pytest.mark.parametrize("content", [b'{\x00"\x00x\x00"\x00:\x001\x00}\x00', b"\xff\xfe\x00", b"\xfe\xff\x00"])
-def test_report_does_not_guess_or_accept_invalid_utf16(tmp_path, content):
+@pytest.mark.parametrize(
+    "content", [b'{\x00"\x00x\x00"\x00:\x001\x00}\x00', b"\xff\xfe\x00", b"\xfe\xff\x00", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"]
+)
+def test_report_does_not_guess_or_accept_invalid_bom_encodings(tmp_path, content):
     path = tmp_path / "report.json"
     path.write_bytes(content)
     report, warnings = read_report(path, tmp_path)
