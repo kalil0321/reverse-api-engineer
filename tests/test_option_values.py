@@ -147,6 +147,31 @@ def test_list_mode_takes_the_mode_of_a_saved_run(monkeypatch):
     assert result.exit_code == 0 and callback.call_args.kwargs["mode"] == "proxy"
 
 
+@pytest.mark.parametrize(
+    ("saved", "given", "expected"),
+    [
+        (["auto", "AUTO"], "AUTO", "AUTO"),
+        (["AUTO"], "AUTO", "AUTO"),
+        (["Proxy", "proxy"], "Proxy", "Proxy"),
+        (["proxy", "Proxy"], "proxy", "proxy"),
+        (["auto", "AUTO"], "auto", "auto"),
+        (["proxy"], "Proxy", "proxy"),
+        (["auto"], "AUTO", "auto"),
+    ],
+)
+def test_list_mode_prefers_the_exact_saved_spelling(saved, given, expected, tmp_path, monkeypatch):
+    from reverse_api.runs import context
+
+    monkeypatch.chdir(tmp_path)
+    for i, mode in enumerate(saved):
+        context.session_manager.add_run(f"r{i}", "synthetic", mode=mode)
+    # Read the same persisted history as a new invocation, not just a mocked callback.
+    context.session_manager.load()
+    result = CliRunner().invoke(main, ["list", "--mode", given, "--json"])
+    assert result.exit_code == 0, result.output
+    assert [r["mode"] for r in json.loads(result.stdout)] == [expected]
+
+
 @pytest.mark.parametrize("given", ["bogus", ""])
 def test_list_mode_refuses_a_mode_no_run_has(given, monkeypatch):
     callback = MagicMock()
