@@ -1,6 +1,6 @@
 <p align="center"><a href="https://reverseapi.dev"><img src="https://raw.githubusercontent.com/kalil0321/reverse-api-engineer/main/assets/reverse-api-banner.png" width="100%" alt="Web sitelerini API'lere dönüştürün"></a></p>
 
-<p align="center"><a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.md">English</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">简体中文</a> · Türkçe</p>
+<p align="center"><a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.md">English</a> · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.zh.md">简体中文</a> · Türkçe · <a href="https://github.com/kalil0321/reverse-api-engineer/blob/main/README.ja.md">日本語</a></p>
 
 <p align="center">API'si olmayan bir siteden ne istediğinizi söyleyin. Kendiniz gezinin ya da bir ajanın gezinmesine izin verin.<br>rae sayfaların arkasındaki istekleri okur, seçtiğiniz dilde bir istemci yazar ve çalıştığını doğrular.</p>
 
