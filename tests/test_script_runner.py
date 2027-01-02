@@ -574,7 +574,7 @@ def test_auto_install_installs_the_package_that_provides_the_module(tmp_path, mo
         assert f"Installed {package}" in result.output
 
 
-@pytest.mark.parametrize("flags", [["--json-stream"], ["--no-interactive"]], ids=["json", "terminal"])
+@pytest.mark.parametrize("flags", [["--json"], ["--json-stream"], ["--no-interactive"]], ids=["json", "json-stream", "terminal"])
 @pytest.mark.parametrize("found", [True, False], ids=["each package has its module", "the last package does not"])
 def test_auto_install_goes_on_until_no_new_package_is_missing(tmp_path, monkeypatch, flags, found):
     needed = {"yaml": "PyYAML", "bs4": "beautifulsoup4", "slugify": "python-slugify"}
@@ -598,8 +598,9 @@ def test_auto_install_goes_on_until_no_new_package_is_missing(tmp_path, monkeypa
     assert result.exit_code == (0 if found else 1), result.output
     assert installs == list(needed.values())
     assert runs == 4
-    if events:
+    if "--json-stream" in flags:
         assert [e["package"] for e in events if e["event"] == "dependency_install_completed"] == installs
+    if events:
         assert events[-1]["status"] == ("ok" if found else "error")
 
 
