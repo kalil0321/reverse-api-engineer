@@ -69,7 +69,7 @@ def _choose() -> None:
         sdk = _pick()
         if not sdk.installed and (todo := _by_hand(sdk)):
             context.config_manager.set("sdk", sdk.name)
-            click.echo(f"{sdk.name} needs {sdk.package}, {sdk.brings}. {todo[0].upper()}{todo[1:]}", err=True)
+            click.echo(f"{sdk.name} needs {sdk.package}, {sdk.brings}; {todo}", err=True)
             sys.exit(1)
         if sdk.installed or _agreed(sdk):
             context.config_manager.set("sdk", sdk.name)

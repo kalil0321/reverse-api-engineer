@@ -195,7 +195,7 @@ def test_where_rae_cannot_install_it_gives_the_command_and_keeps_the_choice(rae,
     with pytest.raises(SystemExit):
         ready.make_ready(ask=True)
     assert (saved(), rae.added, len(rae.asked)) == ("codex", [], 1)
-    assert "codex needs openai-codex, from OpenAI, with a copy of Codex, about 400 MB. Run `uvx x`" in capsys.readouterr().err
+    assert "codex needs openai-codex, from OpenAI, with a copy of Codex, about 400 MB; run `uvx x`" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("terminal", [True, False])
