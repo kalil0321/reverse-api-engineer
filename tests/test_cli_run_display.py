@@ -376,6 +376,34 @@ def test_show_finds_a_run_saved_with_output_dir(history, tmp_path, saved, folder
     assert shown["har_dir_exists"] and shown["messages_path_exists"] and shown["script_dir_exists"]
 
 
+@pytest.mark.parametrize("args", [["list", "--json"], ["show", "run1", "--json"]])
+def test_history_json_ignores_non_finite_usage(history, tmp_path, args):
+    paths = saved_run(tmp_path / "default", "run1")
+    entry = {
+        "run_id": "run1",
+        "prompt": "p",
+        "paths": paths,
+        "usage": {"estimated_cost_usd": float("inf"), "input_tokens": float("-inf"), "output_tokens": 7},
+    }
+    # Valid JSON numeric syntax can still exceed the range of a Python float.
+    history.history_path.write_text(json.dumps([entry]).replace("Infinity", "1e400"), encoding="utf-8")
+    history.load()
+
+    result = CliRunner().invoke(cli.main, args)
+    assert result.exit_code == 0, result.output
+
+    def refuse(constant):
+        raise ValueError(constant)
+
+    shown = json.loads(result.output, parse_constant=refuse)
+    if args[0] == "list":
+        shown = shown[0]
+    else:
+        assert shown["input_tokens"] == 0
+        assert shown["output_tokens"] == 7
+    assert shown["cost"] is None
+
+
 @pytest.mark.parametrize("paths", [{}, {"script_path": "/moved/docs/run1/openapi.json"}], ids=["no path", "moved"])
 def test_the_files_of_an_old_run_that_described_an_api_are_found(history, tmp_path, paths):
     saved_run(tmp_path / "default", "run1", "docs", "openapi.json")

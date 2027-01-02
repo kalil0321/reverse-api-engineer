@@ -723,3 +723,13 @@ class TestUsageOfTheWrongType:
         usage = {"input_tokens": "many", "output_tokens": 7, "estimated_cost_usd": "cheap"}
         assert usage_tokens(usage) == 7
         assert recorded_cost(usage) is None
+
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+    def test_non_finite_usage_counters_are_skipped(self, value):
+        from reverse_api.runs.usage import recorded_cost, usage_tokens
+
+        usage = {"input_tokens": value, "output_tokens": 7, "estimated_cost_usd": value, "total_cost": 0.25}
+        assert usage_tokens(usage) == 7
+        assert recorded_cost(usage) == 0.25
+        assert recorded_cost({"estimated_cost_usd": value}) is None
