@@ -51,27 +51,55 @@ def adding(extra: str, package: str) -> list[str]:
     """The command that adds an extra, which brings ``package``, to this rae and keeps those it has."""
     distribution, prefix = _from_pypi(f"add its {extra} extra there, in a checkout with `uv sync --inexact --extra {extra}`"), Path(sys.prefix)
     wanted = f"{PACKAGE}[{extra}]"
+    # Still recorded, it lost its files or is too old: an installer would say that it is there.
+    again = version_of(package) is not None
     if (receipt := prefix / "uv-receipt.toml").is_file():
-        command = _uv_tool_install(receipt, extra)
+        command = [*_uv_tool_install(receipt, extra), *(["--reinstall-package", package] if again else [])]
     elif (prefix / "pipx_metadata.json").is_file():
-        command = ["pipx", "inject", prefix.name, next(one for one in _requirements()[extra] if one.startswith(package))]
+        command = ["pipx", "inject", *(["--force"] if again else []), prefix.name, _requirement(extra, package)]
     elif _of_uvx(prefix):
-        raise ByHand(f"uvx started this rae without installing it: run `uvx --from '{wanted}' {PACKAGE}`")
+        raise ByHand(f"uvx started this rae without installing it: run `{_typed(['uvx', '--from', wanted, PACKAGE])}`")
     else:
-        command = _with_pip(distribution, f"add {wanted}", wanted)
+        command = _with_pip(distribution, f"add {wanted}", *(["--force-reinstall", _requirement(extra, package)] if again else [wanted]))
     return _runnable(command)
 
 
-def how_to_add(extra: str, package: str) -> str:
+def by_hand(extra: str, package: str) -> str | None:
+    """What to do where rae cannot add the package itself."""
     try:
-        return f"run `{shown(adding(extra, package))}`"
+        adding(extra, package)
     except ByHand as e:
         return str(e)
+    return None
+
+
+def how_to_add(extra: str, package: str) -> str:
+    return by_hand(extra, package) or f"run `{shown(adding(extra, package))}`"
+
+
+def outdated(extra: str, package: str) -> bool:
+    """Whether the package is older than this rae needs: pip and pipx leave behind one that rae once came with."""
+    there = version_of(package)
+    if there is None or version_of(PACKAGE) is None:
+        return False
+    oldest = re.search(r">=\s*([\d.]+)", _requirement(extra, package))
+    return oldest is not None and _numbers(there) < _numbers(oldest[1])
 
 
 def shown(command: list[str]) -> str:
     """The command to read or copy: an installer by its name, but this very Python by its path."""
-    return shlex.join([command[0] if command[0] == sys.executable else Path(command[0]).name, *command[1:]])
+    return _typed([command[0] if command[0] == sys.executable else Path(command[0]).name, *command[1:]])
+
+
+def _typed(command: list[str]) -> str:
+    if sys.platform == "win32":
+        # cmd knows no single quotes, and takes a bare > for a file to write to.
+        return " ".join(f'"{one}"' if "<" in one or ">" in one else subprocess.list2cmdline([one]) for one in command)
+    return shlex.join(command)
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(map(int, re.findall(r"\d+", version)))
 
 
 def version_of(name: str) -> str | None:
@@ -95,7 +123,7 @@ def _of_uvx(prefix: Path) -> bool:
 def _with_pip(distribution: metadata.Distribution, purpose: str, *arguments: str) -> list[str]:
     if (distribution.read_text("INSTALLER") or "").strip() == "pip" and importlib.util.find_spec("pip"):
         return [sys.executable, "-P", "-m", "pip", "install", *arguments]
-    by_uv = shlex.join(["uv", "pip", "install", "--python", sys.executable, *arguments])
+    by_uv = _typed(["uv", "pip", "install", "--python", sys.executable, *arguments])
     raise ByHand(f"{purpose} with the tool that manages {sys.prefix}, for example `{by_uv}`")
 
 
@@ -116,7 +144,7 @@ def _uv_tool_install(receipt: Path, extra: str) -> list[str]:
         if others := set(tool) - {"requirements", "entrypoints", "options", "python"}:
             raise ValueError(f"unknown {others}")
     except (KeyError, OSError, TypeError, ValueError):
-        plain = shlex.join(["uv", "tool", "install", f"{PACKAGE}[{extra}]"])
+        plain = _typed(["uv", "tool", "install", f"{PACKAGE}[{extra}]"])
         raise ByHand(f"this rae was installed with options of its own: run `{plain}` with them again") from None
     return ["uv", "tool", "install", *command, *(["--python", str(tool["python"])] if "python" in tool else [])]
 
@@ -146,9 +174,7 @@ def _uv_options(options: dict[str, Any]) -> list[str]:
 
 def _runnable(command: list[str]) -> list[str]:
     if sys.platform == "win32":
-        # cmd takes a bare > for a file to write to.
-        typed = " ".join(f'"{one}"' if "<" in one or ">" in one else subprocess.list2cmdline([one]) for one in command)
-        raise ByHand(f"Windows does not let a running program be replaced: run `{typed}`")
+        raise ByHand(f"Windows does not let a running program be replaced: run `{_typed(command)}`")
     found = command[0] if command[0] == sys.executable else trusted_which(command[0])
     if found is None:
         raise ByHand(f"{command[0]} installed this rae but is not on your PATH: run `{shlex.join(command)}` once it is")
@@ -162,6 +188,10 @@ def _requirements() -> dict[str, list[str]]:
         if found := re.match(r"([^;]+);.*\bextra == ['\"]([\w-]+)['\"]", requirement):
             extras[found[2]].append(found[1].strip())
     return extras
+
+
+def _requirement(extra: str, package: str) -> str:
+    return next((one for one in _requirements()[extra] if one.startswith(package)), package)
 
 
 def _with_extras() -> str:

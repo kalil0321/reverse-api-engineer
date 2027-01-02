@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,9 +23,9 @@ CLAUDE_RUN = {"run_id": "aaaaaaaaaaaa", "prompt": "jobs", "sdk": "claude"}
 
 
 @pytest.fixture
-def rae(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+def rae(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """A plain installation: the package of no agent is there, and the installer adds the one it is asked for."""
-    state = SimpleNamespace(there=set(), added=[], fails=0, restarts=0, answers=[], asked=[])
+    state = SimpleNamespace(there=set(), added=[], fails=0, restarts=0, answers=[], asked=[], old=False)
     modules = {sdk.package: sdk.module for sdk in registry.SDKS.values() if sdk.package}
 
     def importable(module: str) -> bool:
@@ -37,6 +39,7 @@ def rae(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             return SimpleNamespace(returncode=int(command[-1] not in state.there))
         assert streams["stdout"] == 2
         state.added.append(command[3])
+        state.old = state.old and bool(state.fails)
         if not state.fails:
             state.there.add(modules[command[4]])
         return SimpleNamespace(returncode=state.fails)
@@ -45,12 +48,16 @@ def rae(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.asked.append(text)
         return SimpleNamespace(ask=lambda: state.answers.pop(0))
 
-    def start_over() -> None:
+    def start_over(name: str) -> None:
         state.restarts += 1
 
     monkeypatch.setattr(config_module, "importable", importable)
     monkeypatch.setattr(registry, "importable", importable)
     monkeypatch.setattr(ready, "adding", adding)
+    monkeypatch.setattr(ready, "by_hand", lambda *_: None)
+    monkeypatch.setattr(ready, "outdated", lambda *_: state.old)
+    monkeypatch.setattr(ready.sys, "prefix", str(tmp_path))
+    monkeypatch.delenv("RAE_STARTED_OVER", raising=False)
     monkeypatch.setattr(ready.subprocess, "run", run)
     monkeypatch.setattr(ready, "_start_over", start_over)
     monkeypatch.setattr("questionary.select", question)
@@ -153,6 +160,44 @@ def test_an_installer_that_says_yes_and_installs_nothing_does_not_start_rae_over
     assert rae.restarts == 0
 
 
+@pytest.mark.parametrize("fails", [0, 3])
+def test_a_claude_too_old_for_this_rae_is_updated_and_used_anyway(rae, fails):
+    rae.there.add("claude_agent_sdk")
+    rae.old, rae.fails = True, fails
+    context.config_manager.set("sdk", "claude")
+    ready.make_ready(ask=True)
+    assert (rae.added, rae.restarts, rae.asked) == (["reverse-api-engineer[claude]"], int(not fails), [])
+
+
+def test_rae_starts_over_once(rae, monkeypatch, capsys):
+    monkeypatch.setenv("RAE_STARTED_OVER", "claude")
+    context.config_manager.set("sdk", "claude")
+    ready.make_ready(ask=False)
+    assert (rae.added, rae.restarts) == ([], 0)
+    assert "its installation did not change that" in capsys.readouterr().err
+
+
+def test_what_another_rae_installed_meanwhile_is_not_installed_again(rae, monkeypatch):
+    @contextlib.contextmanager
+    def held_lock(path: Path, wait: float):
+        rae.there.add("claude_agent_sdk")
+        yield True
+
+    context.config_manager.set("sdk", "claude")
+    monkeypatch.setattr("reverse_api.system.processes.held_lock", held_lock)
+    ready.make_ready(ask=False)
+    assert (rae.added, rae.restarts) == ([], 1)
+
+
+def test_where_rae_cannot_install_it_gives_the_command_and_keeps_the_choice(rae, monkeypatch, capsys):
+    monkeypatch.setattr(ready, "by_hand", lambda *_: "run `uvx x`")
+    rae.answers = ["codex"]
+    with pytest.raises(SystemExit):
+        ready.make_ready(ask=True)
+    assert (saved(), rae.added, len(rae.asked)) == ("codex", [], 1)
+    assert "codex needs openai-codex, from OpenAI, with a copy of Codex, about 400 MB. Run `uvx x`" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("terminal", [True, False])
 @pytest.mark.parametrize(
     ("arguments", "asks", "installs"),
@@ -212,6 +257,7 @@ def test_a_dry_run_without_an_agent_names_no_model(rae, extra):
 
 def test_the_settings_say_when_an_agent_is_still_to_install(rae, monkeypatch):
     context.config_manager.set("sdk", "opencode")
+    monkeypatch.setattr("reverse_api.repl.preferences.by_hand", lambda *_: "run `uvx x`")
     session = Session()
     notices: list[str] = []
     monkeypatch.setattr(session.view, "notice", notices.append)
@@ -220,3 +266,4 @@ def test_the_settings_say_when_an_agent_is_still_to_install(rae, monkeypatch):
         assert isinstance(session.st.picker, Picker)
         session.st.picker.on_pick(sdk)
     assert len(notices) == 1 and notices[0].startswith("codex needs openai-codex, from OpenAI")
+    assert notices[0].endswith("· run `uvx x`")

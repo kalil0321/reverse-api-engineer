@@ -222,6 +222,22 @@ class TestAdding:
         (tmp_path / "pipx_metadata.json").touch()
         assert installation.adding("claude", "claude-agent-sdk") == ["/bin/pipx", "inject", tmp_path.name, "claude-agent-sdk>=0.2"]
 
+    def test_a_package_that_lost_its_files_is_installed_again(self, rae, tmp_path):
+        rae.requires, rae.others = self.REQUIRES, {"claude-agent-sdk"}
+        pip = installation.adding("claude", "claude-agent-sdk")
+        assert pip[3:] == ["pip", "install", "--force-reinstall", "claude-agent-sdk>=0.2"]
+        (tmp_path / "pipx_metadata.json").touch()
+        assert installation.adding("claude", "claude-agent-sdk")[1:3] == ["inject", "--force"]
+        receipt = '[tool]\nrequirements = [{ name = "reverse-api-engineer" }]'
+        (tmp_path / "uv-receipt.toml").write_text(receipt, encoding="utf-8")
+        assert installation.adding("claude", "claude-agent-sdk")[-2:] == ["--reinstall-package", "claude-agent-sdk"]
+
+    @pytest.mark.parametrize(("there", "old"), [("0.1.99", True), ("0.2", False), ("0.10.1", False), (None, False)])
+    def test_outdated(self, rae, monkeypatch, there, old):
+        rae.requires = self.REQUIRES
+        monkeypatch.setattr(installation, "version_of", {"claude-agent-sdk": there, "reverse-api-engineer": "1.0.0"}.get)
+        assert installation.outdated("claude", "claude-agent-sdk") is old
+
     def test_pip(self, rae):
         assert installation.adding("claude", "claude-agent-sdk") == [sys.executable, "-P", "-m", "pip", "install", "reverse-api-engineer[claude]"]
 

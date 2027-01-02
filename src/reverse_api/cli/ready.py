@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
 import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 import click
 
-from ..system.installation import ByHand, adding, shown
+from ..system.installation import ByHand, adding, by_hand, outdated, shown
 
 if TYPE_CHECKING:
     from ..engines.registry import Sdk
 
+_STARTED_OVER = "RAE_STARTED_OVER"
 _THERE = "import importlib.util, sys; sys.exit(getattr(importlib.util.find_spec(sys.argv[1]), 'origin', None) is None)"
 
 
@@ -35,14 +38,18 @@ def make_ready(*, ask: bool, install: bool = True) -> None:
             return _choose()  # even with Claude's package there: an older rae came with it
     name = config.get("sdk")
     sdk = SDKS.get(name) if isinstance(name, str) else None
-    if not install or (sdk.installed if sdk else name):
+    if not install or (name and sdk is None):
+        return
+    if sdk is not None and sdk.installed:
+        if sdk.name == "claude" and outdated(sdk.name, str(sdk.package)):
+            _install(sdk)  # the run goes on with the old one when that fails
         return
     if not ask:
         if sdk is not None and sdk.name == "claude":
             _install(sdk)
         return
     with contextlib.suppress(KeyboardInterrupt):
-        if sdk is not None and (sdk.name == "claude" or _agreed(sdk)) and _install(sdk):
+        if sdk is not None and (sdk.name == "claude" or _by_hand(sdk) or _agreed(sdk)) and _install(sdk):
             return
     _choose()
 
@@ -60,6 +67,10 @@ def _choose() -> None:
 
     while True:
         sdk = _pick()
+        if not sdk.installed and (todo := _by_hand(sdk)):
+            context.config_manager.set("sdk", sdk.name)
+            click.echo(f"{sdk.name} needs {sdk.package}, {sdk.brings}. {todo[0].upper()}{todo[1:]}", err=True)
+            sys.exit(1)
         if sdk.installed or _agreed(sdk):
             context.config_manager.set("sdk", sdk.name)
             with contextlib.suppress(KeyboardInterrupt):
@@ -75,7 +86,7 @@ def _pick() -> Sdk:
     width = max(map(len, SDKS))
     choices = []
     for sdk in SDKS.values():
-        notes = [sdk.label, *(["not installed yet"] if not sdk.installed else []), *(["manual mode only"] if sdk.agent is None else [])]
+        notes = [sdk.label, *(["not installed yet"] if not sdk.installed else []), *(["for captures you make yourself"] if sdk.agent is None else [])]
         choices.append(questionary.Choice(title=f"{sdk.name:<{width}}  {' · '.join(notes)}", value=sdk.name))
     answer = questionary.select("Which agent should rae work with?", choices, instruction="(/settings changes it later)", qmark="").ask()
     if answer is None:
@@ -96,32 +107,49 @@ def _leave() -> NoReturn:
     sys.exit(130)
 
 
+def _by_hand(sdk: Sdk) -> str | None:
+    return by_hand(sdk.name, str(sdk.package))
+
+
 def _install(sdk: Sdk) -> bool:
     """Installs the agent's package, then starts this command over with it. False when it could not.
 
     Only stderr is written to: a script reads stdout.
     """
-    click.echo(f"{sdk.name} needs {sdk.package}, which is not installed", err=True)
-    try:
-        command = adding(sdk.name, str(sdk.package))
-    except ByHand as e:
-        click.echo(f"error: {e}", err=True)
+    from ..system.processes import held_lock
+
+    old = sdk.installed
+    click.echo(f"{sdk.name} needs " + (f"a newer {sdk.package}" if old else f"{sdk.package}, which is not installed"), err=True)
+    if os.environ.pop(_STARTED_OVER, None) == sdk.name:
+        click.echo("error: its installation did not change that", err=True)
         return False
-    click.echo(f"$ {shown(command)}", err=True)
-    try:
-        code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=2).returncode
-    except OSError as e:
-        click.echo(f"error: the installation did not start: {e}", err=True)
-        return False
-    if code or subprocess.run([sys.executable, "-P", "-c", _THERE, sdk.module]).returncode:
-        click.echo(f"error: {sdk.package} is not installed: {shown(command[:1])} exited with code {code}", err=True)
-        return False
-    _start_over()
+    # Scripts started together after an update all find it missing: one installs it for the others.
+    with held_lock(Path(sys.prefix) / ".rae-install.lock", wait=900):
+        importlib.invalidate_caches()
+        if not sdk.installed or (old and outdated(sdk.name, str(sdk.package))):
+            try:
+                _add(sdk)
+            except ByHand as e:
+                click.echo(f"error: {e}", err=True)
+                return False
+            except OSError as e:
+                click.echo(f"error: the installation did not start: {e}", err=True)
+                return False
+        _start_over(sdk.name)
     return True
 
 
-def _start_over() -> None:
+def _add(sdk: Sdk) -> None:
+    command = adding(sdk.name, str(sdk.package))
+    click.echo(f"$ {shown(command)}", err=True)
+    code = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=2).returncode
+    if code or subprocess.run([sys.executable, "-P", "-c", _THERE, sdk.module], stdin=subprocess.DEVNULL, capture_output=True).returncode:
+        raise ByHand(f"{sdk.package} is not installed: {shown(command[:1])} exited with code {code}")
+
+
+def _start_over(name: str) -> None:
     """The installer may have changed files of rae itself: none of them is mixed with those already loaded."""
+    os.environ[_STARTED_OVER] = name
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
