@@ -79,7 +79,7 @@ def test_report_reads_bom_marked_windows_json(tmp_path, encoding):
 @pytest.mark.parametrize(
     "content", [b'{\x00"\x00x\x00"\x00:\x001\x00}\x00', b"\xff\xfe\x00", b"\xfe\xff\x00", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"]
 )
-def test_report_does_not_guess_or_accept_invalid_utf16(tmp_path, content):
+def test_report_does_not_guess_or_accept_invalid_bom_encodings(tmp_path, content):
     path = tmp_path / "report.json"
     path.write_bytes(content)
     report, warnings = read_report(path, tmp_path)
