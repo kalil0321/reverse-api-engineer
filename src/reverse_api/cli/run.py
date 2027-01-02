@@ -251,15 +251,15 @@ def _run_script_machine_payload(
 
         result = run_client()
 
-        stderr = result.stderr or ""
-        if result.returncode != 0 and "ModuleNotFoundError: No module named" in stderr:
+        installed: set[str] = set()
+        while result.returncode != 0 and "ModuleNotFoundError: No module named" in (stderr := result.stderr or ""):
             missing = missing_module(stderr)
-            if missing:
-                package = package_name(missing)
+            if missing and (package := package_name(missing)) not in installed:
                 emit_event("dependency_missing", run_id=run_id, package=package)
                 if auto_install:
                     emit_event("dependency_install_started", run_id=run_id, package=package)
                     venv.install(package, step="dependency")
+                    installed.add(package)
                     emit_event("dependency_install_completed", run_id=run_id, package=package)
                     emit_event("process_retried", run_id=run_id, script_path=str(script))
                     result = run_client()
@@ -276,7 +276,7 @@ def _run_script_machine_payload(
                         error=f"missing dependency: {package}",
                         error_kind_hint="engine_failure",
                     )
-            elif auto_install:
+            elif not missing and auto_install:
                 # Keep the refusal observable instead of falling through to a
                 # generic script-exit error
                 return _build_run_payload(
@@ -291,6 +291,8 @@ def _run_script_machine_payload(
                     error="refusing to auto-install: no safe package name could be extracted from the ModuleNotFoundError output",
                     error_kind_hint="engine_failure",
                 )
+            else:
+                break  # nothing to install, or the installed package does not provide the module
 
         return _build_run_payload(
             identifier=identifier,
@@ -471,37 +473,38 @@ def run(
     launch_env = client_env()
     returncode, stderr = _run_showing_stderr(cmd, script.parent, launch_env)
 
-    if returncode != 0:
-        if "ModuleNotFoundError: No module named" in stderr:
-            missing = missing_module(stderr)
-            if missing:
-                package = package_name(missing)
-                console.print(f"[yellow]Missing dependency: {package}[/yellow]")
+    installed: set[str] = set()
+    while returncode != 0 and "ModuleNotFoundError: No module named" in stderr:
+        missing = missing_module(stderr)
+        if missing is None or (package := package_name(missing)) in installed:
+            break
+        console.print(f"[yellow]Missing dependency: {package}[/yellow]")
 
-                if auto_install:
-                    install = True
-                elif no_interactive:
-                    install = False
-                else:
-                    import questionary
+        if auto_install:
+            install = True
+        elif no_interactive:
+            install = False
+        else:
+            import questionary
 
-                    install = questionary.confirm(
-                        f"Install '{package}' and retry?", default=True
-                    ).ask()
-                if install:
-                    try:
-                        venv.install(package, step="dependency", capture=False)
-                    except TimeoutError as e:
-                        raise click.ClickException(str(e)) from None
-                    except InstallError as e:
-                        if e.error_kind != "engine_failure":  # the installer could not start
-                            raise click.ClickException(f"could not install '{package}': {e}") from None
-                        raise click.ClickException(
-                            f"could not install '{package}': {e}. Its package may have another name than the module. "
-                            f"Install it yourself with: {venv.pip} install <package>"
-                        ) from None
-                    console.print(f"Installed [green]{package}[/green]. Retrying...")
-                    retry_result = subprocess.run(cmd, cwd=str(script.parent), env=launch_env)
-                    raise SystemExit(retry_result.returncode)
+            install = questionary.confirm(
+                f"Install '{package}' and retry?", default=True
+            ).ask()
+        if not install:
+            break
+        try:
+            venv.install(package, step="dependency", capture=False)
+        except TimeoutError as e:
+            raise click.ClickException(str(e)) from None
+        except InstallError as e:
+            if e.error_kind != "engine_failure":  # the installer could not start
+                raise click.ClickException(f"could not install '{package}': {e}") from None
+            raise click.ClickException(
+                f"could not install '{package}': {e}. Its package may have another name than the module. "
+                f"Install it yourself with: {venv.pip} install <package>"
+            ) from None
+        installed.add(package)
+        console.print(f"Installed [green]{package}[/green]. Retrying...")
+        returncode, stderr = _run_showing_stderr(cmd, script.parent, launch_env)
 
     raise SystemExit(returncode)

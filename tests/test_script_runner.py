@@ -574,6 +574,35 @@ def test_auto_install_installs_the_package_that_provides_the_module(tmp_path, mo
         assert f"Installed {package}" in result.output
 
 
+@pytest.mark.parametrize("flags", [["--json-stream"], ["--no-interactive"]], ids=["json", "terminal"])
+@pytest.mark.parametrize("found", [True, False], ids=["each package has its module", "the last package does not"])
+def test_auto_install_goes_on_until_no_new_package_is_missing(tmp_path, monkeypatch, flags, found):
+    needed = {"yaml": "PyYAML", "bs4": "beautifulsoup4", "slugify": "python-slugify"}
+    installs: list[str] = []
+    runs = 0
+
+    def run_client(cmd, **kwargs):
+        nonlocal runs
+        if "pip" in Path(cmd[0]).name:
+            installs.append(cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        runs += 1
+        missing = [module for module, package in needed.items() if package not in installs or (module == "slugify" and not found)]
+        if not missing:
+            return subprocess.CompletedProcess(cmd, 0, b"jobs\n", b"")
+        stderr = f"ModuleNotFoundError: No module named '{missing[0]}'"
+        return failed_client(stderr, kwargs) if "stderr" in kwargs else subprocess.CompletedProcess(cmd, 1, b"", stderr.encode())
+
+    result, events = run_json(tmp_path, monkeypatch, [*flags, "--auto-install"], run_client=run_client)
+
+    assert result.exit_code == (0 if found else 1), result.output
+    assert installs == list(needed.values())
+    assert runs == 4
+    if events:
+        assert [e["package"] for e in events if e["event"] == "dependency_install_completed"] == installs
+        assert events[-1]["status"] == ("ok" if found else "error")
+
+
 def test_a_missing_dependency_is_reported_by_its_package(tmp_path, monkeypatch):
     def run_client(cmd, **kwargs):
         return subprocess.CompletedProcess(cmd, 1, b"", b"ModuleNotFoundError: No module named 'jwt'")
