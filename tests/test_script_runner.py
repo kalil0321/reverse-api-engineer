@@ -545,6 +545,78 @@ def test_rae_run_hands_the_client_the_filtered_environment(tmp_path, monkeypatch
     assert seen and all("ANTHROPIC_API_KEY" not in env and "PATH" in env for env in seen)
 
 
+def _install_tsx(folder: Path) -> None:
+    (folder / "node_modules" / "tsx" / "dist").mkdir(parents=True)
+    (folder / "node_modules" / "tsx" / "dist" / "cli.mjs").write_text("")
+
+
+def _bin_folders(folder: Path) -> list[str]:
+    return [str(parent / "node_modules" / ".bin") for parent in (folder, *folder.parents)]
+
+
+def test_a_typescript_client_with_its_own_tsx_gets_the_path_npx_gives(tmp_path, monkeypatch):
+    from reverse_api.runs.scripts import client_env
+
+    folder = tmp_path.resolve() / "client"
+    _install_tsx(folder)
+    monkeypatch.setenv("PATH", os.pathsep.join(["first", "second"]))
+    monkeypatch.chdir(tmp_path)
+
+    expected = os.pathsep.join([*_bin_folders(folder), "first", "second"])
+    assert client_env(folder / "api_client.ts")["PATH"] == expected
+    assert client_env(Path("client/api_client.ts"))["PATH"] == expected  # a relative output_dir
+
+
+def test_other_clients_keep_their_path(tmp_path):
+    from reverse_api.runs.scripts import client_env
+
+    _install_tsx(tmp_path / "with_tsx")
+    for script in ("without_tsx/api_client.ts", "with_tsx/api_client.js", "with_tsx/api_client.py"):
+        assert client_env(tmp_path / script) == client_env()
+
+
+def test_a_typescript_client_without_a_path_keeps_the_default_one(tmp_path, monkeypatch):
+    from reverse_api.runs.scripts import client_env
+
+    folder = tmp_path.resolve()
+    _install_tsx(folder)
+    monkeypatch.delenv("PATH", raising=False)
+
+    assert client_env(folder / "api_client.ts")["PATH"] == os.pathsep.join([*_bin_folders(folder), os.defpath])
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["run", "run1", "--no-interactive"], ["run", "run1", "--json"], ["check", "run1", "--json"]],
+    ids=["run", "json", "check"],
+)
+def test_a_typescript_client_started_without_npx_can_find_its_programs_by_name(tmp_path, monkeypatch, args):
+    from click.testing import CliRunner
+
+    from reverse_api.cli import commands as cli
+    from reverse_api.runs.session import SessionManager
+
+    folder = tmp_path.resolve() / "scripts" / "run1"
+    _install_tsx(folder)
+    (folder / "api_client.ts").write_text("")
+    history = SessionManager(tmp_path / "history.json")
+    history.add_run("run1", "the jobs api", paths={"script_path": str(folder / "api_client.ts")})
+    monkeypatch.setattr(context, "session_manager", history)
+    monkeypatch.setattr(context.config_manager, "get", lambda key, default=None: str(tmp_path) if key == "output_dir" else default)
+    monkeypatch.setattr("shutil.which", lambda name, *a, **kw: name)
+    seen: list[str] = []
+
+    def run_client(cmd, *_, **kwargs):
+        seen.append(kwargs["env"]["PATH"])
+        return subprocess.CompletedProcess(cmd, 0, b"[1]", b"")
+
+    with patch("subprocess.run", side_effect=run_client), patch("reverse_api.system.processes.run_within", side_effect=run_client):
+        result = CliRunner().invoke(cli.main, args)
+
+    assert result.exit_code == 0, result.output
+    assert len(seen) == 1 and seen[0].split(os.pathsep)[: len(_bin_folders(folder))] == _bin_folders(folder)
+
+
 @pytest.mark.parametrize(
     ("module", "package"),
     [("jwt", "PyJWT"), ("Crypto.Cipher", "pycryptodome"), ("yaml", "PyYAML"), ("websocket", "websocket-client"), ("httpx", "httpx")]

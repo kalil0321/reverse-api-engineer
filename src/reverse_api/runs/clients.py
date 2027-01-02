@@ -165,6 +165,12 @@ def discover_scripts(run_id: str, output_dir: str | None = None, run_metadata: d
     return sorted(scripts, key=lambda p: p.name)
 
 
+def installed_tsx(folder: Path) -> Path | None:
+    """The tsx installed in a client's folder, if there is one."""
+    tsx = folder / "node_modules" / "tsx" / "dist" / "cli.mjs"
+    return tsx if tsx.is_file() else None
+
+
 def build_script_commands(script: Path, script_args: tuple[str, ...] = ()) -> tuple[list[list[str]], str]:
     """The commands that run a client not written in Python, in order, and the program they need on PATH.
 
@@ -181,8 +187,7 @@ def build_script_commands(script: Path, script_args: tuple[str, ...] = ()) -> tu
         return [["node", str(script), *script_args]], "node"
     if suffix == ".ts":
         # npx can take longer to start than the client takes to run
-        tsx = d / "node_modules" / "tsx" / "dist" / "cli.mjs"
-        if tsx.is_file():
+        if tsx := installed_tsx(d):
             return [["node", str(tsx), str(script), *script_args]], "node"
         return [["npx", "tsx", str(script), *script_args]], "npx"
     if suffix == ".go":
