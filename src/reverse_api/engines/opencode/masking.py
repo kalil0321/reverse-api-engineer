@@ -83,7 +83,9 @@ class _Answers(socketserver.ThreadingTCPServer):
         original, prefix = None, b""
         try:
             info = path.lstat()
-            if _allowed(path, info) and identity == [str(info.st_dev), str(info.st_ino)]:
+            # On Windows, Node gives the low 32 bits of the volume's id, and Python from 3.12 on gives all 64.
+            devices = {info.st_dev, info.st_dev & 0xFFFFFFFF} if os.name == "nt" else {info.st_dev}
+            if _allowed(path, info) and identity in [[str(device), str(info.st_ino)] for device in devices]:
                 with path.open("rb") as file:
                     if os.path.samestat(info, os.fstat(file.fileno())):
                         prefix = hashlib.sha256(file.read(info.st_size)).digest()
