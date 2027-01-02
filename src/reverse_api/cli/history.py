@@ -333,7 +333,10 @@ def show_run(
         if os.path.exists(recording):
             try:
                 har_data = json.loads(recording.read_text(encoding="utf-8-sig"))
-                har_entries = len(har_data.get("log", {}).get("entries", []))
+                log = har_data.get("log") if isinstance(har_data, dict) else None
+                entries = log.get("entries") if isinstance(log, dict) else None
+                if isinstance(entries, list):
+                    har_entries = len(entries)
             except Exception:
                 pass
     details["har_entries"] = har_entries
