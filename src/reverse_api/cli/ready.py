@@ -15,7 +15,7 @@ from ..system.installation import ByHand, adding, shown
 if TYPE_CHECKING:
     from ..engines.registry import Sdk
 
-_THERE = "import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)"
+_THERE = "import importlib.util, sys; sys.exit(getattr(importlib.util.find_spec(sys.argv[1]), 'origin', None) is None)"
 
 
 def make_ready(*, ask: bool, install: bool = True) -> None:
@@ -28,8 +28,11 @@ def make_ready(*, ask: bool, install: bool = True) -> None:
     from ..runs import context
 
     config = context.config_manager
-    if not config.get("sdk") and _ran_on_claude():
-        config.config["sdk"] = "claude"
+    if "sdk" not in config.in_file:
+        if _ran_on_claude():
+            config.config["sdk"] = "claude"
+        elif ask and install:
+            return _choose()  # even with Claude's package there: an older rae came with it
     name = config.get("sdk")
     sdk = SDKS.get(name) if isinstance(name, str) else None
     if not install or (sdk.installed if sdk else name):
@@ -39,7 +42,7 @@ def make_ready(*, ask: bool, install: bool = True) -> None:
             _install(sdk)
         return
     with contextlib.suppress(KeyboardInterrupt):
-        if sdk is not None and _install(sdk):
+        if sdk is not None and (sdk.name == "claude" or _agreed(sdk)) and _install(sdk):
             return
     _choose()
 
@@ -48,7 +51,8 @@ def _ran_on_claude() -> bool:
     from ..runs import context
     from ..runs.session import run_sdk
 
-    return any(run_sdk(run) == "claude" for run in context.session_manager.history)
+    # A session without an SDK dates from when Claude was the only one.
+    return any((run_sdk(run) or (run.get("sdk_session") and "claude")) == "claude" for run in context.session_manager.history)
 
 
 def _choose() -> None:

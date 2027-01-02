@@ -79,6 +79,30 @@ def test_a_package_is_installed_only_after_a_yes(rae):
     assert "claude-agent-sdk, from Anthropic, with a copy of Claude Code" in rae.asked[1]
 
 
+def test_claude_left_by_an_older_rae_is_not_a_choice(rae):
+    rae.there.add("claude_agent_sdk")
+    context.config_manager.load()
+    rae.answers = ["opencode"]
+    ready.make_ready(ask=True)
+    assert (saved(), rae.added, len(rae.asked)) == ("opencode", [], 1)
+
+
+def test_a_script_takes_claude_where_its_package_is(rae):
+    rae.there.add("claude_agent_sdk")
+    context.config_manager.load()
+    ready.make_ready(ask=False)
+    assert (context.config_manager.get("sdk"), rae.added, rae.asked) == ("claude", [], [])
+
+
+@pytest.mark.parametrize("agreed", [True, False])
+def test_an_agent_picked_in_the_settings_is_installed_after_a_yes(rae, agreed):
+    context.config_manager.set("sdk", "codex")
+    rae.answers = [agreed, "opencode"]
+    ready.make_ready(ask=True)
+    assert rae.added == (["reverse-api-engineer[codex]"] if agreed else [])
+    assert saved() == ("codex" if agreed else "opencode")
+
+
 @pytest.mark.parametrize("answers", [[None], ["claude", None]])
 def test_leaving_the_question_leaves_rae_and_saves_nothing(rae, answers):
     rae.answers = answers
@@ -88,12 +112,13 @@ def test_leaving_the_question_leaves_rae_and_saves_nothing(rae, answers):
 
 
 @pytest.mark.parametrize("ask", [True, False])
-@pytest.mark.parametrize("known_by", ["setting", "history"])
+@pytest.mark.parametrize("known_by", ["setting", "history", "old history"])
 def test_claude_comes_back_without_a_question_where_it_was_in_use(rae, ask, known_by):
     if known_by == "setting":
         context.config_manager.set("sdk", "claude")
     else:
-        context.session_manager.history = [{"run_id": "b"}, CLAUDE_RUN]
+        old = {"run_id": "aaaaaaaaaaaa", "sdk_session": {"id": "x"}}
+        context.session_manager.history = [{"run_id": "b"}, CLAUDE_RUN if known_by == "history" else old]
     ready.make_ready(ask=ask)
     assert (rae.asked, rae.added, rae.restarts) == ([], ["reverse-api-engineer[claude]"], 1)
     ready.make_ready(ask=ask)
@@ -177,6 +202,12 @@ def test_a_dry_run_says_what_is_missing_and_how_to_add_it(rae):
     assert [check["name"] for check in errors] == ["sdk:claude"]
     assert "claude needs claude-agent-sdk, which is not installed; " in errors[0]["message"]
     assert rae.added == []
+
+
+@pytest.mark.parametrize("extra", [[], ["--effort", "minimal"]])
+def test_a_dry_run_without_an_agent_names_no_model(rae, extra):
+    said = json.loads(CliRunner().invoke(main, ["agent", "-p", "p", "--dry-run", "--headless", *extra]).stdout)
+    assert "no agent is chosen yet" in said["error"] and not said["would_run"]["model"]
 
 
 def test_the_settings_say_when_an_agent_is_still_to_install(rae, monkeypatch):

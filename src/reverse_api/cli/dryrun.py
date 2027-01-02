@@ -199,7 +199,7 @@ def build_dry_run_payload(
     # has its own model config key, so picking `claude_code_model` for an
     # opencode/copilot session would misreport what would actually run.
     # None: the SDK picks its default (Codex without codex_model).
-    resolved_model = model or default_model_for_configured_sdk(sdk) or None
+    resolved_model = model or (sdk and default_model_for_configured_sdk(sdk)) or None
 
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,

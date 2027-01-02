@@ -21,7 +21,7 @@ rae calls a model through the SDK selected in its config:
 | `agy` | The Antigravity CLI's own sign-in (`agy login`) |
 | `antigravity` | `GEMINI_API_KEY`; install with `uv tool install "reverse-api-engineer[antigravity]"` |
 
-No agent is chosen on a new install: the user picks one by running `reverse-api-engineer` in a terminal. With the `claude` extra installed, `claude` is used without asking.
+No agent is chosen on a new install: the user picks one by running `reverse-api-engineer` in a terminal. A script uses `claude` when its extra is installed, and stops with an error otherwise.
 
 `agent --dry-run` reports which of these it can see. A missing env var is a warning, not an error, because some SDKs find credentials on their own.
 

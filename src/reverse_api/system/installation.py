@@ -39,7 +39,7 @@ def updating() -> list[str]:
         # Reinstalling the package also makes uv ask PyPI again: its cache can miss a release for ten minutes.
         command = ["uv", "tool", "upgrade", PACKAGE, "--reinstall-package", PACKAGE]
     elif (prefix / "pipx_metadata.json").is_file():
-        command = ["pipx", "upgrade", prefix.name]
+        command = ["pipx", "upgrade", "--include-injected", prefix.name]
     elif _of_uvx(prefix):
         raise ByHand(f"uvx started this rae without installing it: run `uvx {PACKAGE}@latest`")
     else:
@@ -49,10 +49,10 @@ def updating() -> list[str]:
 
 def adding(extra: str, package: str) -> list[str]:
     """The command that adds an extra, which brings ``package``, to this rae and keeps those it has."""
-    distribution, prefix = _from_pypi(f"add its {extra} extra there, in a checkout with `uv sync --extra {extra}`"), Path(sys.prefix)
+    distribution, prefix = _from_pypi(f"add its {extra} extra there, in a checkout with `uv sync --inexact --extra {extra}`"), Path(sys.prefix)
     wanted = f"{PACKAGE}[{extra}]"
     if (receipt := prefix / "uv-receipt.toml").is_file():
-        command = _uv_tool_install(tomllib.loads(receipt.read_text(encoding="utf-8")).get("tool", {}), extra)
+        command = _uv_tool_install(receipt, extra)
     elif (prefix / "pipx_metadata.json").is_file():
         command = ["pipx", "inject", prefix.name, next(one for one in _requirements()[extra] if one.startswith(package))]
     elif _of_uvx(prefix):
@@ -70,7 +70,8 @@ def how_to_add(extra: str, package: str) -> str:
 
 
 def shown(command: list[str]) -> str:
-    return shlex.join([Path(command[0]).name, *command[1:]])
+    """The command to read or copy: an installer by its name, but this very Python by its path."""
+    return shlex.join([command[0] if command[0] == sys.executable else Path(command[0]).name, *command[1:]])
 
 
 def version_of(name: str) -> str | None:
@@ -98,11 +99,12 @@ def _with_pip(distribution: metadata.Distribution, purpose: str, *arguments: str
     raise ByHand(f"{purpose} with the tool that manages {sys.prefix}, for example `{by_uv}`")
 
 
-def _uv_tool_install(tool: dict[str, Any], extra: str) -> list[str]:
+def _uv_tool_install(receipt: Path, extra: str) -> list[str]:
     """Installing again, since uv adds nothing to a tool. It forgets what the command does not repeat."""
     command: list[str] = []
-    commands_from = {entry.get("from") for entry in tool.get("entrypoints", [])}
     try:
+        tool = tomllib.loads(receipt.read_text(encoding="utf-8"))["tool"]
+        commands_from = {entry.get("from") for entry in tool.get("entrypoints", [])}
         for one in tool["requirements"]:
             name, own = one["name"], one["name"] == PACKAGE
             extras = sorted({*one.get("extras", []), *([extra] if own else [])})
@@ -113,7 +115,7 @@ def _uv_tool_install(tool: dict[str, Any], extra: str) -> list[str]:
         command += _uv_options(tool.get("options", {}))
         if others := set(tool) - {"requirements", "entrypoints", "options", "python"}:
             raise ValueError(f"unknown {others}")
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, OSError, TypeError, ValueError):
         plain = shlex.join(["uv", "tool", "install", f"{PACKAGE}[{extra}]"])
         raise ByHand(f"this rae was installed with options of its own: run `{plain}` with them again") from None
     return ["uv", "tool", "install", *command, *(["--python", str(tool["python"])] if "python" in tool else [])]
@@ -127,7 +129,8 @@ def _uv_options(options: dict[str, Any]) -> list[str]:
             flags.append(f"--{key}")
         elif key == "index":
             for one in value:
-                if one.get("explicit") or one.get("format", "simple") != "simple" or one.get("authenticate", "auto") != "auto":
+                usual = {"explicit": False, "format": "simple", "authenticate": "auto"}
+                if any(one[key] != usual.get(key) for key in set(one) - {"name", "url", "default"}):
                     raise ValueError("an index the command line cannot describe")
                 flags += ["--default-index" if one.get("default") else "--index", f"{one['name']}={one['url']}" if "name" in one else one["url"]]
         elif key == "exclude-newer-span":
@@ -143,7 +146,9 @@ def _uv_options(options: dict[str, Any]) -> list[str]:
 
 def _runnable(command: list[str]) -> list[str]:
     if sys.platform == "win32":
-        raise ByHand(f"Windows does not let a running program be replaced: run `{subprocess.list2cmdline(command)}`")
+        # cmd takes a bare > for a file to write to.
+        typed = " ".join(f'"{one}"' if "<" in one or ">" in one else subprocess.list2cmdline([one]) for one in command)
+        raise ByHand(f"Windows does not let a running program be replaced: run `{typed}`")
     found = command[0] if command[0] == sys.executable else trusted_which(command[0])
     if found is None:
         raise ByHand(f"{command[0]} installed this rae but is not on your PATH: run `{shlex.join(command)}` once it is")

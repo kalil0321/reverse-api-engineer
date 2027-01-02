@@ -97,7 +97,8 @@ class Preferences:
         if key in ("claude_code_model", "sdk"):
             self.session.menus.fit_effort()
         if key == "sdk" and not (chosen := sdk_for(value)).installed:
-            self.session.view.notice(f"{chosen.name} needs {chosen.package}, {chosen.brings} · rae installs it the next time it opens")
+            then = "installs it" if chosen.name == "claude" else "asks to install it"
+            self.session.view.notice(f"{chosen.name} needs {chosen.package}, {chosen.brings} · rae {then} the next time it opens")
         if key == "agent_provider" and value in settings.NOTES:
             self.session.view.notice(settings.NOTES[value])
 

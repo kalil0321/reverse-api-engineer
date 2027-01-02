@@ -82,7 +82,9 @@ def choose_effort(level: str | None, model: str | None, *, isolated: bool) -> st
         return None
     if isolated:
         return "--effort does not work with an isolated run, whose local model has no effort setting"
-    sdk = sdk_for(context.config_manager.get("sdk", "claude")).name
+    if not (chosen := context.config_manager.get("sdk")):
+        return None  # the run says that no agent is chosen
+    sdk = sdk_for(chosen).name
     refused = effort.refusal(sdk, model or default_model_for_configured_sdk(), level)
     if refused is None:
         effort.choose(sdk, level)

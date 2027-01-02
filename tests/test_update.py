@@ -59,7 +59,7 @@ def test_both_names_start_the_same_command():
     ("receipt", "command"),
     [
         ("uv-receipt.toml", ["/bin/uv", "tool", "upgrade", "reverse-api-engineer", "--reinstall-package", "reverse-api-engineer"]),
-        ("pipx_metadata.json", ["/bin/pipx", "upgrade", "reverse-api-engineer@work"]),
+        ("pipx_metadata.json", ["/bin/pipx", "upgrade", "--include-injected", "reverse-api-engineer@work"]),
         (None, [sys.executable, "-P", "-m", "pip", "install", "--upgrade", "reverse-api-engineer"]),
     ],
 )
@@ -207,7 +207,10 @@ class TestAdding:
             'requirements = [{ name = "reverse-api-engineer" }, { name = "six", git = "https://a.example" }]',
             'requirements = [{ name = "reverse-api-engineer" }]\n[tool.options]\nno-build = false',
             'requirements = [{ name = "reverse-api-engineer" }]\n[tool.options]\nindex = [{ url = "https://a.example", explicit = true }]',
+            'requirements = [{ name = "reverse-api-engineer" }]\n[tool.options]\n'
+            'index = [{ url = "https://a.example", ignore-error-codes = [403] }]',
             "requirements = 3",
+            "cut = ",
         ],
     )
     def test_what_rae_cannot_repeat_is_left_to_the_user(self, rae, tmp_path, receipt):
@@ -222,9 +225,18 @@ class TestAdding:
     def test_pip(self, rae):
         assert installation.adding("claude", "claude-agent-sdk") == [sys.executable, "-P", "-m", "pip", "install", "reverse-api-engineer[claude]"]
 
+    def test_a_command_to_copy_names_this_python(self, rae):
+        assert installation.how_to_add("claude", "claude-agent-sdk").startswith(f"run `{sys.executable} -P -m pip install ")
+
+    def test_windows_does_not_take_a_version_for_a_file(self, rae, monkeypatch, tmp_path):
+        rae.requires = self.REQUIRES
+        (tmp_path / "pipx_metadata.json").touch()
+        monkeypatch.setattr(sys, "platform", "win32")
+        assert f'run `pipx inject {tmp_path.name} "claude-agent-sdk>=0.2"`' in installation.how_to_add("claude", "claude-agent-sdk")
+
     def test_by_hand(self, rae, monkeypatch, tmp_path):
         rae.direct_url = '{"url": "file:///src"}'
-        assert "uv sync --extra claude" in installation.how_to_add("claude", "claude-agent-sdk")
+        assert "uv sync --inexact --extra claude" in installation.how_to_add("claude", "claude-agent-sdk")
         rae.direct_url = None
         monkeypatch.setattr(sys, "prefix", str(tmp_path / "archive-v0" / "abc"))
         assert "run `uvx --from 'reverse-api-engineer[claude]' reverse-api-engineer`" in installation.how_to_add("claude", "claude-agent-sdk")
