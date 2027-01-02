@@ -180,6 +180,10 @@ def build_script_commands(script: Path, script_args: tuple[str, ...] = ()) -> tu
     if suffix == ".js":
         return [["node", str(script), *script_args]], "node"
     if suffix == ".ts":
+        # npx can take longer to start than the client takes to run
+        tsx = d / "node_modules" / "tsx" / "dist" / "cli.mjs"
+        if tsx.is_file():
+            return [["node", str(tsx), str(script), *script_args]], "node"
         return [["npx", "tsx", str(script), *script_args]], "npx"
     if suffix == ".go":
         return [["go", "run", str(script), *script_args]], "go"
