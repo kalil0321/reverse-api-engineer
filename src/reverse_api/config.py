@@ -14,6 +14,7 @@ from typing import Any
 from . import inputs
 from .engines import effort
 from .system.files import move_over
+from .system.installation import importable
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 DEFAULT_OPENCODE_PROVIDER = "opencode"
@@ -182,7 +183,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "generate_cli": False,  # also write a CLI over the client
     "generate_mcp": False,  # also write an MCP server over the client
     "generate_receipt": True,  # end the client's README with a section on permission and limits
-    "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
+    # "" when none is chosen: the session asks the first time, unless Claude's package is installed.
+    "sdk": "",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
 }
 
 
@@ -225,7 +227,8 @@ class ConfigManager:
     def load(self) -> None:
         """Load configuration from disk."""
         self.isolation_unknown = None
-        self.config = copy.deepcopy(DEFAULT_CONFIG) | {key: self.config[key] for key in self._session_only}
+        chosen = {"sdk": "claude"} if importable("claude_agent_sdk") else {}  # its extra was asked for at the installation
+        self.config = copy.deepcopy(DEFAULT_CONFIG) | chosen | {key: self.config[key] for key in self._session_only}
         path = self.config_path
         if path.exists() or path.is_symlink():
             try:

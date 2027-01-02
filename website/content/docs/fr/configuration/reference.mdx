@@ -30,7 +30,7 @@ Avant de démarrer, rae vérifie les paramètres utilisés, l’URL et le dossie
 
 | Clé | Par défaut | Effet |
 | --- | --- | --- |
-| `sdk` | `"claude"` | Choisissez un [backend](/docs/configuration/sdks) parmi `claude`, `codex`, `copilot`, `cursor`, `opencode`, `hermes`, `agy` et `antigravity`. |
+| `sdk` | `""` | Votre [agent](/docs/configuration/sdks). Si le réglage est vide, rae vous le demande au premier lancement, ou prend Claude si son paquet est installé. Valeurs possibles : `claude`, `codex`, `copilot`, `cursor`, `opencode`, `hermes`, `agy` et `antigravity`. |
 | `agent_provider` | `"chrome-mcp"` | Choisissez le [navigateur de l’agent](/docs/configuration/agent). Les autres choix sont `auto` et `agent-browser`. |
 | `chrome_browser_url` | `null` | Laissez ce champ vide pour la connexion automatique en local ou indiquez une adresse DevTools pour utiliser Chrome avec une fenêtre visible. |
 | `manual_browser` | `null` | rae demande quel [profil utiliser en mode manuel](/docs/modes/manual). Le choix `rae` ouvre un profil distinct et `mine` ouvre une nouvelle fenêtre de votre Chrome. |

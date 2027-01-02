@@ -11,7 +11,6 @@ import re
 import sys
 import urllib.parse
 from collections.abc import Iterator
-from importlib.util import find_spec
 from itertools import chain
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -27,7 +26,6 @@ CHOICES = {
     "manual_browser": ("rae", "mine"),
     **{setting: effort.LEVELS[sdk] for sdk, setting in effort.SETTINGS.items()},
 }
-WITHOUT_CLAUDE = "https://reverseapi.dev/docs/installation#without-claude"
 _ADDRESSES = {"opencode_base_url": "OPENCODE_BASE_URL", "ollama_base_url": "RAE_OLLAMA_BASE_URL"}
 """With the variable that comes before each."""
 _SECONDS = {"opencode_silence_limit": "RAE_OPENCODE_SILENCE_LIMIT", "copilot_silence_limit": "RAE_COPILOT_SILENCE_LIMIT"}
@@ -165,6 +163,21 @@ def language_refusal(language: Any) -> dict[str, Any] | None:
     return _refused(f"output_language {language!r} {problem}; fix it in config.json", "config_invalid") if problem else None
 
 
+def agent_refusal(sdk: str | None) -> dict[str, Any] | None:
+    """The error of a run whose agent is not chosen, or misses its package."""
+    from .engines.registry import SDKS
+    from .paths import get_config_path
+    from .system.installation import how_to_add
+
+    if sdk == "":
+        message = f"no agent is chosen yet: open rae in a terminal to pick one, or set sdk in {get_config_path()}"
+        return _refused(message, "config_invalid")
+    spec = SDKS.get(sdk or "")
+    if spec is None or spec.package is None or spec.installed:
+        return None
+    return _refused(f"{spec.name} needs {spec.package}, which is not installed; {how_to_add(spec.name, spec.package)}", "config_invalid")
+
+
 def refusal(
     config: Any,
     sdk: str | None,
@@ -192,9 +205,8 @@ def settings_refusal(
 ) -> dict[str, Any] | None:
     if refused := language_refusal(language):
         return refused
-    if sdk == "claude" and find_spec("claude_agent_sdk") is None:
-        missing = f"sdk claude needs claude-agent-sdk, which is not installed: choose another sdk in /settings, or see {WITHOUT_CLAUDE}"
-        return _refused(missing, "config_invalid")
+    if refused := agent_refusal(sdk):
+        return refused
     given = _given(config, sdk, model, resume) if sdk is not None else ()
     for key, name, value in chain([("agent_provider", "agent_provider", browser)], given):
         if problem := setting_problem(key, value):

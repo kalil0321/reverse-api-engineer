@@ -12,20 +12,20 @@ import pytest
 from click.testing import CliRunner
 
 from reverse_api.cli import main, update
+from reverse_api.system import installation
 
 
 @pytest.fixture
 def rae(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
     """rae 1.0.0 from PyPI in an environment of its own, whose installer brings `gets`; PyPI has 1.1.0."""
-    state = SimpleNamespace(version="1.0.0", gets="1.1.0", code=0, ran=[], direct_url=None, installer="pip\n", requires=[])
-    state.others = {update.CLAUDE_SDK}
+    state = SimpleNamespace(version="1.0.0", gets="1.1.0", code=0, ran=[], direct_url=None, installer="pip\n", requires=[], others=set())
 
     def version(name: str) -> str:
-        if name == update.PACKAGE and state.version:
+        if name == installation.PACKAGE and state.version:
             return state.version
         if name in state.others:
             return "1"
-        raise update.metadata.PackageNotFoundError(name)
+        raise installation.metadata.PackageNotFoundError(name)
 
     def run(command: list[str]) -> Any:
         state.ran.append(command)
@@ -34,12 +34,12 @@ def rae(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
 
     monkeypatch.setattr(update, "__version__", "1.0.0")
     monkeypatch.setattr(update, "latest_version", lambda timeout: "1.1.0")
-    monkeypatch.setattr(update.metadata, "version", version)
+    monkeypatch.setattr(installation.metadata, "version", version)
     files = {"direct_url.json": lambda: state.direct_url, "INSTALLER": lambda: state.installer}
-    monkeypatch.setattr(update.metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda name: files[name]()))
-    monkeypatch.setattr(update.metadata, "requires", lambda _: state.requires)
-    monkeypatch.setattr(update.importlib.util, "find_spec", lambda _: object())
-    monkeypatch.setattr(update, "trusted_which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(installation.metadata, "distribution", lambda _: SimpleNamespace(read_text=lambda name: files[name]()))
+    monkeypatch.setattr(installation.metadata, "requires", lambda _: state.requires)
+    monkeypatch.setattr(installation.importlib.util, "find_spec", lambda _: object())
+    monkeypatch.setattr(installation, "trusted_which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(update.subprocess, "run", run)
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -85,13 +85,6 @@ def test_pip_is_told_the_extras_in_use(rae):
     rae.others |= {"click", "openai-codex", "playwright"}
     assert call().exit_code == 0
     assert rae.ran[0][-1] == "reverse-api-engineer[codex]"
-
-
-def test_uv_updates_a_rae_it_installed_without_the_claude_sdk(rae, tmp_path):
-    rae.others.clear()
-    (tmp_path / "uv-receipt.toml").write_text('overrides = [{ name = "claude-agent-sdk", marker = "python_version < \'0\'" }]')
-    assert call().exit_code == 0
-    assert rae.ran[0][:3] == ["/bin/uv", "tool", "upgrade"]
 
 
 @pytest.mark.parametrize("latest", ["1.0.0", "0.9.0"])
@@ -162,17 +155,84 @@ class TestByHand:
 
     def test_an_installer_that_is_not_on_the_path(self, rae, monkeypatch, tmp_path):
         (tmp_path / "uv-receipt.toml").touch()
-        monkeypatch.setattr(update, "trusted_which", lambda _: None)
+        monkeypatch.setattr(installation, "trusted_which", lambda _: None)
         assert "not on your PATH: run `uv tool upgrade reverse-api-engineer" in self.refused(rae)
-
-    @pytest.mark.parametrize("receipt", [None, "uv-receipt.toml", "pipx_metadata.json"])
-    def test_a_claude_sdk_removed_by_hand_does_not_come_back(self, rae, tmp_path, receipt):
-        rae.others.clear()
-        if receipt:
-            (tmp_path / receipt).write_text('requirements = [{ name = "reverse-api-engineer" }]')
-        assert "the update would install it: see https://reverseapi.dev/docs/installation#without-claude" in self.refused(rae)
 
     def test_windows(self, rae, monkeypatch, tmp_path):
         (tmp_path / "uv-receipt.toml").touch()
         monkeypatch.setattr(sys, "platform", "win32")
         assert "run `uv tool upgrade reverse-api-engineer" in self.refused(rae)
+
+
+class TestAdding:
+    """The command that adds an agent's package, next to what rae already has."""
+
+    REQUIRES = ["click>=8", "claude-agent-sdk>=0.2; extra == 'claude'", "starlette>=1; extra == 'claude'", "openai-codex<1,>=0.1; extra == 'codex'"]
+
+    def added(self, tmp_path: Path, receipt: str) -> list[str]:
+        (tmp_path / "uv-receipt.toml").write_text(f"[tool]\n{receipt}", encoding="utf-8")
+        return installation.adding("claude", "claude-agent-sdk")[3:]
+
+    @pytest.mark.parametrize(
+        ("receipt", "arguments"),
+        [
+            ('requirements = [{ name = "reverse-api-engineer" }]', "reverse-api-engineer[claude]"),
+            (
+                'requirements = [{ name = "reverse-api-engineer", extras = ["manual", "codex"], specifier = "==1.0.0" }]\npython = "3.13"',
+                "reverse-api-engineer[claude,codex,manual]==1.0.0 --python 3.13",
+            ),
+            (
+                'requirements = [{ name = "six" }, { name = "reverse-api-engineer" }, { name = "httpie", extras = ["socks"], specifier = ">3" }]\n'
+                'entrypoints = [{ name = "rae", from = "reverse-api-engineer" }, { name = "http", from = "httpie" }]',
+                "--with six reverse-api-engineer[claude] --with-executables-from httpie[socks]>3",
+            ),
+            (
+                'requirements = [{ name = "reverse-api-engineer" }]\n[tool.options]\nindex = [\n'
+                '{ name = "corp", url = "https://a.example", explicit = false, default = false, format = "simple", authenticate = "auto" },\n'
+                '{ url = "https://b.example", default = true }]\nfind-links = ["/wheels"]\ncompile-bytecode = true\n'
+                'exclude-newer = "2026-12-26T11:10:02Z"\nexclude-newer-span = "P7D"',
+                "reverse-api-engineer[claude] --index corp=https://a.example --default-index https://b.example --find-links /wheels "
+                "--compile-bytecode --exclude-newer P7D",
+            ),
+        ],
+        ids=["plain", "extras", "other packages", "options"],
+    )
+    def test_uv_is_told_again_what_it_forgets(self, rae, tmp_path, receipt, arguments):
+        assert self.added(tmp_path, receipt) == arguments.split()
+
+    @pytest.mark.parametrize(
+        "receipt",
+        [
+            'requirements = [{ name = "reverse-api-engineer" }]\noverrides = [{ name = "six" }]',
+            'requirements = [{ name = "reverse-api-engineer" }, { name = "six", git = "https://a.example" }]',
+            'requirements = [{ name = "reverse-api-engineer" }]\n[tool.options]\nno-build = false',
+            'requirements = [{ name = "reverse-api-engineer" }]\n[tool.options]\nindex = [{ url = "https://a.example", explicit = true }]',
+            "requirements = 3",
+        ],
+    )
+    def test_what_rae_cannot_repeat_is_left_to_the_user(self, rae, tmp_path, receipt):
+        with pytest.raises(installation.ByHand, match=r"run `uv tool install 'reverse-api-engineer\[claude\]'` with them again"):
+            self.added(tmp_path, receipt)
+
+    def test_pipx_gets_the_package_of_the_agent(self, rae, tmp_path):
+        rae.requires = self.REQUIRES
+        (tmp_path / "pipx_metadata.json").touch()
+        assert installation.adding("claude", "claude-agent-sdk") == ["/bin/pipx", "inject", tmp_path.name, "claude-agent-sdk>=0.2"]
+
+    def test_pip(self, rae):
+        assert installation.adding("claude", "claude-agent-sdk") == [sys.executable, "-P", "-m", "pip", "install", "reverse-api-engineer[claude]"]
+
+    def test_by_hand(self, rae, monkeypatch, tmp_path):
+        rae.direct_url = '{"url": "file:///src"}'
+        assert "uv sync --extra claude" in installation.how_to_add("claude", "claude-agent-sdk")
+        rae.direct_url = None
+        monkeypatch.setattr(sys, "prefix", str(tmp_path / "archive-v0" / "abc"))
+        assert "run `uvx --from 'reverse-api-engineer[claude]' reverse-api-engineer`" in installation.how_to_add("claude", "claude-agent-sdk")
+
+
+def test_a_package_left_in_pieces_is_not_installed(monkeypatch, tmp_path):
+    (tmp_path / "left_in_pieces" / "__pycache__").mkdir(parents=True)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert not installation.importable("left_in_pieces")
+    assert not installation.importable("no_such_parent.module")
+    assert installation.importable("json.decoder")

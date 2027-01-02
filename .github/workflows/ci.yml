@@ -128,7 +128,7 @@ jobs:
           if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7+ required' }
           "PLAYWRIGHT_MCP_EXECUTABLE_PATH=$chrome" >> $env:GITHUB_ENV
           (Get-Item $chrome).VersionInfo.ProductVersion
-      - run: uv sync --locked --extra manual
+      - run: uv sync --locked --extra manual --extra claude
       - name: Warm OpenCode package cache
         run: npx --yes @opencode/cli@2.6.6 --version
       - name: Verify native Chrome capture and OpenCode shutdown

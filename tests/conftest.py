@@ -31,6 +31,12 @@ class _NoClaude:
         raise RuntimeError("tests never reach Claude")
 
 
+def _no_installation(*args):
+    from reverse_api.system.installation import ByHand
+
+    raise ByHand("tests install nothing")
+
+
 @pytest.fixture(autouse=True)
 def app_dir(tmp_path_factory, monkeypatch):
     """rae's data directory for the test, so runs, messages and settings never reach the user's ~/.reverse-api."""
@@ -48,6 +54,8 @@ def app_dir(tmp_path_factory, monkeypatch):
     monkeypatch.setattr("reverse_api.runs.scripts._find_uv", lambda: None)
     # Nor reach Claude: naming a folder, for one, falls back to the prompt's words. Tests of a session patch this.
     monkeypatch.setattr("claude_agent_sdk.ClaudeSDKClient", _NoClaude)
+    # Nor change the installation that runs them.
+    monkeypatch.setattr("reverse_api.cli.ready.adding", _no_installation)
     # Nor through the processes a batch starts, which hold none of these patches.
     from reverse_api.cli import batch
 

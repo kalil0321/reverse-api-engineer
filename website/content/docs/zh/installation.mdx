@@ -29,16 +29,19 @@ reverse-api-engineer
 
 ## 连接你的 agent
 
-rae 可以直接用你现有的账号。默认使用 Claude，沿用 Claude Code 的登录状态，也可以用 `ANTHROPIC_API_KEY`。
+第一次打开时，rae 会询问使用哪个 agent，并直接使用你现有的账号。之后可以在 `/settings` 里更换。
 
-要换用其他 agent，在 `/settings` 里选择即可。有些 agent 需要额外安装依赖包：
+有些 agent 需要单独的依赖包。选择这样的 agent 时，rae 会说明是哪个包，等你同意后再安装。你也可以在安装 rae 时直接指定：
 
 | agent | 安装方式 |
 | --- | --- |
-| Claude、OpenCode、Cursor、agy、Hermes | 无需额外安装 Python 包 |
+| OpenCode、Cursor、agy、Hermes | 无需额外安装 Python 包 |
+| Claude | `uv tool install "reverse-api-engineer[claude]"` |
 | Codex | `uv tool install "reverse-api-engineer[codex]"` |
 | Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
 | Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
+
+Claude 的依赖包是 Anthropic 的 `claude-agent-sdk`，其中包含一份 Claude Code。0.22.0 之前，rae 会自带这个包。如果你已经在使用 Claude，更新后 rae 会自动把它装回来。
 
 各个 agent 的登录方式见[选择 agent](/docs/configuration/sdks)。
 
@@ -85,20 +88,6 @@ rae update
     ```
   </Tab>
 </Tabs>
-
-### 不安装 Claude
-
-Claude 是默认 agent，所以 rae 会安装 Anthropic 的 `claude-agent-sdk`，其中包含一份 Claude Code。如果你使用其他 agent，可以让 uv 跳过它：
-
-```bash
-echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engineer --overrides -
-```
-
-如果你的 agent 需要可选依赖，也在这里写上：`"reverse-api-engineer[codex]"`。然后在 `/settings` 中选择你的 agent。
-
-`rae update` 不会重新安装这个包。想装回来，按平常的方式重新安装 rae，并带上你使用的可选依赖。pip 无法跳过某个包。
-
-使用 OpenCode 时，`--sandbox` 会通过 npm 安装 Anthropic 的另一个包 [Sandbox Runtime](/docs/configuration/sandbox)。只有在你要求使用沙箱时，rae 才会安装它。
 
 ### 从源码运行
 

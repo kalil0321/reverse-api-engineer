@@ -29,16 +29,19 @@ reverse-api-engineer
 
 ## Connecter votre agent
 
-rae utilise votre compte existant. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
+Au premier lancement, rae vous demande avec quel agent travailler et utilise votre compte existant. Vous pouvez en changer plus tard dans `/settings`.
 
-Pour changer d’agent, faites votre choix dans `/settings`. Certains agents nécessitent un paquet supplémentaire :
+Certains agents ont besoin de leur propre paquet. Quand vous en choisissez un, rae vous dit de quel paquet il s’agit et attend votre accord. Vous pouvez aussi l’indiquer en installant rae :
 
 | Agent | Installation |
 | --- | --- |
-| Claude, OpenCode, Cursor, agy, Hermes | Aucun paquet Python supplémentaire |
+| OpenCode, Cursor, agy, Hermes | Aucun paquet Python supplémentaire |
+| Claude | `uv tool install "reverse-api-engineer[claude]"` |
 | Codex | `uv tool install "reverse-api-engineer[codex]"` |
 | Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
 | Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
+
+Le paquet de Claude, `claude-agent-sdk` d’Anthropic, contient une copie de Claude Code. Avant la version 0.22.0, rae l’installait d’office. Si vous travaillez déjà avec Claude, rae le remet de lui-même après la mise à jour.
 
 La page [Choisir votre agent](/docs/configuration/sdks) explique comment vous connecter à chaque service.
 
@@ -85,20 +88,6 @@ Avec `rae`, le mode manuel essaie le Chromium de Playwright si Chrome est absent
     ```
   </Tab>
 </Tabs>
-
-### Sans Claude
-
-Claude est l’agent par défaut : rae installe donc `claude-agent-sdk` d’Anthropic, qui contient une copie de Claude Code. Si vous utilisez un autre agent, uv peut s’en passer :
-
-```bash
-echo 'claude-agent-sdk; python_version < "0"' | uv tool install reverse-api-engineer --overrides -
-```
-
-Si votre agent demande un paquet en plus, indiquez-le ici aussi : `"reverse-api-engineer[codex]"`. Choisissez ensuite votre agent dans `/settings`.
-
-`rae update` ne réinstalle pas ce paquet. Pour le retrouver, [réinstallez rae](#connecter-votre-agent) de la façon habituelle, avec le paquet en plus de votre agent s’il en a un. pip ne sait pas écarter un paquet.
-
-Avec OpenCode, `--sandbox` installe avec npm un autre paquet d’Anthropic, [Sandbox Runtime](/docs/configuration/sandbox). rae ne l’installe que si vous demandez un bac à sable.
 
 ### Installation depuis les sources
 

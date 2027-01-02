@@ -14,7 +14,7 @@ Choose **sdk**, then pick a [model](/docs/configuration/models). To save the cho
 
 | SDK | What you need |
 | --- | --- |
-| `claude` (default) | Claude Code sign-in or `ANTHROPIC_API_KEY` |
+| `claude` | Claude extra and a Claude Code sign-in or `ANTHROPIC_API_KEY` |
 | `codex` | Codex extra and a Codex sign-in |
 | `copilot` | Copilot extra and GitHub Copilot CLI sign-in |
 | `cursor` | `CURSOR_API_KEY`, Node.js 22.13 or later and npm |
@@ -29,7 +29,7 @@ Ordinary agents can approve tools, install dependencies and run generated code w
 
 ## Claude
 
-Sign in to Claude Code or set `ANTHROPIC_API_KEY`. The dry run checks only for the key, so you may see a warning even when you're signed in.
+Install `"reverse-api-engineer[claude]"` with [uv or pip](/docs/installation), or let rae add it when you choose Claude. Sign in to Claude Code or set `ANTHROPIC_API_KEY`. The dry run checks only for the key, so you may see a warning even when you're signed in.
 
 If you rely on `apiKeyHelper` or provider settings in `~/.claude/settings.json`, load the user layer outside the sandbox.
 

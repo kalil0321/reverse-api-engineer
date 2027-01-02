@@ -14,7 +14,7 @@ Sélectionnez **sdk**, puis choisissez un [modèle](/docs/configuration/models).
 
 | SDK | Prérequis |
 | --- | --- |
-| `claude` (par défaut) | Session Claude Code ou clé `ANTHROPIC_API_KEY` |
+| `claude` | Dépendances facultatives de Claude et session Claude Code ou clé `ANTHROPIC_API_KEY` |
 | `codex` | Dépendances facultatives de Codex et session Codex |
 | `copilot` | Dépendances facultatives de Copilot et connexion à la CLI GitHub Copilot |
 | `cursor` | `CURSOR_API_KEY`, Node.js 22.13 ou version ultérieure et npm |
@@ -29,7 +29,7 @@ En mode normal, les agents peuvent autoriser des outils, installer des dépendan
 
 ## Claude
 
-Connectez-vous à Claude Code ou définissez `ANTHROPIC_API_KEY`. La simulation vérifie uniquement la présence de la clé. Vous pouvez donc voir un avertissement même si vous êtes connecté.
+Installez `"reverse-api-engineer[claude]"` avec [uv ou pip](/docs/installation), ou laissez rae l’ajouter quand vous choisissez Claude. Connectez-vous à Claude Code ou définissez `ANTHROPIC_API_KEY`. La simulation vérifie uniquement la présence de la clé. Vous pouvez donc voir un avertissement même si vous êtes connecté.
 
 Si vous utilisez `apiKeyHelper` ou les paramètres du fournisseur dans `~/.claude/settings.json`, chargez la configuration utilisateur en dehors de la sandbox.
 

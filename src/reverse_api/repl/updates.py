@@ -5,8 +5,7 @@ from __future__ import annotations
 import re
 
 from .. import __version__
-
-PACKAGE = "reverse-api-engineer"
+from ..system.installation import PACKAGE
 
 
 def latest_version(timeout: float = 2.0) -> str:
