@@ -129,8 +129,26 @@ class _Credentials:
         elif name == "set-cookie":
             for line in value.split("\n"):
                 self.add(line.split(";", 1)[0].partition("=")[2])
+        elif name == "location":
+            self.url(value)
         elif secret_name(name):
             self.add(value)
+
+    def url(self, url: object) -> None:
+        """Scan a URL's query and fragment parameters for credential values."""
+        if not isinstance(url, str):
+            return
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)[: MAX_NAMES * 16]:
+            self.pair(key, value)
+        # The HAR has no second copy of fragment parameters, so bound by length, not pair count.
+        fragment = parts.fragment[:MAX_BODY_CHARS]
+        for section in (fragment, fragment.partition("?")[2]):
+            for key, value in parse_qsl(section, keep_blank_values=True):
+                self.pair(key, value)
 
     def pair(self, name: object, value: object) -> None:
         """A parameter of a query, both decoded."""
@@ -179,20 +197,8 @@ class _Credentials:
                 except (binascii.Error, ValueError, UnicodeDecodeError):
                     text = None
             self.text(text)
-        url = message.get("url")
-        if isinstance(url, str):
-            try:
-                parts = urlsplit(url)
-            except ValueError:
-                parts = None
-            if parts is not None:
-                for key, value in parse_qsl(parts.query, keep_blank_values=True)[: MAX_NAMES * 16]:
-                    self.pair(key, value)
-                # The HAR has no second copy of fragment parameters, so bound by length, not pair count.
-                fragment = parts.fragment[:MAX_BODY_CHARS]
-                for section in (fragment, fragment.partition("?")[2]):
-                    for key, value in parse_qsl(section, keep_blank_values=True):
-                        self.pair(key, value)
+        self.url(message.get("url"))
+        self.url(message.get("redirectURL"))
         self.query_string(message.get("queryString"))
 
 

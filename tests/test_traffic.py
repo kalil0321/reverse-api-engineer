@@ -1061,6 +1061,35 @@ class TestCredentialsWherever:
         assert "https://a.example/reset/{token}" in by_url
         assert by_url["https://a.example/s"]["query"] == {"<param>": {"<key>": "integer"}}
 
+    @pytest.mark.parametrize(
+        "target",
+        [
+            "https://app.example.com/callback?token={secret}",
+            "https://app.example.com/callback#access_token={secret}&token_type=bearer",
+            "/#/callback?access_token={secret}",
+        ],
+    )
+    @pytest.mark.parametrize("carrier", ["location", "redirectURL"])
+    def test_a_redirect_credential_is_redacted_including_in_earlier_entries(self, carrier, target):
+        secret = word()
+        earlier = entry(
+            "GET",
+            f"https://a.example/reset/{secret}",
+            headers={f"x-{secret}": "1"},
+            body=json.dumps({secret: 1}),
+        )
+        redirect = entry("GET", "https://a.example/auth", status=302, body="")
+        redirect_url = target.format(secret=secret)
+        if carrier == "location":
+            redirect["response"]["headers"] = [{"name": "Location", "value": redirect_url}]
+        else:
+            redirect["response"]["redirectURL"] = redirect_url
+        observed = observe([earlier, redirect])
+        out = json.dumps(observed)
+        assert secret.lower() not in out.lower()
+        by_url = {o["url"]: o for o in observed["observations"]}
+        assert by_url["https://a.example/reset/{token}"]["request_headers"] == {"<header>": "<VALUE>"}
+
 
 def test_a_carriage_return_ends_a_graphql_comment():
     text = 'query Q { id #\r f(x:"""\nBlueJay\n#""")\n}'
