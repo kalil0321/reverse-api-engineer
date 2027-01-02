@@ -114,12 +114,65 @@ def still_running(processes: dict[int, str]) -> dict[int, str]:
     return {pid: start for pid, start in processes.items() if alive.get(pid, (0, ""))[1] == start}
 
 
+def _adopt(process: subprocess.Popen[bytes], job: int | None) -> None:
+    """Put what a client started in its job: Python from the Microsoft Store runs outside the job it is started in."""
+    if sys.platform == "win32" and job:
+        import ctypes
+        from ctypes import wintypes
+
+        class Entry(ctypes.Structure):
+            _fields_ = [
+                ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD),
+                ("priority", ctypes.c_long), ("flags", wintypes.DWORD), ("name", wintypes.WCHAR * 260),
+            ]
+
+        handle_type, pointer = wintypes.HANDLE, ctypes.c_void_p
+        kernel = ctypes.WinDLL("kernel32")  # an instance of its own, so these types change no other caller
+        kernel.CreateToolhelp32Snapshot.restype = kernel.OpenProcess.restype = handle_type
+        kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [handle_type, pointer]
+        kernel.GetProcessTimes.argtypes = [handle_type, pointer, pointer, pointer, pointer]
+        kernel.IsProcessInJob.argtypes = [handle_type, handle_type, pointer]
+        kernel.AssignProcessToJobObject.argtypes = [handle_type, handle_type]
+        kernel.CloseHandle.argtypes = [handle_type]
+
+        def started(handle: int) -> int:
+            created, other = ctypes.c_uint64(), ctypes.c_uint64()
+            known = kernel.GetProcessTimes(handle, ctypes.byref(created), *[ctypes.byref(other)] * 3)
+            return created.value if known else 0
+
+        children: dict[int, list[int]] = {}
+        snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        entry = Entry(size=ctypes.sizeof(Entry))
+        more = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            children.setdefault(entry.parent, []).append(entry.pid)
+            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+        kernel.CloseHandle(snapshot)
+
+        todo = [(process.pid, started(int(getattr(process, "_handle", 0))))]
+        while todo:
+            parent, since = todo.pop()
+            for pid in children.pop(parent, []):
+                handle = kernel.OpenProcess(0x1101, False, pid)  # PROCESS_TERMINATE, SET_QUOTA, QUERY_LIMITED_INFORMATION
+                if not handle:
+                    continue
+                # One older than its parent only names an id that was taken again.
+                if since and (at := started(handle)) >= since:
+                    inside = wintypes.BOOL()
+                    if kernel.IsProcessInJob(handle, job, ctypes.byref(inside)) and not inside:
+                        kernel.AssignProcessToJobObject(job, handle)
+                    todo.append((pid, at))
+                kernel.CloseHandle(handle)
+
+
 def _kill_tree(process: subprocess.Popen[bytes], family: dict[int, str], job: int | None) -> None:
     if sys.platform == "win32":
         import ctypes
 
         kernel = ctypes.windll.kernel32
         handle = ctypes.c_void_p(job)
+        _adopt(process, job)
         if not job or not kernel.TerminateJobObject(handle, 1):
             _stop_windows_tree(process)
             return
@@ -177,13 +230,15 @@ def run_within(cmd: list[str], seconds: float, *, cwd: str, env: dict[str, str])
             while True:
                 remaining = deadline - time.monotonic()
                 try:
-                    out, err = process.communicate(timeout=remaining if sys.platform == "win32" else min(remaining, 0.5))
+                    out, err = process.communicate(timeout=min(remaining, 0.5))
                     return subprocess.CompletedProcess(cmd, process.returncode, out, err)
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= deadline:
                         raise
                     # A detached worker loses its parent id when the launcher exits.
-                    if sys.platform != "win32" and process.poll() is None:
+                    if sys.platform == "win32":
+                        _adopt(process, job)
+                    elif process.poll() is None:
                         family.update(descendants(process.pid))
         except BaseException as error:
             _kill_tree(process, family, job)
