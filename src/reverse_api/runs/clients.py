@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import stat
 import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -36,12 +37,23 @@ def preferred_client(folder: Path, run: dict[str, Any] | None) -> tuple[str, Pat
     paths = (run or {}).get("paths")
     recorded = paths.get("script_path") if isinstance(paths, dict) else None
     candidates = {name: folder / f"api_client{extension}" for name, extension in OUTPUT_LANGUAGE_EXTENSIONS.items()}
-    files = {name: path for name, path in candidates.items() if path.is_file()}
-    if isinstance(recorded, str):
-        for name, path in files.items():
-            if path == Path(recorded):
-                return name, path
-    return max(files.items(), key=lambda item: item[1].stat().st_mtime_ns, default=None)
+    # Local clients can be removed or replaced while the language is being selected.
+    # Recheck the candidates before using their recorded path or modification time.
+    files: list[tuple[str, Path, int]] = []
+    for name, path in candidates.items():
+        if not path.is_file():
+            continue
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        if isinstance(recorded, str) and path == Path(recorded):
+            return name, path
+        files.append((name, path, info.st_mtime_ns))
+    chosen = max(files, key=lambda item: item[2], default=None)
+    return (chosen[0], chosen[1]) if chosen else None
 
 
 def client_language(run_id: str, output_dir: str | None) -> str | None:

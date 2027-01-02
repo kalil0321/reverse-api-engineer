@@ -540,3 +540,33 @@ def test_a_budget_can_stop_manual_capture_before_the_browser(saved, monkeypatch)
     refused = capture.run_manual_capture("jobs", max_cost=1)
     assert refused["error_kind"] == "misuse" and "--max-cost" in refused["error"]
     browser.assert_not_called()
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_dry_run_skips_a_client_removed_during_discovery(saved, tmp_path, monkeypatch, recorded):
+    saved(output_language="pyton")
+    folder = tmp_path / "scripts" / "aaaaaaaaaaaa"
+    folder.mkdir(parents=True)
+    removed = folder / "api_client.py"
+    surviving = folder / "api_client.js"
+    removed.write_text("print(1)")
+    surviving.write_text("console.log(1)")
+    (tmp_path / "recording.har").write_text("{}")
+    paths = {"har_dir": str(tmp_path)}
+    if recorded:
+        paths["script_path"] = str(removed)
+    context.session_manager.add_run("aaaaaaaaaaaa", "p", paths=paths)
+    original = Path.is_file
+
+    def remove_after_check(path, *args, **kwargs):
+        found = original(path, *args, **kwargs)
+        if path == removed and found:
+            path.unlink()
+        return found
+
+    monkeypatch.setattr(Path, "is_file", remove_after_check)
+    seen = []
+    monkeypatch.setattr("reverse_api.engines.sandbox.refusal", lambda sdk, **kw: seen.append(kw["language"]))
+    monkeypatch.setattr("reverse_api.engines.sandbox._chosen", False)
+    said = CliRunner().invoke(main, ["engineer", "aaaaaaaaaaaa", "--dry-run", "--sandbox", "-o", str(tmp_path)])
+    assert said.exit_code == 0, said.exception
+    assert seen == ["javascript"]
