@@ -163,6 +163,21 @@ def language_refusal(language: Any) -> dict[str, Any] | None:
     return _refused(f"output_language {language!r} {problem}; fix it in config.json", "config_invalid") if problem else None
 
 
+def agent_refusal(sdk: str | None) -> dict[str, Any] | None:
+    """The error of a run whose agent is not chosen, or misses its package."""
+    from .engines.registry import SDKS
+    from .paths import get_config_path
+    from .system.installation import how_to_add
+
+    if sdk == "":
+        message = f"no agent is chosen yet: open rae in a terminal to pick one, or set sdk in {get_config_path()}"
+        return _refused(message, "config_invalid")
+    spec = SDKS.get(sdk or "")
+    if spec is None or spec.package is None or spec.installed:
+        return None
+    return _refused(f"{spec.name} needs {spec.package}, which is not installed; {how_to_add(spec.name, spec.package)}", "config_invalid")
+
+
 def refusal(
     config: Any,
     sdk: str | None,
@@ -189,6 +204,8 @@ def settings_refusal(
     config: Any, sdk: str | None, *, language: Any, model: str | None, browser: str | None = None, resume: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
     if refused := language_refusal(language):
+        return refused
+    if refused := agent_refusal(sdk):
         return refused
     given = _given(config, sdk, model, resume) if sdk is not None else ()
     for key, name, value in chain([("agent_provider", "agent_provider", browser)], given):

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from ..config import DEFAULT_CLAUDE_MODEL, DEFAULT_OPENCODE_MODEL, DEFAULT_OPENCODE_PROVIDER
+from ..system.installation import importable
 
 if TYPE_CHECKING:
     from .agent import AgentMode
@@ -143,6 +144,15 @@ class Sdk:
     """Whether it can hold a run in a sandbox (--sandbox)."""
     check: Callable[[Settings], dict[str, Any]] | None = None
     """--dry-run's check of an SDK that signs in its own way, in place of an API key."""
+    package: str | None = None
+    """What rae's extra of the same name installs, and ``module`` it is imported as; None when it needs no Python package."""
+    module: str = ""
+    brings: str = ""
+    """What to know before its package is installed."""
+
+    @property
+    def installed(self) -> bool:
+        return self.package is None or importable(self.module)
 
     def configured_model(self, config: Settings) -> str:
         return str(config.get(self.model_key) or self.default_model)
@@ -173,18 +183,21 @@ SDKS: dict[str, Sdk] = {
             "claude_code_model", DEFAULT_CLAUDE_MODEL,
             lambda config, chosen, resumed: chosen or resumed or config.get("claude_code_model") or DEFAULT_CLAUDE_MODEL,
             _claude, key_env="ANTHROPIC_API_KEY", caps_cost=True, sandboxes=True,
+            package="claude-agent-sdk", module="claude_agent_sdk", brings="from Anthropic, with a copy of Claude Code, about 300 MB",
         ),
         Sdk(
             "codex", "OpenAI Codex SDK", "codex.engineer:CodexEngineer", "codex.agent:CodexAutoEngineer",
             "codex_model", "",
             lambda config, chosen, resumed: chosen or resumed or config.get("codex_model") or "",
             _codex, check=_codex_check,
+            package="openai-codex", module="openai_codex", brings="from OpenAI, with a copy of Codex, about 400 MB",
         ),
         Sdk(
             "copilot", "GitHub Copilot SDK", "copilot.engineer:CopilotEngineer", "copilot.agent:CopilotAutoEngineer",
             "copilot_model", "gpt-5",
             lambda config, chosen, resumed: resumed or config.get("copilot_model", "gpt-5") or chosen or "gpt-5",
             _copilot, key_env="GITHUB_COPILOT_TOKEN",
+            package="github-copilot-sdk", module="copilot", brings="from GitHub",
         ),
         Sdk(
             "cursor", "Cursor SDK", "cursor.engineer:CursorEngineer", "cursor.agent:CursorAutoEngineer",
@@ -215,6 +228,7 @@ SDKS: dict[str, Sdk] = {
             "antigravity.agent:AntigravityAutoEngineer", "antigravity_model", DEFAULT_ANTIGRAVITY_MODEL,
             lambda config, chosen, resumed: chosen or resumed or config.get("antigravity_model") or DEFAULT_ANTIGRAVITY_MODEL,
             _antigravity, check=_antigravity_check,
+            package="google-antigravity", module="google.antigravity", brings="from Google, about 120 MB",
         ),
     )
 }

@@ -26,7 +26,7 @@ class ModelChoice(click.Choice):
         return "[" + "|".join(self.current) + "]"
 
     def convert(self, value: Any, param: Any, ctx: Any) -> Any:
-        if str(context.config_manager.get("sdk", "claude") or "claude").lower() != "claude":
+        if str(context.config_manager.get("sdk") or "").lower() != "claude":
             return value
         # --isolated is eager, so it is known here: an isolated run's model is a local one, which its policy checks.
         from ..isolation import policy as isolation

@@ -12,6 +12,7 @@ from . import start
 from .agent import agent
 from .engineer import engineer
 from .options import Amount, Command, Count, Folder, LazyModelChoice, Usd
+from .ready import make_ready
 from .start import choose_effort, choose_sandbox, isolation_policy, refuse_isolated, set_process_title
 
 CONTEXT_SETTINGS = {"help_option_names": ["-h", "--help"]}
@@ -57,6 +58,8 @@ def main(ctx: click.Context, show_schema_version: bool) -> None:
                 err=True,
             )
             sys.exit(2)
+        if isolation_policy(False) is None:
+            make_ready(ask=True)
         start.open_session()
 
 
@@ -138,6 +141,7 @@ def batch(
         refuse_isolated(
             "agent", policy, as_json=True, json_stream=True, build=lambda e: _build_agent_payload({}, prompt=None, url=None, error=e)
         )
+    make_ready(ask=False)
     try:
         listed = read_jobs(file.read(), prompt)
         done = finished_jobs(resume.read() if resume else "")

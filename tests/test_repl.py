@@ -2830,6 +2830,7 @@ class TestSubcommands:
 
         from reverse_api.cli import commands as cli
 
+        context.config_manager.set("sdk", "claude")
         monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
         with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "run_agent_capture") as capture:
             CliRunner().invoke(cli.main, ["agent", "-p", "jobs", "-u", "https://example.com", "--headless"])
@@ -2854,6 +2855,7 @@ class TestSubcommands:
 
         from reverse_api.cli import commands as cli
 
+        context.config_manager.set("sdk", "claude")
         monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
         with patch.object(cli_start, "open_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
             CliRunner().invoke(cli.main, ["engineer", "abc123", "-o", "/out"])

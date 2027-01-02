@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, Any
 from ..browser.chrome import INVALID_BROWSER_URL, is_browser_url
 from ..engines import effort
 from ..engines import models as model_choices
+from ..engines.registry import sdk_for
 from ..inputs import setting_problem
 from ..runs import context
+from ..system.installation import by_hand
 from . import settings
 from .state import Picker
 
@@ -95,6 +97,9 @@ class Preferences:
         self.session.view.event(settings.LABELS[key], old, settings.shown(cfg, key), "from the next run" if later else "")
         if key in ("claude_code_model", "sdk"):
             self.session.menus.fit_effort()
+        if key == "sdk" and not (chosen := sdk_for(value)).installed:
+            then = f"rae {'installs it' if chosen.name == 'claude' else 'asks to install it'} the next time it opens"
+            self.session.view.notice(f"{chosen.name} needs {chosen.package}, {chosen.brings} · {by_hand(chosen.name, str(chosen.package)) or then}")
         if key == "agent_provider" and value in settings.NOTES:
             self.session.view.notice(settings.NOTES[value])
 

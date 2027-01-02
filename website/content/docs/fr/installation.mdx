@@ -29,16 +29,19 @@ reverse-api-engineer
 
 ## Connecter votre agent
 
-rae utilise votre compte existant. Par défaut, rae utilise Claude avec votre session Claude Code ou une clé `ANTHROPIC_API_KEY`.
+Au premier lancement, rae vous demande avec quel agent travailler et utilise votre compte existant. Vous pouvez en changer plus tard dans `/settings`.
 
-Pour changer d’agent, faites votre choix dans `/settings`. Certains agents nécessitent un paquet supplémentaire :
+Certains agents ont besoin de leur propre paquet. Quand vous en choisissez un, rae vous dit de quel paquet il s’agit et attend votre accord. Vous pouvez aussi l’indiquer en installant rae :
 
 | Agent | Installation |
 | --- | --- |
-| Claude, OpenCode, Cursor, agy, Hermes | Aucun paquet Python supplémentaire |
+| OpenCode, Cursor, agy, Hermes | Aucun paquet Python supplémentaire |
+| Claude | `uv tool install "reverse-api-engineer[claude]"` |
 | Codex | `uv tool install "reverse-api-engineer[codex]"` |
 | Copilot | `uv tool install "reverse-api-engineer[copilot]"` |
 | Antigravity | `uv tool install "reverse-api-engineer[antigravity]"` |
+
+Le paquet de Claude, `claude-agent-sdk` d’Anthropic, contient une copie de Claude Code. Avant la version 0.22.0, rae l’installait d’office. Si vous travaillez déjà avec Claude, rae le remet de lui-même la première fois que vous l’utilisez après la mise à jour. Avec uvx ou sous Windows, il vous donne la commande à lancer.
 
 La page [Choisir votre agent](/docs/configuration/sdks) explique comment vous connecter à chaque service.
 

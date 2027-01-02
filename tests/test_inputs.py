@@ -10,9 +10,11 @@ from unittest.mock import MagicMock
 import pytest
 from click.testing import CliRunner
 
+from reverse_api import config as config_module
 from reverse_api import inputs
 from reverse_api.cli import batch, main
 from reverse_api.config import ConfigManager
+from reverse_api.engines import registry
 from reverse_api.engines.registry import SDKS
 from reverse_api.paths import get_base_output_dir
 from reverse_api.runs import capture, context, engineering
@@ -224,6 +226,19 @@ def test_every_command_says_it_the_same_way(saved, tmp_path, sdk, settings, says
     assert run.exit_code == 1 and says in payload["error"] and payload["error_kind"] == "config_invalid"
     dry = json.loads(CliRunner().invoke(main, ["agent", "-p", "p", "--dry-run", "--headless"]).stdout)
     assert dry["status"] == "error" and dry["error_kind"] == "config_invalid"
+
+
+def test_without_the_claude_sdk_only_a_run_on_claude_is_refused(saved, tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "importable", lambda module: module != "claude_agent_sdk")
+    test_every_command_says_it_the_same_way(saved, tmp_path, "claude", {}, "needs claude-agent-sdk, which is not installed")
+    for sdk in [None, *SDKS]:
+        refused = inputs.refusal(saved(sdk=sdk or "claude"), sdk)
+        assert (refused is not None) == (sdk == "claude"), sdk
+
+
+def test_a_run_with_no_agent_chosen_is_refused(saved, tmp_path, monkeypatch):
+    monkeypatch.setattr(config_module, "importable", lambda _: False)
+    test_every_command_says_it_the_same_way(saved, tmp_path, "", {}, "no agent is chosen yet")
 
 
 @pytest.mark.parametrize(("sdk", "settings"), [("claude", {"codex_effort": "zz", "opencode_base_url": "x"}), ("codex", {"claude_effort": "zz"})])

@@ -30,7 +30,7 @@ Before a run, rae checks the settings it will use, the URL and the output folder
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `sdk` | `"claude"` | Choose a [backend](/docs/configuration/sdks). Use `claude`, `codex`, `copilot`, `cursor`, `opencode`, `hermes`, `agy` or `antigravity`. |
+| `sdk` | `""` | Your [agent](/docs/configuration/sdks). Empty, rae asks the first time it opens. A script takes Claude if its package is installed, and stops otherwise. Use `claude`, `codex`, `copilot`, `cursor`, `opencode`, `hermes`, `agy` or `antigravity`. |
 | `agent_provider` | `"chrome-mcp"` | Choose the [agent browser](/docs/configuration/agent). Other choices are `auto` and `agent-browser`. |
 | `chrome_browser_url` | `null` | Leave this empty for local auto-connect or give a DevTools address for visible Chrome. |
 | `manual_browser` | `null` | Asks which [manual profile](/docs/modes/manual) to use. `rae` opens a separate profile and `mine` uses a new window of your Chrome. |

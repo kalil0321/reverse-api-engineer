@@ -9,6 +9,7 @@ import click
 
 from . import runs, start
 from .options import Command, Folder, LazyModelChoice, Usd
+from .ready import make_ready
 from .start import (
     choose_credentials,
     choose_effort,
@@ -148,6 +149,8 @@ def engineer(
     set_process_title()
     choose_credentials(show_credentials)
     policy = isolation_policy(isolated)
+    if policy is None:
+        make_ready(ask=not (no_interactive or as_json or json_stream) and start.in_terminal(), install=not dry_run)
     # An isolated run echoes neither its prompt nor a RUN_ID that is not one.
     echoed = None if policy is not None else prompt
     shown_id = (run_id or "") if policy is None or (run_id and is_run_id(run_id)) else ""

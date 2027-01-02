@@ -13,13 +13,15 @@ rae calls a model through the SDK selected in its config:
 
 | `sdk` | Auth |
 |---|---|
-| `claude` (default) | `ANTHROPIC_API_KEY`, or an existing Claude Code login |
+| `claude` | `ANTHROPIC_API_KEY`, or an existing Claude Code login; install with `uv tool install "reverse-api-engineer[claude]"` |
 | `opencode` | An OpenCode server rae starts or reuses. Defaults to a free model; can route to local models through Ollama |
 | `copilot` | GitHub Copilot credentials (`GITHUB_COPILOT_TOKEN`) |
 | `cursor` | `CURSOR_API_KEY` |
 | `codex` | A Codex sign-in (`codex login` or the Codex app); install with `uv tool install "reverse-api-engineer[codex]"` |
 | `agy` | The Antigravity CLI's own sign-in (`agy login`) |
 | `antigravity` | `GEMINI_API_KEY`; install with `uv tool install "reverse-api-engineer[antigravity]"` |
+
+No agent is chosen on a new install: the user picks one by running `reverse-api-engineer` in a terminal. A script uses `claude` when its extra is installed, and stops with an error otherwise.
 
 `agent --dry-run` reports which of these it can see. A missing env var is a warning, not an error, because some SDKs find credentials on their own.
 

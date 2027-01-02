@@ -5,7 +5,7 @@ import { siClaude, siCursor, siGithubcopilot } from 'simple-icons';
    OpenCode isn't in simple-icons, so it gets a small custom-drawn glyph.
 
    Canonical agent list mirrors the package's `--sdk` choices:
-   Claude Code (default), Cursor, GitHub Copilot, OpenCode. */
+   Claude Code, Cursor, GitHub Copilot, OpenCode. */
 
 type SimpleIcon = { title: string; path: string; hex: string };
 

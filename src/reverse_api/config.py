@@ -14,6 +14,7 @@ from typing import Any
 from . import inputs
 from .engines import effort
 from .system.files import move_over
+from .system.installation import importable
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 DEFAULT_OPENCODE_PROVIDER = "opencode"
@@ -182,7 +183,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "generate_cli": False,  # also write a CLI over the client
     "generate_mcp": False,  # also write an MCP server over the client
     "generate_receipt": True,  # end the client's README with a section on permission and limits
-    "sdk": "claude",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
+    # "" when none is chosen: a terminal asks, a script takes Claude if its package is installed.
+    "sdk": "",  # "claude", "opencode", "copilot", "cursor", "codex", "hermes", "agy", or "antigravity"
 }
 
 
@@ -220,12 +222,16 @@ class ConfigManager:
         self.warn = warn
         self.isolation_unknown: str | None = None
         """Set when the file exists but cannot be read: rae cannot know whether runs must be isolated, so none starts."""
+        self.in_file: set[str] = set()
+        """The settings someone saved, as opposed to the defaults."""
         self.load()
 
     def load(self) -> None:
         """Load configuration from disk."""
         self.isolation_unknown = None
-        self.config = copy.deepcopy(DEFAULT_CONFIG) | {key: self.config[key] for key in self._session_only}
+        self.in_file = set()
+        chosen = {"sdk": "claude"} if importable("claude_agent_sdk") else {}  # for a script, whose installation named the extra
+        self.config = copy.deepcopy(DEFAULT_CONFIG) | chosen | {key: self.config[key] for key in self._session_only}
         path = self.config_path
         if path.exists() or path.is_symlink():
             try:
@@ -259,6 +265,7 @@ class ConfigManager:
                     )
                     del user_config[key]
 
+            self.in_file = set(user_config)
             self.config.update({k: inputs.tidy(k, v) for k, v in user_config.items() if k in self.config and k not in self._session_only})
 
     def _unreadable(self, why: str) -> None:
@@ -350,6 +357,7 @@ class ConfigManager:
         if settings:
             effort.forget(*settings)  # an effort picked in the session takes over from the command line's
         self.config.update(settings)
+        self.in_file.update(settings)
         try:
             self.save(dict(settings))
         except OSError as error:

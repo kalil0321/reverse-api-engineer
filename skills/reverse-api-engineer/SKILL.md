@@ -21,6 +21,8 @@ If the command is missing, ask the user before installing anything, then:
 uv tool install reverse-api-engineer   # or: pipx install reverse-api-engineer
 ```
 
+rae works with the agent the user chooses, and some need an extra, such as `"reverse-api-engineer[claude]"`: ask which one they use, then see [setup and configuration](references/setup.md).
+
 Agent mode also needs Node.js 20.19+ on `PATH` (it launches browser tooling through `npx`). See [setup and configuration](references/setup.md) for model access and settings.
 
 ## 2. Reuse an earlier capture when one exists

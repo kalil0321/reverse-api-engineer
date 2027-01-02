@@ -9,6 +9,7 @@ import click
 
 from . import runs, start
 from .options import Command, Folder, LazyModelChoice, Usd
+from .ready import make_ready
 from .start import (
     break_as_ctrl_c,
     choose_credentials,
@@ -155,6 +156,8 @@ def agent(
         url = normalize_url(url)
 
     policy = isolation_policy(isolated)
+    if policy is None:
+        make_ready(ask=not (no_interactive or as_json or json_stream) and start.in_terminal(), install=not dry_run)
     if refused := choose_effort(effort, model, isolated=policy is not None) or choose_sandbox(sandbox, isolated=policy is not None):
         end_as_misuse(
             refused,

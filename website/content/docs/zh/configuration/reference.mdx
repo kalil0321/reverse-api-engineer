@@ -30,7 +30,7 @@ reverse-api-engineer agent --headless --dry-run -p "List prices at https://examp
 
 | 键 | 默认值 | 作用 |
 | --- | --- | --- |
-| `sdk` | `"claude"` | 选择[后端](/docs/configuration/sdks)。可选值为 `claude`、`codex`、`copilot`、`cursor`、`opencode`、`hermes`、`agy` 或 `antigravity`。 |
+| `sdk` | `""` | 你使用的 [agent](/docs/configuration/sdks)。为空时，rae 会在第一次打开时询问。在脚本中，如果已安装 Claude 的依赖包就使用 Claude，否则停止运行。可选值为 `claude`、`codex`、`copilot`、`cursor`、`opencode`、`hermes`、`agy` 或 `antigravity`。 |
 | `agent_provider` | `"chrome-mcp"` | 选择 [agent 使用的浏览器](/docs/configuration/agent)。其他选项有 `auto` 和 `agent-browser`。 |
 | `chrome_browser_url` | `null` | 留空时自动连接本机 Chrome，也可以指定带窗口的 Chrome 的 DevTools 地址。 |
 | `manual_browser` | `null` | 询问你要使用哪份[手动模式的用户配置](/docs/modes/manual)。`rae` 使用独立配置，`mine` 在你自己的 Chrome 里打开新窗口。 |

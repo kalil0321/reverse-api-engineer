@@ -199,7 +199,7 @@ def build_dry_run_payload(
     # has its own model config key, so picking `claude_code_model` for an
     # opencode/copilot session would misreport what would actually run.
     # None: the SDK picks its default (Codex without codex_model).
-    resolved_model = model or default_model_for_configured_sdk(sdk) or None
+    resolved_model = model or (sdk and default_model_for_configured_sdk(sdk)) or None
 
     return {
         "schema_version": AGENT_JSON_SCHEMA_VERSION,
@@ -234,7 +234,9 @@ def _client_language(run_id: str | None, output_dir: str | None, fresh: bool) ->
 
 def _settings_check(sdk: str, *, model: str | None, language: str | None) -> list[dict[str, str]]:
     """The first setting a run on this SDK could not start with."""
-    refused = inputs.settings_refusal(context.config_manager, sdk, model=model, language=language) if sdk in SDKS else None
+    if sdk not in SDKS or inputs.agent_refusal(sdk):
+        return []  # the check of the SDK says it
+    refused = inputs.settings_refusal(context.config_manager, sdk, model=model, language=language)
     return [{"name": "settings", "status": "error", "message": refused["error"]}] if refused else []
 
 
@@ -252,6 +254,8 @@ def _sdk_check(sdk: str, kind: str = "agent") -> dict[str, str]:
     """Whether the configured SDK can sign in for a run of ``kind``. Codex, Hermes and agy authenticate through their
     own setup, so their checks are their own, not a key."""
     spec = SDKS.get(sdk) if isinstance(sdk, str) else None
+    if refused := inputs.agent_refusal(sdk):
+        return {"name": f"sdk:{sdk}" if sdk else "sdk", "status": "error", "message": refused["error"]}
     if spec is not None and spec.name == "agy" and kind == "engineer":
         from ..engines.agy.program import AGY_BIN_ENV, INSTALL_HINT, agy_binary
 

@@ -14,7 +14,7 @@ reverse-api-engineer
 
 | SDK | 准备工作 |
 | --- | --- |
-| `claude`（默认） | 登录 Claude Code 或设置 `ANTHROPIC_API_KEY` |
+| `claude` | 安装 Claude 可选依赖，并登录 Claude Code 或设置 `ANTHROPIC_API_KEY` |
 | `codex` | 安装 Codex 可选依赖并登录 Codex |
 | `copilot` | 安装 Copilot 可选依赖并登录 GitHub Copilot CLI |
 | `cursor` | 设置 `CURSOR_API_KEY`，安装 Node.js 22.13 或更高版本和 npm |
@@ -29,7 +29,7 @@ reverse-api-engineer
 
 ## Claude
 
-登录 Claude Code，或设置 `ANTHROPIC_API_KEY`。dry run 只检查密钥是否存在，所以即使已登录，你也可能看到警告。
+用 [uv 或 pip](/docs/installation) 安装 `"reverse-api-engineer[claude]"`，或在选择 Claude 时让 rae 安装。登录 Claude Code，或设置 `ANTHROPIC_API_KEY`。dry run 只检查密钥是否存在，所以即使已登录，你也可能看到警告。
 
 如果你依赖 `~/.claude/settings.json` 里的 `apiKeyHelper` 或服务商设置，请在 sandbox 外加载用户级配置。
 

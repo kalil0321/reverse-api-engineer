@@ -6,7 +6,14 @@ from typing import IO, Any
 
 import pytest
 
+from reverse_api import config as config_module
 from reverse_api.config import DEFAULT_CONFIG, ConfigManager, seconds_setting
+
+
+@pytest.fixture(autouse=True)
+def without_claude(monkeypatch):
+    """Claude's package would be the choice of an agent: here the defaults are those of a plain installation."""
+    monkeypatch.setattr(config_module, "importable", lambda _: False)
 
 
 @pytest.mark.parametrize("key", ["copilot_silence_limit", "opencode_silence_limit"])
@@ -132,7 +139,14 @@ class TestConfigManagerOperations:
     def test_get_existing_key(self, config_path):
         """Get returns value for existing key."""
         cm = ConfigManager(config_path)
-        assert cm.get("sdk") == "claude"
+        assert cm.get("output_language") == "python"
+
+    def test_claude_is_the_agent_only_where_its_package_is(self, config_path, monkeypatch):
+        assert ConfigManager(config_path).get("sdk") == ""
+        monkeypatch.setattr(config_module, "importable", lambda module: module == "claude_agent_sdk")
+        assert ConfigManager(config_path).get("sdk") == "claude"
+        config_path.write_text(json.dumps({"sdk": "codex"}))
+        assert ConfigManager(config_path).get("sdk") == "codex"
 
     def test_get_missing_key_returns_default(self, config_path):
         """Get returns default for missing key."""
@@ -238,7 +252,7 @@ class TestDefaultConfig:
 
     def test_default_values(self):
         """DEFAULT_CONFIG has expected default values."""
-        assert DEFAULT_CONFIG["sdk"] == "claude"
+        assert DEFAULT_CONFIG["sdk"] == ""
         assert DEFAULT_CONFIG["output_dir"] is None
         assert DEFAULT_CONFIG["output_language"] == "python"
         assert DEFAULT_CONFIG["real_time_sync"] is True

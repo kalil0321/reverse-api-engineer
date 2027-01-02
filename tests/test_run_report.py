@@ -686,6 +686,7 @@ def test_every_run_of_a_session_is_held_to_its_budget(monkeypatch):
 
     from reverse_api.cli import commands as cli
 
+    context.config_manager.set("sdk", "claude")
     monkeypatch.setattr(cli_start, "in_terminal", lambda: True)
     with patch("reverse_api.repl.entry.run_session") as session, patch.object(cli_runs, "engineer_from_prompt") as later:
         CliRunner().invoke(cli.main, ["engineer", "run1", "--max-cost", "0.5"])
